@@ -51,6 +51,32 @@ in the cross-user fixture takes seconds. A real service must prepare its complet
 handler context before advertising readiness and qualify that service's traffic.
 Process replacement and exclusive Datom writer transfer remain separate work.
 
+* Coordinating a local deployment
+
+The host can run the current and candidate applications on separate OS
+processes with distinct private sockets. A candidate readiness receipt should
+identify its sealed release and process. Warming code and static resources
+can happen before the candidate opens any production store or starts an
+effect worker. The supervisor can use =rpc/request!= for status and drain
+and retain the resulting release identity, activation epoch and phase in an
+independent durable journal. It can resume from that record after a timeout.
+
+Put the Datom ownership fence on a dedicated host-scoped lock inode, with a
+lifetime that follows the actual writer. The socket's own lease protects the
+listener. It is independent of the writer fence. Drain admitted work and close
+all owned stores before releasing the writer fence. The candidate then acquires
+it before opening the same data paths. Check the expected current release and
+activation epoch before allowing writes or effects, and verify the routed
+release independently of socket reachability. Lost replies require reading
+durable status before making another effectful request.
+
+For a compatible change in a single serving VM, a checked generation can
+instead publish through =reload/activate!= and =proc.evolve=. The listener
+and Datom owner stay in that VM. Its application still owns the journaled
+generation identity used on restart. For physical process replacement, the
+pattern above can use a kernel lease from =os.lease=. The old and new code
+must both honor the same fence for it to cover all production entry paths.
+
 [[file:../research/field-station/integration/evidence/unix-rpc-native.json][38 promoted listener assertions pass]], including owner-death drain, stale
 recovery and foreign-file preservation. The combined run containing those
 checks failed in a separate Datom fixture; its corrected 16-assertion check
