@@ -1624,9 +1624,23 @@
 
      :else (ensure_loaded target))))
 
+(defn- deferred_owner
+  "The innermost env on the caller's chain that holds `target`'s deferred
+   declaration, or nil."
+  [target]
+  (Enum/find (BeamLisp.Env/chain)
+    (fn [env] (ets/member :beam_lisp_vars (tuple env :deferred target)))))
+
 (defn ensure_deferred
   "Initialize `target` on demand, under the search dirs its `:require` was
-   declared with — its ORIGINAL search context, not the caller's.
+   declared with and in the env that declared it — its ORIGINAL context, not
+   the caller's.
+
+   The env matters: code loaded at :global calls `target`'s platform module.
+   When the first call came from a realm (a realm-owned service's request),
+   loading in the caller's env made `target` realm-local, and the global
+   caller's direct call then raised `undef`. A declaration made in the realm
+   itself is innermost on the chain and still loads there.
 
    A no-op when `target` is already usable, and when it was NEVER declared
    deferred: an explicitly loaded or unrelated namespace is not this
@@ -1642,8 +1656,10 @@
       :ok
       (if (or (erlang/== "core" target) (BeamLisp.Env/loaded_ns? target))
         :ok
-        (do
-          (ensure_loaded_in target dirs)
+        (let [owner (deferred_owner target)]
+          (if (or (erlang/== nil owner) (erlang/== owner (BeamLisp.Env/env_id)))
+            (ensure_loaded_in target dirs)
+            (BeamLisp.Env/with_env owner (fn [] (ensure_loaded_in target dirs))))
           :ok)))))
 
 (defn load_candidates
