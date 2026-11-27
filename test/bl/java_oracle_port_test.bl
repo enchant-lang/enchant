@@ -49,7 +49,7 @@
 ;
 ; Run: bin/bl test test/bl/java_oracle_port_test.bl
 
-(ns java.oracle.port.test)
+(ns java.oracle.port.test (:require [clojure.re]))
 
 (def ^:private rows
   [["(.toPlainString (.add 1.10M 2.20M))" "3.30"]
