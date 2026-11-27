@@ -221,16 +221,41 @@
    and the native rung read."
   [label cmds]
   (let [text (if (string? cmds) cmds (smtlib/script (script-lines cmds)))]
-    {:label label :cmds cmds :text text :frag (decide/classify cmds) :key (erlang/phash2 text)}))
+    ;; The key is the script's SHA-256, not `phash2`: a 32-bit hash collides
+    ;; within reach of one long run (~77k distinct scripts for even odds), and a
+    ;; collision here hands one question another question's verdict.
+    {:label label :cmds cmds :text text :frag (decide/classify cmds) :key (crypto/hash :sha256 text)}))
 
 (def ^:private memo-tab :oracle-memo)
 
-(defn- memo! []
+(defn- memo!
+  "The memo table, created on first use and OWNED BY A PROCESS OF ITS OWN.
+
+   An ETS table dies with the process that created it. It used to be whichever
+   process asked first — under `bl test --async` one suite file's worker, or a
+   short-lived `ask-all` child — so the memo vanished when that process ended,
+   and a question being answered in another file at that moment raised
+   ArgumentError from its insert. The memo is VM-wide by intent (identical
+   scripts from different files are one question), so its owner is too: an
+   unlinked process that only holds it. Two first askers race safely — the
+   loser's `ets/new` fails, and the table exists either way."
+  []
   (when (= :undefined (ets/info memo-tab))
-    (ets/new memo-tab (to-list [:set :public :named_table])))
+    (let [parent (erlang/self)
+          tag (erlang/make_ref)]
+      (erlang/spawn
+        (fn []
+          (let [made (try (ets/new memo-tab (to-list [:set :public :named_table
+                                                       (erlang/list_to_tuple (to-list [:read_concurrency true]))]))
+                          true
+                          (catch _ false))]
+            (erlang/send parent [:oracle-memo-ready tag])
+            (when made (receive :oracle-memo-never-arrives nil)))))
+      (receive [:oracle-memo-ready seen] :when (= seen tag) :ok
+               (after 5000 :ok))))
   memo-tab)
 
-(defn- ->tuple [k v] (erlang/list_to_tuple (to-list [k v])))
+(defn- ->tuple [k v model?] (erlang/list_to_tuple (to-list [k v model?])))
 
 (def ^:private memo-key :oracle-memo-on)
 
@@ -401,8 +426,15 @@
    (let [text (:text obl)
          k (:key obl)
          memo? (and (memo-on?) (not (custom-handler?)))
-         hit (if memo? (ets/lookup (memo!) k) (to-list []))]
-     (if (and (seq hit) (not model?))
+         hit (if memo? (ets/lookup (memo!) k) (to-list []))
+         ;; A remembered answer serves a MODEL ask too when it was asked with one
+         ;; (or needs none: an unsat has no model). The planner asks check-model
+         ;; every time, so a memo that skipped every model ask never served it.
+         usable? (and (seq hit)
+                      (or (not model?)
+                          (erlang/element 3 (first hit))
+                          (not= :sat (:status (erlang/element 2 (first hit))))))]
+     (if usable?
        (let [v (erlang/element 2 (first hit))]
          (ledger/record (:frag obl) :memo (name (:status v)) 0 (:why v))
          (assoc v :tier :memo :us 0))
@@ -415,7 +447,7 @@
          ;; `(memo!)`, not the bare name: the insert is what must create the table
          ;; when a memo-OFF lookup skipped that step above (it did not, and the
          ;; insert raised ArgumentError — measured).
-         (when (and memo? (or (proven? v) (refuted? v))) (ets/insert (memo!) (->tuple k v)))
+         (when (and memo? (or (proven? v) (refuted? v))) (ets/insert (memo!) (->tuple k v model?)))
          v)))))
 
 ;; ── L4: a conversation by default ────────────────────────────────────────

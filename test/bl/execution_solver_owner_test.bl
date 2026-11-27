@@ -9,9 +9,9 @@
 (defn- owner-forms [source]
  (let [forms (Enum/filter (BeamLisp.Reader/read_string source "priv/std/z3pool.bl")
                #(and (contains? #{"defn-" "defserver"} (BeamLisp.AOT/stage-head %))
-                     (contains? #{"solver-command" "z3-solver"}
+                     (contains? #{"solver-reap!" "solver-os-pid" "solver-command" "solver-check-once" "z3-solver"}
                        (BeamLisp.AOT/stage-symbol (second (BeamLisp.AOT/stage-items % :list))))))]
-  (when-not (= 2 (count forms)) (throw :solver-owner-source-forms-changed))
+  (when-not (= 5 (count forms)) (throw :solver-owner-source-forms-changed))
   forms))
 
 (defn- run-owner [source namespace directory]
