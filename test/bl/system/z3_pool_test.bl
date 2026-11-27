@@ -38,8 +38,8 @@
       :else (do (Process/sleep 10) (recur (inc n))))))
 
 (deftest a-pool-serves-concurrent-verifies-without-corruption
-  (is (= 4 (z3/pool! 4)) "the tree declares its size (4)")
-  (is (= 4 (z3/pool-size)))
+  (is (= (z3pool/capacity) (z3/pool! 4)) "the tree takes its size from the schedulers")
+  (is (<= 2 (z3/pool-size) 8))
   (let [g good
         b buggy
         parent (erlang/self)
@@ -80,18 +80,19 @@
     (is (zero? (reduce (fn [a p] (+ a (get p 1))) 0 got))
         (str "no verdict was anyone else's — 144 answers, mismatches per worker "
              "[i bad first-bad]: " (pr-str got)))
-    (is (= 4 (z3/pool-size)) "the tree reports its size")
-    (is (<= hw 4) (str "never more than N conversations at once: " (pr-str hw))))
+    (is (= (z3pool/capacity) (z3/pool-size)) "the tree reports its size")
+    (is (<= hw (z3/pool-size)) (str "never more than N conversations at once: " (pr-str hw))))
   (is (= :ok (z3/pool-stop!)) "and the pool stops"))
 
 (deftest a-killed-solver-is-replaced-not-handed-out
-  (is (= 4 (z3/pool! 4)))
-  (let [pids (z3pool/solvers)
+  (z3/pool! 4)
+  (let [n (z3/pool-size)
+        pids (z3pool/solvers)
         victim (first pids)]
-    (is (= 4 (count pids)) "four solvers")
+    (is (= n (count pids)) "every solver is in the tree")
     (erlang/exit victim :kill)
     (is (until (fn [] (let [now (z3pool/solvers)]
-                        (and (= 4 (count now))
+                        (and (= n (count now))
                              (not (some (fn [p] (= p victim)) now))))))
         "the supervisor replaced the killed solver")
     ;; The pool skips a name whose solver is coming back, so the very next
@@ -104,7 +105,7 @@
 (deftest a-conversation-uses-the-leased-instance
   ; The point of the pool: a conversation is exclusive on ONE solver, and the
   ; verbs find it without being handed a handle.
-  (is (= 4 (z3/pool! 4)))
+  (is (= (z3pool/capacity) (z3/pool! 4)))
   (let [answers (z3/with-solver
                   (fn []
                     (z3/command "(declare-const z Int)")

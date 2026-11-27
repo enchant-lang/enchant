@@ -5,7 +5,7 @@
  (loop [n 0]
   (let [now (z3pool/solvers)]
    (cond
-    (and (= 4 (count now)) (not (some #(= victim %) now))) true
+    (and (= (z3pool/pool-size) (count now)) (not (some #(= victim %) now))) true
     (>= n 200) false
     :else (do (Process/sleep 5) (recur (inc n)))))))
 
@@ -18,7 +18,7 @@
    ;; This failure consumes one supervisor restart. Give the test its own pool
    ;; so unrelated solver tests cannot spend this pool's restart allowance.
    (z3pool/pool-stop!)
-   (is (= 4 (z3pool/pool!)))
+   (is (= (z3pool/capacity) (z3pool/pool!)))
    (let [failure (z3pool/with-solver
                   (fn []
                    (reset! victim (z3pool/current))
@@ -29,7 +29,7 @@
     (is (String/contains? (Kernel/inspect (:reason failure)) "Solver conversation retired")))
    (is (replaced? @victim))
    (is (= false (Process/alive? @victim)))
-   (is (= 4 (count (z3pool/solvers))))
+   (is (= (z3pool/pool-size) (count (z3pool/solvers))))
    (is (= "sat" (:status (z3pool/check "(assert true)\n" false))))
    (is (= 0 (z3pool/busy)) "the failed conversation released its lease")
    (finally (z3pool/pool-stop!)))))

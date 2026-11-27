@@ -1,0 +1,163 @@
+; test/bl/system/z3_queue_test.bl — contention is a queue, not a failure.
+;
+; `bl test --async` ran thirteen Backdesk suites in one VM, and their planner
+; questions went through four solvers. A borrower that found none free polled for
+; 30 s and then RAISED, so a suite failed because of the load OTHER suites put on
+; the pool. This file pins the replacement:
+;
+;   1. a borrower that finds every solver busy WAITS and is answered — however
+;      long the conversations ahead of it hold their solvers;
+;   2. the line is first come, first served;
+;   3. a question asked from INSIDE a conversation never waits behind itself;
+;   4. a one-shot question whose solver outran the port deadline gets an `error`
+;      VERDICT, its z3 is killed rather than abandoned, and the next one answers;
+;   5. a fenced borrower that gives up holds nothing afterwards;
+;   6. the memo answers a repeated MODEL question (the planner's shape).
+
+(ns z3.queue.test
+  (:require [z3]
+            [oracle]
+            [z3pool]))
+
+(def semi "43925755729223607997806993733463")
+
+(defn- with-capacity
+  "A fresh tree of `n` solvers for `f`, and the default tree's sizing after."
+  [n f]
+  (let [old (System/get_env "BL_Z3_SOLVERS")]
+    (try
+      (z3pool/pool-stop!)
+      (System/put_env "BL_Z3_SOLVERS" (str n))
+      (z3pool/pool!)
+      (f)
+      (finally
+        (z3pool/pool-stop!)
+        (if (nil? old) (System/delete_env "BL_Z3_SOLVERS") (System/put_env "BL_Z3_SOLVERS" old))))))
+
+(defn- collect [tag n ms]
+  (loop [acc [] k 0]
+    (if (>= k n)
+      acc
+      (let [m (receive [seen i v] :when (= seen tag) [i v] (after ms :timeout))]
+        (if (= m :timeout) acc (recur (conj acc m) (inc k)))))))
+
+(deftest the-size-comes-from-the-schedulers-unless-asked
+  (let [old (System/get_env "BL_Z3_SOLVERS")]
+    (try
+      (System/delete_env "BL_Z3_SOLVERS")
+      (is (= (max 2 (min 8 (erlang/system_info :schedulers_online))) (z3pool/capacity)))
+      (System/put_env "BL_Z3_SOLVERS" "3")
+      (is (= 3 (z3pool/capacity)))
+      (finally (if (nil? old) (System/delete_env "BL_Z3_SOLVERS") (System/put_env "BL_Z3_SOLVERS" old))))))
+
+(deftest a-waiter-outlasting-every-busy-solver-is-answered-not-refused
+  (with-capacity 2
+    (fn []
+      (is (= 2 (z3pool/pool-size)))
+      (let [parent (erlang/self) tag (erlang/make_ref)
+            ;; Both solvers are held for longer than any waiter is prepared to
+            ;; poll in this test — the old fence would have to be this patient.
+            holders (mapv (fn [i]
+                            (erlang/spawn
+                              (fn [] (z3pool/with-solver
+                                       (fn [] (erlang/send parent [:held i]) (Process/sleep 1500))))))
+                          (range 2))
+            _ (receive [:held _] :ok (after 10000 :none))
+            _ (receive [:held _] :ok (after 10000 :none))
+            waiters (mapv (fn [i]
+                            (Process/sleep 20)
+                            (erlang/spawn
+                              (fn [] (erlang/send parent
+                                       [tag i (try (:status (z3pool/check (str "(declare-const w" i " Int) (assert (= w" i " " i "))") false))
+                                                (catch e (str "ERR " (pr-str e))))]))))
+                          (range 6))
+            got (collect tag 6 60000)
+            st (z3pool/stats)]
+        (is (= 2 (count holders)))
+        (is (= 6 (count got)) (str "every waiter was answered: " (pr-str got)))
+        (is (every? (fn [[_ v]] (= "sat" v)) got) (str "and every answer is the question's own: " (pr-str got)))
+        ;; Two solvers free up together, so neighbours may finish in either
+        ;; order; nobody is served more than one place out of arrival order.
+        (is (every? (fn [[pos [i _]]] (<= (abs (- pos i)) 1)) (map-indexed (fn [p x] [p x]) got))
+            (str "first come, first served: " (pr-str (mapv first got))))
+        (is (<= 6 (:parked st)) (str "they really waited: " (pr-str st)))
+        (is (<= 1000 (:max-wait-ms st)) (str "for as long as the holders held: " (pr-str st)))
+        (is (= 0 (:waiting st)) "and nobody is left in the line")
+        (is (= 0 (z3pool/busy)) "and no lease is left out")))))
+
+(deftest a-question-inside-a-conversation-never-waits-on-itself
+  (with-capacity 2
+    (fn []
+      (let [parent (erlang/self)
+            other (erlang/spawn (fn [] (z3pool/with-solver (fn [] (erlang/send parent :other-holds) (Process/sleep 2000)))))
+            _ (receive :other-holds :ok (after 10000 :none))
+            t0 (erlang/monotonic_time :millisecond)
+            answer (z3pool/with-solver
+                     (fn []
+                       ;; every pool solver is now held — one by `other`, one by us
+                       (let [inner (z3pool/check "(declare-const n Int) (assert (> n 1))" false)
+                             mine (z3pool/command "(declare-const m Int)")]
+                         [(:status inner) (:ok mine)])))
+            ms (- (erlang/monotonic_time :millisecond) t0)]
+        (is (= ["sat" true] answer) "the nested question was answered and the conversation kept its own solver")
+        (is (< ms 1500) (str "without waiting for the other holder: " ms " ms"))
+        (is (erlang/is_pid other))))))
+
+(deftest a-one-shot-transport-failure-is-a-verdict-and-its-z3-is-killed
+  (with-capacity 2
+    (fn []
+      (let [old (System/get_env "BL_Z3_READ_TIMEOUT")]
+        (try
+          ;; z3 is told it may take a minute; the port allows 300 ms. That is the
+          ;; `z3 ignored its ceiling` case the read deadline exists for.
+          (System/put_env "BL_Z3_READ_TIMEOUT" "300")
+          (let [solvers-before (set (z3pool/solvers))
+                said (z3pool/check (str "(set-option :timeout 60000) (declare-const p Int) (declare-const q Int) "
+                                        "(assert (> p 1)) (assert (> q 1)) (assert (= (* p q) " semi "))")
+                                   false)]
+            (is (= "error" (:status said)) (str "a verdict, not an EXIT: " (pr-str said)))
+            (is (String/contains? (str (:why said)) "z3 timeout") (pr-str said))
+            (is (= solvers-before (set (z3pool/solvers)))
+                "the owner replaced its port in place — no restart was spent"))
+          (finally (if (nil? old) (System/delete_env "BL_Z3_READ_TIMEOUT") (System/put_env "BL_Z3_READ_TIMEOUT" old))))
+        ;; No z3 is left computing the abandoned factorisation: the pool owns
+        ;; exactly its own two z3 processes.
+        (let [lines (fn [out] (vec (remove (fn [l] (= "" l)) (String/split out "\n"))))
+              [ecs _] (System/cmd "pgrep" (list "-P" (System/pid) "erl_child_setup") (list (tuple :stderr_to_stdout true)))
+              ours (fn [] (let [[out _] (System/cmd "pgrep" (list "-P" (String/trim ecs) "z3")
+                                                    (list (tuple :stderr_to_stdout true)))]
+                            (lines out)))
+              settled (loop [n 0]
+                        (let [now (ours)]
+                          (if (or (<= (count now) 2) (>= n 100)) now
+                            (do (Process/sleep 30) (recur (inc n))))))]
+          (is (= 1 (count (lines ecs))) "this VM's port launcher is found")
+          (is (<= (count settled) 2) (str "no leaked z3 beside the pool's own two: " (pr-str settled))))
+        (is (= "sat" (:status (z3pool/check "(assert true)\n" false))) "and the next question answers")
+        (is (= 0 (z3pool/busy)))))))
+
+(deftest a-fenced-borrower-that-gives-up-holds-nothing
+  (with-capacity 2
+    (fn []
+      (let [parent (erlang/self)
+            holders (mapv (fn [_] (erlang/spawn (fn [] (z3pool/with-solver (fn [] (erlang/send parent :h) (Process/sleep 1500))))))
+                          (range 2))
+            _ (receive :h :ok (after 10000 :none))
+            _ (receive :h :ok (after 10000 :none))
+            r (try (z3pool/with-solver 100 (fn [] :never)) (catch e (str e)))]
+        (is (String/contains? (pr-str r) "no z3 solver free within 100ms") (pr-str r))
+        (is (= 0 (:waiting (z3pool/stats))) "the cancelled request left the line")
+        (Process/sleep 1700)
+        (is (= 0 (z3pool/busy)) "and nothing is held once the holders are done")
+        (is (= 2 (count holders)))))))
+
+(deftest the-memo-answers-a-repeated-model-question
+  (oracle/memo-clear!)
+  (let [obl (oracle/obligation :planner-shape ['(declare-const k Int) '(assert (> k 41)) '(assert (< k 43))])
+        a (oracle/ask obl true)
+        b (oracle/ask obl true)]
+    (is (= :sat (:status a)))
+    (is (= :oracle (:tier a)) "the first model question reached the solver")
+    (is (= :memo (:tier b)) "the second came from memory")
+    (is (= (:model a) (:model b)) "with the same model"))
+  (oracle/memo-clear!))

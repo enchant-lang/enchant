@@ -16,7 +16,7 @@
 ; over it (`lib/beam_lisp/z3_port.ex`), the way `BeamLisp.Supervisor` is the
 ; primitive that `defsupervisor` expands into.
 ;
-;   (z3pool/pool!)                       ; start the tree: leases + 4 solvers
+;   (z3pool/pool!)                       ; start the tree: leases + N solvers
 ;   (z3pool/check smt false)             ; a one-shot conversation
 ;   (z3pool/with-solver (fn [s]          ; a conversation across calls
 ;                         (z3pool/command s "(assert (> x 0))")
@@ -25,15 +25,16 @@
 ; The lease is returned in a `finally` AND by monitor if the borrower dies, a
 ; killed solver is restarted by OTP under the same child id, and the registry
 ; never hands out a pid that is not alive.
+;
+; CONTENTION IS A QUEUE, NOT A FAILURE. N (`capacity`, from the schedulers) is
+; how many conversations run at once; a borrower that finds all N busy waits its
+; turn in a FIFO the registry keeps, so one caller's outcome never depends on how
+; much work other callers — other test files, other requests — have in flight. A
+; one-shot question is ONE exchange whose transport failure is the caller's
+; `error` verdict, and a z3 that outran its deadline is killed, not abandoned.
 
 (ns z3pool
   (:require [proc.super :as super]))
-
-(def n-solvers
-  "How many z3 processes this tree runs. The size is DATA in the form below, the
-   way `(pool worker 4)` is — starting a second pool with a different size is a
-   different tree, not a runtime knob."
-  4)
 
 ;; ── the deadline chain ───────────────────────────────────────────────────
 ;;
@@ -85,26 +86,84 @@
 
 ;; ── one z3 process, as a server ──────────────────────────────────────────
 
-(defn- solver-command [port smt]
- (let [result (BeamLisp.Z3Port/raw_command port smt)]
+(defn- solver-reap!
+  "End the z3 OS PROCESS behind a port this owner has given up on.
+
+   Closing a port closes z3's pipes; it does not stop z3. A z3 still computing
+   the question that outran the read deadline keeps its CPU until that question
+   ends — and the read deadline fires precisely when z3 did not honour its own
+   ceiling, so `until it ends` has no bound. The owner records z3's OS pid at
+   open and kills it here, so the replacement it opens never shares the machine
+   with the abandoned one.
+
+   The pid is only signalled while /proc still names it as a z3 — a pid z3 has
+   already left (and the kernel may have reused) is never touched."
+  [os-pid]
+  (when (erlang/is_integer os-pid)
+    (try
+      (let [cmdline (str "/proc/" os-pid "/cmdline")]
+        (when (and (File/exists? cmdline) (String/contains? (File/read! cmdline) "z3"))
+          (os/cmd (String/to_charlist (str "kill -KILL " os-pid)))))
+      (catch _ nil)))
+  :ok)
+
+(defn- solver-os-pid [port]
+  (let [os (erlang/port_info port :os_pid)]
+    (if (erlang/is_tuple os) (erlang/element 2 os) nil)))
+
+(defn- solver-command [st smt]
+ (let [port (:port st)
+       result (BeamLisp.Z3Port/raw_command port smt)]
   ;; A rejected but fully drained command leaves the port usable. An incomplete
   ;; exchange closes it. Fail this owner so OTP replaces it; never retry the
   ;; command, whose effects may already have happened before its missing ACK.
+  ;; Its z3 goes first: a closed port does not stop the process behind it.
   (when-not (BeamLisp.Z3Port/alive? port)
+   (solver-reap! (:os-pid st))
    (throw (ex-info "Solver conversation retired" {:kind :z3-conversation-retired})))
   result))
 
+(defn- solver-check-once
+  "THE ONE-SHOT QUESTION, and the path every `oracle/ask` takes. → [reply state].
+   Everything a lease used to spend four round trips on — reset, the pool's
+   ceiling, the check — is one exchange: `raw_check` resets, the ceiling is the
+   script's first line (a caller's own `set-option :timeout` later in `smt` still
+   wins, last-wins), then the check.
+
+   Nothing survives a one-shot question, so a transport failure here is a
+   VERDICT for this caller — `error`, which the memo never keeps — not an EXIT
+   that kills it. The owner reaps the old z3 and opens a fresh one IN PLACE, so
+   the next borrower meets a live solver instead of a restart in progress, and
+   the tree's restart allowance is not spent on load."
+  [st smt model? ceiling-ms]
+  (let [port (:port st)
+        r (try
+            (BeamLisp.Z3Port/raw_check port (str "(set-option :timeout " ceiling-ms ")\n" smt) model?)
+            (catch e
+              {:status "error" :model nil :why (str "solver transport: " (ex-message e))}))]
+    (if (BeamLisp.Z3Port/alive? port)
+      [r st]
+      (do (solver-reap! (:os-pid st))
+          (let [fresh (BeamLisp.Z3Port/open)]
+            [r (assoc st :port fresh :os-pid (solver-os-pid fresh))])))))
+
 (defserver z3-solver
-  (init [i] (ok {:i i :port (BeamLisp.Z3Port/open)}))
+  (init [i]
+    (let [port (BeamLisp.Z3Port/open)]
+      (ok {:i i :port port :os-pid (solver-os-pid port)})))
 
   ;; A whole conversation in one call: reset, assert, check-sat.
   (handle-call [:check smt model?] [_from st]
     (reply (BeamLisp.Z3Port/raw_check (:port st) smt model?) st))
 
+  (handle-call [:check-once smt model? ceiling-ms] [_from st]
+    (let [[r st2] (solver-check-once st smt model? ceiling-ms)]
+      (reply r st2)))
+
   ;; Conversations that span calls. Only the owner of the port can run these,
   ;; which is what makes the lease load-bearing rather than decorative.
   (handle-call [:command smt] [_from st]
-    (reply (solver-command (:port st) smt) st))
+    (reply (solver-command st smt) st))
 
   (handle-call [:scoped smt model?] [_from st]
     (reply (BeamLisp.Z3Port/raw_scoped (:port st) smt model?) st))
@@ -113,18 +172,34 @@
     (reply (BeamLisp.Z3Port/raw_check_here3 (:port st) assume core? model?) st))
 
   (handle-call [:reset] [_from st]
-    (reply (solver-command (:port st) "(reset)") st))
+    (reply (solver-command st "(reset)") st))
 
   (handle-call [:alive?] [_from st]
     (reply (BeamLisp.Z3Port/alive? (:port st)) st))
 
   (handle-info _msg [st] (noreply st)))
 
-;; ── the lease registry: who holds which solver ───────────────────────────
+;; ── the lease registry: a FAIR QUEUE over the solvers ────────────────────
 ;;
-;; State is deliberately flat: `leases` is what the invariant below is about, and
-;; the verify dialect wants a bare field, not an accessor call (an accessor
-;; silently fails to prove — a lesson from PLAN-085).
+;; State is deliberately flat: `leases` is what the invariant is about, and the
+;; verify dialect wants a bare field, not an accessor call (an accessor silently
+;; fails to prove — a lesson from PLAN-085).
+;;
+;; WHY A QUEUE. The registry used to answer a checkout with a solver or nil, and
+;; the borrower polled every 5 ms until a 30 s fence expired and then RAISED. So
+;; whether a caller failed depended on how much work OTHER callers had in flight
+;; — thirteen Backdesk suites under `bl test --async` share one VM and one pool.
+;; Polling was also unfair: a newcomer could win a solver a caller had waited
+;; 29 s for. (That run also showed the other half of the class: a solver whose
+;; z3 missed the read deadline crashed, the EXIT killed the planner call that
+;; was waiting on it, and the abandoned z3 was left running. `solver-check-once`
+;; and `solver-reap!` above close that.)
+;;
+;; Now a checkout that finds no free solver is PARKED: its `from` joins a FIFO,
+;; the waiter is monitored (a dead waiter leaves the line), and every checkin,
+;; every borrower's death and a short retry tick (for a solver OTP is still
+;; restarting) hands the head of the line the next free solver. A waiter waits
+;; exactly as long as the queue ahead of it takes and is never refused for it.
 
 (defn- tree-pid
   "The pool's supervisor pid, through the keeper — the one place children are
@@ -145,7 +220,7 @@
   [sup]
   (if (nil? sup)
       (to-list [])
-      (vec (filter (fn [c] (and (not= (:id c) :leases) (Process/alive? (:pid c))))
+      (vec (filter (fn [c] (and (not= (:id c) :leases) (erlang/is_pid (:pid c)) (Process/alive? (:pid c))))
                    (super/children sup)))))
 
 (defn- free-solver [st]
@@ -153,57 +228,170 @@
     (first (filter (fn [c] (not (some (fn [p] (= p (:pid c))) taken)))
                    (pool-children (tree-pid))))))
 
+(defn- now-ms [] (erlang/monotonic_time :millisecond))
+
 (defn- release
-  "Drop a lease and its monitor. Called by checkin and by :DOWN alike."
+  "Drop a lease and its monitor. Called by checkin, cancel and :DOWN alike."
   [st lease]
   (let [monref (first (filter (fn [kv] (= (val kv) lease)) (:mon st)))]
     (when (some? monref)
       (Process/demonitor (key monref) (list :flush)))
-    {:leases (dissoc (:leases st) lease)
-     :mon (if (nil? monref) (:mon st) (dissoc (:mon st) (key monref)))
-     :high-water (:high-water st)}))
+    (assoc st
+           :leases (dissoc (:leases st) lease)
+           :holders (dissoc (:holders st) lease)
+           :mon (if (nil? monref) (:mon st) (dissoc (:mon st) (key monref))))))
+
+(defn- grant
+  "Hand solver `c` to a borrower: a fresh lease, watched by `monref` (the
+   borrower's monitor — a parked waiter's own monitor becomes its lease's)."
+  [st c who req monref]
+  (let [lease (erlang/make_ref)
+        n (inc (count (:leases st)))]
+    [{:solver (:pid c) :lease lease}
+     (assoc st
+            :leases (assoc (:leases st) lease (:pid c))
+            :holders (assoc (:holders st) lease [who req])
+            :mon (assoc (:mon st) monref lease)
+            :granted (inc (:granted st))
+            :high-water (max (:high-water st) n))]))
+
+(defn- arm-retry
+  "While someone is parked and no checkin is guaranteed to wake them (a solver
+   is being restarted, say), look again shortly. One timer at a time."
+  [st]
+  (if (and (seq (:waiting st)) (not (:retry st)))
+    (do (erlang/send_after 50 (erlang/self) :z3-retry)
+        (assoc st :retry true))
+    st))
+
+(defn- serve
+  "Give free solvers to the head of the line, in arrival order, until either
+   runs out."
+  [st]
+  (loop [st st]
+    (if (empty? (:waiting st))
+      st
+      (let [c (free-solver st)]
+        (if (nil? c)
+          (arm-retry st)
+          (let [[from who req wref t0] (first (:waiting st))
+                [got st2] (grant (assoc st :waiting (vec (rest (:waiting st)))) c who req wref)
+                waited (- (now-ms) t0)]
+            (GenServer/reply from got)
+            (recur (assoc st2 :max-wait-ms (max (:max-wait-ms st2) waited)))))))))
+
+(defn- drop-waiter
+  "Remove the parked request matching `pred` (by monitor or by request ref)."
+  [st pred]
+  (let [hit (first (filter pred (:waiting st)))]
+    (when (some? hit) (Process/demonitor (nth hit 3) (list :flush)))
+    [hit (assoc st :waiting (vec (remove pred (:waiting st))))]))
 
 (defserver z3-leases
   ;; The invariant, in the language, checked by the same verifier the pool serves.
   ;; Shape per examples/guards.bl: a binding over the state's bare fields — the
   ;; verify dialect proves bare fields, and an accessor call silently fails.
-  (invariant [leases] (<= (count leases) 4))
+  ;; 64 is `capacity`'s own ceiling: whatever size a tree starts with, it never
+  ;; holds more leases than that.
+  (invariant [leases] (<= (count leases) 64))
 
-  (init [_] (ok {:leases {} :mon {} :high-water 0}))
+  (init [capacity]
+    (ok {:leases {} :holders {} :mon {} :waiting [] :capacity capacity
+         :high-water 0 :granted 0 :parked 0 :max-queue 0 :max-wait-ms 0 :retry false}))
 
-  (handle-call [:checkout who] [_from st]
-    (let [c (free-solver st)]
-      (if (nil? c)
-        (reply nil st)
-        (let [lease (erlang/make_ref)]
-          (reply {:solver (:pid c) :lease lease}
-                 {:leases (assoc (:leases st) lease (:pid c))
-                  :mon (assoc (:mon st) (Process/monitor who) lease)
-                  :high-water (max (:high-water st) (inc (count (:leases st))))})))))
+  ;; A request joins the BACK of the line even when a solver is free while others
+  ;; wait — first come, first served — and `serve` then hands out what is free.
+  (handle-call [:checkout who req] [from st]
+    (let [c (when (empty? (:waiting st)) (free-solver st))]
+      (if (some? c)
+        (let [[got st2] (grant st c who req (Process/monitor who))]
+          (reply got st2))
+        (let [line (conj (:waiting st) [from who req (Process/monitor who) (now-ms)])]
+          (noreply (serve (assoc st :waiting line
+                                    :parked (inc (:parked st))
+                                    :max-queue (max (:max-queue st) (count line)))))))))
+
+  ;; A FENCED borrower that stopped waiting. Whether its request is still parked
+  ;; or was granted in the instant before, it ends holding nothing.
+  ;; No line, no waiting: a solver if one is free right now, else nil. For a
+  ;; process asking from INSIDE its own conversation (see `with-lease`).
+  (handle-call [:try-checkout who req] [_from st]
+    (let [c (when (empty? (:waiting st)) (free-solver st))]
+      (if (some? c)
+        (let [[got st2] (grant st c who req (Process/monitor who))]
+          (reply got st2))
+        (reply nil st))))
+
+  (handle-call [:cancel who req] [_from st]
+    (let [[hit st2] (drop-waiter st (fn [w] (and (= (nth w 1) who) (= (nth w 2) req))))]
+      (if (some? hit)
+        (reply :cancelled st2)
+        (let [lease (some (fn [kv] (when (= (val kv) [who req]) (key kv))) (:holders st2))]
+          (if (nil? lease)
+            (reply :none st2)
+            (reply :released (serve (release st2 lease))))))))
 
   (handle-call [:checkin lease] [_from st]
-    (reply :ok (release st lease)))
+    (reply :ok (serve (release st lease))))
 
   (handle-call [:high-water] [_from st] (reply (:high-water st) st))
   (handle-call [:busy] [_from st] (reply (count (:leases st)) st))
+  (handle-call [:capacity] [_from st] (reply (:capacity st) st))
+  (handle-call [:stats] [_from st]
+    (reply {:capacity (:capacity st) :busy (count (:leases st)) :waiting (count (:waiting st))
+            :high-water (:high-water st) :granted (:granted st) :parked (:parked st)
+            :max-queue (:max-queue st) :max-wait-ms (:max-wait-ms st)}
+           st))
 
-  ;; A borrower that dies returns its solver: `finally` cannot run in a process
-  ;; that was killed, so the registry watches instead.
+  (handle-info :z3-retry [st]
+    (noreply (serve (assoc st :retry false))))
+
+  ;; A borrower that dies returns its solver (`finally` cannot run in a process
+  ;; that was killed, so the registry watches instead); a waiter that dies leaves
+  ;; the line.
   (handle-info [:DOWN ref :process _pid _reason] [st]
     (let [lease (get (:mon st) ref)]
-      (noreply (if (nil? lease) st (release st lease))))))
+      (if (some? lease)
+        (noreply (serve (release st lease)))
+        (noreply (second (drop-waiter st (fn [w] (= (nth w 3) ref)))))))))
 
 ;; ── the tree ─────────────────────────────────────────────────────────────
 
-(super/defsupervisor z3-pool
-  (strategy :one-for-one)
-  (intensity 5 5000)
-  ;; the registry is NAMED, which is how the prelude verbs address it
-  (child :leases z3-leases 0)
-  (child :s0 z3-solver 0)
-  (child :s1 z3-solver 1)
-  (child :s2 z3-solver 2)
-  (child :s3 z3-solver 3))
+(defn capacity
+  "How many z3 processes a NEW tree runs: `BL_Z3_SOLVERS` when set, else one per
+   scheduler, between 2 and 8. A z3 is one OS thread answering one conversation,
+   so the number of conversations that can make progress at once is bounded by
+   the cores the VM schedules on — the old constant 4 was the same on a laptop
+   and on a 16-core host. Read when the tree starts; the running tree answers
+   `pool-size`."
+  []
+  (let [asked (BeamLisp.Z3Port/env_ms "BL_Z3_SOLVERS" 0)]
+    (if (pos? asked)
+      (min asked 64)
+      (max 2 (min 8 (erlang/system_info :schedulers_online))))))
+
+(defn- solver-children
+  "The tree's children, made when the tree starts: the registry (told the size)
+   and `capacity` solvers. This is what `defsupervisor` expands to, with the
+   count read at startup instead of written into the declaration."
+  []
+  (let [n (capacity)]
+    (to-list
+      (vec (cons (BeamLisp.Supervisor/server :leases z3-leases n)
+                 (map (fn [i] (BeamLisp.Supervisor/server (keyword (str "s" i)) z3-solver i))
+                      (range n)))))))
+
+(defn- z3-pool
+  "The oracle's supervision tree, as the descriptor `defsupervisor` produces:
+   one-for-one, the registry first, then the solvers. A solver that fails a
+   ONE-SHOT exchange replaces its own port and never reaches this policy; only a
+   broken conversation spends a restart. A function rather than a `def`, so the
+   descriptor is made when a tree starts, not when the SDK is produced."
+  []
+  {:__supervisor__ true
+   :strategy :one-for-one
+   :intensity [10 5000]
+   :children-factory solver-children})
 
 ;; Everything below addresses the pool through its KEEPER. `start-link` links a
 ;; tree to whoever asked first — for a solver that is arbitrary: the caller is a
@@ -216,7 +404,12 @@
   ;; `start-link` answers with a tree RECORD (a map carrying the pid among other
   ;; things); normalise once here so the rest of this file deals in pids.
   (init [_]
-    (let [started (start-link z3-pool)]
+    ;; The tree belongs to the VM, not to the caller that happened to start it:
+    ;; under `bl test --async` that caller's group leader is one suite file's
+    ;; output buffer, closed when that file finishes.
+    (let [user (Process/whereis :user)]
+      (when (some? user) (erlang/group_leader user (erlang/self))))
+    (let [started (start-link (z3-pool))]
       (ok {:pid (if (map? started) (:pid started) started)})))
   (handle-call [:pid] [_from st] (reply (:pid st) st))
   (handle-info _msg [st] (noreply st)))
@@ -239,6 +432,11 @@
   (when (up?)
     (super/child-of (tree-pid) :leases)))
 
+(defn pool-size
+  "The number of solvers the RUNNING tree has (0 when it is down)."
+  []
+  (if (up?) (call (registry) [:capacity] call-timeout-ms) 0))
+
 (defn pool!
   "Start the tree (idempotent). Returns the number of solvers."
   []
@@ -257,10 +455,9 @@
       (try
         (Process/register pid :z3-keeper)
         (catch e (stop pid)))))
-  n-solvers)
+  (pool-size))
 
-(defn ensure! [] (if (up?) n-solvers (pool!)))
-(defn pool-size [] (if (up?) n-solvers 0))
+(defn ensure! [] (if (up?) (pool-size) (pool!)))
 (defn pool-stop!
   "Stop the pool: the KEEPER goes, and the tree it owns goes with it (that link is
    the point of the keeper). Stopping only the tree left a keeper holding a dead
@@ -278,6 +475,13 @@
 
 (defn busy [] (if (up?) (call (registry) [:busy] call-timeout-ms) -1))
 
+(defn stats
+  "The queue's own account: capacity, busy, waiting now, high-water, how many
+   leases were granted and how many of those had to park, the longest line and
+   the longest wait (ms). nil when the pool is down."
+  []
+  (when (up?) (call (registry) [:stats] call-timeout-ms)))
+
 (defn solvers
   "The solver pids in the tree, as `super/children` reports them — the same view
    an operator gets from the supervisor bundle."
@@ -286,61 +490,100 @@
     (map (fn [c] (:pid c)) (pool-children (tree-pid)))
     (to-list [])))
 
-;; ── leasing, bounded by a fence ──────────────────────────────────────────
-
-(defn with-solver
-  "Run `f` holding ONE solver for a whole conversation, waiting at most `ms` for
-   one to come free — the fence bounds CONTENTION only: it neither bounds the
-     conversation nor displaces the solver's own ceiling, which is armed on the
-     fresh context below. The lease is returned in a finally; a killed borrower is
-   released by the registry's monitor. Raises when the bound expires — a value
-   the caller can also get with `try-checkout`."
-  ([f] (with-solver 30000 f))
-  ([ms f]
-   (ensure!)
-   (let [deadline (+ (erlang/monotonic_time :millisecond) ms)]
-     (loop []
-       (let [got (call (registry) [:checkout (erlang/self)] call-timeout-ms)]
-         (cond
-           (some? got)
-           (let [solver (:solver got)]
-             (try
-               (erlang/put :z3-current solver)
-               ;; A leased solver starts from a CLEAN context. Without this, a
-               ;; conversation inherits the previous borrower's assertions —
-               ;; measured as an inexplicable `unsat` in an unrelated test.
-               (call solver [:reset] call-timeout-ms)
-               ;; Arm the pool's ceiling on the FRESH context — once per lease, not
-               ;; before every check: `(set-option :timeout …)` is global and
-               ;; last-wins, so a caller that sets its own later keeps it.
-               (call solver [:command (str "(set-option :timeout " (z3-timeout-ms) ")")]
-                     call-timeout-ms)
-               ;; And let a conversation be asked for the UNSAT CORE of a refusal —
-               ;; the names of the assertions that are jointly unsatisfiable. Armed
-               ;; here, once per lease, next to the ceiling, so `check-core` works
-               ;; wherever a conversation does; a core costs nothing until a caller
-               ;; asks for one on a refusal.
-               (call solver [:command "(set-option :produce-unsat-cores true)"]
-                     call-timeout-ms)
-               (f)
-               (finally
-                 (erlang/put :z3-current nil)
-                 (call (registry) [:checkin (:lease got)] call-timeout-ms))))
-
-           (< (erlang/monotonic_time :millisecond) deadline)
-           (do (Process/sleep 5) (recur))
-
-           :else
-           (throw (str "no z3 solver free within " ms "ms (pool of " n-solvers ")"))))))))
+;; ── leasing ──────────────────────────────────────────────────────────────
 
 (defn current
   "The solver this conversation holds — set by with-solver, read by the verbs."
-  [] (erlang/get :z3-current))
+  [] (let [s (erlang/get :z3-current)] (if (= :undefined s) nil s)))
+
+(defn- checkout!
+  "A lease from the registry. With `ms` nil the caller waits its turn in the
+   queue — as long as that takes, never refused. With a number it waits at most
+   that long and gets nil; the registry is told, so a lease granted in the same
+   instant is returned rather than stranded."
+  [ms]
+  (let [reg (registry) who (erlang/self) req (erlang/make_ref)]
+    (when (nil? reg) (throw "the z3 pool is not running"))
+    (if (nil? ms)
+      (gen_server/call reg [:checkout who req] :infinity)
+      (try
+        (gen_server/call reg [:checkout who req] ms)
+        (catch-raw [kind reason stack]
+          (if (and (= :exit kind) (erlang/is_tuple reason) (= :timeout (erlang/element 1 reason)))
+            (do (gen_server/call reg [:cancel who req] call-timeout-ms) nil)
+            (erlang/raise kind reason stack)))))))
+
+(defn- checkin! [lease]
+  ;; A registry that died with its tree has nothing to return the lease to — and
+  ;; a cleanup must not replace the answer `f` produced with an EXIT.
+  (try
+    (let [reg (registry)] (when (some? reg) (call reg [:checkin lease] call-timeout-ms)))
+    (catch-raw [_kind _reason _stack] nil)))
+
+(defn- with-lease
+  "Run `(g solver)` holding one pool solver. A process that ALREADY holds one
+   (a question asked inside its own conversation) is not sent to the back of the
+   line behind itself — that would wait on its own release — it takes a free
+   pool solver if there is one this instant, else a private solver started for
+   the nested lease and stopped after. A holder therefore never waits, so the
+   line always moves."
+  [ms g]
+  (if (some? (current))
+    (do
+      (ensure!)
+      (let [got (call (registry) [:try-checkout (erlang/self) (erlang/make_ref)] call-timeout-ms)]
+        (if (some? got)
+          (try (g (:solver got)) (finally (checkin! (:lease got))))
+          (let [own (start-link z3-solver -1)]
+            (try (g own) (finally (stop own)))))))
+    (do
+      (ensure!)
+      (let [got (checkout! ms)]
+        (when (nil? got)
+          (throw (str "no z3 solver free within " ms "ms (pool of " (pool-size) ")")))
+        (try (g (:solver got))
+          (finally (checkin! (:lease got))))))))
+
+(defn with-solver
+  "Run `f` holding ONE solver for a whole conversation. The caller takes its
+   turn in the registry's FIFO and waits as long as the line ahead of it takes;
+   other callers' load can delay a conversation, never refuse it. `(with-solver
+   ms f)` keeps the old fence for a caller that would rather fail than wait, and
+   raises when it expires. The lease is returned in a finally; a killed borrower
+   is released by the registry's monitor."
+  ([f] (with-solver nil f))
+  ([ms f]
+   (with-lease ms
+     (fn [solver]
+       (let [prev (current)]
+         (try
+           (erlang/put :z3-current solver)
+           ;; A leased solver starts from a CLEAN context. Without this, a
+           ;; conversation inherits the previous borrower's assertions —
+           ;; measured as an inexplicable `unsat` in an unrelated test.
+           (call solver [:reset] call-timeout-ms)
+           ;; Arm the pool's ceiling on the FRESH context — once per lease, not
+           ;; before every check: `(set-option :timeout …)` is global and
+           ;; last-wins, so a caller that sets its own later keeps it.
+           (call solver [:command (str "(set-option :timeout " (z3-timeout-ms) ")")]
+                 call-timeout-ms)
+           ;; And let a conversation be asked for the UNSAT CORE of a refusal —
+           ;; the names of the assertions that are jointly unsatisfiable. Armed
+           ;; here, once per lease, next to the ceiling, so `check-core` works
+           ;; wherever a conversation does; a core costs nothing until a caller
+           ;; asks for one on a refusal.
+           (call solver [:command "(set-option :produce-unsat-cores true)"]
+                 call-timeout-ms)
+           (f)
+           (finally
+             (erlang/put :z3-current prev))))))))
 
 ;; ── the verbs a conversation is made of ──────────────────────────────────
 
 (defn check
   "One-shot conversation: reset, assert, check-sat. → {:status s :model m-or-nil}.
+   ONE exchange on a leased solver (see the solver's `:check-once`): a transport
+   failure comes back as status \"error\" instead of killing the caller.
 
    The MODEL comes back with the status. It used to be dropped here, and
    `z3/check-model` passed both through to callers that read `(:status r)` — so every
@@ -348,7 +591,8 @@
    invariant that is proven read as unproven). The flag was already being sent to the
    port; only the reply was being thrown away."
   [smt model?]
-  (let [r (with-solver (fn [] (call (current) [:check smt model?] call-timeout-ms)))]
+  (let [r (with-lease nil
+            (fn [solver] (call solver [:check-once smt model? (z3-timeout-ms)] call-timeout-ms)))]
     {:status (:status r) :model (:model r) :why (:why r)}))
 
 (defn- need-conversation!
