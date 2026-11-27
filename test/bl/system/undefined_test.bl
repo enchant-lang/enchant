@@ -66,7 +66,9 @@
                        "(defn j [n] (loop [i 0 acc []] (if (< i n) (recur (inc i) (conj acc i)) acc)))\n"
                        "(def k (fn [a & more] (apply + a more)))\n"
                        ";; `bl run` interns it into core before running any file\n"
-                       "(defn l [] *command-line-args*)\n")))))
+                       "(defn l [] *command-line-args*)\n"
+                       ";; the variadic printer family lives in core\n"
+                       "(defn m [x] (pr x) (prn x 1) (print x) [(prn-str x) (println-str x 1)])\n")))))
 
 (deftest forward-and-declared-references-resolve
   (is (= [] (vars (str "(ns u.forward)\n"
