@@ -5,7 +5,10 @@
  (let [r (closed/run source)]
   (when (not= :ok (:status r)) (println "closed-expression-probe" source r)) r))
 
-(defn- deliberately-unbound-borrowed-helper [] closed-expression-intentionally-unbound)
+;; Defined through eval on purpose: the helper's reference to a var that does
+;; not exist is the fixture, and the loader refuses such a reference in a
+;; file's own source.
+(BeamLisp/eval "(ns eval-closed-test)\n(defn- deliberately-unbound-borrowed-helper [] closed-expression-intentionally-unbound)")
 (defn- unresolved-globals [expression]
  (let [global? (= :global (:op expression))
        raw (when global? (BeamLisp.Env/lookup (tuple (:ns expression) (:name expression))))
