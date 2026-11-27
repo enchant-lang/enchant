@@ -441,6 +441,31 @@
         (fn [] (BeamLisp.Env/with_ns "core" (fn [] (env/eval src)))))
       (swap! loaded-lib (fn [_] src)))))
 
+(defn prepare-test-library!
+  "Load the test library into core exactly as a `bl test` run does (see
+   `ensure-test-lib!`), for a caller that compiles a test file without running
+   it (`bl check`)."
+  []
+  (ensure-test-lib!))
+
+(defn test-library-names
+  "The names the test library defines in core (`deftest`, `is`, `testing`,
+   their runtime helpers…), read from the library's source. They exist in core
+   only once a test run (or `prepare-test-library!`) loaded it, so outside a
+   test file a reference to one is undefined whatever this VM ran before."
+  []
+  (set
+    (keep (fn [form]
+            (let [f (typed/node-form form)
+                  items (when (= :list (typed/node-tag f)) (typed/node-items f))
+                  head (when (seq items) (typed/node-form (first items)))
+                  name (when (and (seq items) (second items)) (typed/node-form (second items)))]
+              (when (and head (= :symbol (typed/node-tag head))
+                         (String/starts_with? (typed/node-name head) "def")
+                         name (= :symbol (typed/node-tag name)))
+                (typed/node-name name))))
+          (to-list (BeamLisp.Reader/read_string (test-lib-source))))))
+
 (defn- warm-base
   "A warm base env: the test library loaded once (globally, see
    `ensure-test-lib!`) and a fresh fork of the current env, so every file forks

@@ -39,7 +39,10 @@ forms and macros are evaluated, into the fork). Every global reference the
 compiler emits is collected and, after the last form, resolved through the
 runtime's candidates in the runtime's order — the source's own definitions,
 refer, core, sugar; a qualified member through `Env/fetch_exact`. They are
-also counted among the diagnostics. A source that does not compile reports
+also counted among the diagnostics. A test file — `bl.test/test-file?`, the
+predicate `bl test` picks its corpus with — compiles with the test library in
+core, as `bl test` runs it; in any other file `deftest`, `is` and the rest of
+that library are undefined. A source that does not compile reports
 `:undefined-coverage {:complete false}` and no findings rather than a guess.
 
 Improvements never fail. `--update` records the current state as the new
@@ -48,7 +51,7 @@ to create one; that first run is a measurement, not a verdict.
 
 ```beam-lisp
 (ns bl.check
-  (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [deodorant] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance] [system.undefined :as undefined]))
+  (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [deodorant] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance] [system.undefined :as undefined] [bl.test :as bt] [reload.ward :as ward]))
 ```
 
 ## Which sources a check reads
@@ -170,7 +173,12 @@ keeps the cost one analysis per file instead of one per function.
         ;; Undefined vars are measured outside the retained compiler facts:
         ;; a dependency that drops a name changes this answer without
         ;; changing this source.
-        (let [unbound (undefined/check-source src path)
+        ;; A test file compiles with the test library in core, as `bl test`
+        ;; runs it; anywhere else that library's names are undefined.
+        (let [test? (bt/test-file? path)
+              _ (when test? (ward/prepare-test-library!))
+              test-names (if (= :error (BeamLisp.Env/fetch "core" "deftest")) #{} (ward/test-library-names))
+              unbound (undefined/check-source src path {:test? test? :test-names test-names})
               diagnostics (-> (:diagnostic-info core)
                               (into (:findings unbound))
                               (into (typed/ambient-warnings)))]

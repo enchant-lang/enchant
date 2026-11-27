@@ -178,7 +178,11 @@
 (defn- ok? [answer] (and (tuple? answer) (= :ok (elem answer 0))))
 
 (defn- exact? [ns name]
-  (ok? (try (BeamLisp.Env/fetch_exact ns name) (catch _ :error))))
+  ;; A provider that cannot initialize in this VM (a checker realm may refuse
+  ;; it) still declares its names in its source; the loader's declaration
+  ;; scan reads them without running anything.
+  (or (ok? (try (BeamLisp.Env/fetch_exact ns name) (catch _ :error)))
+      (some? (try (BeamLisp.Loader/source_decl ns name) (catch _ nil)))))
 
 ;; Names a compat namespace interns INTO `core` when it loads (clojure.core-ext
 ;; interns `vector`, `char`, `empty`…). The loader installs them before a
@@ -194,8 +198,20 @@
   (some (fn [provider] (when (some? (try (BeamLisp.Loader/source_decl provider name) (catch _ nil))) provider))
         core-contributors))
 
+(defn- test-only? [ns name context]
+  ;; The test library is loaded into core before a test file runs; elsewhere
+  ;; its names are not part of core, whether or not this VM loaded it.
+  (and (= "core" ns) (not (:test? context)) (contains? (:test-names context #{}) name)))
+
+;; `bl run` interns these into core (at :global) before it runs ANY file, and
+;; any file may be run, so no source can be told apart as "not a script".
+;; Counted as core everywhere; a library read of one outside `bl run` is a
+;; miss this check accepts (priv/host/beam_lisp.bl).
+(def ^:private runner-names #{"*command-line-args*"})
+
 (defn- implicit? [name context]
-  (and (or (exact? "core" name) (exact? "sugar" name))
+  (and (or (contains? runner-names name) (exact? "core" name) (exact? "sugar" name))
+       (not (test-only? "core" name context))
        (let [provider (contributor-of name)]
          (or (nil? provider) (:clj? context) (contains? (:requires context) provider)))))
 
@@ -215,6 +231,7 @@
             referred (fn [] (let [source (BeamLisp.Env/refer_source ns name)]
                               (and (string? source) (exact? source name))))]
         (cond
+          (test-only? ns name context) false
           (defined? ns name) true
           (and (:exact r) (not (contains? (:own context) ns))) (exact? ns name)
           (referred) true
@@ -392,14 +409,27 @@
    the edit removed."
   [state]
   (resolver {:defined? (fn [ns name] (contains? (:defined state) [ns name]))
-             :own (:own state) :requires (:requires state) :clj? (:clj? state)}))
+             :own (:own state) :requires (:requires state) :clj? (:clj? state)
+             :test? (:test? state) :test-names (:test-names state)}))
 
 ; ── one source, isolated ─────────────────────────────────────────────────
 
 (defn- uncovered [reason]
   {:complete false :references 0 :findings [] :reason {:error reason}})
 
-(defn- check-in-fork [src path]
+(defn- hide-test-library!
+  "Outside a test file, the test library is not part of core even when this VM
+   loaded it for a test run. Its macros would expand (leaving no reference to
+   judge) and its functions link directly, so the fork hides them: each name
+   becomes an ordinary unlinked binding in the fork, a use compiles to a
+   fetched global, and the resolver refuses it (`test-only?`)."
+  [options]
+  (when-not (:test? options)
+    (doseq [name (:test-names options #{})]
+      (BeamLisp.Env/intern "core" name nil)
+      (BeamLisp.Env/put_link "core" name shadow-link))))
+
+(defn- check-in-fork [src path options]
   (let [forms (BeamLisp.Reader/read_string src path)
         envs (to-list (BeamLisp.Env/chain))
         scope (BeamLisp.Env/fork)
@@ -408,7 +438,8 @@
       (BeamLisp.Env/with_env scope
         (fn []
           (BeamLisp.Env/in_ns "user")
-          (let [state (compile-forms forms path envs)
+          (hide-test-library! options)
+          (let [state (merge (compile-forms forms path envs) (select-keys options [:test? :test-names]))
                 refs (:references state)]
             (if (:complete state)
               {:complete true :references (count refs)
@@ -425,10 +456,13 @@
    compiled, not run, in a fresh env fork that is destroyed afterwards; its
    header forms load its requires and its macros are defined in the fork, so
    nothing it defines outlives the check. A failure is coverage, never a
-   raise."
-  ([src] (check-source src nil))
-  ([src path]
-   (try (check-in-fork src path)
+   raise. `options`: `:test?` for a file `bl test` runs with the test
+   library in core, and `:test-names`, that library's names, which resolve
+   in core only for such a file."
+  ([src] (check-source src nil {}))
+  ([src path] (check-source src path {}))
+  ([src path options]
+   (try (check-in-fork src path options)
      (catch e (uncovered (ex-message e))))))
 
 (defn loaded-findings
