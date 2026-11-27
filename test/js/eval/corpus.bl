@@ -87,3 +87,13 @@
   @out)
 (let [out (atom [])]
   [(doseq [x [1 2] y [3 4]] (swap! out conj [x y]) (reduced :body-value)) @out])
+(pr-str)
+(pr-str 1 "a")
+(pr-str "a" ["b" {:c "d"}] nil)
+(apply pr-str [1 2 3])
+(prn-str)
+(prn-str "a" 1)
+(print-str)
+(print-str "a" "b" nil)
+(println-str)
+(println-str "a" "b" 3)
