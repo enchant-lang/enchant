@@ -85,6 +85,20 @@
     (is (pos? (:diagnostics a)))
     (is (get-in a [:undefined-coverage :complete]))))
 
+(deftest a-test-file-may-use-the-test-library
+  ;; `bl test` runs a `*_test.bl` file with deftest/is/testing in core.
+  (let [a (check/analyze-source "probe/lib_test.bl"
+            "(ns probe.lib-test)\n(deftest adds (testing \"one\" (is (= 2 (inc 1)))) (is (thrown? (throw (ex-info \"x\" {})))))\n")]
+    (is (= [] (:undefined-vars a)) (pr-str (:undefined-vars a)))
+    (is (get-in a [:undefined-coverage :complete]))))
+
+(deftest a-non-test-file-may-not-use-the-test-library
+  ;; Outside a test file the library is not part of core, whether or not this
+  ;; VM loaded it for a test run.
+  (let [a (check/analyze-source "probe/lib.bl" "(ns probe.lib)\n(defn check [x] (is (= 1 x)))\n")]
+    (is (seq (:undefined-vars a)) (pr-str (:undefined-coverage a)))
+    (is (every? #(= 2 (:line %)) (:undefined-vars a)) (pr-str (:undefined-vars a)))))
+
 (deftest an-undefined-var-fails-whatever-the-baseline-says
   (let [a (check/analyze-source "probe.bl" undefined-src)
         accepted (select-keys a [:diagnostics :smells :unreadable :pure-fns :terminates-fns :eligible-fns])

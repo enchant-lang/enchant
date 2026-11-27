@@ -30,6 +30,14 @@ Faster on a big corpus; it buys concurrency with a shared image, so a suite
 that mutates globals wants the default instead.
 
 ```beam-lisp silent
+(defn test-file?
+  "Whether `path` is a test file of the conventional corpus — `*_test.bl`, the
+   rule ExUnit uses for `.exs`. `bl test` with no arguments runs exactly these,
+   with the test library (`deftest`, `is`, `testing`…) in core; `bl check`
+   allows those names in exactly these files."
+  [path]
+  (and (string? path) (ends-with? path "_test.bl")))
+
 (defn files
   "A command's path arguments → the source files to run, in sorted order. A
    directory expands to the sources beneath it; no arguments means `test`.
@@ -42,7 +50,7 @@ that mutates globals wants the default instead.
       ; same rule ExUnit uses for `.exs`. 340 `.bl` files live under test/ and
       ; only 176 are tests: the rest are fixtures, and running a fixture as a
       ; suite is a failure with a misleading name.
-      (filter (fn [p] (ends-with? p "_test.bl")) ps)
+      (filter test-file? ps)
       ps)))
 
 (defn missing-targets

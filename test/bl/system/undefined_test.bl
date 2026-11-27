@@ -64,7 +64,9 @@
                        "(defn h [x] (try (throw (ex-info \"x\" {})) (catch e (ex-message e)) (finally nil)))\n"
                        "(defn i [s] [(String/upcase s) (erlang/self) (Enum/map [1] inc) (lists/reverse (list 1 2))])\n"
                        "(defn j [n] (loop [i 0 acc []] (if (< i n) (recur (inc i) (conj acc i)) acc)))\n"
-                       "(def k (fn [a & more] (apply + a more)))\n")))))
+                       "(def k (fn [a & more] (apply + a more)))\n"
+                       ";; `bl run` interns it into core before running any file\n"
+                       "(defn l [] *command-line-args*)\n")))))
 
 (deftest forward-and-declared-references-resolve
   (is (= [] (vars (str "(ns u.forward)\n"
