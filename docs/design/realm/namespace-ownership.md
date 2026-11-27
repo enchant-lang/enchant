@@ -23,6 +23,43 @@ A namespace name is a claim on a BEAM module name. Two projects in one VM that d
 - **An undeclared shadow is refused**, naming the namespace, the file, the library's owner and the line to add. This keeps a stray file, or a `priv/std` left on `BEAM_LISP_PATH`, from silently replacing platform code (FUP-152).
 - **Shared code is declared with its hash.** The hash is of the dependency's source closure. Two projects with the same hash share one module; two with different hashes get two modules and cannot clash. A shared namespace may require only tier or shared namespaces, so it cannot reach into one realm's private code.
 
+## When the home is decided, and by whom
+
+The home follows the **declaration**, not the name and not the caller that happened
+to trigger a load:
+
+- **A realm env is made by one constructor**, `vm.core/realm-env` (`spawn-vm`, and so
+  `vm.manager/open`/`ensure`, go through it). It records the realm's key, its
+  declaration and its `:uses` paths in the env before any code runs. A spec without a
+  `:key` gets one derived from its id and root; there is no keyless realm.
+- **A namespace declared in a keyed env is the realm's** the first time it is declared:
+  `BeamLisp.Env/declare_ns` (an `(ns …)` form, `in-ns`, a deferred `:require`) calls
+  `BeamLisp.Loader/claim_namespace`, which writes `{:realm_local ns} → R<key>` in the env
+  holding the key. This covers code the loader never `do_load`s: the entry file of
+  `bl run FILE` / `bl serve FILE`, a REPL's `(ns …)`, an `eval`. A tier-owned name stays
+  the platform's (`{:realm_tier ns}`) unless declared `:shadow`; a `:uses` name is left to
+  `do_load`, which checks its hash first.
+- **`-p` / `:paths` directories are realm-owned.** A library directory that is not a
+  tier is project code: two realms that put the same directory on their path each
+  compile it into their own `R<key>` modules (and each has its own module-level state).
+  Sharing one copy is only by `:uses` with a content hash.
+- **A deferred `:require` loads in the env that declared it**, whoever makes the first
+  call (`Loader/ensure_deferred`). Global code's deferred dependency loads globally even
+  when a realm's request triggers it; the realm's own declarations load in the realm.
+  It loads what the declaring env would have loaded, from the dirs captured at
+  declaration, so the triggering realm chooses neither the source nor the caps.
+- **An env that declares a realm but has no key refuses** project code (`:keyless`,
+  "the realm env loading it has no key") instead of publishing it under the platform's
+  name.
+- **Closing a realm retires its modules** (`vm.core/drain`: every `…R<key>.…` module,
+  soft-purged; a busy one is retained and retried).
+
+| before (v2026.12) | after |
+|---|---|
+| entry `serve.bl`, `(ns serve)`, realm k: `BeamLisp.Ns.Serve`, second realm `{:code_leased …}` | `BeamLisp.Ns.R<k>.Serve`, one per realm |
+| `-p KIT` library `dossier.live`, realm k | `BeamLisp.Ns.R<k>.Dossier.Live` (unchanged: it went through `do_load`) |
+| `std`/`lib`/`boot` namespaces | `BeamLisp.Ns.<Ns>`, shared (unchanged) |
+
 ## What stays one-per-VM
 
 Isolation covers *code*. A named process, an ETS table or a `persistent_term` key in project code is still one per VM, and so is the OS environment (FUP-151, `:env`). See [`caveats.md`](caveats.md).
