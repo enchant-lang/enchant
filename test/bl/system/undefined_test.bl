@@ -166,12 +166,15 @@
   ;; asked of `Env/fetch` once the whole file is in.
   (let [before (BeamLisp.Env/current_ns)
         env (BeamLisp.Compiler/new_env "user")
-        refs (reduce (fn [acc form]
-                       (into acc (second (undefined/eval-form form (assoc env :ns (BeamLisp.Env/current_ns))))))
-                     []
-                     (to-list (BeamLisp.Reader/read_string "(ns u.loaded)\n(defn a [] (b))\n(defn b [] (missing-in-loaded))\n")))]
+        collected (reduce (fn [acc form]
+                            (undefined/collect acc (second (undefined/eval-form form (assoc env :ns (BeamLisp.Env/current_ns))))))
+                          {}
+                     (to-list (BeamLisp.Reader/read_string "(ns u.loaded)\n(defn a [] (b))\n(defn b [] (missing-in-loaded))\n(defn c [] (defprotocol Later (later-m [x])) (later-m 1))\n")))]
     (BeamLisp.Env/in_ns before)
-    (is (= ["missing-in-loaded"] (mapv :var (undefined/loaded-findings refs "(ns u.loaded)" nil))))))
+    (is (= ["missing-in-loaded"] (mapv :var (undefined/loaded-findings collected "(ns u.loaded)" nil))))))
+
+(deftest a-protocol-defined-inside-a-body-defines-its-methods
+  (is (= [] (vars "(ns u.inner-protocol)\n(defn f [] (defprotocol Inner (inner-area [x])) (inner-area 3))\n"))))
 
 (deftest the-check-leaves-nothing-behind
   (undefined/check-source "(ns u.isolated)\n(defn only-in-the-fork [] 1)\n")
