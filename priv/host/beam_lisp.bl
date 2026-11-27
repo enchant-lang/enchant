@@ -36,30 +36,37 @@
 ;; `erlang/apply` with a computed module are not compiled by bl and resolve
 ;; against the VM's OS cwd: passing them an absolute path is the program's job.
 
+;; Preboot-safe: `resolve_path` and the `{:call}` targets run inside host code
+;; (bootstrap, the AOT cache) before the language runtime exists, so they use
+;; only BIFs, host modules and `if`/`let`/`and`/`or`: no `list`, `tuple`, `nil?`,
+;; `=`, `str` (each a runtime call; see host/bootstrap.bl). `argl`/`tup` build
+;; argument lists and tuples from a variadic rest list instead.
+(defn- argl [& xs] xs)
+(defn- tup [& xs] (erlang/list_to_tuple xs))
 (defn- raw [module fun args] (erlang/apply module fun args))
 
 (defn cwd []
   (let [bound (Process/get :bl_cwd)]
-    (if (nil? bound) (raw :Elixir.File :cwd! (list)) bound)))
+    (if (erlang/== nil bound) (raw :Elixir.File :cwd! '()) bound)))
 
 (defn- relative? [path]
-  (try (erlang/== :relative (raw :filename :pathtype (list path)))
-    (catch _ false)))
+  (if (erlang/is_binary path)
+    (erlang/== :relative (raw :filename :pathtype (argl path)))
+    (if (and (erlang/is_list path) (raw :io_lib :printable_unicode_list (argl path)))
+      (erlang/== :relative (raw :filename :pathtype (argl path)))
+      false)))
 
 (defn resolve_path
   "`path` resolved against the command's working directory: unchanged when it
-   is absolute, not a binary or charlist, or when no working directory is
+   is absolute, not a binary or a flat charlist, or when no working directory is
    bound (a cold command). A charlist stays a charlist."
   [path]
   (let [dir (Process/get :bl_cwd)]
-    (if (or (nil? dir) (erlang/not (or (erlang/is_binary path) (erlang/is_list path))))
+    (if (or (erlang/== nil dir) (erlang/not (relative? path)))
       path
-      (if (erlang/not (relative? path))
-        path
-        (if (erlang/is_binary path)
-          (raw :filename :join (list dir path))
-          (let [joined (raw :filename :join (list dir path))]
-            (raw :unicode :characters_to_list (list joined))))))))
+      (if (erlang/is_binary path)
+        (raw :filename :join (argl dir path))
+        (raw :unicode :characters_to_list (argl (raw :filename :join (argl dir path))))))))
 
 (defn- rules-for
   "The path rules of one host module: `{fun arity} → [:args positions]` (those
@@ -178,56 +185,60 @@
 ;; What an implicit cwd means, for the calls that use one (`{:call fun}` rows).
 (defn file_cwd []
   (let [dir (Process/get :bl_cwd)]
-    (if (nil? dir) (raw :Elixir.File :cwd (list)) (tuple :ok dir))))
+    (if (erlang/== nil dir) (raw :Elixir.File :cwd '()) (tup :ok dir))))
 
-(defn file_ls [] (raw :Elixir.File :ls (list (cwd))))
-(defn file_ls! [] (raw :Elixir.File :ls! (list (cwd))))
+(defn file_ls [] (raw :Elixir.File :ls (argl (cwd))))
+(defn file_ls! [] (raw :Elixir.File :ls! (argl (cwd))))
 
-(defn expand [path] (raw :Elixir.Path :expand (list path (cwd))))
-(defn absname [path] (raw :Elixir.Path :absname (list path (cwd))))
+(defn expand [path] (raw :Elixir.Path :expand (argl path (cwd))))
+(defn absname [path] (raw :Elixir.Path :absname (argl path (cwd))))
 
 (defn relative_to_cwd
-  ([path] (raw :Elixir.Path :relative_to (list path (cwd))))
-  ([path opts] (raw :Elixir.Path :relative_to (list path (cwd) opts))))
+  ([path] (raw :Elixir.Path :relative_to (argl path (cwd))))
+  ([path opts] (raw :Elixir.Path :relative_to (argl path (cwd) opts))))
 
-(defn- strip-dir [dir paths]
-  (let [prefix (raw :filename :join (list dir "x"))
-        n (erlang/- (erlang/byte_size prefix) 1)]
-    (raw :lists :map
-      (list (fn [p] (if (and (erlang/is_binary p) (erlang/>= (erlang/byte_size p) n)
-                             (erlang/== (erlang/binary_part p 0 n) (erlang/binary_part prefix 0 n)))
-                      (erlang/binary_part p n (erlang/- (erlang/byte_size p) n)) p))
-            paths))))
+(defn- strip-dir [prefix n paths]
+  ;; `paths` with the leading `prefix` (n bytes: "DIR/") removed where present
+  (if (erlang/== '() paths)
+    '()
+    (let [p (erlang/hd paths)
+          stripped (if (and (erlang/is_binary p) (erlang/>= (erlang/byte_size p) n)
+                            (erlang/== (erlang/binary_part p 0 n) prefix))
+                     (erlang/binary_part p n (erlang/- (erlang/byte_size p) n))
+                     p)]
+      (erlang/++ (argl stripped) (strip-dir prefix n (erlang/tl paths))))))
 
 (defn wildcard
   "Path.wildcard against the command's working directory. A relative glob
    answers relative paths, as it does against the OS cwd."
-  ([glob] (wildcard glob (list)))
+  ([glob] (wildcard glob '()))
   ([glob opts]
    (let [dir (Process/get :bl_cwd)]
-     (if (or (nil? dir) (erlang/not (relative? glob)))
-       (raw :Elixir.Path :wildcard (list glob opts))
-       (strip-dir dir (raw :Elixir.Path :wildcard
-                        (list (raw :filename :join (list dir glob)) opts)))))))
+     (if (or (erlang/== nil dir) (erlang/not (relative? glob)))
+       (raw :Elixir.Path :wildcard (argl glob opts))
+       (let [x (raw :filename :join (argl dir "x"))
+             n (erlang/- (erlang/byte_size x) 1)]
+         (strip-dir (erlang/binary_part x 0 n) n
+                    (raw :Elixir.Path :wildcard (argl (raw :filename :join (argl dir glob)) opts))))))))
 
 (defn filelib_wildcard [glob]
   (let [dir (Process/get :bl_cwd)]
-    (if (nil? dir)
-      (raw :filelib :wildcard (list glob))
-      (raw :filelib :wildcard (list glob (raw :unicode :characters_to_list (list dir)))))))
+    (if (erlang/== nil dir)
+      (raw :filelib :wildcard (argl glob))
+      (raw :filelib :wildcard (argl glob (raw :unicode :characters_to_list (argl dir)))))))
 
 (defn filename_absname [path]
   (let [dir (Process/get :bl_cwd)]
-    (if (nil? dir)
-      (raw :filename :absname (list path))
-      (let [r (raw :filename :absname (list path dir))]
-        (if (erlang/is_list path) (raw :unicode :characters_to_list (list r)) r)))))
+    (if (erlang/== nil dir)
+      (raw :filename :absname (argl path))
+      (let [r (raw :filename :absname (argl path dir))]
+        (if (erlang/is_list path) (raw :unicode :characters_to_list (argl r)) r)))))
 
 (defn file_get_cwd []
   (let [dir (Process/get :bl_cwd)]
-    (if (nil? dir)
-      (raw :file :get_cwd (list))
-      (tuple :ok (raw :unicode :characters_to_list (list dir))))))
+    (if (erlang/== nil dir)
+      (raw :file :get_cwd '())
+      (tup :ok (raw :unicode :characters_to_list (argl dir))))))
 
 (defn with_cwd [dir f]
   (when-not (erlang/is_binary dir)
@@ -237,7 +248,7 @@
             (erlang/list_to_tuple (list :arity 2))))))
   (let [prev (Process/get :bl_cwd)]
     ;; a relative directory means one under the working directory it replaces
-    (Process/put :bl_cwd (if (relative? dir) (raw :filename :join (list (cwd) dir)) dir))
+    (Process/put :bl_cwd (if (relative? dir) (raw :filename :join (argl (cwd) dir)) dir))
     (try (BeamLisp.Ns.Rt/invoke f (list))
       (finally (if (nil? prev) (Process/delete :bl_cwd)
                  (Process/put :bl_cwd prev))))))
