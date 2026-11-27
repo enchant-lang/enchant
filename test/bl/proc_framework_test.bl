@@ -161,18 +161,27 @@
       (is (= :error (elem result 0)))
       (is (= false (receive :impostor-init true (after 0 false)))))))
    (is (= (:participants before) (:participants (inventory/snapshot app))))
-   ;; Every child is checked before the tree starts its first valid child.
-   (is (= :refused (generation/with! g
-      #(try (start-link {:strategy :one-for-one
-                        :children (list (super/server :sdk super/pool-dispatcher :unused)
-                                        (super/server :invalid class observer))})
-          :wrongly-started (catch _ :refused)))))
-   (is (= false (receive :impostor-init true (after 0 false))))
+   ;; Every child is checked before the tree starts its first valid child:
+   ;; the refusal is the SECOND child's unattested class, raised while the
+   ;; children are prepared, and the valid first child never joined the app.
+   (let [sdk-child (BeamLisp.Supervisor/server :sdk super/pool-dispatcher :unused)
+         tree (fn [children] {:__supervisor__ true :strategy :one-for-one :children children})]
+    (is (= :unattested_framework_declaration
+           (generation/with! g
+             #(try (start-link (tree (list sdk-child (BeamLisp.Supervisor/server :invalid class observer))))
+                   :wrongly-started (catch e (:original e))))))
+    (is (= false (receive :impostor-init true (after 0 false))))
+    (is (= (:participants before) (:participants (inventory/snapshot app))))
+    ;; The control: the first child alone is a valid tree, so the refusal
+    ;; above is the second child's and not the tree's.
+    (let [valid (generation/with! g #(start-link (tree (list sdk-child))))]
+     (try (is (Process/alive? valid))
+      (finally (Supervisor/stop valid)))))
    (let [effects (atom 0)]
-    (is (= :refused (generation/with! g
-       #(try (start-link {:strategy :one-for-one
-                         :children-factory (fn [] (swap! effects inc) (list))})
-             :wrongly-started (catch _ :refused)))))
+    (is (= :unattested_sdk_callback (generation/with! g
+       #(try (start-link {:__supervisor__ true :strategy :one-for-one
+                          :children-factory (fn [] (swap! effects inc) (list))})
+             :wrongly-started (catch e (:original e))))))
     (is (= 0 @effects)))
    (let [ordinary (start class observer)]
     (try (is (= true (receive :impostor-init true (after 5000 false))))
