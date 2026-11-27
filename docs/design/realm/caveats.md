@@ -17,13 +17,15 @@ and every other realm running.
 twelve concurrent requests with different environments each saw only their own;
 closing one realm left the other's index owner the same process.
 
-**Isolated by default (built in the loader; the manager wiring is PLAN-164 task 1a).** A namespace served from a project
-file compiles into a module named from its realm (`BeamLisp.Ns.R<key>.<Ns>`,
+**Isolated by default (built).** A namespace a realm declares — loaded from a project
+file, a `-p` directory, or the entry file of `bl run`/`bl serve` — compiles into a
+module named from its realm (`BeamLisp.Ns.R<key>.<Ns>`,
 `BeamLisp.Server.R<key>.<Ns>.<Name>`), so two projects that define the same
-namespace each keep their own, macros and servers included. Namespaces under a tier
-directory (std, lib, boot) stay shared. `test/bl/realm_namespace_test.bl` pins it.
-The manager does not yet create realm envs with a key, so a shared VM still
-publishes project code globally.
+namespace, or run the same file, each keep their own code and module-level state,
+macros and servers included. Namespaces under a tier directory (std, lib, boot) stay
+shared. Realm envs are made only by `vm.core/realm-env`, which records the key first;
+see [`namespace-ownership.md`](namespace-ownership.md). `test/bl/realm_namespace_test.bl`
+and `test/bl/realm_code_identity_test.bl` pin it.
 
 **Not isolated (measured).** *Environment.* A project's `:env` is written into the
 node's OS environment by `bl.cli/with-project`, so a process that never bound a
@@ -34,6 +36,20 @@ sharing is a project's declaration, not the build's default (FUP-151,
 
 **Not built.** One console with a page per realm. A shared VM starts no dashboard,
 because the dashboard's pages read one root.
+
+**Measured singletons in common libraries (2026-11-27).** The bl-org-dossier kit keeps
+`persistent_term` keys `:dossier.live/state` and `:dossier/writer` (fixed: a second
+realm adopts the first realm's store and writer closures), `:dossier.catalogue/prose`,
+and application env `:dossier-languages`; it binds `PORT` (default 4071), so each realm
+must set `PORT`. `live.app`'s `:live-sessions` registry is named through
+`proc.instance/name`, keyed by env id in a forked env but a bare atom at `:global`.
+`live.diff`'s keyless-warning switch is one per VM. `proc.table/hold` with a fixed name
+collides by atom. Measured on this branch with three realms in one VM running the
+kit's `serve.bl`: with Omega off all three serve their own document; with Omega on,
+realms 2 and 3 fail (`undefined var: buffer.model/request!`) because
+`dossier.live/open!` finds realm 1's state under `:dossier.live/state` and calls realm
+1's closures from their own envs. That key has to be per realm (env id or doc path). Registered names are the program's choice, so the loader does not
+rename them.
 
 **Watch for.** Anything stored in `persistent_term`, an ETS table or a named
 process in a `vm.*` namespace is a singleton. Grep for it before declaring a

@@ -120,11 +120,21 @@
 (defn- isolated_definition_collection [action]
   ;; Emission itself links canonical tables. It must not contribute publications
   ;; to an outer unit's collector after load_unit has finished collecting names.
-  (let [previous (Process/get :bl_definition_collector)]
+  ;; An artifact's module names are the artifact's, not the calling realm's
+  ;; (`compile_source`, `compile_host_file`): `:bl_artifact_compile` makes a
+  ;; realm's `Loader/claim_namespace` stand aside. A realm package that wants
+  ;; realm-named modules writes their segment first (`Loader/namespace_context`),
+  ;; which a claim never overrides anyway.
+  (let [previous (Process/get :bl_definition_collector)
+        artifact (Process/get :bl_artifact_compile)]
     (Process/delete :bl_definition_collector)
+    (Process/put :bl_artifact_compile true)
     (try (action)
-      (finally (if previous (Process/put :bl_definition_collector previous)
-                 (Process/delete :bl_definition_collector))))))
+      (finally
+        (do (if previous (Process/put :bl_definition_collector previous)
+              (Process/delete :bl_definition_collector))
+            (if (erlang/== nil artifact) (Process/delete :bl_artifact_compile)
+              (Process/put :bl_artifact_compile artifact)))))))
 
 (defn compile_source
   "Like `compile_file/2` but for an in-memory source string."

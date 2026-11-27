@@ -341,6 +341,14 @@
    declaration even if the eventual caller changed its search roots."
   [ns fixed]
   :when (string? ns)
+  (ensure_loaded_into ns fixed (BeamLisp.Env/env_id) (realm_facts)))
+
+(defn- ensure_loaded_into
+  "`ensure_loaded_in`, loading into `target-env` (whose realm facts are `realm`)
+   rather than the caller's env. The CALLER stays in its own env throughout:
+   only the loader server works in the target, so an execution scope bound to
+   the caller (a managed generation) is never seen from another env."
+  [ns fixed target-env realm]
   (assert_initialization_allowed! ns)
   (let [loading (Process/get :bl_loading (MapSet/new))]
     (cond
@@ -360,8 +368,8 @@
       (let [dirs (or fixed (Process/get :bl_search_dirs)
                    (erlang/++ (or (Process/get :bl_ambient_dirs) (list (File/cwd!)))
                               (extra_dirs)))
-            caller-env (BeamLisp.Env/env_id)
-            caller-realm (realm_facts)
+            caller-env target-env
+            caller-realm realm
             ;; Optional, already-loaded diagnostics only: never require a
             ;; telemetry library while bootstrapping that library's loader.
             timing (optional_timing)
@@ -505,7 +513,19 @@
 ;; The homes: :tier (the platform's own, loaded once), :realm (its own module,
 ;; named from the realm), :shadow (the same, replacing a tier name, declared),
 ;; :shared (loaded once, at :global, hash-checked by vm.realm), :global (no realm:
-;; today's behaviour), :refuse (a named error, never a silent replacement).
+;; today's behaviour), :refuse (a named error, never a silent replacement),
+;; :keyless (a named error: an env that declares a realm but carries no key would
+;; publish its project's code under the platform's names, which is how two realms
+;; in one VM came to share — and lease — one module).
+;;
+;; WHEN the home is decided: the first time a namespace is DECLARED in a realm env
+;; (`claim_namespace`, called by `BeamLisp.Env/declare_ns`: an `(ns …)` form, an
+;; `in-ns`, a deferred `:require`), or when the loader loads its file (`do_load`),
+;; whichever comes first. Either way the answer is written once, in the env that
+;; declares it (beside its definitions), from facts the realm's constructor recorded
+;; (`vm.core/realm-env`), so neither the name alone nor the process that happened
+;; to trigger the load decides it. An entry file (`bl run FILE`, `bl serve FILE`)
+;; is never `do_load`ed; its `(ns …)` form is what claims it.
 
 (defn- local_homes
   "The homes whose namespaces load from source into the realm's own env. A zero-arg
@@ -518,6 +538,7 @@
   [kind owned? declared? shared? isolate? in_realm?]
   (cond
     (erlang/== kind :tier) :tier
+    (and in_realm? (erlang/not isolate?)) :keyless
     (erlang/not owned?)
       (cond shared? :shared
             isolate? :realm
@@ -889,6 +910,8 @@
         home (if path (facts_home ns path realm) :tier)]
     (when (erlang/== home :refuse)
       (erlang/error (tuple :namespace_home_refused ns)))
+    (when (erlang/== home :keyless)
+      (erlang/error (tuple :realm_without_key ns)))
     {:home home :segment (when (list-member? (local_homes) home)
                           (segment_for ns home realm))}))
 
@@ -915,6 +938,74 @@
           "  inside its own realm, and only when it says so. Either:\n"
           "    - add the name to :shadow in the project's env.bl:   :shadow [\"" ns "\"]\n"
           "    - or remove the file (or the BEAM_LISP_PATH entry) that provides it.")))
+
+(defn- keyless_message
+  "The error for project code loaded from an env that declares a realm but has no
+   key: publishing it would name it as the platform's module, shared (and leased)
+   by every realm in the VM."
+  [ns path]
+  (erlang/iolist_to_binary
+    (list "bl: LOAD REFUSED — " (if (erlang/== nil path) "(no file)" path)
+          " (namespace `" ns "`): the realm env loading it has no key.\n"
+          "  A realm's code is named from its key (BeamLisp.Ns.R<key>.…); without one it\n"
+          "  would be published under the platform's name and shared by every realm in\n"
+          "  this VM. Realm envs are made by vm.core/realm-env, which records the key.")))
+
+;; ── claiming a namespace for the realm that declares it ─────────────────────
+
+(defn- row_present?
+  [k]
+  (let [r (BeamLisp.Env/lookup k)]
+    (and (erlang/is_tuple r) (erlang/== :ok (erlang/element 1 r)))))
+
+(defn claim_namespace
+  "Decide, once per realm, the module home of namespace `ns` as it is DECLARED in
+   the calling env, and record it in that env.
+
+   `BeamLisp.Env/declare_ns` calls this for every declaration (an `(ns …)` form,
+   `in-ns`, a deferred `:require`), so a namespace that never goes through
+   `do_load` — an entry file run by `bl run`/`bl serve`, a REPL `(ns …)`, an
+   `eval_string` — is named from its realm exactly like a required one. Before,
+   such a namespace compiled into the platform's `BeamLisp.Ns.<Ns>`; a second
+   realm running the same entry file then raised `{:code_leased BeamLisp.Ns.<Ns>}`.
+
+   No-op at :global, outside any realm, while an artifact compiles
+   (`AOT/compile_source`: a build names its own modules), for a namespace already placed (by
+   `do_load`, a package, or an earlier claim) and for one already loaded where the
+   caller can see it (the platform's, or the global env's). A tier-owned name is
+   the platform's unless the realm declares it a shadow; a name in `:uses` is left
+   to `do_load`, which verifies its hash before naming it. Everything else is the
+   realm's own: `R<key>`. A realm env without a key refuses (`:keyless`)."
+  [ns]
+  (if (or (erlang/not (erlang/is_binary ns))
+          (erlang/== ns "core")
+          (erlang/== :global (Process/get :bl_env :global))
+          (erlang/== true (Process/get :bl_artifact_compile))
+          (erlang/== :undefined (ets/whereis :beam_lisp_vars))
+          (row_present? (tuple :realm_local ns))
+          (row_present? (tuple :realm_tier ns)))
+    :ok
+    (let [realm (realm_facts)]
+      (if (or (erlang/== nil realm) (BeamLisp.Env/loaded_ns? ns))
+        :ok
+        (let [key (maps/get :key realm nil)
+              decl (maps/get :decl realm nil)
+              owned (tier_owns? ns)]
+          (cond
+            (erlang/== nil key)
+              (if owned :ok
+                (erlang/error (Elixir.RuntimeError/exception (keyless_message ns nil))))
+            (decl_has? decl :uses ns) :ok
+            :else
+            (let [home (cond (erlang/not owned) :realm
+                             (decl_has? decl :shadow ns) :shadow
+                             :else :tier)]
+              ;; In the declaring env, beside the definitions it is about to
+              ;; hold — where `do_load` records a loaded namespace too.
+              (if (erlang/== home :tier)
+                (BeamLisp.Env/put_key (tuple :realm_tier ns) true)
+                (BeamLisp.Env/put_key (tuple :realm_local ns) (segment_for ns home realm)))
+              :ok)))))))
 
 ;; The module-name segment a realm-local namespace sits under. A realm's own and
 ;; shadowed namespaces are named from the REALM (R<key>); a shared one is named from
@@ -1045,6 +1136,8 @@
           (and (erlang/== home :refuse)
                (or (erlang/== (file_kind path) :project) (would_replace_compiled? ns)))
             (erlang/error (Elixir.RuntimeError/exception (refusal_message ns path)))
+          (erlang/== home :keyless)
+            (erlang/error (Elixir.RuntimeError/exception (keyless_message ns path)))
           (list-member? (local_homes) home) :source
           (erlang/not (or (replayable_source? (read_source path))
                          (and (erlang/function_exported :Elixir.BeamLisp.AOT :replayable_cached_source? 2)
@@ -1064,8 +1157,9 @@
       (with_load_path (Path/dirname path)
         (fn []
           (let [realm (Process/get :bl_load_realm)
-                key (if (erlang/== nil realm) nil (maps/get :key realm nil))
-                home (if (erlang/== nil key) :global (facts_home ns path realm))
+                home (if (erlang/== nil realm) :global (facts_home ns path realm))
+                _ (when (erlang/== home :keyless)
+                    (erlang/error (Elixir.RuntimeError/exception (keyless_message ns path))))
                 local? (list-member? (local_homes) home)
                 target (if local? (Process/get :bl_load_env) :global)]
             (BeamLisp.Env/with_env target
@@ -1624,9 +1718,23 @@
 
      :else (ensure_loaded target))))
 
+(defn- deferred_owner
+  "The innermost env on the caller's chain that holds `target`'s deferred
+   declaration, or nil."
+  [target]
+  (Enum/find (BeamLisp.Env/chain)
+    (fn [env] (ets/member :beam_lisp_vars (tuple env :deferred target)))))
+
 (defn ensure_deferred
   "Initialize `target` on demand, under the search dirs its `:require` was
-   declared with — its ORIGINAL search context, not the caller's.
+   declared with and in the env that declared it — its ORIGINAL context, not
+   the caller's.
+
+   The env matters: code loaded at :global calls `target`'s platform module.
+   When the first call came from a realm (a realm-owned service's request),
+   loading in the caller's env made `target` realm-local, and the global
+   caller's direct call then raised `undef`. A declaration made in the realm
+   itself is innermost on the chain and still loads there.
 
    A no-op when `target` is already usable, and when it was NEVER declared
    deferred: an explicitly loaded or unrelated namespace is not this
@@ -1642,8 +1750,13 @@
       :ok
       (if (or (erlang/== "core" target) (BeamLisp.Env/loaded_ns? target))
         :ok
-        (do
-          (ensure_loaded_in target dirs)
+        (let [owner (deferred_owner target)]
+          (if (or (erlang/== nil owner) (erlang/== owner (BeamLisp.Env/env_id)))
+            (ensure_loaded_in target dirs)
+            ;; Into the declaring env, without switching the caller to it.
+            (ensure_loaded_into target dirs owner
+              (if (erlang/== owner :global) nil
+                (BeamLisp.Env/with_env owner (fn [] (realm_facts))))))
           :ok)))))
 
 (defn load_candidates
