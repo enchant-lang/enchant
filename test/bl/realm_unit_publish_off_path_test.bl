@@ -1,0 +1,140 @@
+; A warm run never pays a realm unit's artifact compile on its request path.
+;
+; A realm-local unit is evaluated by the request that needs it; that is the
+; compile its own answer needs. Turning the evaluated unit into a stored
+; artifact a later realm restores (emission, `compile:forms`, the cache store)
+; is not, so no request may wait on it: not on a unit's first sight, not on its
+; second, and not for a unit the finite lexical subset admits. Publication
+; happens off the request path, and a realm opened after it settles restores.
+; Each `open-realm` is a new realm env on the same realm key, as after a
+; retirement between two warm `bl test` runs.
+(ns realm-unit-publish-off-path-test)
+
+(defn- emission []
+  ;; Everything that turns evaluated definitions into stored beams.
+  [(tuple :Elixir.BeamLisp.AOT :compile_source 2)
+   (tuple :Elixir.BeamLisp.AOT :emit_module 8)
+   (tuple :Elixir.BeamLisp.AOT :compile_artifact_plan 1)
+   (tuple :Elixir.BeamLisp.AOTCache :store 5)])
+
+(defn- evaluation []
+  [(tuple :Elixir.BeamLisp.Compiler :eval_string 3)
+   (tuple :Elixir.BeamLisp.AOT :compile_source 2)
+   (tuple :Elixir.BeamLisp.AOT :load_unit 2)])
+
+(defn- unit-file [mfa]
+  (let [args (elem mfa 2)
+        f (elem mfa 1)
+        file (cond (= :eval_string f) (nth args 2)
+                   (or (= :compile_source f) (= :load_unit f)) (Keyword/get (second args) :file)
+                   :else nil)]
+    (when (and (string? file) (String/contains? file "/pub/")) (Path/basename file))))
+
+(defn- publisher [] (Process/whereis :bl_realm_unit_publisher))
+
+(defn- traced
+  "Run `action`; answer [value evaluated emitted-on-path]. `evaluated` is the
+   unit files the loader evaluated; `emitted-on-path` counts emission calls
+   made by any process but the VM's realm-unit publisher."
+  [action]
+  (let [parent (erlang/self)
+        drain (fn drain [files emitted]
+                (receive
+                  [:trace pid :call mfa]
+                  (let [file (unit-file mfa)
+                        f (elem mfa 1)
+                        emits? (some #(and (= (elem % 0) (elem mfa 0)) (= (elem % 1) f)) (emission))
+                        evals? (some #(and (= (elem % 0) (elem mfa 0)) (= (elem % 1) f)) (evaluation))]
+                    (drain (if (and evals? file) (conj files file) files)
+                           (if (and emits? (not= pid (publisher)))
+                             (update emitted f (fnil inc 0))
+                             emitted)))
+                  :finish (erlang/send parent [:traced files emitted])
+                  _ (drain files emitted)))
+        tracer (erlang/spawn (fn [] (drain #{} {})))
+        patterns (distinct (concat (emission) (evaluation)))]
+    (doseq [p patterns] (erlang/trace_pattern p true (list :local)))
+    (erlang/trace :all true (list :call (tuple :tracer tracer)))
+    (let [value (try (action)
+                  (finally
+                    (erlang/trace :all false (list :call))
+                    (doseq [p patterns] (erlang/trace_pattern p false (list :local)))
+                    (erlang/trace_delivered :all)
+                    (receive [:trace_delivered _ _] nil (after 5000 (throw :trace-timeout)))
+                    (erlang/send tracer :finish)))]
+      (receive [:traced files emitted] [value files emitted] (after 5000 [value :no-files :no-files])))))
+
+(def ^:private sources
+  {"pub/guard.bl" "(ns pub.guard)\n(defmacro within? [x lo hi] `(let [v# ~x] (and (int? v#) (<= ~lo v#) (< v# ~hi))))\n"
+   "pub/util.bl" "(ns pub.util)\n(defn fail [m d] (throw (ex-info m d)))\n"
+   "pub/plan.bl" "(ns pub.plan (:require [pub.util :as u] [pub.guard :as guard]))\n(defn sel [x] (when-not (guard/within? x 0 10) (u/fail \"P0\" {})) x)\n"
+   "pub/deep.bl" "(ns pub.deep)\n(defn label [] \"D0\")\n"
+   "pub/top.bl" "(ns pub.top)\n(def hits (atom 0))\n(swap! hits inc)\n(defn hit-count [] @hits)\n"})
+
+(defn- names [] ["pub.plan" "pub.deep" "pub.top"])
+(def ^:private every #{"guard.bl" "util.bl" "plan.bl" "deep.bl" "top.bl"})
+
+(defn- call [ns f & args]
+  (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! ns f) (Enum/to_list args)))
+
+(defn- realm-env [key]
+  (let [e (BeamLisp.Env/fork :global)]
+    (BeamLisp.Env/with_env e
+      (fn []
+        (BeamLisp.Env/put_key (tuple :realm_key) key)
+        (BeamLisp.Env/put_key (tuple :realm_decl) {:shadow [] :uses {}})))
+    e))
+
+(defn- open-realm
+  "A fresh realm env on `key`; answer [results evaluated emitted-on-path]."
+  [root key]
+  (let [e (realm-env key)]
+    (try
+      (BeamLisp.Env/with_env e
+        (fn []
+          (BeamLisp.Loader/with_search_dir root
+            (fn []
+              (traced
+                (fn []
+                  (doseq [n (names)] (BeamLisp.Loader/ensure_loaded n))
+                  {:sel (try (call "pub.plan" "sel" 99) (catch err (ex-message err)))
+                   :label (call "pub.deep" "label")
+                   :top (call "pub.top" "hit-count")}))))))
+      (finally (BeamLisp.Env/destroy e)))))
+
+(defn- settle!
+  "Wait for queued publications; nothing to wait for while they are synchronous."
+  []
+  (when (erlang/function_exported :Elixir.BeamLisp.AOT :await_realm_unit_publications 1)
+    (BeamLisp.AOT/await_realm_unit_publications 120000)))
+
+(defn- with-publisher-held
+  "Run `action` with the publisher suspended: a request that waited on a
+   publication would never return."
+  [action]
+  (let [pid (publisher)]
+    (when pid (erlang/suspend_process pid))
+    (try (action) (finally (when pid (erlang/resume_process pid))))))
+
+(deftest no-request-pays-an-artifact-compile
+  (let [root (Path/join (System/tmp_dir!) (str "realm-pub-" (erlang/unique_integer (list :positive))))
+        key (str "Pub" (erlang/unique_integer (list :positive)))
+        expected {:sel "P0" :label "D0" :top 1}]
+    (doseq [[rel text] sources]
+      (File/mkdir_p! (Path/dirname (Path/join root rel)))
+      (File/write! (Path/join root rel) text))
+    (try
+      (let [[r1 e1 p1] (with-publisher-held #(open-realm root key))
+            _ (settle!)
+            [r2 e2 p2] (with-publisher-held #(open-realm root key))
+            _ (settle!)
+            [r3 e3 p3] (open-realm root key)]
+        (is (= expected r1))
+        (is (= every e1) "the first realm evaluates every unit")
+        (is (= {} p1) "first sight pays no artifact compile on the request path, finite units included")
+        (is (= expected r2))
+        (is (= {} p2) "second sight pays no artifact compile on the request path")
+        (is (= expected r3) "restored units answer as evaluated ones; the effect ran again")
+        (is (= #{"top.bl"} e3) "once publication settles, every unit but the effectful one restores")
+        (is (= {} p3)))
+      (finally (File/rm_rf! root)))))
