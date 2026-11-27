@@ -1,0 +1,43 @@
+; ward_reap_test.bl — what a finished file spawned does not outlive it.
+;
+; The worker's :shutdown exit ends what a file LINKED. A process the file
+; started with plain `spawn` is unlinked: it used to keep running into later
+; files and hold its realm's old code. ward now ends, after each file, the
+; processes whose own env chain names the file's fork
+; (`reload.ward/reap-file-processes!`) — except registered ones, because a node
+; registry can be running a conveyed callback of the file without belonging to
+; it.
+
+(ns reload.ward-reap-test
+  (:require [reload.ward :as ward]))
+
+(def ^:private probe :ward_reap_probe)
+
+(def ^:private file
+  (str "(ns wreap.f)\n"
+       "(deftest spawns-and-leaves\n"
+       "  (let [loose (spawn (fn [] (receive :never :ok)))\n"
+       "        named (spawn (fn [] (receive :stop :ok)))]\n"
+       "    (erlang/register :ward_reap_named named)\n"
+       "    (ets/insert :ward_reap_probe (tuple :loose loose))\n"
+       "    (ets/insert :ward_reap_probe (tuple :named named))\n"
+       "    (is (erlang/is_process_alive loose))))\n"))
+
+(defn- probed [k] (elem (first (ets/lookup probe k)) 1))
+
+(deftest a-files-unlinked-spawn-is-ended-and-registered-processes-are-not
+  (ets/new probe (list :named_table :public))
+  (let [bystander (erlang/spawn (fn [] (receive :stop :ok)))]
+    (erlang/register :ward_reap_bystander bystander)
+    (try
+      (let [r (ward/run (list file))
+            loose (probed :loose)
+            named (probed :named)]
+        (is (:ok? r) (pr-str (:files r)))
+        (is (not (erlang/is_process_alive loose)) "the file's unlinked spawn ended with the file")
+        (is (erlang/is_process_alive named) "a registered process the file started is left alone")
+        (is (erlang/is_process_alive bystander) "an unrelated registered process is untouched")
+        (erlang/exit named :kill))
+      (finally
+        (erlang/exit bystander :kill)
+        (ets/delete probe)))))
