@@ -1,0 +1,127 @@
+; Library state is keyed by its program's context, never by a bare VM-global
+; name: two realms in one VM (one per service or document) run the same SDK
+; libraries side by side and neither finds the other's state.
+;
+; - live.app's session registry is named through `proc.instance/name`: one per
+;   realm env, so the same SID attached concurrently in two realms is two
+;   sessions, each resolving only in its own realm.
+; - live.diff's keyless-warning switch belongs to the program that flips it.
+; - the harness keeper writes one project's documents: one per realm.
+;
+; Run: bin/bl test test/bl/live/realm_library_state_test.bl
+(ns live.realm-library-state.test
+ (:require [live.app :as app] [live.hiccup :as h] [live.diff :as diff] [proc.instance :as instance]
+           [vm.core :as vmc] [harness :as harness] [datom]))
+
+(defn- scratch [label]
+ (let [dir (str (System/tmp_dir!) "/" label "-" (erlang/unique_integer (list :positive)))]
+  (File/mkdir_p! dir)
+  dir))
+
+(defn- realm! [label]
+ (vmc/spawn-vm {:id (str "lrls@" label "-" (erlang/unique_integer (list :positive))) :root (scratch (str "lrls-" label))}))
+
+(defn- application [label]
+ {:home "/" :worlds (fn [_ _] {}) :routes [["/" (fn [_] [:main label])]]})
+
+(defn- in
+ "Call `ns`/`name` with `args` inside realm `vm`, as that realm's own code
+  does: the realm loads the library itself (a shared VM loads it per realm)."
+ [vm ns name & args]
+ (vmc/run vm (fn [] (BeamLisp.Loader/ensure_loaded ns) (apply (BeamLisp.Env/fetch! ns name) args))))
+
+(defn- attach
+ "What a live.app websocket's init does for `sid`, inside realm `vm`."
+ [vm conn sid label]
+ (vmc/run vm
+  (fn []
+   (BeamLisp.Loader/ensure_loaded "live.app")
+   (let [result ((get (BeamLisp.Env/fetch! "live.app" "ws-handlers") :init)
+                 {:app (application label) :me "same-principal" :route "/" :shared conn :observe [] :sid sid})]
+    (get (nth result 1) :srv)))))
+
+(defn- html [pid] (h/hiccup->html (:tree (call pid [:state]))))
+(defn- flush-frames [] (receive _ (flush-frames) (after 0 nil)))
+
+(defn- concurrently
+ "Run every thunk in its own process at once; their values, in order."
+ [thunks]
+ (let [me (erlang/self)
+       refs (doall (for [t thunks]
+                    (let [ref (erlang/make_ref)]
+                     (spawn (fn [] (erlang/send me [ref (try [:ok (t)] (catch e [:error (ex-message e)]))])))
+                     ref)))]
+  (doall (for [ref refs] (receive [r v] :when (= r ref) v (after 20000 [:error :timeout]))))))
+
+(deftest two-realms-run-live-app-sessions-concurrently-without-sharing-them
+ (let [a (realm! "a") b (realm! "b")
+       ca (datom/connect []) cb (datom/connect [])
+       sids (for [i (range 6)] (str "sid-" i))
+       pids (atom [])]
+  (try
+   (is (nil? (in a "live.app" "session-of" "sid-0")) "each realm loads live.app; nothing attached yet")
+   (is (nil? (in b "live.app" "session-of" "sid-0")))
+   ;; both realms attach the SAME six SIDs at the same time
+   (let [results (concurrently
+                  (concat (for [sid sids] (fn [] [:a sid (attach a ca sid (str "ALPHA-" sid))]))
+                          (for [sid sids] (fn [] [:b sid (attach b cb sid (str "BETA-" sid))]))))
+         by (into {} (for [[tag [realm sid pid]] results :when (= :ok tag)] [[realm sid] pid]))]
+    (reset! pids (vals by))
+    (is (= 12 (count by)) (str "every attach succeeded: " (pr-str (remove #(= :ok (first %)) results))))
+    (is (every? erlang/is_pid (vals by)))
+    (is (= 12 (count (set (vals by)))) "one session per realm per SID")
+    (let [ra (in a "proc.instance" "whereis" :live-sessions)
+          rb (in b "proc.instance" "whereis" :live-sessions)]
+     (is (erlang/is_pid ra))
+     (is (erlang/is_pid rb))
+     (is (not= ra rb) "each realm has its own registry")
+     (is (not= ra (BeamLisp.Env/with_env :global #(instance/whereis :live-sessions)))
+         "neither realm uses the global env's registry"))
+    (doseq [sid sids]
+     (is (= (get by [:a sid]) (in a "live.app" "session-of" sid)) "realm a resolves its own session")
+     (is (= (get by [:b sid]) (in b "live.app" "session-of" sid)) "realm b resolves its own session")
+     (is (String/contains? (html (get by [:a sid])) (str "ALPHA-" sid)))
+     (is (not (String/contains? (html (get by [:a sid])) "BETA")))
+     (is (String/contains? (html (get by [:b sid])) (str "BETA-" sid))))
+    ;; a reconnect in realm b finds b's session, never a's
+    (is (= (get by [:b "sid-0"]) (attach b cb "sid-0" "BETA-sid-0"))))
+   (finally
+    (doseq [pid @pids] (when (Process/alive? pid) (stop pid)))
+    (datom/close! ca) (datom/close! cb)
+    (doseq [vm [a b]] (vmc/drain vm) (File/rm_rf! (:root vm)))
+    (flush-frames)))))
+
+(deftest the-keyless-warning-switch-belongs-to-the-realm-that-flips-it
+ (let [a (realm! "warn-a") b (realm! "warn-b")
+       before (diff/keyless-warning?)]
+  (try
+   (in a "live.diff" "set-keyless-warning!" false)
+   (is (= false (in a "live.diff" "keyless-warning?")) "realm a silenced its own")
+   (is (= true (in b "live.diff" "keyless-warning?")) "realm b still warns")
+   (is (= before (diff/keyless-warning?)) "the caller's switch is untouched")
+   (in b "live.diff" "set-keyless-warning!" false)
+   (in a "live.diff" "set-keyless-warning!" true)
+   (is (= true (in a "live.diff" "keyless-warning?")))
+   (is (= false (in b "live.diff" "keyless-warning?")))
+   (finally
+    (in a "live.diff" "set-keyless-warning!" true)
+    (in b "live.diff" "set-keyless-warning!" true)
+    (doseq [vm [a b]] (vmc/drain vm) (File/rm_rf! (:root vm)))))))
+
+(deftest each-realm-starts-its-own-harness-keeper
+ (let [a (realm! "keep-a") b (realm! "keep-b")]
+  (try
+   (let [ka (in a "harness" "start-keeper" (:root a) nil {:step (fn [& _] {:error "no model"})})
+         kb (in b "harness" "start-keeper" (:root b) nil {:step (fn [& _] {:error "no model"})})]
+    (is (erlang/is_pid ka))
+    (is (erlang/is_pid kb))
+    (is (not= ka kb) "realm b does not find realm a's keeper")
+    (is (= ka (in a "harness" "start-keeper" (:root a) nil)) "start is idempotent within a realm")
+    (is (in a "harness" "running?"))
+    (in a "harness" "stop-keeper")
+    (is (not (in a "harness" "running?")))
+    (is (in b "harness" "running?") "stopping realm a's keeper leaves realm b's"))
+   (finally
+    (in a "harness" "stop-keeper")
+    (in b "harness" "stop-keeper")
+    (doseq [vm [a b]] (vmc/drain vm) (File/rm_rf! (:root vm)))))))

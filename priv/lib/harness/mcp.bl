@@ -28,6 +28,7 @@
             [mcp.transport-http :as transport]
             [vm.manager :as mgr]
             [vm.scope :as scope]
+            [proc.instance :as instance]
             [vm.ports :as ports]
             [vm.owner :as owner]
             [web]))
@@ -166,14 +167,17 @@
     (File/write! (str root "/.local/harness/mcp.json") (bl.json/encode cfg))
     url))
 
-(defonce served (atom nil))
+;; Where each project's endpoint is served, by its instance identity (realm env
+;; or application instance): a second realm in the same VM arms its own.
+(defonce served (atom {}))
+(defn- served-key [] (instance/identity :harness.mcp/served))
 
 (defn serve!
   "Arm the harness in this project's VM: the keeper, then the MCP endpoint.
    Idempotent — a second call answers where the first one is serving."
   []
-  (if (some? @served)
-    (assoc @served :already true)
+  (if-let [armed (get @served (served-key))]
+    (assoc armed :already true)
     (let [vm (when-let [id (scope/current)] (mgr/get-vm id))
           root (if (some? vm) (:root vm) (BeamLisp/cwd))
           vm (when (some? vm) (assoc vm :root root))
@@ -188,9 +192,11 @@
                 pid (elem started 1)]
             (erlang/unlink pid)
             (when (some? vm) (owner/adopt (:id vm) :harness-http pid))
-            (reset! served {:url (write-config root port token)
-                            :config (str root "/.local/harness/mcp.json")
-                            :vm (:id vm)})))))))
+            (let [armed {:url (write-config root port token)
+                         :config (str root "/.local/harness/mcp.json")
+                         :vm (:id vm)}]
+              (swap! served assoc (served-key) armed)
+              armed)))))))
 
 (defn run
   "`bl harness` — arm the harness and say how to reach it. In the warm daemon it
