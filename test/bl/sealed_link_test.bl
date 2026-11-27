@@ -2,7 +2,8 @@
  "N3: a sealed image (BeamLisp.Env/seal!) links a global call to the
   procedure its var holds and refuses any later redefinition; a dev image
   keeps today's fetched Var. Sealing is node-wide, so every test restores the
-  dev state in `finally`.")
+  dev state in `finally`."
+ (:require [clojure.re]))
 
 (defn- compile-in [ns source]
  (BeamLisp.Compiler/compile (first (BeamLisp.Reader/read_string source))

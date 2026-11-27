@@ -23,7 +23,7 @@
 ; the point — this file itself must read.
 
 (ns reader_regex_literal_test
-  (:require [clojure.string :as cs]))
+  (:require [clojure.string :as cs] [clojure.re]))
 
 (def bs "\\")
 (def q "\"")
