@@ -341,6 +341,14 @@
    declaration even if the eventual caller changed its search roots."
   [ns fixed]
   :when (string? ns)
+  (ensure_loaded_into ns fixed (BeamLisp.Env/env_id) (realm_facts)))
+
+(defn- ensure_loaded_into
+  "`ensure_loaded_in`, loading into `target-env` (whose realm facts are `realm`)
+   rather than the caller's env. The CALLER stays in its own env throughout:
+   only the loader server works in the target, so an execution scope bound to
+   the caller (a managed generation) is never seen from another env."
+  [ns fixed target-env realm]
   (assert_initialization_allowed! ns)
   (let [loading (Process/get :bl_loading (MapSet/new))]
     (cond
@@ -360,8 +368,8 @@
       (let [dirs (or fixed (Process/get :bl_search_dirs)
                    (erlang/++ (or (Process/get :bl_ambient_dirs) (list (File/cwd!)))
                               (extra_dirs)))
-            caller-env (BeamLisp.Env/env_id)
-            caller-realm (realm_facts)
+            caller-env target-env
+            caller-realm realm
             ;; Optional, already-loaded diagnostics only: never require a
             ;; telemetry library while bootstrapping that library's loader.
             timing (optional_timing)
@@ -1745,7 +1753,10 @@
         (let [owner (deferred_owner target)]
           (if (or (erlang/== nil owner) (erlang/== owner (BeamLisp.Env/env_id)))
             (ensure_loaded_in target dirs)
-            (BeamLisp.Env/with_env owner (fn [] (ensure_loaded_in target dirs))))
+            ;; Into the declaring env, without switching the caller to it.
+            (ensure_loaded_into target dirs owner
+              (if (erlang/== owner :global) nil
+                (BeamLisp.Env/with_env owner (fn [] (realm_facts))))))
           :ok)))))
 
 (defn load_candidates
