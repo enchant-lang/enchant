@@ -1,0 +1,71 @@
+; test/bl/system/shadowed_test.bl — a local called where the var it shadows was meant.
+;
+; Backdesk transfer_pickup_test bound `first` to a plan map and then wrote
+; `(first (filter …))`: the map was called, answered nil, and two unrelated
+; assertions failed. system.shadowed classifies what each called local holds;
+; system.undefined reports the ones that hold a known value and shadow a var.
+;
+; Run: bl test test/bl/system/shadowed_test.bl
+(ns system.shadowed-test
+  (:require [system.undefined :as undefined] [system.shadowed :as shadowed]))
+
+(defn- shadowed [src] (mapv (juxt :var :line) (:shadowed-calls (undefined/check-source src "fixture.bl"))))
+
+(deftest the-transfer-pickup-shape-is-reported
+  (is (= [["first" 3]]
+         (shadowed "(ns s.pickup)\n(defn pick [plan xs]\n  (let [first (assoc plan :x 1)] [(:x first) (first (filter odd? xs))]))\n"))))
+
+(deftest values-of-every-kind-are-reported
+  (is (= [["count" 2] ["name" 3] ["key" 4] ["first" 5]]
+         (shadowed (str "(ns s.kinds)\n"
+                        "(defn a [] (let [count {:n 1}] (count :n)))\n"
+                        "(defn b [] (let [name \"x\"] (name :y)))\n"
+                        "(defn c [m] (let [{:keys [key]} m] [(:id key) (key 1)]))\n"
+                        "(defn d [] (loop [first [1 2]] (first 0)))\n")))))
+
+(deftest a-local-that-is-a-function-is-not-reported
+  (is (= [] (shadowed (str "(ns s.fns)\n"
+                           "(defn a [x] (let [first (fn [c] (nth c 0))] (first x)))\n"
+                           "(defn b [x] (letfn [(first [c] (nth c 0))] (first x)))\n"
+                           "(defn c [x] (let [map (partial mapv inc)] (map x)))\n"
+                           "(defn d [x] (let [count count] (count x)))\n"
+                           "(defn e [x] (let [str (comp str inc)] (str x)))\n"
+                           "(defn f [x] (loop [inc inc n 0] (if (< n 2) (recur inc (inc n)) n)))\n")))))
+
+(deftest a-call-result-that-is-only-called-is-a-function
+  ;; fetched or built functions: every such local measured in priv/ and
+  ;; test/bl held a function
+  (is (= [] (shadowed (str "(ns s.built)\n"
+                           "(defn a [] (let [inc (BeamLisp.Env/fetch! \"core\" \"inc\")] (inc 1)))\n"
+                           "(defn b [f] (let [keep (identity f)] (keep 1)))\n"
+                           "(defn c [] (let [tuple (fn [& xs] xs)] (tuple 1 2)))\n")))))
+
+(deftest a-call-result-also-used-as-a-value-is-reported
+  ;; smt_parity_test's `verdict`: compared as a string, then called
+  (is (= [["verdict" 3]]
+         (shadowed (str "(ns s.verdict)\n(defn verdict [x] (str x))\n"
+                        "(defn f [p] (let [verdict (verdict p)] (if (= \"unknown\" verdict) (verdict p) verdict)))\n")))))
+
+(deftest an-optional-function-tested-for-presence-is-not-reported
+  ;; Backdesk desk.pipeline's `owns?` and desk.platform.inventory's `project`
+  (is (= [] (shadowed (str "(ns s.optional)\n(defn project [x] x)\n"
+                           "(defn a [opts] (let [{:keys [first]} opts] (when first (first 1))))\n"
+                           "(defn b [k] (let [project (get {:a inc} k)] (when (and k project) (project 1))))\n")))))
+
+(deftest a-parameter-is-the-callers-and-is-not-reported
+  ;; `(apply-to map x)` with a function passed in is ordinary higher-order code.
+  (is (= [] (shadowed "(ns s.params)\n(defn apply-to [map x] (map x))\n(defn g [first] ((fn [first] (first 1)) first))\n"))))
+
+(deftest a-value-that-shadows-nothing-is-not-reported
+  ;; Calling a map as a lookup is legal; it only misleads when it hides a var.
+  (is (= [] (shadowed "(ns s.lookup)\n(defn a [] (let [m {:a 1} ks #{:a}] [(m :a) (ks :a)]))\n"))))
+
+(deftest a-local-shadowing-an-own-definition-is-reported
+  (is (= [["helper" 3]]
+         (shadowed "(ns s.own)\n(defn helper [x] x)\n(defn f [] (let [helper {:a 1}] (helper :a)))\n"))))
+
+(deftest the-walk-classifies-what-each-called-local-holds
+  (let [env (BeamLisp.Compiler/new_env "user")
+        node (compiler/compile (first (to-list (BeamLisp.Reader/read_string "(fn [p] (let [v {:a 1} f (fn [x] x)] [(v 1) (f 1) (p 1)]))"))) env)
+        classes (into {} (map (juxt :name :class) (shadowed/calls node)))]
+    (is (= {"v" :data "f" :fn "p" :param} classes) (pr-str (shadowed/calls node)))))

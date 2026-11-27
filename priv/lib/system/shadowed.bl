@@ -1,0 +1,185 @@
+; system/shadowed.bl — a local called where the var it shadows was meant.
+;
+; ── The bug this names ───────────────────────────────────────────────────
+;
+; `(let [first (plan …)] … (first (filter …)))`: the local `first` holds a
+; map, and the call meant for core `first` calls the map instead. That is
+; legal (a map is a function of its keys), so nothing raises: the call answers
+; nil and the failure surfaces far away (Backdesk transfer_pickup_test, two
+; confusing failures from one nil).
+;
+; ── The rule ─────────────────────────────────────────────────────────────
+;
+; A call whose head is a LOCAL that holds a non-function, and whose name would
+; otherwise resolve to a var (own namespace, refer, core, sugar). The
+; compiler's ANF already decided the head is a local; this pass classifies
+; what the local is bound to:
+;
+;   :fn       a `fn`/`letfn` value (fixed or variadic), a loop or fn
+;             scaffold, a host function reference, or the result of a
+;             fn-returning core call (`partial`, `comp`, `complement`,
+;             `constantly`, `juxt`, `fnil`, `memoize`, `some-fn`, `every-pred`)
+;   :data     a literal or a collection built in place
+;   :result   the result of any other call, including a destructured part
+;   :param    a fn parameter: its value is the caller's
+;   :unknown  a var's value, a branch, anything not decided here
+;
+; A finding is a call through a :data local, or through a :result local that
+; the same code ALSO consumes as data — compares it (`=`, `not=`), looks into
+; it (`(:k x)`, `get`, `get-in`, `contains?`, `count`, `nth`, `keys`…), or
+; builds from it (`assoc`, `conj`, `merge`, `str`…). Code that treats a name as
+; data and then calls it is the bug (smt_parity_test's `verdict`, compared to
+; "unknown" and then called). A call result that is only called, passed on, or
+; tested for presence (`(when owns? …)`) is how a fetched, built or optional
+; function is spelled — on priv/, test/bl and Backdesk every such local was a
+; function. Parameters are left out: of 14 parameter calls that would have
+; matched in priv/, test/bl and Backdesk, 13 were higher-order functions
+; (`(defn apply-to [map x] (map x))`); :unknown is not evidence either. The resolver that says whether the name shadows a var
+; belongs to system.undefined, which judges `calls` after the last form.
+
+(ns system.shadowed
+  (:require [system.ir :as ir]))
+
+(def ^:private fn-returning
+  #{"partial" "comp" "complement" "constantly" "juxt" "fnil" "memoize" "some-fn" "every-pred"})
+
+(defn base-name
+  "The source name of a compiled local (`first_15` → `first`), or nil for a
+   compiler-made one (`letfn-tbl__23__c_24`, `p1__…`)."
+  [s]
+  (when (string? s)
+    (let [m (Regex/run (Regex/compile! "^(.+)_[0-9]+$") s)]
+      (when (and m (not (String/contains? (second m) "__")))
+        (second m)))))
+
+(defn- letfn-slot?
+  ;; letfn binds each name from its table: (Rt/get (Refs/deref tbl) :name)
+  [node]
+  (and (= :remote (:op node)) (= :get (:fun node))
+       (let [arg (first (to-list (:args node)))]
+         (and (= :remote (:op arg)) (= :deref (:fun arg))
+              (let [tbl (first (to-list (:args arg)))]
+                (and (= :var (:op tbl)) (String/starts_with? (str (:name tbl)) "letfn-tbl")))))))
+
+(defn- dispatch-fn?
+  ;; a multi-arity or variadic fn value: {:$blfn arity-map variadic}
+  [node]
+  (and (= :tuple (:op node))
+       (let [head (first (to-list (:elems node)))]
+         (and (= :lit (:op head)) (= :$blfn (:val head))))))
+
+(defn- init-class [node scope]
+  (let [op (:op node)]
+    (cond
+      (not (ir/node? node)) :unknown
+      (or (= :fn op) (ir/self-scaffold? node) (dispatch-fn? node)) :fn
+      (= :var op) (get scope (:name node) :unknown)
+      (contains? #{:global :binding :if :case :do :try :recv} op) :unknown
+      (and (= :remote op) (= :remote_fun (:fun node))) :fn
+      (letfn-slot? node) :fn
+      (and (= :invoke op) (= :global (:op (:callee node))) (contains? fn-returning (:name (:callee node)))) :fn
+      (contains? #{:lit :map :tuple :struct :cons :enil :arith} op) :data
+      (contains? #{:invoke :remote :apply} op) :result
+      :else :unknown)))
+
+(def ^:private data-consumers
+  ;; the linked core/rt functions a data value is handed to (compiled as
+  ;; direct calls into BeamLisp.Ns.Rt / BeamLisp.Ns.Core)
+  #{:eqv := :not= :get :get-in :contains? :count :nth :keys :vals :empty? :seq :first :second :rest
+    :last :assoc :assoc-in :update :update-in :dissoc :conj :into :merge :select-keys :str :str_v
+    :subs :name :keyword :compare})
+
+(def ^:private data-modules #{:Elixir.BeamLisp.Ns.Rt :Elixir.BeamLisp.Ns.Core})
+
+(defn- arg-vars [node]
+  ;; the locals passed directly (or in a literal argument list) to a call
+  (cond
+    (= :var (:op node)) [(:name node)]
+    (= :cons (:op node)) (concat (arg-vars (:head node)) (arg-vars (:tail node)))
+    :else []))
+
+(declare walk)
+
+(defn- clauses [cls scope bind state]
+  (reduce (fn [state cl]
+            (let [scope (bind scope cl)]
+              (reduce (fn [s child] (walk child scope s)) state
+                      (filter some? (list (:guard cl) (:body cl))))))
+          state cls))
+
+(defn- params
+  ;; a fn clause binds its :pats; a defn clause its :params (plain pvars)
+  [scope cl]
+  (reduce (fn [s v] (assoc s v :param)) scope
+          (concat (ir/clause-pattern-vars cl)
+                  (keep (fn [p] (when (= :pvar (:pop p)) (:name p))) (to-list (or (:params cl) []))))))
+
+(defn- embedded [v acc]
+  (cond
+    (and (map? v) (= :defn-clause (get v :op))) (conj acc v)
+    (erlang/is_tuple v) (reduce (fn [a x] (embedded x a)) acc (erlang/tuple_to_list v))
+    (erlang/is_list v) (reduce (fn [a x] (embedded x a)) acc v)
+    :else acc))
+
+(defn- loop-binder [classes]
+  (fn [s cl]
+    (reduce (fn [s [i p]]
+              (if (= :pvar (:pop p)) (assoc s (:name p) (get classes i :param))
+                (reduce (fn [s v] (assoc s v :param)) s (ir/pattern-vars p))))
+            s (map-indexed (fn [i p] [i p]) (to-list (:pats cl))))))
+
+(defn- walk [node scope state]
+  (if-not (ir/node? node) state
+    (let [op (:op node)]
+      (cond
+        (= :let op)
+        (let [state (walk (:init node) scope state)]
+          (walk (:body node) (assoc scope (:name node) (init-class (:init node) scope)) state))
+
+        ;; a loop: the scaffold applied to the initial values, which bind the
+        ;; inner fn's parameters positionally
+        (and (= :apply op) (ir/self-scaffold? (:fn node)))
+        (let [args (to-list (:args node))
+              state (reduce (fn [s x] (walk x scope s)) state args)
+              inner (ir/scaffold-inner (:fn node))]
+          (if (= :fn (:op inner))
+            (clauses (:clauses inner) scope (loop-binder (mapv #(init-class % scope) args)) state)
+            state))
+
+        (= :fn op) (clauses (:clauses node) scope params state)
+        (= :lit op) (clauses (embedded (:val node) []) scope params state)
+        (= :defn-clause op) (clauses [node] scope params state)
+
+        ;; a local handed to a data operation
+        (and (= :remote op) (contains? data-modules (:mod node)) (contains? data-consumers (:fun node)))
+        (reduce (fn [s child] (walk child scope s))
+                (update state :data-uses into (mapcat arg-vars (to-list (:args node))))
+                (ir/child-nodes node))
+
+        ;; a keyword lookup: (:k local)
+        (and (= :invoke op) (= :lit (:op (:callee node))) (keyword? (:val (:callee node))))
+        (walk (:arguments node) scope (update state :data-uses into (arg-vars (:arguments node))))
+
+        (and (= :invoke op) (= :var (:op (:callee node))))
+        (let [callee (:callee node)
+              state (if (base-name (:name callee))
+                      (update state :calls conj {:local (:name callee) :name (base-name (:name callee))
+                                                 :class (get scope (:name callee) :param)})
+                      state)]
+          (walk (:arguments node) scope state))
+
+        :else (reduce (fn [s child] (walk child scope s)) state (ir/child-nodes node))))))
+
+(defn calls
+  "Every call through a local in compiled ANF `node`:
+   `{:local compiled-name :name source-name :class … :data-use? bool}`."
+  [node]
+  (let [state (walk node {} {:calls [] :data-uses #{}})]
+    (mapv #(assoc % :data-use? (contains? (:data-uses state) (:local %))) (:calls state))))
+
+(defn suspect?
+  "Whether a call through this local is a finding when its name shadows a var:
+   it holds data, or a call result the code also consumes as data."
+  [call]
+  (or (= :data (:class call))
+      (and (= :result (:class call)) (:data-use? call))))
