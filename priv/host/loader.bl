@@ -1150,8 +1150,12 @@
    re-raise; the requiring namespace is restored on every exit path."
   [ns path content]
   (assert_initialization_allowed! ns)
-  (let [prev-ns (BeamLisp.Env/current_ns)]
+  (let [prev-ns (BeamLisp.Env/current_ns)
+        ;; the request's phase while this file loads: a warm client whose command
+        ;; has printed nothing shows it (vm.wire `phase-of`)
+        prev-phase (Process/get :bl_request_phase)]
     (clojure_prelude! path)
+    (Process/put :bl_request_phase (erlang/iolist_to_binary (list "loading " ns " from " path)))
 
     (try
       (with_load_path (Path/dirname path)
@@ -1198,6 +1202,8 @@
           (erlang/apply :erlang :raise
             (list :exit (erlang/element 2 e) __STACKTRACE__))))
       (finally
+        (if (erlang/== nil prev-phase) (Process/delete :bl_request_phase)
+          (Process/put :bl_request_phase prev-phase))
         (BeamLisp.Env/in_ns prev-ns)))
 
     :ok))
