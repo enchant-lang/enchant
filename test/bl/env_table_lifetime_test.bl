@@ -1,0 +1,179 @@
+; env_table_lifetime_test.bl — the node-wide Env tables outlive the Env Agent.
+;
+; `:beam_lisp_vars` and the other shared Env tables are read directly by every
+; caller (var deref, loader marks, code leases, owner index). They used to be
+; created by, and therefore owned by, the `BeamLisp.Env` Agent: when that one
+; worker died (a crash before its one_for_one restart, or the supervisor
+; stopping it during VM shutdown) the tables died with it and every caller
+; failed with an ETS `badarg` ("the table identifier does not refer to an
+; existing ETS table").
+;
+; Each scenario runs in a fresh CHILD VM: killing the Env of the VM running
+; this suite would take the test runner's own var table with it, which is the
+; bug, not a test of it. The child prints one `key=value` line per observation
+; and this suite asserts on them.
+;
+; Run: bin/bl test test/bl/env_table_lifetime_test.bl
+
+(ns env.table-lifetime-test)
+
+(defn- tmp-dir []
+  (str (System/get_env "HOME") "/tmp/bl_env_table_lifetime_" (erlang/unique_integer (list :positive))))
+
+; `-pa` prepends, so the last directory named wins: the application callback
+; compiled from this checkout's source stands in for the floor's.
+(defn- child-code-args [app-dir]
+  (concat (mapcat (fn [p] (list "-pa" (erlang/list_to_binary p))) (code/get_path))
+          (list "-pa" app-dir)))
+
+(defn- compile-application! [dir]
+  (BeamLisp.AOT/compile_host_file (Path/join (BeamLisp/cwd) "priv/host/application.bl")
+    (list (tuple :module :Elixir.BeamLisp.Application) (tuple :output_dir dir)
+          (tuple :load? false) (tuple :behaviour :Elixir.Application))))
+
+(def ^:private shared-tables
+  "[:beam_lisp_vars, :beam_lisp_code_leases, :beam_lisp_lock_waiters, :beam_lisp_owner_index, :beam_lisp_owner_revisions, :beam_lisp_ops, :beam_lisp_native_declarations]")
+
+(defn- prelude []
+  (str
+    "tables = " shared-tables "\n"
+    "exists = fn -> Enum.map(tables, &(:ets.whereis(&1) != :undefined)) end\n"
+    "say = fn k, v -> IO.puts(k <> \"=\" <> inspect(v, limit: :infinity)) end\n"
+    "probe = fn f -> try do {:ok, f.()}\n"
+    "  rescue e -> {:raise, e.__struct__, Exception.message(e)}\n"
+    "  catch k, e -> {k, e} end end\n"
+    "{:ok, _} = Application.ensure_all_started(:beam_lisp)\n"
+    "say.(\"eval\", BeamLisp.eval(\"(ns lifetime.probe) (def v 42) v\"))\n"
+    "BeamLisp.Env.attach(:global)\n"
+    "BeamLisp.Env.mark_loaded(\"lifetime.probe\")\n"
+    "say.(\"lookup-before\", match?({:ok, _}, BeamLisp.Env.lookup({\"lifetime.probe\", \"v\"})))\n"
+    "say.(\"loaded-before\", BeamLisp.Env.loaded_ns?(\"lifetime.probe\"))\n"
+    "say.(\"fetch-before\", BeamLisp.Env.fetch(\"lifetime.probe\", \"v\"))\n"
+    "say.(\"seeded-before\", BeamLisp.Env.seeded?())\n"
+    "say.(\"exists-before\", exists.())\n"
+    "say.(\"vars-before\", :ets.info(:beam_lisp_vars, :size) > 1000)\n"
+    "say.(\"seen-before\", :ets.match_object(:beam_lisp_vars, {{:bl_realm_unit_seen, :_}, :_}) |> length())\n"
+    "say.(\"owner-is-env\", :ets.info(:beam_lisp_vars, :owner) == Process.whereis(BeamLisp.Env))\n"
+    ; A caller that keeps reading through the registry, as compiled code does.
+    "parent = self()\n"
+    "reader = spawn(fn ->\n"
+    "  BeamLisp.Env.attach(:global)\n"
+    "  loop = fn loop, n ->\n"
+    "    r = probe.(fn -> {BeamLisp.Env.fetch(\"lifetime.probe\", \"v\"), BeamLisp.Env.lookup({\"lifetime.probe\", \"v\"}), BeamLisp.Env.loaded_ns?(\"lifetime.probe\")} end)\n"
+    "    case r do\n"
+    "      {:ok, {{:ok, 42}, {:ok, _}, true}} -> receive do :stop -> send(parent, {:reader, :ok, n}) after 0 -> loop.(loop, n + 1) end\n"
+    "      failure -> send(parent, {:reader, failure, n})\n"
+    "    end\n"
+    "  end\n"
+    "  loop.(loop, 0)\n"
+    "end)\n"
+    "Process.sleep(50)\n"
+    "reader_result = fn ->\n"
+    "  send(reader, :stop)\n"
+    "  receive do {:reader, r, _n} -> r after 10000 -> :timeout end\n"
+    "end\n"))
+
+(defn- run-child [body]
+  (let [dir (tmp-dir) script (Path/join dir "child.exs") app-dir (Path/join dir "app")]
+    (File/mkdir_p! app-dir)
+    (try
+      (compile-application! app-dir)
+      (File/write! script (str (prelude) body "IO.puts(\"done\")\n"))
+      (let [r (System/cmd "elixir" (to-list (concat (child-code-args app-dir) (list script)))
+                          (to-list [(tuple :stderr_to_stdout true)]))]
+        (tuple (elem r 1) (elem r 0)))
+      (finally (File/rm_rf! dir)))))
+
+(defn- has [text line] (includes? text (str line "\n")))
+
+(def ^:private crash-script
+  (str
+    "old = Process.whereis(BeamLisp.Env)\n"
+    "ref = Process.monitor(old)\n"
+    ; Hold the restart so the window between death and restart is observable.
+    ":sys.suspend(BeamLisp.Supervisor)\n"
+    "Process.exit(old, :kill)\n"
+    "receive do {:DOWN, ^ref, _, _, _} -> :ok end\n"
+    "Process.sleep(50)\n"
+    "say.(\"exists-while-dead\", exists.())\n"
+    "say.(\"reader-while-dead\", reader_result.())\n"
+    "say.(\"agent-call-while-dead\", probe.(fn -> BeamLisp.Env.mark_loaded(\"lifetime.other\") end))\n"
+    ":sys.resume(BeamLisp.Supervisor)\n"
+    "wait = fn wait -> case Process.whereis(BeamLisp.Env) do nil -> Process.sleep(5); wait.(wait); p -> p end end\n"
+    "new = wait.(wait)\n"
+    "say.(\"restarted\", is_pid(new) and new != old)\n"
+    "say.(\"exists-after-crash\", exists.())\n"
+    "say.(\"owner-after-crash-is-new-env\", :ets.info(:beam_lisp_vars, :owner) == new)\n"
+    "say.(\"seeded-after-crash\", BeamLisp.Env.seeded?())\n"
+    "say.(\"loaded-after-crash\", probe.(fn -> BeamLisp.Env.loaded_ns?(\"lifetime.probe\") end))\n"
+    "say.(\"fetch-after-crash\", probe.(fn -> BeamLisp.Env.fetch(\"lifetime.probe\", \"v\") end))\n"
+    "say.(\"seen-after-crash\", :ets.match_object(:beam_lisp_vars, {{:bl_realm_unit_seen, :_}, :_}) |> length())\n"
+    ; The language is rebuilt by the same path that built it: BeamLisp.init/0.
+    "say.(\"reseed-eval\", probe.(fn -> BeamLisp.eval(\"(+ 40 2)\") end))\n"
+    "say.(\"reload-eval\", probe.(fn -> BeamLisp.eval(\"(ns lifetime.probe) (def v 43) v\") end))\n"))
+
+(def ^:private stop-script
+  (str
+    "Application.stop(:beam_lisp)\n"
+    "say.(\"env-after-stop\", Process.whereis(BeamLisp.Env))\n"
+    "say.(\"exists-after-stop\", exists.())\n"
+    "say.(\"reader-after-stop\", reader_result.())\n"
+    "say.(\"agent-call-after-stop\", probe.(fn -> BeamLisp.Env.mark_loaded(\"lifetime.other\") end))\n"
+    "say.(\"read-after-stop\", probe.(fn -> BeamLisp.Env.fetch(\"lifetime.probe\", \"v\") end))\n"
+    ; Starting again is a fresh epoch: the tables are reset, then reseeded.
+    "{:ok, _} = Application.ensure_all_started(:beam_lisp)\n"
+    "say.(\"restart-eval\", probe.(fn -> BeamLisp.eval(\"(+ 1 2)\") end))\n"
+    "BeamLisp.Env.attach(:global)\n"
+    "say.(\"loaded-after-app-restart\", BeamLisp.Env.loaded_ns?(\"lifetime.probe\"))\n"))
+
+(def ^:private all-present "[true, true, true, true, true, true, true]")
+
+(defn- no-missing-table [text]
+  (is (not (includes? text "does not refer to an existing ETS table")) text)
+  (is (not (includes? text "table identifier")) text))
+
+(deftest env-crash-keeps-the-tables-and-starts-a-fresh-epoch
+  (let [r (run-child crash-script) text (elem r 1)]
+    (is (= 0 (elem r 0)) text)
+    (is (has text "eval=42") text)
+    (is (has text "loaded-before=true") text)
+    (is (has text "lookup-before=true") text)
+    (is (has text "fetch-before={:ok, 42}") text)
+    (is (has text (str "exists-before=" all-present)) text)
+    ; The Env Agent is a worker; it does not own the shared tables.
+    (is (has text "owner-is-env=false") text)
+    ; Between death and restart a reader keeps reading the frozen epoch, and
+    ; a call that needs the Env itself is refused by name.
+    (is (has text (str "exists-while-dead=" all-present)) text)
+    (is (has text "reader-while-dead=:ok") text)
+    (is (includes? text "agent-call-while-dead={:raise, RuntimeError, \"bl Env is not running") text)
+    (is (has text "restarted=true") text)
+    (is (has text (str "exists-after-crash=" all-present)) text)
+    (is (has text "owner-after-crash-is-new-env=false") text)
+    ; A new Env is a new custody epoch: vars, loaded marks and realm-unit
+    ; marks are reset TOGETHER, so nothing claims a load the vars lack.
+    (is (has text "seeded-after-crash=false") text)
+    (is (has text "loaded-after-crash={:ok, false}") text)
+    (is (has text "fetch-after-crash={:ok, :error}") text)
+    (is (has text "seen-after-crash=0") text)
+    ; And rebuilt deterministically by the path that built it.
+    (is (has text "reseed-eval={:ok, 42}") text)
+    (is (has text "reload-eval={:ok, 43}") text)
+    (no-missing-table text)
+    (is (has text "done") text)))
+
+(deftest env-shutdown-reports-bl-stopping-not-a-missing-table
+  (let [r (run-child stop-script) text (elem r 1)]
+    (is (= 0 (elem r 0)) text)
+    (is (has text "env-after-stop=nil") text)
+    ; The tables outlive the application: a straggler reads the frozen epoch.
+    (is (has text (str "exists-after-stop=" all-present)) text)
+    (is (has text "reader-after-stop=:ok") text)
+    (is (has text "read-after-stop={:ok, {:ok, 42}}") text)
+    ; What needs the Env itself is refused, by name, as a stopping runtime.
+    (is (includes? text "agent-call-after-stop={:raise, RuntimeError, \"bl is stopping") text)
+    ; Starting again is a fresh epoch, reseeded by the application start.
+    (is (has text "restart-eval={:ok, 3}") text)
+    (is (has text "loaded-after-app-restart=false") text)
+    (no-missing-table text)
+    (is (has text "done") text)))
