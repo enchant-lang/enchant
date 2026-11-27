@@ -27,6 +27,39 @@ shared. Realm envs are made only by `vm.core/realm-env`, which records the key f
 see [`namespace-ownership.md`](namespace-ownership.md). `test/bl/realm_namespace_test.bl`
 and `test/bl/realm_code_identity_test.bl` pin it.
 
+**A working directory per command (built, `shared-vm/cwd`).** A VM has one OS cwd;
+a shared VM serves clients from many directories. Measured with the v2026.13
+candidate: electrimaroc's host read `apps/travaux/priv/dossier-design.css` at
+request time (HTTP 500), the cocompany app read `report/css/history.css` at load and
+knowledger-next read `apps/practice/src/practice/chat.bl` at load, all against the
+VM's cwd: `could not read file`. All three work cold. Now:
+
+- A command's working directory is the client's cwd (`BeamLisp/with_cwd`, bound by
+  `bl.daemon` from the request frame); a realm's own members (index owner,
+  schedules) work in the realm root. It is conveyed with the rest of the execution
+  context (`BeamLisp.Env/capture`/`bind`: `spawn`, `future`, tasks, servers,
+  Bandit handlers), so a process a command starts resolves where the command does.
+- **One resolver.** `BeamLisp/resolve_path` resolves a relative path against it,
+  under one rule table, `BeamLisp/path_rule` (priv/host/beam_lisp.bl). The compiler
+  applies the table to every static host call (`compiler.bl` `path-remote-call`),
+  RT to a host handle invoked by value (`rt.bl`, `BeamLisp/path_apply`), and
+  `System/cmd`/`System/shell` default `:cd` to it (`BeamLisp.Env/os_cmd`). Covered:
+  `File/*` (read, write, ls, stat, rm, mkdir, cp, rename, touch, open, stream!,
+  ln, chmod…; `File/cwd`, `File/cwd!`, `File/ls` with no argument), `Path/expand`,
+  `Path/absname`, `Path/relative_to_cwd`, `Path/wildcard`, `:file`, `:filelib`,
+  `:filename/absname`, `Plug.Conn/send_file`, and so `slurp`/`spit`/`read-lines` and
+  every library helper built on them. `BeamLisp/cwd` answers the same directory.
+- **Cold is unchanged.** With no working directory bound the resolver returns the
+  path as written and the OS resolves it (`request_cwd_test`).
+- **The program's responsibility** (not intercepted, by construction): code bl does
+  not compile — Elixir/Erlang dependencies (Plug.Static `:from`, Bandit, a NIF), an
+  `erlang/apply` whose module or function is computed, `os/cmd` and `open_port`
+  (they take no `:cd`; pass `{:cd dir}` to a port), and `File/cd`, which moves the
+  whole VM and every realm in it. Hand those an absolute path:
+  `(Path/expand "x")` or `(BeamLisp/resolve_path "x")`. The std/lib tree was audited
+  for such calls (`erlang/apply :file …`, `open_port`): each passes an absolute path
+  (registry, ports, gateway, inventory, caches under XDG directories).
+
 **Not isolated (measured).** *Environment.* A project's `:env` is written into the
 node's OS environment by `bl.cli/with-project`, so a process that never bound a
 project reads the last one's values. *Registered names.* A named process, an ETS
