@@ -1,0 +1,129 @@
+; realm_path_shadow_test.bl — the same argv means the same code, cold and in a realm.
+;
+; Seen with the v2026.13 candidate (loom-kit on a shared VM): `bl --share-vm --root
+; CWD serve -p CWD/research/loom-style examples/loom/kit.bl`. The `-p` directory holds
+; newer copies of loom.* namespaces that the platform's lib tier also ships. Cold, the
+; directory is first on the search path, so its loom.tone wins and the kit runs. In a
+; realm the platform kept the name (only env.bl's :shadow could take it), the
+; project's loom.paint compiled against the platform's loom.tone, and the load failed
+; as `SDK declaration metadata is unavailable for loom.tone/ladder`.
+;
+; The rule pinned here: a `-p` directory (or env.bl :paths) that defines a namespace a
+; library tier also defines is that realm's shadow, as if declared in :shadow —
+; recorded when the directory joins the realm's path, compiled as R<key>, seen by that
+; realm only, even when the VM already runs the platform's copy. A realm that already
+; runs the platform's copy refuses the directory, naming both files. A directory never
+; replaces a namespace the runtime itself runs on (std, boot): requiring one is a named
+; refusal listing them.
+;
+; Run: bin/bl test test/bl/realm_path_shadow_test.bl
+
+(ns realm-path-shadow-test
+  (:require [vm.core :as vmc]))
+
+(def SHADOW-DIR (Path/expand "test/bl/fixtures/realm_ns/shadow"))
+(def SHADOWED "system.ir-smells")      ; a lib-tier namespace; the fixture replaces it
+(def FIXTURE (str SHADOW-DIR "/system/ir_smells.bl"))
+
+(defn- scratch [label]
+  (let [dir (str (System/tmp_dir!) "/" label "-" (erlang/unique_integer (list :positive)))]
+    (File/mkdir_p! dir)
+    dir))
+
+(defn- realm! [label]
+  (vmc/spawn-vm {:id (str "rps@" label) :root (scratch (str "rps-root-" label))}))
+
+(defn- in [vm f]
+  (vmc/run vm (fn [] (try (f) (catch e [:raised (ex-message e)])))))
+
+(defn- eval-in [vm src]
+  (in vm (fn [] (BeamLisp.Compiler/eval_string src (BeamLisp.Compiler/new_env "user") "rps"))))
+
+(defn- loaded-names [] (set (map (fn [m] (Atom/to_string m)) (map first (code/all_loaded)))))
+
+(defn- done! [& vms]
+  (doseq [vm vms] (vmc/drain vm) (File/rm_rf! (:root vm))))
+
+(defn- platform-loaded!
+  "What kit's realm met: the VM already runs the platform's copy (another realm, or a
+   library the platform loaded, required it)."
+  []
+  ;; a closure run in another env sees that env's vars, not this namespace's:
+  ;; every value it needs is bound to a local first
+  (let [ns SHADOWED]
+    (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Loader/ensure_loaded ns))))
+  (is (BeamLisp.Env/loaded_ns? SHADOWED)))
+
+(defn- raised? [r needle]
+  (and (vector? r) (= :raised (first r)) (String/contains? (second r) needle)))
+
+(deftest the-same-argv-resolves-the-same-file-cold-and-in-a-realm
+  (platform-loaded!)
+  (let [cold (BeamLisp.Env/fork :global)
+        vm (realm! "same")
+        dir SHADOW-DIR ns SHADOWED]
+    (try
+      (testing "cold: the -p directory is first on the search path"
+        (let [r (BeamLisp.Env/with_env cold
+                  (fn []
+                    (BeamLisp.Env/add_search_path dir)
+                    [(BeamLisp.Loader/source_path ns) (BeamLisp.Loader/ns_home ns)]))]
+          (is (= FIXTURE (first r)) (pr-str r))
+          (is (= :global (second r)) "no realm: the tree's own copy, as before")))
+      (testing "in a realm, the same -p: the same file, as the realm's shadow"
+        (is (= [FIXTURE :shadow]
+               (in vm (fn []
+                        (BeamLisp.Env/add_search_path dir)
+                        [(BeamLisp.Loader/source_path ns) (BeamLisp.Loader/ns_home ns)]))))
+        (is (= "the project's"
+               (eval-in vm (str "(ns user (:require [" SHADOWED " :as s])) (s/whose)")))
+            "and it runs, although the VM already runs the platform's copy")
+        (is (contains? (loaded-names) (str "Elixir.BeamLisp.Ns.R" (:key vm) ".System.Ir-smells"))
+            "compiled under the realm's key")
+        (is (= :Elixir.BeamLisp.Ns.System.Ir-smells (BeamLisp.Link/module_for SHADOWED))
+            "the platform's module keeps its name for everyone else"))
+      (finally (BeamLisp.Env/destroy cold) (done! vm)))))
+
+(deftest two-realms-one-shadowing-one-not-each-see-their-own
+  (platform-loaded!)
+  (let [a (realm! "own") b (realm! "platform") dir SHADOW-DIR
+        src (str "(ns user (:require [" SHADOWED " :as s])) ")]
+    (try
+      (in a (fn [] (BeamLisp.Env/add_search_path dir)))
+      (is (= "the project's" (eval-in a (str src "(s/whose)"))))
+      (is (= :Elixir.BeamLisp.Ns.System.Ir-smells
+             (eval-in b (str src "(BeamLisp.Link/module_for \"" SHADOWED "\")")))
+          "the realm without the directory links the platform's module")
+      (is (vector? (eval-in b (str src "(s/whose)")))
+          "and does not see the other realm's definitions")
+      (is (= "the project's" (eval-in a "(system.ir-smells/whose)")) "a still sees its own")
+      (finally (done! a b)))))
+
+(deftest a-directory-cannot-shadow-what-the-realm-already-runs
+  (platform-loaded!)
+  (let [vm (realm! "late") dir SHADOW-DIR]
+    (try
+      (eval-in vm (str "(ns user (:require [" SHADOWED "])) 1"))
+      (let [r (in vm (fn [] (BeamLisp.Env/add_search_path dir)))]
+        (is (raised? r "-p REFUSED") (pr-str r))
+        (is (raised? r SHADOWED) "names the namespace")
+        (is (raised? r FIXTURE) "the directory's file")
+        (is (raised? r "lib/system/ir_smells.bl") "and the platform's file the realm runs"))
+      (is (not (contains? (set (in vm (fn [] (BeamLisp.Env/search_paths)))) SHADOW-DIR))
+          "the directory did not join the realm's path")
+      (finally (done! vm)))))
+
+(deftest a-directory-never-replaces-the-runtimes-own-namespaces
+  (let [dir (scratch "rps-runtime")
+        vm (realm! "runtime")]
+    (File/write! (str dir "/deodorant.bl") "(ns deodorant)\n(defn whose [] \"the project's\")\n")
+    (File/write! (str dir "/termination.bl") "(ns termination)\n(defn whose [] \"the project's\")\n")
+    (try
+      (is (= :ok (in vm (fn [] (BeamLisp.Env/add_search_path dir) :ok)))
+          "a stray copy on the path is harmless until it is required")
+      (let [r (eval-in vm "(ns user (:require [deodorant :as d])) (d/whose)")]
+        (is (raised? r "LOAD REFUSED") (pr-str r))
+        (is (raised? r "runtime itself runs on"))
+        (is (raised? r (str dir "/deodorant.bl")) "names the file")
+        (is (raised? r (str dir "/termination.bl")) "and lists every runtime namespace on the path"))
+      (finally (done! vm) (File/rm_rf! dir)))))

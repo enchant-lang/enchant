@@ -1181,7 +1181,7 @@
     node
     (a/doo (list (a/remote (kernel-mod-loader-literal) :ensure_ready (list (a/lit owner))) node))))
 
-(defn- command-remote-call [module fun args]
+(defn- command-remote-call [module fun args env]
  ;; Original System capability was checked by slash-target. Bind arguments
  ;; ONCE, in order, before either ABI branch; duplicated argument IR would make
  ;; nested calls exponential and could sample the overlay before arg effects.
@@ -1199,14 +1199,17 @@
                                 (a/iff absent (a/remote module fun values) missing))]
    (reduce (fn [body pair] (a/lett (first pair) (second pair) body)) branch
            (reverse (map (fn [name arg] (list name arg)) names args))))
-  (path-remote-call module fun args)))
+  (path-remote-call module fun args env)))
 
 (defn- path-rule
   "The host's rule for a call's relative paths (`BeamLisp/path_rule`, the one
    table), or nil. A host that predates the table answers nil: its calls go to
-   the OS as written, which is what they did."
-  [module fun n]
-  (if (erlang/function_exported :Elixir.BeamLisp :path_rule 3)
+   the OS as written, which is what they did. Code compiled for JavaScript has
+   no process cwd to resolve against (a page answers `path_rule` nil too), so
+   its calls are never rewritten, whichever VM compiles them."
+  [module fun n env]
+  (if (and (erlang/=:= :beam (maps/get :target env :beam))
+           (erlang/function_exported :Elixir.BeamLisp :path_rule 3))
     (BeamLisp/path_rule module fun n)
     nil))
 
@@ -1215,8 +1218,8 @@
    directory (`BeamLisp/resolve_path`), or whose implicit cwd is the command's
    (`{:call fun}` → `BeamLisp.fun`). The capability gate already checked the
    original module; the call stays a direct remote call."
-  [module fun args]
-  (let [rule (path-rule module fun (count args))]
+  [module fun args env]
+  (let [rule (path-rule module fun (count args) env)]
     (cond
       (nil? rule) (a/remote module fun args)
       (= :call (erlang/element 1 rule)) (a/remote :Elixir.BeamLisp (erlang/element 2 rule) args)
@@ -1387,7 +1390,7 @@
             (= :remote (first tgt))
             ; a host-module call: Module.fun(args) directly
             (do (warn-otp-json! env (second tgt) (nth tgt 2) (count args))
-                (command-remote-call (second tgt) (nth tgt 2) arg-nodes))
+                (command-remote-call (second tgt) (nth tgt 2) arg-nodes env))
             :else
             ; a var in another namespace: refuse a private one FIRST (before the
             ; linked direct-call shortcut, which bypasses the fetch path), then
