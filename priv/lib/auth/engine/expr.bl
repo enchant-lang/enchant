@@ -113,7 +113,7 @@
   (cond
     (= kind :negate) (not x)
     (= kind :parens) x
-    (= kind :length) (cond (binary? x) (erlang/byte_size x)
+    (= kind :length) (cond (erlang/is_binary x) (erlang/byte_size x)
                            (string? x) (String/length x)
                            (vector? x) (count x)
                            :else (throw (ex-info "length on unsupported type" {:x x})))

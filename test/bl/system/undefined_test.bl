@@ -1,0 +1,190 @@
+; test/bl/system/undefined_test.bl — a reference to a var that does not exist.
+;
+; system.undefined loads a source in an isolated fork, collects every global
+; reference the compiler emits, and asks the runtime's resolver about each one
+; after the whole source is loaded. These tests pin the class it catches (a
+; free value, a call head, a qualified member) and every shape that must NOT
+; be reported: core fns, macros, special forms, host interop, declared and
+; forward names, syntax-quoted data, macro-introduced locals, refers, generated
+; definitions and dynamic lookups.
+;
+; Run: bl test test/bl/system/undefined_test.bl
+(ns system.undefined-test
+  (:require [system.undefined :as undefined]))
+
+(defn- vars [src] (mapv :var (:findings (undefined/check-source src "fixture.bl"))))
+
+; ── the class ─────────────────────────────────────────────────────────────
+
+(deftest a-free-value-in-an-unrun-branch-is-reported
+  ;; The reload.ward bug: `vector` is not defined; the branch never ran.
+  (let [r (undefined/check-source
+            "(ns probe.undef)\n(defn f [xs] (if (empty? xs) 0 (map vector xs xs)))\n" "probe.bl")
+        f (first (:findings r))]
+    (is (:complete r) (pr-str r))
+    (is (= 1 (count (:findings r))) (pr-str r))
+    (is (= "probe.undef" (:ns f)))
+    (is (= "vector" (:var f)))
+    (is (= :undefined-var (:kind f)))
+    (is (= 2 (:line f)) (pr-str f))
+    (is (= "probe.bl" (:file f)))
+    (is (String/contains? (:msg f) "undefined var: probe.undef/vector"))))
+
+(deftest a-misspelled-call-head-is-reported
+  (is (= ["helpr"] (vars "(ns u.typo)\n(defn helper [x] (inc x))\n(defn g [x] (helpr x))\n"))))
+
+(deftest a-qualified-member-that-does-not-exist-is-reported
+  (is (= ["nodee?"]
+         (vars "(ns u.qual (:require [system.ir :as ir]))\n(defn ok [x] (ir/node? x))\n(defn bad [x] (ir/nodee? x))\n"))))
+
+(deftest each-distinct-name-is-reported-once
+  (is (= ["nope" "nada"]
+         (vars "(ns u.once)\n(defn a [] (nope 1))\n(defn b [] (nope 2) nada)\n"))))
+
+(deftest a-finding-names-the-line-where-the-symbol-is-written
+  (let [f (first (:findings (undefined/check-source
+                              "(ns u.lines)\n(defn f [xs]\n  (let [a 1]\n    (map (fn [x] (nowhere x a)) xs)))\n")))]
+    (is (= "nowhere" (:var f)))
+    (is (= 4 (:line f)) (pr-str f))))
+
+(deftest a-javascript-namespace-compiles-for-its-target
+  (let [r (undefined/check-source "(ns ^:js u.page)\n(defn f [] (js/console.log 1) (missing-in-page))\n")]
+    (is (:complete r) (pr-str r))
+    (is (= ["missing-in-page"] (mapv :var (:findings r))))))
+
+(deftest a-source-without-ns-resolves-in-user
+  (is (= ["missing-thing"] (vars "(defn f [x] (missing-thing x))\n"))))
+
+; ── no false positives ────────────────────────────────────────────────────
+
+(deftest core-macros-special-forms-and-interop-resolve
+  (is (= [] (vars (str "(ns u.core)\n"
+                       "(defn f [xs] (->> xs (map inc) (filter odd?) (reduce + 0) str))\n"
+                       "(defn g [x] (cond (nil? x) :none (when x true) (if-not x 1 2) :else (case x 1 :one :other)))\n"
+                       "(defn h [x] (try (throw (ex-info \"x\" {})) (catch e (ex-message e)) (finally nil)))\n"
+                       "(defn i [s] [(String/upcase s) (erlang/self) (Enum/map [1] inc) (lists/reverse (list 1 2))])\n"
+                       "(defn j [n] (loop [i 0 acc []] (if (< i n) (recur (inc i) (conj acc i)) acc)))\n"
+                       "(def k (fn [a & more] (apply + a more)))\n"
+                       ";; `bl run` interns it into core before running any file\n"
+                       "(defn l [] *command-line-args*)\n")))))
+
+(deftest forward-and-declared-references-resolve
+  (is (= [] (vars (str "(ns u.forward)\n"
+                       "(declare later)\n"
+                       "(defn uses [] (later))\n"
+                       "(defn a [] (b 1))\n"
+                       "(defn b [x] (inc x))\n"
+                       "(defn later [] 1)\n"))))
+  (testing "a declare is the explicit promise for a name created later at run time"
+    (is (= [] (vars "(ns u.promise)\n(declare made-at-runtime)\n(defn f [] (made-at-runtime))\n")))))
+
+(deftest macro-introduced-locals-are-locals
+  (is (= [] (vars (str "(ns u.locals)\n"
+                       "(defn a [xs] (for [x xs :let [y (inc x)] :when (odd? y)] [x y]))\n"
+                       "(defn b [xs] (doseq [[k v] xs] (println k v)))\n"
+                       "(defn c [m] (let [{:keys [p q] :or {q 2}} m [h & t] [p q]] (+ h (count t))))\n"
+                       "(defn d [] (letfn [(ev? [n] (if (zero? n) true (od? (dec n)))) (od? [n] (if (zero? n) false (ev? (dec n))))] (ev? 4)))\n"
+                       "(defn f [m] (when-let [v (:v m)] (if-let [w (:w m)] (+ v w) v)))\n"
+                       "(defn g [x] (as-> x it (inc it) (* it 2)))\n"
+                       "(defn h [x] (condp = x 1 :one :many))\n"
+                       "(defn i [xs] (reduce (fn [acc [a b]] (+ acc a b)) 0 xs))\n"))))
+  (testing "bl has no `binding` macro: a use is a real undefined var, found once"
+    (is (= ["binding"] (vars "(ns u.binding)\n(def ^:dynamic *depth* 0)\n(defn e [] (binding [*depth* 2] *depth*))\n")))))
+
+(deftest a-sources-own-macros-expand-before-collection
+  ;; The file's macro introduces `q` as a local and its expansion names a
+  ;; helper defined in the same file: neither is a free reference.
+  (is (= [] (vars (str "(ns u.own-macro)\n"
+                       "(defmacro with-x [[n v] & body] `(let [~n ~v] (helper ~@body)))\n"
+                       "(defn use-it [] (with-x [q 1] (inc q)))\n"
+                       "(defn helper [x] x)\n"))))
+  (testing "a syntax-quoted symbol in an unused macro is data, not a reference"
+    (is (= [] (vars "(ns u.quoted)\n(defmacro m [x] `(not-defined-anywhere ~x))\n"))))
+  (testing "a used macro whose expansion names nothing is reported at the use"
+    (is (= ["not-defined-anywhere"]
+           (vars "(ns u.quoted-used)\n(defmacro m [x] `(not-defined-anywhere ~x))\n(defn f [] (m 1))\n")))))
+
+(deftest a-name-core-only-has-when-a-compat-library-loaded-is-not-core
+  ;; clojure.core-ext interns `vector` into core when it loads. A `.bl`
+  ;; source that does not require it resolves `vector` only in VMs where
+  ;; something else loaded it first — the reload.ward bug.
+  (BeamLisp.Loader/ensure_loaded "clojure.core-ext")
+  (is (= :ok (elem (BeamLisp.Env/fetch "user" "vector") 0)) "core-ext is loaded in this VM")
+  (is (= ["vector"] (vars "(ns u.ambient)\n(defn f [xs] (map vector xs xs))\n")))
+  (is (= [] (vars "(ns u.ambient-required (:require [clojure.core-ext]))\n(defn f [xs] (map vector xs xs))\n")))
+  (is (= [] (mapv :var (:findings (undefined/check-source "(ns u.ambient-clj)\n(defn f [xs] (map vector xs xs))\n" "x.clj"))))))
+
+(deftest refers-and-generated-definitions-resolve
+  (is (= [] (vars (str "(ns u.gen (:require [system.ir :refer [node?]]))\n"
+                       "(defn a [x] (node? x))\n"
+                       "(defrecord Point [x y])\n"
+                       "(defn b [] [(->Point 1 2) (map->Point {:x 1 :y 2})])\n"
+                       "(defprotocol Area (area [s]))\n"
+                       "(defn c [s] (area s))\n"
+                       "(defmulti shape :kind)\n"
+                       "(defmethod shape :circle [s] (:r s))\n"
+                       "(defn d [s] (shape s))\n"
+                       "(defonce cache (atom {}))\n"
+                       "(defn e [] @cache)\n"
+                       "(defnative \"no_such_crate\" (native-f 1))\n"
+                       "(defn f [x] (native-f x))\n")))))
+
+(deftest quoted-data-and-dynamic-lookups-are-not-references
+  (is (= [] (vars (str "(ns u.dynamic)\n"
+                       "(defn a [] ['nope (quote nada) :keyword \"string nope\" `(syntax ~'quoted)])\n"
+                       "(defn b [] (var a))\n"
+                       "(defn c [] (BeamLisp.Env/fetch \"u.dynamic\" \"not-here\"))\n"
+                       "(defn d [] (BeamLisp.Env/fetch! \"u.dynamic\" \"a\"))\n"))))
+  (testing "bl defines neither `comment` nor `resolve`: a use is a real undefined var (and so is what `comment` would have hidden)"
+    (is (= ["comment" "never-compiled" "resolve"]
+           (vars "(ns u.not-core)\n(comment (never-compiled 1))\n(defn b [] (resolve 'not-here))\n")))))
+
+; ── coverage is reported, never guessed ───────────────────────────────────
+
+(deftest a-source-that-does-not-compile-reports-no-findings
+  ;; A macro that throws while expanding stops compilation at line 3; the
+  ;; missing name after it is not guessed at.
+  (let [r (undefined/check-source
+            "(ns u.crash)\n(defmacro boom [] (throw (ex-info \"expansion crash\" {})))\n(defn f [] (boom))\n(defn g [] (boom-helper))\n")]
+    (is (= false (:complete r)) (pr-str r))
+    (is (= [] (:findings r)))
+    (is (= 3 (get-in r [:reason :line])) (pr-str r))))
+
+(deftest checking-never-runs-the-source
+  (is (= [] (vars "(ns u.inert)\n(def boom (throw (ex-info \"never runs\" {})))\n(defn f [] boom)\n"))))
+
+(deftest a-name-the-edit-removed-is-reported-though-the-image-still-has-it
+  ;; The live image still holds `old-name`; the edited source no longer
+  ;; defines it. A fresh VM would raise, so the check must too.
+  (let [before (BeamLisp.Env/current_ns)]
+    (BeamLisp.Compiler/eval_string "(ns u.live)\n(defn old-name [] 1)\n(def old-value 2)\n(defn kept [] 3)\n"
+                                   (BeamLisp.Compiler/new_env "user") nil)
+    (BeamLisp.Env/in_ns before))
+  (is (= ["old-name" "old-value"]
+         (vars "(ns u.live)\n(defn kept [] (old-name))\n(defn other [] [old-value (kept)])\n"))))
+
+(deftest a-loaded-file-is-checked-by-the-runtime-resolver
+  ;; reload.ward's path: the file is evaluated anyway, so its references are
+  ;; asked of `Env/fetch` once the whole file is in.
+  (let [before (BeamLisp.Env/current_ns)
+        env (BeamLisp.Compiler/new_env "user")
+        collected (reduce (fn [acc form]
+                            (undefined/collect acc (second (undefined/eval-form form (assoc env :ns (BeamLisp.Env/current_ns))))))
+                          {}
+                     (to-list (BeamLisp.Reader/read_string "(ns u.loaded)\n(defn a [] (b))\n(defn b [] (missing-in-loaded))\n(defn c [] (defprotocol Later (later-m [x])) (later-m 1))\n")))]
+    (BeamLisp.Env/in_ns before)
+    (is (= ["missing-in-loaded"] (mapv :var (undefined/loaded-findings collected "(ns u.loaded)" nil))))))
+
+(deftest a-protocol-defined-inside-a-body-defines-its-methods
+  (is (= [] (vars "(ns u.inner-protocol)\n(defn f [] (defprotocol Inner (inner-area [x])) (inner-area 3))\n"))))
+
+(deftest the-check-leaves-nothing-behind
+  (undefined/check-source "(ns u.isolated)\n(defn only-in-the-fork [] 1)\n")
+  (is (= :error (BeamLisp.Env/fetch "u.isolated" "only-in-the-fork"))))
+
+(deftest references-come-from-compiled-anf
+  (let [env (BeamLisp.Compiler/new_env "user")
+        node (compiler/compile (first (to-list (BeamLisp.Reader/read_string "(fn [x] (frob x inc))"))) env)
+        names (set (map :name (undefined/references node)))]
+    (is (contains? names "frob"))
+    (is (not (contains? names "x")))))

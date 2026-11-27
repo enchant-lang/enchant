@@ -50,7 +50,7 @@
        bytes (reduce + (erlang/byte_size raw) (map #(erlang/byte_size (:source %)) sources))]
   (when (> bytes MAX-BYTES) (fail :source-bound {:file file}))
   {:file file :sources sources
-   :hash (str "sha256:" (digest (pr-str [FORMAT (digest raw) (mapv #(vector (:namespace %) (:hash %)) sources)])))}))
+   :hash (str "sha256:" (digest (pr-str [FORMAT (digest raw) (mapv (fn [s] [(:namespace s) (:hash s)]) sources)])))}))
 (defn fingerprint [file] (:hash (inspect file)))
 (defn- relative-source [namespace]
  (str (String/replace (String/replace namespace "." "/") "-" "_") ".bl"))

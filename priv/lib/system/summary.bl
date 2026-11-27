@@ -150,7 +150,7 @@
                   (>= round 16)
                    ;; Widen the complete loop environment before reading exits.
                    ;; A partial fixpoint must never authorize native execution.
-                   (walk body (into locals (map #(vector % all-tags) vars)) nested)
+                   (walk body (into locals (map (fn [v] [v all-tags]) vars)) nested)
                   :else (recur next (inc round))))))
              (ir/recur? n)
               (if-let [edge (get loops (:name (:fn (:fn n))))]

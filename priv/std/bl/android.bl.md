@@ -970,7 +970,7 @@ shell can make them directly, so a test never taps through Settings.
   (let [pid (String/trim (:out (adb! "shell" "pidof" (:id t))))]
     (if (= "" pid)
       (do (u/io-err (str (:id t) " is not running")) 1)
-      (do (print (:out (adb! "logcat" "-d" "-t" "400" (str "--pid=" pid)))) 0))))
+      (do (IO/write (:out (adb! "logcat" "-d" "-t" "400" (str "--pid=" pid)))) 0))))
 
 (defn stop [t _st] (adb! "shell" "am" "force-stop" (:id t)) 0)
 ```

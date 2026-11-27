@@ -1,0 +1,478 @@
+; system/undefined.bl — a reference to a var that does not exist.
+;
+; ── The bug this names ───────────────────────────────────────────────────
+;
+; `(map vector xs xs)` in a namespace where `vector` names nothing compiles,
+; loads and passes every test that does not reach the branch. The compiler
+; emits a free symbol as a runtime var fetch (`BeamLisp.Env/fetch!` for a bare
+; name, `fetch_exact!` for a qualified one) and resolves it only when the code
+; runs: "undefined var: reload.ward/vector" on the first request that gets there.
+;
+; ── The property ─────────────────────────────────────────────────────────
+;
+; RESOLVED: every global reference the compiler emits for a source resolves,
+; through the runtime's own resolver, once that source and its requires are
+; loaded.
+;
+; ── Why the compiler's ANF and a loaded namespace ────────────────────────
+;
+; The free-symbol set is the set of `:global` nodes the compiler produces.
+; Nothing else is: the compiler has already removed locals (let/fn/loop/for/
+; doseq/letfn/binding and every macro that introduces one), special forms,
+; macro calls, quoted and syntax-quoted data, host calls (`Module/f`,
+; `erlang/x`) and calls it linked directly to a definition it found. A walk of
+; reader forms would have to re-derive each of those and would be wrong
+; whenever a macro introduces a binding.
+;
+; Resolution must see the namespace's own later definitions (a forward
+; reference is legal), the definitions its own macros generate, and its refers
+; and aliases. Two callers supply that:
+;
+;   * a runner that loads the file anyway (reload.ward, for `bl test`)
+;     compiles each form once with `eval-form`, evaluates that same ANF and,
+;     after the last form, asks `BeamLisp.Env/fetch` / `fetch_exact` — the
+;     functions the emitted code calls — about every collected reference;
+;   * `bl check` must not load what it measures, so `check-source` compiles
+;     the source in an env fork without running it (see below) and resolves
+;     the source's own namespace from its definitions, then the runtime's
+;     remaining candidates in the runtime's order (refer, core, sugar).
+;
+; A form that fails to compile ends the check for that source with
+; `:complete false` and NO findings: a definition the failed form would have
+; made could otherwise be reported missing. Coverage is reported, never guessed.
+
+(ns system.undefined
+  (:require [system.ir :as ir] [compiler :as c] [lower] [typed]))
+
+; ── the references a compiled form makes ─────────────────────────────────
+
+(defn- position [ann pos]
+  (if (and (map? ann) (int? (:line ann)))
+    {:line (:line ann) :col (or (:col ann) 0) :file (:file ann)}
+    pos))
+
+(declare walk)
+
+(defn- embedded-clauses
+  "The `{:op :defn-clause}` nodes inside a literal. A `defn` (and every
+   declaration built on it) hands `Link.defvar` its compiled clauses as DATA:
+   `{kind arity fname clause}` tuples in a list literal. Only tuples and lists
+   are searched, so a quoted user map is never mistaken for code."
+  [v acc]
+  (if (and (map? v) (= :defn-clause (get v :op)))
+    (conj acc v)
+    (reduce (fn [a x] (embedded-clauses x a)) acc
+            (cond (erlang/is_tuple v) (erlang/tuple_to_list v)
+                  (erlang/is_list v) v
+                  :else []))))
+
+(defn- clause-children [clause]
+  (filter some? (list (:guard clause) (:body clause))))
+
+(defn- anf-children
+  "Executable children, including the clauses a literal carries as data."
+  [node]
+  (let [op (:op node)]
+    (cond
+      (= :lit op) (mapcat clause-children (embedded-clauses (:val node) []))
+      (= :defn-clause op) (clause-children node)
+      :else (ir/child-nodes node))))
+
+(defn- walk [node pos acc]
+  (if-not (ir/node? node) acc
+    (let [pos (position (:ann node) pos)
+          op (:op node)
+          acc (if (= :global op)
+                (conj acc (assoc pos :ns (:ns node) :name (:name node)
+                                     :exact (= :exact (:lookup node))))
+                acc)
+          children (anf-children node)]
+      (reduce (fn [a child] (walk child pos a)) acc children))))
+
+(defn references
+  "Every global var reference compiled ANF `node` makes, in source order:
+   `{:ns :name :exact :line :col :file}`. `:exact` is a qualified reference
+   (`alias/name`, resolved with `fetch_exact`); otherwise the name resolves in
+   `:ns` through its own definitions, refers and core, as `fetch` does."
+  ([node] (references node {:line 0 :col 0 :file nil}))
+  ([node pos] (walk node pos [])))
+
+;; ── a file that is loaded anyway: evaluate and collect ───────────────────
+
+(defn- assert-native-evaluation! []
+  ;; The same gate `Compiler/eval_form` passes before it evaluates ANF.
+  (when (erlang/function_exported :Elixir.BeamLisp.Env :assert_native_framework_execution! 0)
+    (BeamLisp.Env/assert_native_framework_execution!)))
+
+(defn- form-line [form]
+  (when (and (erlang/is_tuple form) (= 3 (erlang/tuple_size form)) (= :meta (elem form 0))
+             (map? (elem form 2)))
+    (get (elem form 2) :line)))
+
+(defn- evaluate! [node]
+  (assert-native-evaluation!)
+  (lower/eval-anf (erlang/binary_to_atom (str "Elixir.BeamLisp.Eval.M" (System/unique_integer (list :positive))))
+                  node))
+
+(defn- form-references [node form env]
+  (mapv #(assoc % :form form)
+        (references node {:line (or (form-line form) 0) :col 0 :file (:file env)})))
+
+; ANF linearization moves a reference out from under the call that holds it,
+; so the line it inherits can be its definition's. The reader form still has
+; the symbol where it was written: the innermost positioned node around the
+; first spelling of the name is the finding's place. A reference a macro
+; built has no spelling and keeps the form's line.
+
+(defn- reader-children [f]
+  (when (erlang/is_tuple f)
+    (let [x (when (>= (erlang/tuple_size f) 2) (elem f 1))]
+      (cond
+        (erlang/is_list x)
+        (mapcat (fn [i] (if (and (erlang/is_tuple i) (= 2 (erlang/tuple_size i)) (not (erlang/is_atom (elem i 0))))
+                          [(elem i 0) (elem i 1)] [i]))
+                x)
+        (and (erlang/is_tuple x) (not= :symbol (elem f 0))) [x]
+        :else nil))))
+
+(defn- locate [node match? at]
+  (let [pos (typed/node-pos node)
+        at (if (and (map? pos) (int? (:line pos))) [(:line pos) (or (:col pos) 0)] at)
+        f (typed/node-form node)]
+    (if (= :symbol (typed/node-tag f))
+      (when (and (string? (typed/node-name f)) (match? (typed/node-name f))) at)
+      (some (fn [child] (locate child match? at)) (reader-children f)))))
+
+(defn- placed [r]
+  (let [name (:name r)
+        match? (if (:exact r)
+                 (fn [s] (String/ends_with? s (str "/" name)))
+                 (fn [s] (= s name)))
+        at (when (:form r) (try (locate (:form r) match? nil) (catch _ nil)))]
+    (cond-> (dissoc r :form)
+      at (assoc :line (first at) :col (second at)))))
+
+(declare definitions-in)
+
+(defn eval-form
+  "Compile `form` in `env` once, evaluate it exactly as `Compiler/eval_form`
+   does, and return `[value collected]`: `{:references [...] :defined #{}}`.
+   For a runner (reload.ward) that loads the file anyway; `collect` merges
+   the forms' results and `loaded-findings` judges them after the last form.
+   `:defined` covers definitions the file makes only when its code later runs
+   (a `defprotocol` inside a `deftest`)."
+  [form env]
+  (let [node (c/compile form env)
+        collected {:references (form-references node form env) :defined (definitions-in node #{})}]
+    [(evaluate! node) collected]))
+
+(defn collect
+  "Merge one form's `eval-form` result into the file's."
+  [acc collected]
+  (-> acc
+      (update :references (fnil into []) (:references collected))
+      (update :defined (fnil into #{}) (:defined collected))))
+
+; ── resolution against the live image ────────────────────────────────────
+
+(defn- ok? [answer] (and (tuple? answer) (= :ok (elem answer 0))))
+
+(defn- exact? [ns name]
+  ;; A provider that cannot initialize in this VM (a checker realm may refuse
+  ;; it) still declares its names in its source; the loader's declaration
+  ;; scan reads them without running anything.
+  (or (ok? (try (BeamLisp.Env/fetch_exact ns name) (catch _ :error)))
+      (some? (try (BeamLisp.Loader/source_decl ns name) (catch _ nil)))))
+
+;; Names a compat namespace interns INTO `core` when it loads (clojure.core-ext
+;; interns `vector`, `char`, `empty`…). The loader installs them before a
+;; `.clj`/`.cljc` source; a `.bl` source sees them only when something else
+;; happened to load the provider first. That is the reload.ward bug: `vector`
+;; resolved in some VMs and raised in others. So such a name counts only for
+;; a `.clj`/`.cljc` source or one that requires the provider itself. Which
+;; names a provider owns is read from its source declarations (no load).
+(def ^:private core-contributors
+  ["clojure.core-ext" "clojure.core-more" "clojure.re" "clojure.io"])
+
+(defn- contributor-of [name]
+  (some (fn [provider] (when (some? (try (BeamLisp.Loader/source_decl provider name) (catch _ nil))) provider))
+        core-contributors))
+
+(defn- test-only? [ns name context]
+  ;; The test library is loaded into core before a test file runs; elsewhere
+  ;; its names are not part of core, whether or not this VM loaded it.
+  (and (= "core" ns) (not (:test? context)) (contains? (:test-names context #{}) name)))
+
+;; `bl run` interns these into core (at :global) before it runs ANY file, and
+;; any file may be run, so no source can be told apart as "not a script".
+;; Counted as core everywhere; a library read of one outside `bl run` is a
+;; miss this check accepts (priv/host/beam_lisp.bl).
+(def ^:private runner-names #{"*command-line-args*"})
+
+(defn- implicit? [name context]
+  (and (or (contains? runner-names name) (exact? "core" name) (exact? "sugar" name))
+       (not (test-only? "core" name context))
+       (let [provider (contributor-of name)]
+         (or (nil? provider) (:clj? context) (contains? (:requires context) provider)))))
+
+(defn resolver
+  "`resolves?` over the runtime's candidates, in the runtime's order.
+   `context`: `:defined?` answers whether namespace/name is defined by the
+   checked source (or, once loaded, the image); `:own` is the set of
+   namespaces the source defines (their qualified members answer from
+   `:defined?` too); `:requires` the namespaces its headers name; `:clj?` a
+   `.clj`/`.cljc` source. A bare name: defined, else referred, else core or
+   sugar (see `implicit?`). A qualified name in a foreign namespace: the live
+   image, as `Env/fetch_exact`."
+  [context]
+  (let [defined? (:defined? context)]
+    (fn [r]
+      (let [ns (:ns r) name (:name r)
+            referred (fn [] (let [source (BeamLisp.Env/refer_source ns name)]
+                              (and (string? source) (exact? source name))))]
+        (cond
+          (test-only? ns name context) false
+          (defined? ns name) true
+          (and (:exact r) (not (contains? (:own context) ns))) (exact? ns name)
+          (referred) true
+          (:exact r) false
+          :else (implicit? name context))))))
+
+(defn- loaded-defined? [ns name]
+  ;; Only `ns`'s own binding: refer and core are the resolver's later steps.
+  (try (BeamLisp.Env/local_var? ns name) (catch _ false)))
+
+(defn resolves?
+  "Whether reference `r` resolves in the current (loaded) env through the
+   runtime's candidates: own binding, refer, core, sugar for a bare name;
+   `Env/fetch_exact` for a qualified one."
+  ([r] (resolves? r {}))
+  ([r context] ((resolver (merge {:defined? loaded-defined? :own #{}} context)) r)))
+
+(defn- finding [r]
+  (let [r (placed r)]
+  {:kind :undefined-var :severity :error
+   :ns (:ns r) :var (:name r)
+   :line (or (:line r) 0) :col (or (:col r) 0) :file (:file r)
+   :msg (str "undefined var: " (:ns r) "/" (:name r)
+             (when (:exact r) " (qualified reference)")
+             " — nothing defines it; it fails when this code runs")}))
+
+(defn unresolved
+  "One finding per distinct reference `resolves?` refuses (its first position).
+   `resolves?` may be replaced, for a source checked without being loaded."
+  ([refs] (unresolved refs resolves?))
+  ([refs resolves?]
+   (:findings
+     (reduce (fn [acc r]
+               (let [k [(:ns r) (:name r) (:exact r)]]
+                 (if (contains? (:seen acc) k) acc
+                   (cond-> (update acc :seen conj k)
+                     (not (resolves? r)) (update :findings conj (finding r))))))
+             {:seen #{} :findings []} refs))))
+
+; ── a source checked without being loaded ────────────────────────────────
+;
+; `bl check` must not load what it measures. Re-defining a namespace that is
+; live in the checking VM rebuilds that namespace's module for everyone (and
+; an SDK namespace refuses: `:sdk_forwarder_route_changed`). So each form is
+; COMPILED, never evaluated, in an env fork, with three exceptions that only
+; touch the fork's env rows: the namespace header forms (`ns`, `in-ns`,
+; `require`, `alias`, `refer`, `import`, which also load the requires) and
+; `defmacro`, whose expander later forms need.
+;
+; What the source defines is read off the same ANF: the `Env.intern`,
+; `Env.define_per_env`, `Link.defvar`, `Multi.define_multi` and
+; `Multi.define_protocol` calls its definitions compile to (so `defrecord`'s
+; `->R`/`map->R`, `declare` and every macro that expands to a definition
+; count), plus a protocol's method names and a `defnative`'s functions.
+;
+; A namespace the source defines is resolved from the SOURCE, not from the
+; live image, which may still hold a name the edit removed: own definitions,
+; then exactly the runtime's remaining candidates (refer, core, sugar). Live
+; link rows of that namespace are shadowed in the fork before its forms
+; compile, so a call to a removed function compiles to a fetched global (as
+; it would in a fresh VM) instead of a direct call into the stale module.
+
+(defn- clj-path? [path]
+  (boolean (and (string? path) (or (String/ends_with? path ".clj") (String/ends_with? path ".cljc")))))
+
+(defn- js-source?
+  "Whether the source's `ns` grants JavaScript interop (`^:js`,
+   `^{:interop :javascript}`): its forms compile for the JavaScript target,
+   the same choice system.analyze makes, and are never evaluated here."
+  [forms]
+  (let [declaration (first (filter #(= "ns" (head-of %)) (to-list forms)))
+        items (when declaration (typed/node-items (typed/node-form declaration)))
+        metadata (when items (typed/node-pos (second items)))]
+    (boolean (or (= true (:js metadata))
+                 (= :javascript (:interop metadata))
+                 (and (some? (:interop metadata)) (= :keyword (typed/node-tag (:interop metadata)))
+                      (= "javascript" (typed/node-name (:interop metadata))))))))
+
+(def ^:private header-heads #{"ns" "in-ns" "require" "alias" "refer" "import" "use" "refer-clojure"})
+(def ^:private definers
+  {:Elixir.BeamLisp.Env #{:intern :define_per_env}
+   :Elixir.BeamLisp.Link #{:defvar}
+   :Elixir.BeamLisp.Multi #{:define_multi :define_protocol}})
+
+(defn- lit-string [node] (when (and (= :lit (:op node)) (string? (:val node))) (:val node)))
+
+(defn- definitions-in [node acc]
+  (if-not (ir/node? node) acc
+    (let [acc (if (and (= :remote (:op node)) (contains? (get definers (:mod node) #{}) (:fun node)))
+                (let [[a b c] (to-list (:args node)) ns (when a (lit-string a)) name (when b (lit-string b))
+                      ;; define_protocol's third argument lists its method names
+                      methods (when (and ns (= :define_protocol (:fun node)) c (= :lit (:op c)) (or (erlang/is_list (:val c)) (vector? (:val c))))
+                                (filter string? (to-list (:val c))))]
+                  (cond-> acc
+                    (and ns name) (conj [ns name])
+                    (seq methods) (into (map (fn [m] [ns m]) methods))))
+                acc)]
+      (reduce (fn [a child] (definitions-in child a)) acc (anf-children node)))))
+
+(defn- head-of [form]
+  (let [f (typed/node-form form)]
+    (when (= :list (typed/node-tag f))
+      (let [h (typed/node-form (first (typed/node-items f)))]
+        (when (= :symbol (typed/node-tag h)) (typed/node-name h))))))
+
+(defn- protocol-methods
+  "The method names of a `(defprotocol P \"doc\"? (m [x]) …)` reader form, and
+   the functions of a `(defnative \"crate\" (f 1) …)` declaration (which
+   compiles to a runtime `vm.native/declare` call, not to a definition)."
+  [form ns]
+  (if-not (contains? #{"defprotocol" "defnative"} (head-of form)) #{}
+    (reduce (fn [acc item]
+              (let [f (typed/node-form item)
+                    h (when (= :list (typed/node-tag f)) (typed/node-form (first (typed/node-items f))))]
+                (if (and h (= :symbol (typed/node-tag h))) (conj acc [ns (typed/node-name h)]) acc)))
+            #{} (drop 2 (typed/node-items (typed/node-form form))))))
+
+(defn symbol-names
+  "Every symbol name in a reader form (a header's required namespaces)."
+  [form]
+  (let [f (typed/node-form form) tag (typed/node-tag f)]
+    (cond
+      (= :symbol tag) #{(typed/node-name f)}
+      (contains? #{:list :vector} tag) (reduce (fn [acc item] (into acc (symbol-names item))) #{} (typed/node-items f))
+      :else #{})))
+
+(def ^:private shadow-link (tuple :undefined-check {} nil))
+
+(defn- live-names
+  "Names `ns` holds in the envs this check forked from (the live image)."
+  [ns envs]
+  (into #{} (mapcat (fn [e] (try (to-list (BeamLisp.Env/with_env e (fn [] (BeamLisp.Env/own_names ns))))
+                                 (catch _ [])))
+                    envs)))
+
+(defn- shadow! [state ns]
+  (if (contains? (:shadowed state) ns) state
+    (do (doseq [name (live-names ns (:envs state))]
+          (BeamLisp.Env/put_link ns name shadow-link))
+        (update state :shadowed conj ns))))
+
+(defn- step [state form path]
+  (let [ns (BeamLisp.Env/current_ns)
+        state (shadow! state ns)
+        base (assoc (BeamLisp.Compiler/new_env ns) :file path)
+        env (if (:js? state) (assoc base :target :js :js-interop true) base)
+        node (c/compile form env)
+        head (head-of form)]
+    (when (or (contains? header-heads head) (and (= "defmacro" head) (not (:js? state))))
+      (evaluate! (if (:js? state) (c/compile form base) node)))
+    (-> state
+        (update :requires into (if (contains? header-heads head) (symbol-names form) #{}))
+        (update :references into (form-references node form env))
+        (update :defined into (definitions-in node #{}))
+        (update :defined into (protocol-methods form ns))
+        (update :own conj ns)
+        (update :own conj (BeamLisp.Env/current_ns)))))
+
+(defn compile-forms
+  "Compile reader `forms` in the CURRENT env without loading them.
+   `{:complete bool :references [...] :defined #{[ns name]} :own #{ns}}`;
+   a form that does not compile ends coverage with its `:error` and `:line`."
+  [forms path envs]
+  (reduce
+    (fn [state form]
+      (try (step state form path)
+        (catch e (reduced (assoc state :complete false :error (ex-message e) :line (form-line form))))))
+    {:complete true :references [] :defined #{} :own #{} :requires #{} :shadowed #{} :envs envs
+     :clj? (clj-path? path) :js? (js-source? forms)}
+    (to-list forms)))
+
+(defn source-resolver
+  "`resolves?` for a compiled, unloaded source: its own namespaces answer
+   from its definitions, never from a live image that may still hold a name
+   the edit removed."
+  [state]
+  (resolver {:defined? (fn [ns name] (contains? (:defined state) [ns name]))
+             :own (:own state) :requires (:requires state) :clj? (:clj? state)
+             :test? (:test? state) :test-names (:test-names state)}))
+
+; ── one source, isolated ─────────────────────────────────────────────────
+
+(defn- uncovered [reason]
+  {:complete false :references 0 :findings [] :reason {:error reason}})
+
+(defn- hide-test-library!
+  "Outside a test file, the test library is not part of core even when this VM
+   loaded it for a test run. Its macros would expand (leaving no reference to
+   judge) and its functions link directly, so the fork hides them: each name
+   becomes an ordinary unlinked binding in the fork, a use compiles to a
+   fetched global, and the resolver refuses it (`test-only?`)."
+  [options]
+  (when-not (:test? options)
+    (doseq [name (:test-names options #{})]
+      (BeamLisp.Env/intern "core" name nil)
+      (BeamLisp.Env/put_link "core" name shadow-link))))
+
+(defn- check-in-fork [src path options]
+  (let [forms (BeamLisp.Reader/read_string src path)
+        envs (to-list (BeamLisp.Env/chain))
+        scope (BeamLisp.Env/fork)
+        previous (BeamLisp.Env/current_ns)]
+    (try
+      (BeamLisp.Env/with_env scope
+        (fn []
+          (BeamLisp.Env/in_ns "user")
+          (hide-test-library! options)
+          (let [state (merge (compile-forms forms path envs) (select-keys options [:test? :test-names]))
+                refs (:references state)]
+            (if (:complete state)
+              {:complete true :references (count refs)
+               :findings (unresolved refs (source-resolver state))}
+              {:complete false :references (count refs) :findings []
+               :reason (select-keys state [:error :line])}))))
+      (finally
+        (BeamLisp.Env/destroy scope)
+        (BeamLisp.Env/in_ns previous)))))
+
+(defn check-source
+  "Undefined-var findings for source text `src` (from `path`, or nil):
+   `{:complete bool :references n :findings [...] :reason ...}`. The source is
+   compiled, not run, in a fresh env fork that is destroyed afterwards; its
+   header forms load its requires and its macros are defined in the fork, so
+   nothing it defines outlives the check. A failure is coverage, never a
+   raise. `options`: `:test?` for a file `bl test` runs with the test
+   library in core, and `:test-names`, that library's names, which resolve
+   in core only for such a file."
+  ([src] (check-source src nil {}))
+  ([src path] (check-source src path {}))
+  ([src path options]
+   (try (check-in-fork src path options)
+     (catch e (uncovered (ex-message e))))))
+
+(defn loaded-findings
+  "Findings for what a runner `collect`ed while LOADING `src` (from `path`)
+   with `eval-form`; call it after the last form, in the same env."
+  [collected src path]
+  (let [forms (to-list (BeamLisp.Reader/read_string src path))
+        requires (reduce (fn [acc form] (if (contains? header-heads (head-of form)) (into acc (symbol-names form)) acc))
+                         #{} forms)
+        defined (or (:defined collected) #{})
+        defined? (fn [ns name] (or (contains? defined [ns name]) (loaded-defined? ns name)))]
+    (unresolved (:references collected)
+                (fn [r] (resolves? r {:requires requires :clj? (clj-path? path) :defined? defined?})))))

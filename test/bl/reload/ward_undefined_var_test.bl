@@ -1,0 +1,55 @@
+; test/bl/reload/ward_undefined_var_test.bl
+;
+;   ./bin/bl test test/bl/reload/ward_undefined_var_test.bl
+;
+; A test file whose code names a var that does not exist is INCOHERENT, with
+; the file and line of the reference, even when no test reaches that branch.
+; Before, the file passed and the reference raised only on the first run that
+; got there.
+
+(ns reload.ward-undefined-var-test
+  (:require [bl.test :refer [deftest is testing]]
+            [reload.ward :as ward]))
+
+(defn- has? [s part]
+  (and (string? s) (not= :nomatch (binary/match s part))))
+
+(defn- fixture!
+  [name src]
+  (let [dir (str (System/tmp_dir!) "/ward-undefined-" (erlang/unique_integer (list :positive)))
+        path (str dir "/" name)]
+    (File/mkdir_p! dir)
+    (File/write! path src)
+    path))
+
+(defn- run-one [path]
+  (ward/run [{:path path :src (File/read! path)}]))
+
+(def ^:private unrun-branch
+  (str "(ns ward-fixture-undefined (:require [bl.test :refer [deftest is]]))\n"
+       "\n"
+       "(defn pairs [xs] (if (empty? xs) [] (map vector xs xs)))\n"
+       "\n"
+       "(deftest empty-only (is (= [] (pairs []))))\n"))
+
+(def ^:private clean
+  (str "(ns ward-fixture-defined (:require [bl.test :refer [deftest is]]))\n"
+       "\n"
+       "(deftest uses-later (is (= 2 (later 1))))\n"
+       "\n"
+       "(defn later [x] (inc x))\n"))
+
+(deftest an-undefined-var-in-an-unrun-branch-makes-the-file-incoherent
+  (let [path (fixture! "undefined_test.bl" unrun-branch)
+        result (run-one path)
+        file (first (:files result))
+        err (first (:errors file))]
+    (is (= :incoherent (:status file)) (pr-str file))
+    (is (= :undefined-var (:kind err)) (pr-str err))
+    (is (= (str path ":3") (:at err)) (pr-str err))
+    (is (has? (ward/report result) "undefined var: ward-fixture-undefined/vector"))))
+
+(deftest a-forward-reference-is-not-undefined
+  (let [path (fixture! "defined_test.bl" clean)
+        file (first (:files (run-one path)))]
+    (is (= :passed (:status file)) (pr-str file))))

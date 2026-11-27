@@ -410,7 +410,7 @@
       (empty? targets) nil
       (= 1 (count targets)) (first targets)
       :else (throw (ex-info "one tempid claims identities held by different entities"
-                            {:tempid tempid :entities targets})))))
+                            {:claims claims :entities targets})))))
 
 (defn- claim-key [claim]
  [(get claim 0) (datom.index/value-key (get claim 1))])
