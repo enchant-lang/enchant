@@ -42,6 +42,7 @@
            ["(loop [n 0] (if (< n 5) (recur (inc n)) n))" 5]
            ["((fn sum [n] (if (= n 0) 0 (+ n (sum (dec n))))) 5)" 15]
            ["(:a {:a [1 2]})" [1 2]]
+           ["[(name :a) (name \"s\")]" ["a" "s"]]
            ["[(count #{1 2 2}) (get {:a 2} :a)]" [2 2]]
            ["(vec (take 3 (map inc (range))))" [1 2 3]]
            ["(reduce + 0 (filter (fn [x] (> x 2)) [1 2 3 4]))" 7]

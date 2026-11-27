@@ -279,7 +279,13 @@
               :errors (mapv (fn [f] (cond-> (select-keys f [:kind :msg :ns :var])
                                       (and (some? path) (pos? (:line f))) (assoc :at (str path ":" (:line f)))))
                             missing)}
-            (let [result (BeamLisp.TestRT/run_ns ns)
+            (let [;; A local holding a value, called where the var it shadows
+                  ;; was meant, is advisory: legal, but it answers nil.
+                  shadow (mapv (fn [f] (cond-> (select-keys f [:kind :msg :ns :var])
+                                         (and (some? path) (pos? (:line f))) (assoc :at (str path ":" (:line f)))))
+                               (undefined/loaded-shadowed @references src path))
+                  warns (into (vec warns) shadow)
+                  result (BeamLisp.TestRT/run_ns ns)
                   totals {:tests (:tests result) :pass (:pass result)
                           :fail (:fail result) :error (:error result)}
                   failures (failure-reports (:reports result))

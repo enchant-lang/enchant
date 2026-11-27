@@ -1,0 +1,32 @@
+; test/bl/reload/ward_shadowed_call_test.bl
+;
+;   ./bin/bl test test/bl/reload/ward_shadowed_call_test.bl
+;
+; A test file that calls a local holding a value where the var of the same
+; name was meant still runs (the call is legal), and ward reports it as a
+; coherence warning at its line.
+
+(ns reload.ward-shadowed-call-test
+  (:require [bl.test :refer [deftest is]] [reload.ward :as ward]))
+
+(defn- fixture! [name src]
+  (let [dir (str (System/tmp_dir!) "/ward-shadowed-" (erlang/unique_integer (list :positive)))
+        path (str dir "/" name)]
+    (File/mkdir_p! dir)
+    (File/write! path src)
+    path))
+
+(def ^:private shadowing
+  (str "(ns ward-fixture-shadowed (:require [bl.test :refer [deftest is]]))\n"
+       "\n"
+       "(defn pick [plan xs] (let [first (assoc plan :x 1)] [(:x first) (first (filter odd? xs))]))\n"
+       "\n"
+       "(deftest still-runs (is (= [1 nil] (pick {} [1 2]))))\n"))
+
+(deftest a-shadowed-call-is-a-warning-not-a-failure
+  (let [path (fixture! "shadowed_test.bl" shadowing)
+        file (first (:files (ward/run [{:path path :src (File/read! path)}])))
+        w (first (filter #(= :shadowed-call (:kind %)) (:warnings file)))]
+    (is (= :passed (:status file)) (pr-str file))
+    (is (some? w) (pr-str (:warnings file)))
+    (is (= (str path ":3") (:at w)) (pr-str w))))

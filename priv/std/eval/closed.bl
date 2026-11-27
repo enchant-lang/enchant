@@ -371,7 +371,7 @@
               "println" (emit! (str (join " " (mapv #(printed % false) args)) "\n"))
               "print" (emit! (join " " (mapv #(printed % false) args)))
               "name" (do (arity! args #{1})
-                         (when-not (or (keyword? a) (symbol? a) (string? a)) (fail! :expected-name nil)) (name a))
+                         (when-not (or (keyword? a) (symbol? a) (string? a)) (fail! :expected-name nil)) (core/name a))
               "namespace" (do (arity! args #{1})
                               (when-not (or (keyword? a) (symbol? a)) (fail! :expected-name nil)) (namespace a))
               "keyword" (do (arity! args #{1}) (syntax/keyword-value a))
