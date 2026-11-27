@@ -11,6 +11,9 @@
                      "(let [request"))]
  (BeamLisp/eval (str "(ns application.workspace-admission-test)\n" helper)))
 (ns application.workspace-admission-test)
+;; Defined by the BeamLisp/eval above from the real source; declared so
+;; `bl check` (which compiles without running) knows they exist.
+(declare with-application-workspace prepare-application-unit)
 
 (defn refused [action]
  (try (action) nil (catch error (:kind (ex-data error)))))
