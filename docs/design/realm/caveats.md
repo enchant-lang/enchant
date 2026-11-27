@@ -63,19 +63,54 @@ VM's cwd: `could not read file`. All three work cold. Now:
 **A client is never silent (built).** A shared client that has to wait for its VM
 says so, and a command that has printed nothing for 10 s is announced on stderr
 every 30 s with the VM's phase for it: `opening the realm of ROOT`, `running bl …`,
-`waiting for the VM's loader, which is loading NS from PATH`. Measured cause of the
-silence (2026-11-27, knowledger-next as a shared client): every load in a VM runs in
-ONE process, `BeamLisp.Loader.Server`, so a request's `serve` of a large project
-queues behind every other realm's load in that VM, and before this nothing — not
-even the client — said so. Three services loading at once took 58 s (cocompany),
-94 s (electrimaroc) and failed (knowledger-next, below); alone knowledger-next took
-about 97 s, printing nothing the whole time.
+`waiting for the realm's loader, which is loading NS from PATH` (or `…, which is
+waiting for the VM's loader, which is …`). Measured cause of the silence
+(2026-11-27, knowledger-next as a shared client): every load in a VM ran in ONE
+process, `BeamLisp.Loader.Server`, so a request's `serve` of a large project queued
+behind every other realm's load in that VM, and before this nothing — not even the
+client — said so. Three services loading at once took 58 s (cocompany), 94 s
+(electrimaroc) and failed (knowledger-next, below); alone knowledger-next took about
+97 s, printing nothing the whole time.
 
-**Not yet isolated (measured).** Two `serve` commands loading entry files into the
-SAME realm at the same time (electrimaroc's `travaux/host.bl` and knowledger-next's
-`practice/review-host.bl`, both `--root knowledger`): the second failed with
-`{:code_leased BeamLisp.Ns.R<key>.Practice.Review-host}` after its server started.
-Started one after the other they both serve (200, 200). Open.
+**One loader per realm (built, `shared-vm/realm-load`).** A keyed realm's own
+namespaces (`:realm`, `:shadow`) load in that realm's loader process, its *lane*
+(`Loader.Server/lane`, started on first use, stopped by `vm.core/drain`); tier,
+`:shared` and source-less namespaces, and every other `Loader.Server/run` caller
+(VM-wide tables, AOT replay, per-env initializers), stay on the VM's one loader. The
+edge is one-way — a lane waits for the VM's loader, the VM's loader runs realm work
+inline and never waits for a lane — and a lane's job served by the VM's loader runs
+*as* that lane (its file locks re-entrant, its in-progress set a cycle), so the
+deadlock and cycle safety of the one server holds. Realm file locks are per (realm
+env, file). Inside a lane loads stay serial, so members of a realm asking for one
+namespace join one load (one compile). Measured: two realms each loading a namespace
+that takes 2000 ms: 2150–2201 ms wall (serial: over 4000; `realm_concurrent_load_test`).
+Three services started together in one private shared VM (`+S 2:2`, warm caches,
+nothing else running), first answer after: before (97fea1a27) cocompany 122 s,
+electrimaroc 134 s, knowledger-next refused; after, cocompany 78 s, knowledger-next
+85 s, electrimaroc 121 s. On two schedulers the loads are CPU-bound, so lanes
+interleave the work rather than remove it: beside a concurrent test job (cold
+caches) the same run took 189 / 195 / 230 s against 82 / 135 s / refused before.
+
+**Two members of one realm, at once (fixed, measured).** Two `serve` commands
+loading entry files into the SAME realm at the same time (electrimaroc's
+`travaux/host.bl` and knowledger-next's `practice/review-host.bl`, both `--root
+knowledger`): the second failed with `{:code_leased
+BeamLisp.Ns.R<key>.Practice.Review-host}` after its server started (reproduced on
+97fea1a27: cocompany 302 after 82 s, electrimaroc 200 after 135 s, knowledger-next
+refused; and again with warm caches). Cause: a namespace's later defs wait behind its shim's forwarding handler
+until `Link/settle` rebuilds the shim; `web/serve` leases the shim; the settle at the
+end of the entry — or any later library load in the realm, whose settle walks the env
+every member shares — then republished a leased module and was refused. Alone, a
+library load between the entry's last def and `web/serve` happened to settle first;
+with the other member having loaded those libraries already, nothing did. Now settle
+leaves a shim whose old version is leased forwarding (every def stays callable; a
+later settle exports them), so no load fails on it. With the fix all three answer
+together (cocompany 302, knowledger-next 200, electrimaroc 200; timings above). A lease on a realm-keyed
+module held from ANOTHER realm cannot happen; `publish_binaries!` names it
+`{:code_leased_across_realms …}` if it ever does. The two services' `-p` kits are two
+spellings of one directory (`~/.claude/skills/bl-org-dossier` links to the checkout):
+one entry on the realm's path; two different files for one namespace are refused
+(`namespace-ownership.md`).
 
 **Not isolated (measured).** *Environment.* A project's `:env` is written into the
 node's OS environment by `bl.cli/with-project`, so a process that never bound a
