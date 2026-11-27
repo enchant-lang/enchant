@@ -373,7 +373,7 @@
         (do (conn-send (wire/stderr id 999999 (str "bl: the command ended abnormally: " (pr-str reason) "\n")))
             1)
         (after interval-ms
-          (do (conn-send (wire/heartbeat id)) (recur)))))))
+          (do (conn-send (wire/heartbeat id (wire/phase-of child))) (recur)))))))
 
 (defn- run-command
   "Run the command of request `id` in THIS process, the connection's (F2: one
@@ -416,7 +416,7 @@
          ;; after the watcher ended this process: what its finally would have done
          :cleanup (fn [] (io/finish proxy) (release))
          ;; the command runs here, so the client's proof of life comes from there
-         :beat (fn [] (conn-send (wire/heartbeat id)))
+         :beat (fn [] (conn-send (wire/heartbeat id (wire/phase-of worker))))
          :every wire/HEARTBEAT-MS
          :abnormal (fn [reason]
                      (conn-send (wire/stderr id 999999 (str "bl: the command ended abnormally: " (pr-str reason) "\n")))

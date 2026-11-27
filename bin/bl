@@ -8,9 +8,28 @@ unset BL_INTERNAL_PRODUCER BL_CHECKOUT_PLATFORM_SELECTED
 # shell's own cd -P, and fall back to readlink only for what is not one.
 case "$0" in */*) HERE=${0%/*} ;; *) HERE=. ;; esac
 # Program argv after -- is opaque to the launcher.
+# A project task's words are its own: scanning stops at the task's name, the
+# first positional that is no builtin (transport.rs flags_end, bl.cli
+# command-state; client_context_test pins the three lists equal).
 COLD=
+SKIP=
+VERB=
 for arg in "$@"; do
   [ "$arg" = "--" ] && break
+  if [ -n "$SKIP" ]; then SKIP=; continue; fi
+  case "$arg" in
+    -p|--path|--code-path|-o|--out|--tier|--jobs|--port|--root|--log|--idle|--lines|--attach-timeout) SKIP=1; continue ;;
+    '') ;;
+    -?*) ;;
+    *)
+      if [ -z "$VERB" ]; then
+        VERB=$arg
+        case "$arg" in
+          run|world|eval|repl|test|build|artifacts|self-build|deps|seed|watch|version|doc|js|tasks|lsp|help|check|codebase|lint|fix|repair|ask|search|oracle|cache|sync|doctor|serve|monitor|examples|mcp|override|install|vm|realm|android|ward|which|self-update|self-install|self-gc|hooks|maintenance) ;;
+          *) break ;;
+        esac
+      fi ;;
+  esac
   if [ "$arg" = "--cold" ]; then COLD=1; fi
   # A self-build publishes the exact tree: never the dev overlay of library
   # edits over an older SDK (U15), and never through a warm VM's selection.

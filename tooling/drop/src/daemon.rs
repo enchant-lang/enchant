@@ -1101,6 +1101,7 @@ fn stream_until_exit(stream: &mut UnixStream) -> Attach {
     // is the difference between a diagnosis and a mystery: it fires only when
     // the daemon exited non-zero having written nothing at all.
     let mut wrote_anything = false;
+    let mut quiet = QuietNotice::new(std::time::Instant::now());
     loop {
         let frame = match recv_frame(stream) {
             Ok(f) => f,
@@ -1178,10 +1179,60 @@ fn stream_until_exit(stream: &mut UnixStream) -> Attach {
                 // heartbeat/watch/other liveness frames: a one-shot command has
                 // nothing to do with them, and the read deadline is the real
                 // limit on "still running".
-                "heartbeat" | "watch" => {}
+                // {:bl, 1, :heartbeat, id, ms, phase} — phase (index 5, optional) is
+                // what the VM says the command is doing: a client is never silent
+                // while a command that has printed nothing runs (`QuietNotice`).
+                "heartbeat" => {
+                    let phase = t.get(5).and_then(|x| x.as_bytes()).map(|b| String::from_utf8_lossy(b).into_owned());
+                    if let Some(line) = quiet.on_beat(std::time::Instant::now(), wrote_anything, phase.as_deref()) {
+                        eprintln!("{line}");
+                    }
+                }
+                "watch" => {}
                 _ => {}
             }
         }
+    }
+}
+
+/// When a command that has printed nothing says so on stderr: first after
+/// `QUIET_FIRST_SECS`, then every `QUIET_EVERY_SECS`, and never again once the
+/// command wrote anything (from then on its own output is its voice). Measured
+/// failure: a `serve` client in a service unit waited 300 s on a shared VM and its
+/// unit logged nothing at all.
+#[cfg(unix)]
+const QUIET_FIRST_SECS: u64 = 10;
+#[cfg(unix)]
+const QUIET_EVERY_SECS: u64 = 30;
+
+#[cfg(unix)]
+struct QuietNotice {
+    started: std::time::Instant,
+    last: Option<std::time::Instant>,
+}
+
+#[cfg(unix)]
+impl QuietNotice {
+    fn new(started: std::time::Instant) -> Self {
+        QuietNotice { started, last: None }
+    }
+
+    /// The line to print for a beat at `now`, if one is due.
+    fn on_beat(&mut self, now: std::time::Instant, wrote_anything: bool, phase: Option<&str>) -> Option<String> {
+        if wrote_anything {
+            return None;
+        }
+        let waited = now.duration_since(self.started).as_secs();
+        let due = match self.last {
+            None => waited >= QUIET_FIRST_SECS,
+            Some(t) => now.duration_since(t).as_secs() >= QUIET_EVERY_SECS,
+        };
+        if !due {
+            return None;
+        }
+        self.last = Some(now);
+        let doing = phase.filter(|p| !p.trim().is_empty()).unwrap_or("running the command");
+        Some(format!("bl: the VM has been on this command for {waited} s and it has printed nothing yet: {doing}"))
     }
 }
 
@@ -1866,6 +1917,23 @@ mod tests {
         c.set_read_timeout(Some(Duration::from_millis(1_000))).unwrap();
         drop(d);
         assert_eq!(recv_frame(&mut c), Err(FrameErr::Lost), "a closed peer is a loss");
+    }
+
+    /// A command that has printed nothing is announced on stderr, with the VM's
+    /// phase, until it writes something itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_quiet_command_is_announced_until_it_speaks() {
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let mut q = QuietNotice::new(t0);
+        assert_eq!(q.on_beat(at(5), false, None), None, "not yet");
+        let first = q.on_beat(at(10), false, Some("opening realm /p")).expect("due at 10 s");
+        assert!(first.contains("10 s") && first.contains("opening realm /p"), "{first}");
+        assert_eq!(q.on_beat(at(15), false, None), None, "then every 30 s");
+        let again = q.on_beat(at(40), false, None).expect("due again");
+        assert!(again.contains("running the command"), "{again}");
+        assert_eq!(q.on_beat(at(80), true, Some("x")), None, "a command that wrote speaks for itself");
     }
 
     /// The stall deadline must sit well above the VM's heartbeat: a beat resets

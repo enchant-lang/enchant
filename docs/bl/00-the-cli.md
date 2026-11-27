@@ -59,6 +59,12 @@ it uses a running warm VM and never starts one, because that would be a VM per
 directory — while a project that shares its build's VM `start`s it, because that is
 one process however many projects use it.
 
+Inside a service unit (systemd sets `INVOCATION_ID`; a `work serve` service is one)
+a command that declares nothing runs cold in the unit, so its VM lives and dies
+with the service and under its memory limit. `--share-vm` (or `:vm "shared"`) still
+attaches to the shared VM. The retired `BL_DAEMON` knob is not needed for this and
+changes nothing.
+
 ### One VM per project, or one shared
 
 By default a project has its own warm VM. A project that has checked it can live
@@ -950,8 +956,8 @@ Every variable `bl` reads, once. A preference belongs in `env.bl`, `~/.config/bl
 | `BEAM_LISP_AOT_BACKEND` | protocol | backend label supplied by native bootstrap; code generation uses `:core` |
 | `BEAM_LISP_EBIN` | protocol | prebuilt compiler-image directory for bootstrap tools |
 | `BL_BOOTSTRAP_SEED` | protocol | explicit compiler-floor directory for bootstrap and recovery |
-| `BL_WARM` | transport | `off`, `attach`, `start` or `require`: the `:warm` spelling as a flag (`--cold`, `--attach`, `--warm`, `--warm-required`); a flag on the command line wins |
-| `BL_DAEMON` | transport | the pre-v2026.9 spelling: `off` is `--cold`, `auto`/`on` is `--warm`, the `:warm` spellings as for `BL_WARM`; `queue` is retired and warned about |
+| `BL_WARM` | transport | `off`, `attach`, `start` or `require`: the `:warm` spelling as a flag (`--cold`, `--attach`, `--warm`, `--warm-required`); applies only when the command line names neither a transport nor a VM (`--share-vm`/`--own-vm`) |
+| `BL_DAEMON` | retired | read by nothing since v2026.13: any value prints one warning naming `--cold`, `--share-vm` or `:warm` and changes nothing (a service unit already runs cold by default) |
 | `BL_ATTACH_TIMEOUT` | transport | seconds, as `--attach-timeout` |
 | `BL_DAEMON_IDLE_SECONDS` | transport | seconds, as `--idle` |
 | `BL_DAEMON_ROOT` | retired | read by nothing; setting it prints a warning naming `--root DIR` |

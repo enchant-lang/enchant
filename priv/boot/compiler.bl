@@ -1199,7 +1199,35 @@
                                 (a/iff absent (a/remote module fun values) missing))]
    (reduce (fn [body pair] (a/lett (first pair) (second pair) body)) branch
            (reverse (map (fn [name arg] (list name arg)) names args))))
-  (a/remote module fun args)))
+  (path-remote-call module fun args)))
+
+(defn- path-rule
+  "The host's rule for a call's relative paths (`BeamLisp/path_rule`, the one
+   table), or nil. A host that predates the table answers nil: its calls go to
+   the OS as written, which is what they did."
+  [module fun n]
+  (if (erlang/function_exported :Elixir.BeamLisp :path_rule 3)
+    (BeamLisp/path_rule module fun n)
+    nil))
+
+(defn- path-remote-call
+  "A host call whose path arguments resolve against the command's working
+   directory (`BeamLisp/resolve_path`), or whose implicit cwd is the command's
+   (`{:call fun}` → `BeamLisp.fun`). The capability gate already checked the
+   original module; the call stays a direct remote call."
+  [module fun args]
+  (let [rule (path-rule module fun (count args))]
+    (cond
+      (nil? rule) (a/remote module fun args)
+      (= :call (erlang/element 1 rule)) (a/remote :Elixir.BeamLisp (erlang/element 2 rule) args)
+      :else
+      (let [positions (erlang/element 2 rule)]
+        (a/remote module fun
+          (map (fn [arg i]
+                 (if (lists/member i positions)
+                   (a/remote :Elixir.BeamLisp :resolve_path (list arg))
+                   arg))
+               args (lists/seq 0 (dec (count args)))))))))
 
 (defn- compile-js-native [payload env]
   (require-js! env)

@@ -623,6 +623,15 @@ fn shared_client(bin: &std::path::Path, root: &std::path::Path, argv: &[String],
         }
         first = attempt();
     }
+    if first.is_none() {
+        // never silent: a client in a service unit that waits says what for
+        eprintln!(
+            "bl: no shared VM for build {} answers yet; waiting up to {} s for it (its owner: \
+             `bl --share-vm realm start --foreground`)",
+            build_id(),
+            deadline.as_secs()
+        );
+    }
     let outcome = match first {
         Some(a) => Ok(a),
         None => attach_when_listening(
@@ -1009,7 +1018,7 @@ fn exec_payload(dest: &std::path::Path, sha8: &str, argv: &[String]) -> ! {
             std::env::set_var("BL_ENV", "development");
         }
     }
-    // The environment's transport knobs (`BL_DAEMON=off`, `BL_WARM`, …) become
+    // The environment's transport knobs (`BL_WARM`, `BL_ATTACH_TIMEOUT`, …) become
     // their flags HERE, once, before anything reads argv; a retired or misspelt
     // one says so (`transport::apply_env_knobs`).
     let (argv, knob_warnings) = apply_env_knobs(argv, |k| std::env::var(k).ok());
@@ -1045,15 +1054,20 @@ fn exec_payload(dest: &std::path::Path, sha8: &str, argv: &[String]) -> ! {
         };
         let env_bl = declared_at.and_then(|d| std::fs::read_to_string(d.join(PROJECT_FILE)).ok());
         let shared = checkout_root().is_none() && shared_for(&argv, env_bl.as_deref()) && supports_shared_vm(dest);
+        // A command in a service unit that declares no transport runs cold IN the
+        // unit (`transport::unit_default`): a VM started for it would escape the
+        // unit's cgroup. A checkout keeps its own warm VM (a dev tool, not a service).
+        let lifecycle = verb_of(&argv).as_deref().is_some_and(|v| LIFECYCLE_VERBS.contains(&v));
+        let unit = in_unit(|k| std::env::var(k).ok(), std::fs::read_to_string("/proc/self/cgroup").ok().as_deref());
         // Whether the project shares its VM decides the DEFAULT transport (an own
         // VM attaches, a shared one starts); anything the user declared still wins.
         let mut t = if SDK_SELECTION.get().is_some() {
             let config = std::fs::read_to_string(config_path()).ok();
             declared_transport(&argv, env_bl.as_deref(), config.as_deref()).unwrap_or_else(|| {
-                if env_bl.is_some() && matches!(verb_of(&argv).as_deref(),
+                unit_default(if env_bl.is_some() && matches!(verb_of(&argv).as_deref(),
                     Some("serve" | "codebase" | "check" | "realm" | "vm")) {
                     Transport::Require
-                } else { Transport::Cold }
+                } else { Transport::Cold }, shared, lifecycle, unit)
             })
         } else if checkout_root().is_some() {
             let config = std::fs::read_to_string(config_path()).ok();
@@ -1070,9 +1084,9 @@ fn exec_payload(dest: &std::path::Path, sha8: &str, argv: &[String]) -> ! {
                     let tree_text = std::fs::read_to_string(r.join(PROJECT_FILE)).ok();
                     let config_text = std::fs::read_to_string(config_path()).ok();
                     declared_transport(&argv, tree_text.as_deref(), config_text.as_deref())
-                        .unwrap_or(default)
+                        .unwrap_or(unit_default(default, shared, lifecycle, unit))
                 }
-                None => default_transport(shared),
+                None => unit_default(default_transport(shared), shared, lifecycle, unit),
             };
             effective_transport(wanted, supports_background_start(dest))
         };
@@ -1086,7 +1100,7 @@ fn exec_payload(dest: &std::path::Path, sha8: &str, argv: &[String]) -> ! {
         if t != Transport::Cold && service_requested(&argv, env_bl.as_deref()) {
             t = Transport::Require;
         }
-        let is_lifecycle = verb_of(&argv).as_deref().is_some_and(|v| LIFECYCLE_VERBS.contains(&v));
+        let is_lifecycle = lifecycle;
         // `bl realm start` is a REQUEST for a warm VM, not a command to run
         // inside one. Exec'd, the release parks in the foreground and dies with
         // the shell that asked for it — so detach here and return: the VM
