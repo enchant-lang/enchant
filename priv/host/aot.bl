@@ -5598,25 +5598,167 @@
               (Base/encode16 (crypto/hash :sha256 (erlang/term_to_binary (tuple :realm_unit_v2 parts)))
                 (list (tuple :case :lower))))))))))
 
-(defn- realm_unit_seen!
-  "Whether `key` was asked for before in this VM; records it. A miss on a key
-   seen once compiles through the eval path (about half the cost of
-   `compile_source` on real units, nothing to store); only a key asked for
-   again, i.e. a unit that survived a realm retirement unchanged, pays
-   `compile_source` once so later realms restore. A unit just edited is
-   therefore never slower than before M2. The finite lexical subset keeps
-   storing on its first compile."
-  [key]
-  (let [row (tuple :bl_realm_unit_seen key)]
-    (if (ets/member :beam_lisp_vars row) true
-      (do (ets/insert :beam_lisp_vars (tuple row true)) false))))
+; ── realm units: evaluate on the request, publish off it ────────────────────
+;
+; A realm unit's request evaluates it ONCE (`load_unit`: the ordinary
+; reader/compiler pipeline with the definition collector on). That evaluation
+; is the compile the request's answer needs, and it leaves behind everything an
+; artifact is made of: the definitions' lowered clauses, the value initializers,
+; the namespace declaration. `describe_module` turns those into a plan (DATA),
+; still inside the realm's env because it reads the env as this load left it.
+; Lowering the plan to BEAM bytes (`compile_artifact_plan`: Core + compile:forms)
+; and storing them (`AOTCache/store`: temp dir + rename) need no env, load no
+; module and run no initializer, so they happen in the VM's realm-unit
+; publisher, never on a request. A later realm restores the stored entry.
+;
+; Before, a miss either evaluated (first sight, nothing stored) or ran
+; `compile_source`, which evaluates AND emits, inside the requesting load
+; (second sight, and the finite lexical subset's first sight). That emission
+; was the compile no request needed for its own answer; it is gone from the
+; request path, not merely made rarer. The publisher cannot disturb the
+; running realm: it publishes no binaries (the forwarder the realm calls stays
+; the one its evaluation installed), links no table and marks nothing loaded.
+
+(defn- realm_unit_collection
+  "`(action)` with a fresh definition collector, the outer one restored after.
+   Unlike `compile_source` this leaves the realm's module naming alone: the
+   unit is evaluated exactly as the request's own load evaluates it."
+  [action]
+  (let [previous (Process/get :bl_definition_collector)]
+    (Process/delete :bl_definition_collector)
+    (try (action)
+      (finally
+        (if previous (Process/put :bl_definition_collector previous)
+          (Process/delete :bl_definition_collector))))))
+
+(defn- realm_unit_plans
+  "The artifact plans of an evaluated `unit` (`load_unit`'s answer), one per
+   namespace it owns, in `compile_source`'s order."
+  [unit content]
+  (let [defined (elem unit 0) value_defs (elem unit 1) touched (elem unit 2)
+        ns_meta (elem unit 3) file (elem unit 4) declarations (elem unit 5)
+        digest (crypto/hash :sha256 content)]
+    (Enum/map
+      (Enum/sort (Enum/filter touched
+        (fn [t] (or (Map/has_key? ns_meta t) (Map/has_key? value_defs t) (Map/has_key? defined t)))))
+      (fn [t]
+        (describe_module t (unit_defs t (Map/get defined t nil)) (Map/get value_defs t (list))
+          (Map/get ns_meta t {}) file digest declarations
+          (if file (ns_closure_hash t file) nil)
+          (when-not (floor_file? file) (BeamLisp.AOTCache/key_for_ns t)))))))
+
+(defn- realm_unit_evaluate!
+  "Evaluate realm-local `ns` from `content` once, for the request, then hand its
+   artifact plans to the publisher. Evaluation failures propagate (the loader
+   attributes them); describing and queueing are best-effort: a unit that
+   cannot be published is evaluated again by the next realm, never wrong."
+  [ns content path key closure]
+  (let [unit (realm_unit_collection (fn [] (load_unit content (list (tuple :file path)))))]
+    (try
+      (let [plans (realm_unit_timed ns :describe (fn [] (realm_unit_plans unit content)))]
+        (realm_unit_publish! ns key closure plans))
+      (catch _ nil))
+    :ok))
+
+(defn- realm_unit_publish!
+  "Queue `plans` for storage under `key`. Never waits. The request's OS-env
+   overlay travels with the job: the cache directory is the request's."
+  [ns key closure plans]
+  (let [pid (realm_unit_publisher!)]
+    (when pid
+      (erlang/send pid (tuple :publish ns (BeamLisp.AOTCache/compiler_key) key closure plans
+                             (Process/get :bl-osenv-overlay))))
+    :ok))
+
+(defn- realm_unit_publisher!
+  "The VM's realm-unit publisher, started on first use. It is registered (a
+   finished test file's processes are reaped, registered ones excepted), bound
+   to no env, and spawned unlinked, so neither a lane nor a realm ending stops
+   it. nil when it cannot be started; the unit then simply is not stored."
+  []
+  (let [found (erlang/whereis :bl_realm_unit_publisher)]
+    (if (erlang/is_pid found) found
+      (let [pid (erlang/spawn (fn [] (realm_unit_publisher_start)))]
+        (try
+          (do (erlang/register :bl_realm_unit_publisher pid)
+              (erlang/send pid :registered)
+              pid)
+          (catch _
+            (do (erlang/exit pid :kill)
+                (let [other (erlang/whereis :bl_realm_unit_publisher)]
+                  (when (erlang/is_pid other) other)))))))))
+
+(defn- realm_unit_publisher_start []
+  (receive
+    :registered
+      (do
+        ;; The spawning request's group leader is its client's output; the
+        ;; publisher outlives the request and writes nothing it must see.
+        (let [user (erlang/whereis :user)]
+          (when (erlang/is_pid user) (erlang/group_leader user (erlang/self))))
+        (erlang/process_flag :priority :low)
+        (realm_unit_publisher_loop))
+    (after 5000 :ok)))
+
+(defn- realm_unit_publisher_loop []
+  (receive
+    [:publish ns compiler key closure plans overlay]
+      (do (realm_unit_store! ns compiler key closure plans overlay)
+          (realm_unit_publisher_loop))
+    [:await from ref]
+      (do (erlang/send from (tuple :realm_unit_published ref))
+          (realm_unit_publisher_loop))
+    _ (realm_unit_publisher_loop)))
+
+(defn- realm_unit_store!
+  "Lower `plans` and store them as one entry, as `compile_and_publish` stores
+   a compiled unit: the same modules, in the same order, under the same keys."
+  [ns compiler key closure plans overlay]
+  (if (erlang/is_map overlay) (Process/put :bl-osenv-overlay overlay) (Process/delete :bl-osenv-overlay))
+  (try
+    (when (and (erlang/== compiler (BeamLisp.AOTCache/compiler_key))
+               (erlang/not (File/exists? (Path/join (BeamLisp.AOTCache/entry_dir compiler key) "manifest.term"))))
+      (realm_unit_timed ns :publish (fn []
+        (let [out (Path/join (Path/join (BeamLisp.AOTCache/dir) "repair")
+                    (erlang/iolist_to_binary
+                      (list compiler "-" ns "-pub-" (os/getpid) "-"
+                            (Integer/to_string (System/unique_integer (list :positive))))))]
+          (File/mkdir_p! out)
+          (try
+            (let [beams (Enum/flat_map plans
+                          (fn [plan]
+                            (let [mod (Map/fetch! plan :module)]
+                              (Enum/sort_by (compile_artifact_plan plan)
+                                (fn [b] (if (erlang/== mod (elem b 0)) 0 1))))))
+                  modules (Enum/map beams (fn [b] (elem b 0)))]
+              (Enum/each beams (fn [b] (write_beam (elem b 0) (elem b 1) out)))
+              (when-not (erlang/== modules (list))
+                (BeamLisp.AOTCache/store compiler key out modules closure)))
+            (finally (File/rm_rf out)))))))
+    (catch _ nil)
+    (finally (Process/delete :bl-osenv-overlay)))
+  :ok)
+
+(defn await_realm_unit_publications
+  "Wait until every publication queued before this call is stored (or
+   dropped). `:ok`, or `:timeout` after `timeout` ms. For tests and tools;
+   no request path calls it."
+  [timeout]
+  (let [pid (erlang/whereis :bl_realm_unit_publisher)]
+    (if (erlang/not (erlang/is_pid pid)) :ok
+      (let [ref (erlang/make_ref)]
+        (erlang/send pid (tuple :await (erlang/self) ref))
+        (receive
+          [:realm_unit_published seen] :when (= seen ref) :ok
+          (after timeout :timeout))))))
 
 (defn ensure_loaded_local
   "Realm-local AOT fast path. Code bytes are keyed by everything a fresh
    compile of `ns` in this realm reads (`realm_unit_key`, M2). Values and
    namespace bindings are replayed in TARGET, never global. A unit is
-   restored only under the compiler's replay witness; anything else compiles
-   from source. Declared tier shadows decline BEFORE source effects."
+   restored only under the compiler's replay witness; anything else is
+   evaluated for this request and published off it (see above). Declared tier
+   shadows decline BEFORE source effects."
   [ns target realm content path]
   (let [provider (BeamLisp.Loader/package_provider ns)]
    (if (and provider (maps/get :modules provider nil))
@@ -5641,22 +5783,24 @@
               link_dir (Path/join (repair_link_dir ns) key)
               hit (realm_unit_timed ns :fetch (fn [] (BeamLisp.AOTCache/fetch compiler key link_dir closure)))
               ;; The compiler's own witness that the initializer replays
-              ;; every top-level form; without it the source compiles.
+              ;; every top-level form; without it the source is evaluated.
               hit (if (and (erlang/not (erlang/== :miss hit))
                            (erlang/not (realm_unit_timed ns :witness (fn []
                              (try (BeamLisp.AOTCache/output_replay_complete? (elem hit 1) entry)
                                   (catch _ false))))))
                     :miss hit)]
-          (if (or (and (erlang/== :miss hit) (erlang/not finite) (erlang/not (realm_unit_seen! key))
-                       (realm_unit_timed ns :first-sight (fn [] true)))
-                  (erlang/not (realm_unit_code_free? ns realm (if (erlang/== :miss hit) (list) (elem hit 1)))))
-            :no_module
-            (do
-              (if (erlang/== :miss hit)
-                (realm_unit_timed ns :compile (fn [] (compile_and_publish ns content key path closure)))
-                (realm_unit_timed ns :restore (fn [] (load_cached_entry ns (elem hit 1) entry link_dir))))
-              (BeamLisp.Env/mark_loaded ns)
-              :loaded)))))
+          (cond
+            (erlang/== :miss hit)
+              (do (realm_unit_timed ns :evaluate (fn [] (realm_unit_evaluate! ns content path key closure)))
+                  (BeamLisp.Env/mark_loaded ns)
+                  :loaded)
+            ;; Restored modules have stable names; a retired realm still
+            ;; running them keeps this realm on the source path.
+            (erlang/not (realm_unit_code_free? ns realm (elem hit 1))) :no_module
+            :else
+              (do (realm_unit_timed ns :restore (fn [] (load_cached_entry ns (elem hit 1) entry link_dir)))
+                  (BeamLisp.Env/mark_loaded ns)
+                  :loaded)))))
     :no_module)))))
 
 (defn- repair_or_no_module
