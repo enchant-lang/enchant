@@ -68,6 +68,15 @@
 (defn- clause-children [clause]
   (filter some? (list (:guard clause) (:body clause))))
 
+(defn- anf-children
+  "Executable children, including the clauses a literal carries as data."
+  [node]
+  (let [op (:op node)]
+    (cond
+      (= :lit op) (mapcat clause-children (embedded-clauses (:val node) []))
+      (= :defn-clause op) (clause-children node)
+      :else (ir/child-nodes node))))
+
 (defn- walk [node pos acc]
   (if-not (ir/node? node) acc
     (let [pos (position (:ann node) pos)
@@ -76,10 +85,7 @@
                 (conj acc (assoc pos :ns (:ns node) :name (:name node)
                                      :exact (= :exact (:lookup node))))
                 acc)
-          children (cond
-                     (= :lit op) (mapcat clause-children (embedded-clauses (:val node) []))
-                     (= :defn-clause op) (clause-children node)
-                     :else (ir/child-nodes node))]
+          children (anf-children node)]
       (reduce (fn [a child] (walk child pos a)) acc children))))
 
 (defn references
@@ -145,14 +151,26 @@
     (cond-> (dissoc r :form)
       at (assoc :line (first at) :col (second at)))))
 
+(declare definitions-in)
+
 (defn eval-form
   "Compile `form` in `env` once, evaluate it exactly as `Compiler/eval_form`
-   does, and return `[value references]`. For a runner (reload.ward) that
-   loads the file anyway: after the last form, `unresolved` asks the runtime
-   about the collected references."
+   does, and return `[value collected]`: `{:references [...] :defined #{}}`.
+   For a runner (reload.ward) that loads the file anyway; `collect` merges
+   the forms' results and `loaded-findings` judges them after the last form.
+   `:defined` covers definitions the file makes only when its code later runs
+   (a `defprotocol` inside a `deftest`)."
   [form env]
-  (let [node (c/compile form env)]
-    [(evaluate! node) (form-references node form env)]))
+  (let [node (c/compile form env)
+        collected {:references (form-references node form env) :defined (definitions-in node #{})}]
+    [(evaluate! node) collected]))
+
+(defn collect
+  "Merge one form's `eval-form` result into the file's."
+  [acc collected]
+  (-> acc
+      (update :references (fnil into []) (:references collected))
+      (update :defined (fnil into #{}) (:defined collected))))
 
 ; ── resolution against the live image ────────────────────────────────────
 
@@ -285,11 +303,15 @@
 (defn- definitions-in [node acc]
   (if-not (ir/node? node) acc
     (let [acc (if (and (= :remote (:op node)) (contains? (get definers (:mod node) #{}) (:fun node)))
-                (let [[a b] (to-list (:args node)) ns (when a (lit-string a)) name (when b (lit-string b))]
-                  (if (and ns name) (conj acc [ns name]) acc))
-                acc)
-          children (if (= :lit (:op node)) [] (ir/child-nodes node))]
-      (reduce (fn [a child] (definitions-in child a)) acc children))))
+                (let [[a b c] (to-list (:args node)) ns (when a (lit-string a)) name (when b (lit-string b))
+                      ;; define_protocol's third argument lists its method names
+                      methods (when (and ns (= :define_protocol (:fun node)) c (= :lit (:op c)) (or (erlang/is_list (:val c)) (vector? (:val c))))
+                                (filter string? (to-list (:val c))))]
+                  (cond-> acc
+                    (and ns name) (conj [ns name])
+                    (seq methods) (into (map (fn [m] [ns m]) methods))))
+                acc)]
+      (reduce (fn [a child] (definitions-in child a)) acc (anf-children node)))))
 
 (defn- head-of [form]
   (let [f (typed/node-form form)]
@@ -424,10 +446,13 @@
              {:complete false :references 0 :findings [] :reason {:error "timed out"}}))))))
 
 (defn loaded-findings
-  "Findings for the references a runner collected while LOADING `src` (from
-   `path`) with `eval-form`; call it after the last form, in the same env."
-  [refs src path]
+  "Findings for what a runner `collect`ed while LOADING `src` (from `path`)
+   with `eval-form`; call it after the last form, in the same env."
+  [collected src path]
   (let [forms (to-list (BeamLisp.Reader/read_string src path))
         requires (reduce (fn [acc form] (if (contains? header-heads (head-of form)) (into acc (symbol-names form)) acc))
-                         #{} forms)]
-    (unresolved refs (fn [r] (resolves? r {:requires requires :clj? (clj-path? path)})))))
+                         #{} forms)
+        defined (or (:defined collected) #{})
+        defined? (fn [ns name] (or (contains? defined [ns name]) (loaded-defined? ns name)))]
+    (unresolved (:references collected)
+                (fn [r] (resolves? r {:requires requires :clj? (clj-path? path) :defined? defined?})))))
