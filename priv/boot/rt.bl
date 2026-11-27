@@ -4113,18 +4113,81 @@
   [s]
   (io/format "~ts~n" `(~s)))
 
+(defn- write-text
+  "Write `s` to standard output with no newline: `print` and `pr`. `~ts` is the
+   one other format the JS target's `io:format/2` leaf accepts."
+  [s]
+  (io/format "~ts" `(~s)))
+
 (defn print-println
   "Print with a newline. Arity 0 prints a BLANK LINE, as Clojure's does — it is
    how you space output, and an example that has to write `(println \"\")`
-   instead reads like a workaround for a missing arity."
-  ([] (write-line ""))
-  ([x] (write-line (print-print-str x)))
+   instead reads like a workaround for a missing arity. Returns nil, as
+   Clojure's does (the write's own `:ok` is not a value of the language)."
+  ([] (write-line "") nil)
+  ([x] (write-line (print-print-str x)) nil)
   ([x & rest] (print-println-multi x rest)))
 
 (defn print-println-multi
   "Print several values on one line, space-separated."
   [x rest-list]
-  (write-line (map-join " " (raw-cons x rest-list) (fn [v] (print-print-str v)))))
+  (write-line (print-print-str-multi x rest-list))
+  nil)
+
+;; ── the variadic printer family ───────────────────────────────────────────
+; Clojure's `pr-str`, `prn-str`, `print-str`, `println-str`, `pr`, `prn`,
+; `print` and `println` take ANY number of arguments and join their printed
+; forms with ONE space; `pr*` print readably, `print*` do not; `*ln`/`prn`
+; add a newline; with no arguments the `-str` forms are "" (or "\n") and the
+; writers write nothing (or a blank line). Each core row links its fixed
+; arities 0 and 1 straight to an export and its variadic arm (min 1) to the
+; `*-multi` export, which receives the first argument and the REST as one list
+; — the `println_multi` convention, so arity 1 stays the one direct call it was.
+
+(defn print-print-str-multi
+  "`(print-str x & rest)`: the values printed non-readably, space-separated."
+  [x rest-list]
+  (map-join " " (raw-cons x rest-list) (fn [v] (print-print-str v))))
+
+(defn print-pr-str-multi
+  "`(pr-str x & rest)`: the values printed readably, space-separated."
+  [x rest-list]
+  (map-join " " (raw-cons x rest-list) (fn [v] (print-print-readably v))))
+
+(defn print-prn-str
+  "`prn-str`: `pr-str` and a newline; `(prn-str)` is \"\\n\"."
+  ([] "\n")
+  ([x] (cat (print-print-readably x) "\n")))
+
+(defn print-prn-str-multi [x rest-list] (cat (print-pr-str-multi x rest-list) "\n"))
+
+(defn print-println-str
+  "`println-str`: `print-str` and a newline; `(println-str)` is \"\\n\"."
+  ([] "\n")
+  ([x] (cat (print-print-str x) "\n")))
+
+(defn print-println-str-multi [x rest-list] (cat (print-print-str-multi x rest-list) "\n"))
+
+(defn print-pr
+  "`pr`: write the readable forms, no newline; nil. `(pr)` writes nothing."
+  ([] nil)
+  ([x] (write-text (print-print-readably x)) nil))
+
+(defn print-pr-multi [x rest-list] (write-text (print-pr-str-multi x rest-list)) nil)
+
+(defn print-prn
+  "`prn`: write the readable forms and a newline; nil. `(prn)` is a blank line."
+  ([] (write-line "") nil)
+  ([x] (write-line (print-print-readably x)) nil))
+
+(defn print-prn-multi [x rest-list] (write-line (print-pr-str-multi x rest-list)) nil)
+
+(defn print-print
+  "`print`: write the non-readable forms, no newline; nil. `(print)` writes nothing."
+  ([] nil)
+  ([x] (write-text (print-print-str x)) nil))
+
+(defn print-print-multi [x rest-list] (write-text (print-print-str-multi x rest-list)) nil)
 
 ;; ── names ─────────────────────────────────────────────────────────────────
 
@@ -5180,8 +5243,15 @@
 ; the `core` link table maps the name to `str/0`, and the call site's argument
 ; count is what selects the variadic clause inside `multi_fn`. `to-str/1` is not
 ; here — RT keeps it private, and the contract does not name it.
-(defn print-str [x] (print-print-str x))
+(defn print-str
+  ([] "")
+  ([x] (print-print-str x))
+  ([x & rest] (print-print-str-multi x rest)))
 (defn print-readably [x] (print-print-readably x))
+(defn pr-str
+  ([] "")
+  ([x] (print-print-readably x))
+  ([x & rest] (print-pr-str-multi x rest)))
 (defn println
   ([] (print-println))
   ([x] (print-println x)))
@@ -5367,9 +5437,36 @@
 (defn take_xform [n] (lazy-take-xform n))
 (defn tree_seq [branch? children root] (lazy-tree-seq branch? children root))
 (defn map_multi [f c1 rest] (lazy-map-multi f c1 rest))
-(defn print_str [x] (print-print-str x))
-(defn print_readably [x] (print-print-readably x))
+(defn print_str
+  ([] "")
+  ([x] (print-print-str x)))
+(defn print_readably
+  ([] "")
+  ([x] (print-print-readably x)))
 (defn println_multi [x rest] (print-println-multi x rest))
+; the variadic printer family's link targets (see "the variadic printer family")
+(defn print_str_multi [x rest] (print-print-str-multi x rest))
+(defn pr_str_multi [x rest] (print-pr-str-multi x rest))
+(defn prn_str
+  ([] (print-prn-str))
+  ([x] (print-prn-str x)))
+(defn prn_str_multi [x rest] (print-prn-str-multi x rest))
+(defn println_str
+  ([] (print-println-str))
+  ([x] (print-println-str x)))
+(defn println_str_multi [x rest] (print-println-str-multi x rest))
+(defn pr
+  ([] (print-pr))
+  ([x] (print-pr x)))
+(defn pr_multi [x rest] (print-pr-multi x rest))
+(defn prn
+  ([] (print-prn))
+  ([x] (print-prn x)))
+(defn prn_multi [x rest] (print-prn-multi x rest))
+(defn print
+  ([] (print-print))
+  ([x] (print-print x)))
+(defn print_multi [x rest] (print-print-multi x rest))
 (defn name_of [x] (print-name-of x))
 (defn namespace_of [x] (print-namespace-of x))
 (defn keyword_of [ns name] (print-keyword-of ns name))
@@ -5435,8 +5532,13 @@
     ("apply" :rt {2 :apply_to} (2 :apply_variadic) :both)
     ("list*" :rt {0 :list_star_0} (1 :list_star) :both)
     ("println" :rt {0 :println 1 :println} (1 :println_multi) :value)
-    ("pr-str" :rt {1 :print_readably} nil :both)
-    ("print-str" :rt {1 :print_str} nil :both)
+    ("pr-str" :rt {0 :print_readably 1 :print_readably} (1 :pr_str_multi) :both)
+    ("print-str" :rt {0 :print_str 1 :print_str} (1 :print_str_multi) :both)
+    ("prn-str" :rt {0 :prn_str 1 :prn_str} (1 :prn_str_multi) :both)
+    ("println-str" :rt {0 :println_str 1 :println_str} (1 :println_str_multi) :both)
+    ("pr" :rt {0 :pr 1 :pr} (1 :pr_multi) :value)
+    ("prn" :rt {0 :prn 1 :prn} (1 :prn_multi) :value)
+    ("print" :rt {0 :print 1 :print} (1 :print_multi) :value)
     ("gensym" :rt {0 :gensym 1 :gensym} nil :both)
     ("map" :rt {1 :map_xform 2 :map} (2 :map_multi) :value)
     ("map" :rt {2 :map} (2 :map_multi) :link)
