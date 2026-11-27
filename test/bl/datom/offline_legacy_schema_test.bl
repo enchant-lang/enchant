@@ -1,0 +1,149 @@
+;; Offline conversion of legacy stores whose old runtime re-transacted the whole
+;; schema as NEW entities on each boot (db92b849 and earlier). Identical copies
+;; canonicalize onto one attribute entity; anything else refuses by name.
+(ns datom.offline-legacy-schema-test
+ (:require [datom.offline.reindex :as r] [datom.offline.verify :as verify]
+           [datom.offline.audit :as audit] [datom.offline.layout :as l]
+           [datom.store-fjall :as fj] [datom.store :as s] [datom.schema :as schema]
+           [datom.index :as index] [datom.vector :as vector]))
+
+(def key-def {:db/ident :fixture/key :db/valueType :db.type/string
+              :db/cardinality :db.cardinality/one :db/unique :db.unique/identity})
+(def link-def {:db/ident :fixture/link :db/valueType :db.type/ref})
+(def bound (r/job-binding (l/digest :source-runtime) (l/digest :tool)
+                         (l/digest :sealed-snapshot) (l/digest :storage-manifest)))
+(def vec-def {:db/ident :fixture/vec :db/valueType :db.type/vector})
+(def sch (assoc (schema/empty-schema) :fixture/key key-def :fixture/link link-def :fixture/vec vec-def))
+(defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
+(defn refusal [f] (try (f) nil (catch error (ex-data error))))
+(defn rows [st] (audit/fold-pages st nil nil conj []))
+
+(defn boot-copy
+ "The datoms one legacy boot wrote: every definition on a fresh entity."
+ [eid tx definition]
+ (mapv (fn [op] [(get op 1) (get op 2) (get op 3) tx true]) (schema/definition-datoms eid definition)))
+
+(defn seed [datoms]
+ (let [st (fj/open-fresh)]
+  (s/-put st l/TX-KEY (+ l/FIRST-TX 50))
+  (s/-put st l/ENTITY-KEY 900)
+  (doseq [dt datoms]
+   (fj/commit-raw! st (mapv (fn [idx] [:put (l/key-for 1 idx dt) (erlang/term_to_binary dt)])
+                            (index/indexes-for sch (get dt 1)))))
+  st))
+
+(defn legacy-boots
+ "Three boots: entities 500/501, 510/511 and 520/521 define the same two
+  attributes; data refers to attributes by keyword, never by these ids."
+ [extra]
+ (into (vec (concat (boot-copy 500 l/FIRST-TX key-def) (boot-copy 501 l/FIRST-TX link-def)
+                    (boot-copy 510 (+ l/FIRST-TX 10) key-def) (boot-copy 511 (+ l/FIRST-TX 10) link-def)
+                    (boot-copy 520 (+ l/FIRST-TX 20) key-def) (boot-copy 521 (+ l/FIRST-TX 20) link-def)
+                    [[700 :fixture/key "seven" (+ l/FIRST-TX 21) true]
+                     [701 :fixture/key "eight" (+ l/FIRST-TX 22) true]
+                     [701 :fixture/link 700 (+ l/FIRST-TX 22) true]]))
+       extra))
+
+(defn drain [job]
+ (loop [left 100]
+  (when (zero? left) (throw (ex-info "conversion did not finish within test budget" {})))
+  (let [status (r/step! job)] (if (= :copied (:phase status)) status (recur (dec left))))))
+
+(deftest identical-boot-copies-canonicalize-onto-the-earliest-entity
+ (let [datoms (legacy-boots [])
+       source (seed datoms) target (fj/open-fresh) scratch (fj/open-fresh)
+       alias-rows (count (filterv #(contains? #{510 511 520 521} (get % 0)) datoms))]
+  (try
+   (let [before (rows source) inspected (audit/inspect-store source 1)]
+    (is (= {510 500 520 500 511 501 521 501} (:aliases inspected)))
+    (is (= [{:ident :fixture/key :entity 500 :aliases [510 520] :rows 8}
+            {:ident :fixture/link :entity 501 :aliases [511 521] :rows 4}]
+           (:canonical inspected)))
+    (is (= alias-rows (:canonicalized inspected)))
+    (is (= key-def (get (:schema inspected) :fixture/key)))
+    (let [status (drain (r/begin! source target bound))
+          proof (verify/verify! source target scratch bound)]
+     (is (= alias-rows (:canonicalized status)))
+     (is (= (- (count datoms) alias-rows) (:datoms proof)))
+     (is (= alias-rows (:canonicalized proof)))
+     (is (= (:canonical inspected) (:canonical proof)))
+     ;; Every kept row, schema or data, keeps its exact source payload.
+     (doseq [d datoms]
+      (let [kept (fj/raw-get target (l/key-for 2 :eavt d))]
+       (if (contains? (:aliases inspected) (get d 0))
+        (is (nil? kept))
+        (is (= (fj/raw-get source (l/key-for 1 :eavt d)) kept)))))
+     ;; One :db/ident holder per name: historical uniqueness now holds.
+     (is (= [500] (mapv #(get % 0) (filterv #(= :fixture/key (get % 2))
+                                            (mapv #(l/checked-slot (get % 1))
+                                                  (audit/fold-pages target (l/prefix 2 :aevt [:db/ident])
+                                                   (l/prefix-end (l/prefix 2 :aevt [:db/ident])) conj []))))))
+     (is (= before (rows source)))))
+   (finally (s/close source) (s/close target) (s/close scratch)))))
+
+(deftest stores-without-duplicates-keep-their-proof-shape
+ (let [source (seed (vec (concat (boot-copy 500 l/FIRST-TX key-def) (boot-copy 501 l/FIRST-TX link-def)
+                                 [[700 :fixture/key "seven" (+ l/FIRST-TX 1) true]])))
+       target (fj/open-fresh) scratch (fj/open-fresh)]
+  (try
+   (let [inspected (audit/inspect-store source 1)]
+    (is (= {} (:aliases inspected)))
+    (is (= (l/digest (:schema inspected)) (:schema-digest inspected)))
+    (drain (r/begin! source target bound))
+    (let [proof (verify/verify! source target scratch bound)]
+     (is (not (contains? proof :canonical)))
+     (is (not (contains? proof :canonicalized)))))
+   (finally (s/close source) (s/close target) (s/close scratch)))))
+
+(deftest divergent-duplicates-refuse-naming-every-ident
+ (let [changed (assoc link-def :db/cardinality :db.cardinality/many)
+       source (seed (vec (concat (boot-copy 500 l/FIRST-TX key-def) (boot-copy 501 l/FIRST-TX link-def)
+                                 (boot-copy 510 (+ l/FIRST-TX 10) (dissoc key-def :db/unique))
+                                 (boot-copy 511 (+ l/FIRST-TX 10) changed))))]
+  (try
+   (let [refused (refusal #(audit/inspect-store source 1))]
+    (is (= :offline-ambiguous-schema (:kind refused)))
+    (is (= :divergent-duplicate-definitions (:reason refused)))
+    (is (= [:fixture/key :fixture/link] (:idents refused))))
+   (finally (s/close source)))))
+
+(deftest copies-that-diverged-in-history-or-carry-data-refuse
+ (doseq [extra [;; a later retraction on one copy: history diverged
+                [[510 :db/unique :db.unique/identity (+ l/FIRST-TX 30) false]]
+                ;; an application fact on a copy: it is not pure redundancy
+                [[520 :fixture/key "attribute-as-data" (+ l/FIRST-TX 30) true]]]]
+  (let [source (seed (legacy-boots extra))]
+   (try
+    (let [refused (refusal #(audit/inspect-store source 1))]
+     (is (= :offline-ambiguous-schema (:kind refused)))
+     (is (= [:fixture/key] (:idents refused))))
+    (finally (s/close source))))))
+
+(deftest a-ref-to-a-duplicate-attribute-entity-refuses
+ (let [source (seed (legacy-boots [[702 :fixture/link 511 (+ l/FIRST-TX 30) true]]))]
+  (try
+   (let [refused (refusal #(audit/inspect-store source 1))]
+    (is (= :offline-ambiguous-schema (:kind refused)))
+    (is (= :duplicate-schema-entity-referenced (:reason refused)))
+    (is (= [:fixture/link] (:idents refused))))
+   (finally (s/close source)))))
+
+(deftest legacy-record-keys-are-found-and-rekeyed
+ ;; db92b849 keyed a record value as the plain map of its fields; so does
+ ;; the codec now, whether or not the record's namespace is loaded.
+ (let [embedding (vector/embedding [0.6 0.8])
+       fact [700 :fixture/vec embedding (+ l/FIRST-TX 1) true]
+       legacy (assoc fact 2 (maps/remove :__struct__ embedding))
+       source (seed (vec (concat (boot-copy 500 l/FIRST-TX key-def) (boot-copy 502 l/FIRST-TX vec-def))))
+       target (fj/open-fresh) scratch (fj/open-fresh)]
+  (try
+   (fj/commit-raw! source (mapv (fn [idx] [:put (l/key-for 1 idx legacy) (erlang/term_to_binary fact)])
+                                (index/indexes-for sch :fixture/vec)))
+   (is (= (l/key-for 1 :eavt fact) (l/key-for 1 :eavt legacy)))
+   (let [inspected (audit/inspect-store source 1)]
+    (is (= 7 (get-in inspected [:indexes :eavt])))
+    (drain (r/begin! source target bound))
+    (let [proof (verify/verify! source target scratch bound)]
+     (is (= 7 (:datoms proof)))
+     (is (= (erlang/term_to_binary fact) (fj/raw-get target (l/key-for 2 :eavt fact))))))
+   (finally (s/close source) (s/close target) (s/close scratch)))))

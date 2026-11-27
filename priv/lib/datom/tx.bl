@@ -792,7 +792,13 @@
              ; (`:db/tupleAttrs`): its value is computed AFTER resolution, so two
              ; distinct already-resolved entities can carry the same tuple with
              ; no chance to merge — that IS a conflict, caught here.
+             ;
+             ; :db/ident too: it names an ATTRIBUTE, and a resolved id that
+             ; claims an ident another entity holds is a second definition of
+             ; that attribute, not an upsert (tempids still upsert). That hole
+             ; let runtimes through db92b849 duplicate the schema on each boot.
              (or (= :db.unique/value (datom.schema/unique schema a))
+                 (= :db/ident a)
                  (and (datom.schema/identity-attr? schema a)
                       (some? (datom.schema/tuple-attrs schema a)))))
       (let [holder (current-holder store a v)
