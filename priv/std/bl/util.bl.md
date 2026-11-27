@@ -112,6 +112,21 @@ the user meant.
   [p]
   (Path/expand p (BeamLisp/cwd)))
 
+(def PROJECT-ROOT-KEY
+  "Where the running command's PROJECT directory is kept (process-local): the
+   directory of the env.bl `bl.cli/with-project` bound, which `--root DIR`
+   selects. It is not the cwd: files a command names resolve against the
+   client's cwd (`resolve`), the project's own files against this."
+  :bl-cli-project-root)
+
+(defn set-project-root! [dir] (erlang/put PROJECT-ROOT-KEY dir))
+
+(defn project-root
+  "The running command's project directory, or the cwd when no command bound
+   one (a direct API call)."
+  []
+  (let [r (erlang/get PROJECT-ROOT-KEY)] (if (= :undefined r) (BeamLisp/cwd) r)))
+
 (defn dirname [p] (Path/dirname p))
 
 (defn rel-path

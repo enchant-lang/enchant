@@ -124,6 +124,11 @@ first hour of anyone's first worktree.
   - **Fix before auto-start ships:** bind first and treat `eaddrinuse` as "someone
     else won"; or take `<base>.start` (already named in `vm.paths/endpoints`) with
     `O_EXCL`. Auto-start turns this from rare to routine.
+  - **Shared VMs are not auto-started by default** (`commands.md`, "Who owns a
+    VM"): a client attaches or exits 75. Only `:warm "start"` / `--warm` starts
+    one, behind the `.starting` claim, in a scope named `bl-shared-<build>`: a
+    second starter that slipped past the claim collides on the unit name and
+    attaches to the first instead of binding over it.
 - **`prune` against a VM that is starting.** Handled: a group is swept only when
   its socket accepts nobody **and** its meta names no live pid. *Tested.*
 - **A pid reused between `rows` and `stop!`.** Handled by start ticks. *Tested.*

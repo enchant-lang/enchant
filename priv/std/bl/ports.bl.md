@@ -48,7 +48,7 @@ next one.
 (defn port-of
   "The port behind `name`, or nil when nothing live holds it."
   [name]
-  (vm.ports/port-of (name-str name) (BeamLisp/cwd)))
+  (vm.ports/port-of (name-str name) (u/project-root)))
 
 (defn- name-str [n] (if (keyword? n) (name n) (str n)))
 

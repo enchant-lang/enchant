@@ -30,7 +30,7 @@ const EXIT_LAUNCHER_FAILURE: i32 = 126;
 /// send `bl -p lib repl` to the daemon, where it would hold the single worker
 /// forever. `--` is skipped too: everything after it is the program's argv.
 fn verb_index(argv: &[String]) -> Option<usize> {
-    const VALUED: [&str; 12] = [
+    const VALUED: [&str; 13] = [
         "-p",
         "--path",
         "--code-path",
@@ -43,6 +43,7 @@ fn verb_index(argv: &[String]) -> Option<usize> {
         LOG_FLAG,
         IDLE_FLAG,
         LINES_FLAG,
+        ATTACH_TIMEOUT_FLAG,
     ];
     let mut i = 0;
     while i < argv.len() {
@@ -524,7 +525,13 @@ fn retry_from_warm(bin: &std::path::Path, root: &std::path::Path, argv: &[String
     let mut started = None;
     if let Some(ep) = endpoints(root, shared) {
         if claim_start(&ep.starting, now_secs(), if checkout_root().is_some() { 360 } else { START_GRACE_SECS }) {
-            started = Some(start_daemon_child(bin, root, &build_id(), shared, true));
+            let how = VmStart { commands_only: true, idle: Some(implicit_idle_for(root, argv)) };
+            let vm = start_daemon_child(bin, root, &build_id(), shared, how);
+            if let Some(why) = vm.refused.as_deref() {
+                let _ = std::fs::remove_file(&ep.starting);
+                eprintln!("bl: no warm VM was started: {why}");
+            }
+            started = Some(vm);
         }
     }
     if t == Transport::Require {
@@ -569,6 +576,85 @@ fn first_request(root: &std::path::Path, argv: &[String], shared: bool, vm: Opti
                 eprintln!("bl: required warm VM did not become ready; command was not run (see `bl vm logs`)");
             }
             1
+        }
+    }
+}
+
+/// The idle limit of a VM started implicitly for `argv` in `root`
+/// (`transport::implicit_idle`, reading the project's env.bl and the config).
+fn implicit_idle_for(root: &std::path::Path, argv: &[String]) -> u64 {
+    let tree = std::fs::read_to_string(root.join(PROJECT_FILE)).ok();
+    let config = std::fs::read_to_string(config_path()).ok();
+    implicit_idle(argv, tree.as_deref(), config.as_deref())
+}
+
+/// A command of a project that SHARES its build's VM. It runs there or nowhere:
+/// attach now; when no shared VM answers, start one fully detached if the
+/// transport allows it (`shared_absent`), and wait — `--attach-timeout` for an
+/// owner's VM, the start deadline for one this client started — before failing
+/// with `EXIT_NO_SHARED_VM`. It never runs the command in a VM of its own, and
+/// never starts one inside its own process tree, session or unit.
+#[cfg(unix)]
+fn shared_client(bin: &std::path::Path, root: &std::path::Path, argv: &[String], t: Transport) -> i32 {
+    let req = request_frame(root, argv);
+    let attempt = || match attach_request(root, true, &req) {
+        Attach::Fallback => None,
+        other => Some(other),
+    };
+    let mut vm: Option<StartedVm> = None;
+    let mut deadline = attach_timeout(argv);
+    let mut first = attempt();
+    if first.is_none() && shared_absent(t) == SharedAbsent::StartDetached {
+        if let Some(ep) = endpoints(root, true) {
+            if claim_start(&ep.starting, now_secs(), START_GRACE_SECS) {
+                let how = VmStart { commands_only: true, idle: Some(implicit_idle_for(root, argv)) };
+                let started = start_daemon_child(bin, root, &build_id(), true, how);
+                if let Some(why) = started.refused.as_deref() {
+                    let _ = std::fs::remove_file(&ep.starting);
+                    eprintln!("bl: the shared VM was not started: {why}");
+                } else {
+                    deadline = deadline.max(std::time::Duration::from_secs(120));
+                }
+                vm = Some(started);
+            } else {
+                // another client is starting it: wait as long as that start may take
+                deadline = deadline.max(std::time::Duration::from_secs(START_GRACE_SECS));
+            }
+        }
+        first = attempt();
+    }
+    let outcome = match first {
+        Some(a) => Ok(a),
+        None => attach_when_listening(
+            attempt,
+            vm.as_mut().and_then(|v| v.child.as_mut()),
+            deadline,
+            std::time::Duration::from_millis(100),
+        ),
+    };
+    match outcome {
+        Ok(Attach::RestartRequired) => {
+            eprintln!(
+                "bl: the shared VM for build {} refused this client (restart required); \
+                 the command was not run. Restart its owner (`bl vm`).",
+                build_id()
+            );
+            EXIT_NO_SHARED_VM
+        }
+        Ok(attached) => after_attach(attached).unwrap_or(1),
+        Err(wait) => {
+            if let (VmWait::Died(code), Some(vm)) = (&wait, vm.as_ref()) {
+                report_dead_vm(vm, *code);
+            }
+            eprintln!(
+                "bl: no shared VM for build {} answered within {} s; the command was not run.\n\
+                 bl: start its owner with `bl --share-vm realm start --foreground` (as a service) \
+                 or `bl --share-vm realm start`; wait longer with --attach-timeout SECONDS; \
+                 or let this project start one: `:warm \"start\"` (`--warm`).",
+                build_id(),
+                deadline.as_secs()
+            );
+            EXIT_NO_SHARED_VM
         }
     }
 }
@@ -923,15 +1009,21 @@ fn exec_payload(dest: &std::path::Path, sha8: &str, argv: &[String]) -> ! {
             std::env::set_var("BL_ENV", "development");
         }
     }
-    let argv = argv.to_vec();
+    // The environment's transport knobs (`BL_DAEMON=off`, `BL_WARM`, …) become
+    // their flags HERE, once, before anything reads argv; a retired or misspelt
+    // one says so (`transport::apply_env_knobs`).
+    let (argv, knob_warnings) = apply_env_knobs(argv, |k| std::env::var(k).ok());
+    for w in knob_warnings {
+        eprintln!("{w}");
+    }
 
     let bin = dest.join(if SDK_SELECTION.get().is_some() { "bin/bl-cold" } else if cfg!(windows) { r"bin\bl.bat" } else { LAUNCHER_REL });
 
     // ── warm-VM fast path (unix) ────────────────────────────────────────────
     // A warm VM serves the command over a socket in ~30ms instead of a ~1.2s
-    // cold boot. The transport is DECLARED — `--cold` / `--warm`, the tree's
-    // `env.bl :warm`, the config, then DEFAULT_TRANSPORT — never read from the
-    // environment. Cold skips both this path and the start handoff; lifecycle
+    // cold boot. The transport is DECLARED — `--cold` / `--warm` / `--attach`
+    // (or the environment knob that spells one), the tree's `env.bl :warm`, the
+    // config, then DEFAULT_TRANSPORT. Cold skips both this path and the start handoff; lifecycle
     // verbs (`realm`, `vm`) never attach, because they talk to the VM
     // themselves. Every other verb — including repl/serve/mcp and
     // `bl watch` — runs in its own VM process under the warm one (PLAN-121), so
@@ -984,6 +1076,13 @@ fn exec_payload(dest: &std::path::Path, sha8: &str, argv: &[String]) -> ! {
             };
             effective_transport(wanted, supports_background_start(dest))
         };
+        if shared {
+            // A shared project's command reaches its build's shared VM or nothing
+            // (`shared_client`): the default only attaches, and no mode's own
+            // default (Require, Cold) applies to a VM this client does not own.
+            let config = std::fs::read_to_string(config_path()).ok();
+            t = declared_transport(&argv, env_bl.as_deref(), config.as_deref()).unwrap_or(DEFAULT_TRANSPORT_SHARED);
+        }
         if t != Transport::Cold && service_requested(&argv, env_bl.as_deref()) {
             t = Transport::Require;
         }
@@ -1009,11 +1108,22 @@ fn exec_payload(dest: &std::path::Path, sha8: &str, argv: &[String]) -> ! {
                     let log = log_path(root, &build_id(), shared);
                     let claimed = endpoints(root, shared)
                         .is_some_and(|e| claim_start(&e.starting, now_secs(), if checkout_root().is_some() { 360 } else { START_GRACE_SECS }));
+                    let how = VmStart {
+                        commands_only: false,
+                        idle: flag_value(&argv, IDLE_FLAG).and_then(|v| v.parse::<u64>().ok()),
+                    };
                     let mut started = if claimed {
-                        Some(start_daemon_child(&bin, root, &build_id(), shared, false))
+                        Some(start_daemon_child(&bin, root, &build_id(), shared, how))
                     } else {
                         None
                     };
+                    if let Some(why) = started.as_ref().and_then(|v| v.refused.clone()) {
+                        if let Some(ep) = endpoints(root, shared) {
+                            let _ = std::fs::remove_file(&ep.starting);
+                        }
+                        eprintln!("bl: the warm VM was not started: {why}");
+                        std::process::exit(1);
+                    }
 
                     if wait_ready_for(root, shared, started.as_mut()) {
                         println!("bl: warm VM started — commands for this tree are now warm");
@@ -1029,6 +1139,11 @@ fn exec_payload(dest: &std::path::Path, sha8: &str, argv: &[String]) -> ! {
                         ),
                     }
                     std::process::exit(1);
+                }
+            }
+            if !is_lifecycle && shared {
+                if let Some(root) = root.as_deref() {
+                    std::process::exit(shared_client(&bin, root, &argv, t));
                 }
             }
             if !is_lifecycle {

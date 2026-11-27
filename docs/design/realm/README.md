@@ -56,6 +56,17 @@ builds are two VMs. What else belongs to its identity is the project's choice.
 A source checkout (build `src`) always has its own VM: it runs its own sources,
 so sharing it would answer one project with another's code.
 
+**A shared VM has an owner; every command is a thin client.** The shared VM is
+started by `bl --share-vm realm start --foreground` under a service manager (or
+`bl --share-vm realm start` from a terminal), never by whichever client ran first:
+a VM inside a client's process tree died with that client's unit and stranded
+every other client on it. A client that finds no shared VM waits
+`--attach-timeout` and exits 75; it never runs privately. Each service is then a
+unit whose lifetime is its client: stopping it cancels its command, and the realm
+stays in the VM. The client owns its context: its cwd travels with the request,
+and `--root DIR` picks the realm without moving it. See
+[`commands.md`](commands.md#who-owns-a-vm).
+
 **Why sharing is a choice, not the default.** A project's `:env` still leaks into
 the node's environment, and a named process, an ETS table or a `persistent_term`
 key in project code is one per VM. A project that has checked it can live beside

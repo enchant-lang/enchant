@@ -1,0 +1,182 @@
+; client_context_test.bl — a command is the CLIENT's, whichever VM answers it.
+;
+; A relative file a command names means the file in the directory the client ran
+; in. `--root DIR` chooses the realm (the project whose env.bl binds and whose VM
+; answers) and nothing else. Before this, a warm request carried DIR as its cwd, so
+; `cd KIT && bl --share-vm --root DOC serve serve.bl` read DOC/serve.bl warm and
+; KIT/serve.bl cold: one argv, two programs.
+;
+; The same argv runs here three ways, and each must resolve the same files and bind
+; the same project:
+;   cold     bl.cli/run-argv in this process, with the client's cwd
+;   own VM   a real request frame to a VM started for the project (vm.session)
+;   shared   a real request frame to a build's shared VM (vm.session :shared)
+; The launcher's half (the frame carries the process cwd, never `--root`) is pinned
+; by tooling/drop/src/daemon.rs `the_request_cwd_is_the_clients_whatever_root_says`.
+;
+; It also pins the tables the launcher and the CLI share: the implicit VM's idle
+; default and the environment knobs the CLI reference documents.
+
+(ns vm.client-context-test
+  (:require [bl.cli :as cli] [bl.realm-lifecycle :as lifecycle] [vm.session :as session]
+            [vm.paths :as paths] [vm.gateway :as gw] [clojure.edn :as edn] [clojure.re :refer [re-seq]]))
+
+;; A session that claims a name asks for a gateway; a test leaves no process behind.
+(gw/set-starter! (fn [_bin] :not-started))
+
+(def DROP "c1e7c0de")
+(def REQUEST-WAIT-MS 90000)
+
+(defn- scratch []
+  (let [d (str (System/tmp_dir!) "/bl-client-context-"
+               (erlang/list_to_binary (erlang/apply :os :getpid (list))) "-"
+               (erlang/apply :erlang :unique_integer (list (to-list [:positive]))))]
+    (File/rm_rf! d)
+    (File/mkdir_p! d)
+    d))
+
+(def PROBE
+  "What the entry program reports: where it ran, which project is bound, and what
+   a relative name means. Written to the file its first argument names."
+  (str "(File/write! (first (BeamLisp/argv))\n"
+       "  (pr-str {:cwd (BeamLisp/cwd)\n"
+       "           :project (:name (bl.cli/project-value))\n"
+       "           :project-root (bl.util/project-root)\n"
+       "           :relative (bl.util/resolve \"data.txt\")}))\n"))
+
+(defn- fixture
+  "KIT holds the program; DOC is the project (`--root`). Only KIT has probe.bl, so
+   resolving it against DOC fails outright."
+  [shared]
+  (let [base (scratch) kit (str base "/kit") doc (str base "/doc")]
+    (File/mkdir_p! kit)
+    (File/mkdir_p! (str doc "/priv/boot"))
+    (File/write! (str doc "/priv/boot/core.bl") "")
+    (File/write! (str doc "/env.bl") (str "{:name \"doc-project\"" (if shared " :vm \"shared\"" "") "}"))
+    (File/write! (str kit "/probe.bl") PROBE)
+    {:base base :kit kit :doc doc}))
+
+(defn- argv-for [fx out]
+  ["--root" (:doc fx) "run" "probe.bl" "--" out])
+
+(defn- frame-run
+  "Send `argv` with `cwd` to the VM at endpoint `ep` (hello field `fp`); answers
+   the exit code."
+  [ep fp cwd argv]
+  (let [conn (elem (gen_tcp/connect (tuple :local (erlang/binary_to_list (:sock ep))) 0
+                     (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4) (tuple :active false))) 1)]
+    (gen_tcp/send conn (erlang/apply :erlang :term_to_binary
+                         (list (tuple :bl 1 :hello {:tree fp :token (File/read! (:token ep))}))))
+    (gen_tcp/recv conn 0 5000)
+    (gen_tcp/send conn (erlang/apply :erlang :term_to_binary
+                         (list (tuple :bl 1 :request (erlang/apply :crypto :strong_rand_bytes (list 16))
+                                      {:argv (to-list argv) :cwd cwd :env {}}))))
+    (loop [err ""]
+      (let [r (gen_tcp/recv conn 0 REQUEST-WAIT-MS)]
+        (if (not= :ok (elem r 0))
+          {:code nil :err err}
+          (let [f (erlang/apply :erlang :binary_to_term (list (elem r 1)))
+                tag (elem f 2)]
+            (cond
+              (= tag :stderr) (recur (str err (erlang/apply :unicode :characters_to_binary (list (elem f 5)))))
+              (= tag :exit) (do (gen_tcp/close conn) {:code (elem f 4) :err err})
+              :else (recur err))))))))
+
+(defn- report [out]
+  (when (File/exists? out) (edn/read-string (File/read! out))))
+
+(defn- run-cold
+  "What a cold `bl` does with this argv in `cwd`: the CLI in this process."
+  [cwd argv]
+  (BeamLisp/with_cwd cwd (fn [] (BeamLisp/with_argv (to-list argv) (fn [] (cli/run-argv argv))))))
+
+(defn- as-build [id f]
+  (let [prev (System/get_env "BL_BUILD_ID")]
+    (System/put_env "BL_BUILD_ID" id)
+    (try (f) (finally (if (nil? prev) (System/delete_env "BL_BUILD_ID") (System/put_env "BL_BUILD_ID" prev))))))
+
+;; ── the one canonicalization step ──────────────────────────────────────────
+
+(deftest every-path-the-cli-opens-is-made-absolute-against-the-clients-cwd
+  (let [st (cli/in-context (cli/parse-argv ["--root" "../doc" "-p" "lib" "--log" "vm.log"
+                                            "serve" "serve.bl" "--" "rel"])
+                           "/w/kit")]
+    (is (= "/w/doc" (:root st)) "--root is resolved, not adopted as the cwd")
+    (is (= ["/w/kit/lib"] (vec (:paths st))))
+    (is (= "/w/kit/vm.log" (:log st)))
+    (is (= "/w/kit/serve.bl" (first (:args st))) "the entry file is the client's")
+    (is (= ["rel"] (vec (:dd st))) "a program argument is the program's, untouched")
+    (is (= "/w/kit" (:cwd st)))
+    (is (= "/w/doc" (cli/realm-dir st)) "--root picks the realm"))
+  (is (= "-" (first (:args (cli/in-context (cli/parse-argv ["run" "-"]) "/w")))) "stdin is not a path")
+  (is (= ["EXPR"] (vec (:args (cli/in-context (cli/parse-argv ["eval" "EXPR"]) "/w")))) "an expression is not a path")
+  (is (= "/w" (cli/argv-realm-dir ["run" "x.bl"] "/w")) "no --root: the cwd's project")
+  (is (= "/abs" (cli/argv-realm-dir ["--root" "/abs" "run" "x.bl"] "/w"))))
+
+;; ── the same argv in three modes ───────────────────────────────────────────
+
+(deftest one-argv-resolves-the-same-cold-own-vm-and-shared
+  (let [own (fixture false) shared (fixture true)
+        cold-out (str (:base own) "/cold.edn")
+        own-out (str (:base own) "/own.edn")
+        shared-out (str (:base shared) "/shared.edn")
+        cold-code (run-cold (:kit own) (argv-for own cold-out))
+        own-r (let [listener (:ok (session/start (:doc own)))]
+                (try (frame-run (:ok (paths/endpoints (:doc own))) (paths/fingerprint (:doc own))
+                                (:kit own) (argv-for own own-out))
+                     (finally (session/stop listener))))
+        shared-r (as-build DROP
+                   (fn []
+                     (let [listener (:ok (session/start nil {:shared true}))]
+                       (try (frame-run (:ok (paths/endpoints nil (paths/build-id) true))
+                                       (paths/hello-fingerprint nil (paths/build-id) true)
+                                       (:kit shared) (argv-for shared shared-out))
+                            (finally (session/stop listener))))))
+        expected (fn [fx] {:cwd (:kit fx) :project "doc-project" :project-root (:doc fx)
+                           :relative (str (:kit fx) "/data.txt")})]
+    (is (= 0 cold-code))
+    (is (= 0 (:code own-r)) (str "own VM: " (:err own-r)))
+    (is (= 0 (:code shared-r)) (str "shared VM: " (:err shared-r)))
+    (is (= (expected own) (report cold-out)) "cold: the client's cwd, the --root project")
+    (is (= (expected own) (report own-out)) "own VM: exactly what cold resolved")
+    (is (= (expected shared) (report shared-out)) "shared VM: exactly what cold resolved")
+    (File/rm_rf! (:base own))
+    (File/rm_rf! (:base shared))))
+
+;; ── tables the launcher and the CLI share ──────────────────────────────────
+
+(defn- rust [f] (File/read! (str "tooling/drop/src/" f)))
+
+(deftest an-implicit-vm-idles-out-sooner-than-one-you-started
+  (let [t (rust "transport.rs")
+        n (second (re-find #"pub const IMPLICIT_IDLE_SECONDS: u64 = (\d+);" t))]
+    (is (= lifecycle/IMPLICIT-IDLE-SECONDS (erlang/binary_to_integer n))
+        "the launcher's implicit idle is the one documented here")
+    (is (= 900 lifecycle/IMPLICIT-IDLE-SECONDS))
+    (is (< lifecycle/IMPLICIT-IDLE-SECONDS lifecycle/DEFAULT-IDLE-SECONDS))))
+
+(defn- rust-knobs []
+  (let [t (rust "transport.rs")
+        a (String/split t "pub const ENV_KNOBS")
+        body (first (String/split (second a) "];"))]
+    (set (map second (re-seq #"\(\"(BL_[A-Z_]+)\"," body)))))
+
+(defn- documented-knobs
+  "The rows of the CLI reference's environment table whose kind is `transport`
+   (honoured: it becomes a flag) or `retired` (warned about)."
+  []
+  (let [text (File/read! "docs/bl/00-the-cli.md")
+        rows (filter (fn [l] (or (includes? l "| transport |") (includes? l "| retired |")))
+                     (String/split text "\n"))]
+    (set (mapcat (fn [l] (map second (re-seq #"`(BL_[A-Z_]+)`" (first (String/split l "| ")))))
+                 (map (fn [l] (subs l 2)) rows)))))
+
+(deftest every-documented-transport-knob-is-in-the-launchers-one-table
+  (let [code (rust-knobs) docs (documented-knobs)]
+    (is (contains? code "BL_DAEMON") "BL_DAEMON=off is honoured, as v2026.9 honoured it")
+    (is (>= (count code) 4))
+    (is (= docs code)
+        (str "docs/bl/00-the-cli.md and transport.rs ENV_KNOBS must list the same knobs; docs "
+             (pr-str (sort docs)) " code " (pr-str (sort code))))))
+
+(run-tests)

@@ -3,9 +3,11 @@
 //
 // The decision is PURE and DECLARED: a flag on the command line beats the
 // tree's own `env.bl`, which beats the machine's `~/.config/bl/config.bl`,
-// which beats DEFAULT_TRANSPORT. Nothing here reads an environment variable —
-// the transport is a property of the invocation and the tree, not of whatever
-// shell happened to export.
+// which beats DEFAULT_TRANSPORT. The decision itself reads no environment
+// variable. The environment knobs a harness or a saved service sets
+// (`BL_DAEMON=off`, `BL_WARM=…`; `ENV_KNOBS`) are turned into the SAME flags,
+// once, before anything reads argv (`apply_env_knobs`), so a knob and its flag
+// cannot mean two things, and a knob nothing honours says so on stderr.
 //
 // `Path`/`PathBuf` come from daemon.rs, included before this file.
 //
@@ -22,6 +24,11 @@ pub const COLD_FLAG: &str = "--cold";
 pub const WARM_FLAG: &str = "--warm";
 /// The tree root to key the warm VM on (VALUED: it takes the next token).
 pub const ROOT_FLAG: &str = "--root";
+/// Use the warm VM when one answers; never start one (`:warm "attach"`).
+pub const ATTACH_FLAG: &str = "--attach";
+/// How long a client that needs a SHARED VM waits for one to answer before it
+/// gives up with `EXIT_NO_SHARED_VM` (VALUED, seconds).
+pub const ATTACH_TIMEOUT_FLAG: &str = "--attach-timeout";
 /// Boolean; only meaningful to `realm start` (it becomes the VM in the foreground).
 pub const FOREGROUND_FLAG: &str = "--foreground";
 /// The VM's log file, handed to `realm start` so `bl vm logs` reads the very
@@ -62,11 +69,203 @@ pub const DEFAULT_TRANSPORT: Transport = Transport::Attach;
 
 /// The transport when nothing says otherwise and the project SHARES its build's VM.
 ///
-/// START: a shared VM is one per user and build however many projects use it, so
-/// starting it behind the user's back costs one process, once, and every later
-/// command in every shared project finds it. A project that shares has already
-/// said it wants that VM.
-pub const DEFAULT_TRANSPORT_SHARED: Transport = Transport::Start;
+/// ATTACH, and never a private VM: a shared VM belongs to an OWNER — `bl
+/// --share-vm realm start [--foreground]`, i.e. a service manager — never to the
+/// client that happened to run first. A VM started inside a client's process tree
+/// dies with that client's unit and strands every other client on it. So a client
+/// that finds no shared VM waits `--attach-timeout` for one and then fails with
+/// `EXIT_NO_SHARED_VM`; it does not run the command in a VM of its own. A project
+/// that wants the launcher to start one declares `:warm "start"` (or passes
+/// `--warm`), and that start is fully detached (`shared_absent`).
+pub const DEFAULT_TRANSPORT_SHARED: Transport = Transport::Attach;
+
+/// The exit code of a client that needed a shared VM and found none in time
+/// (EX_TEMPFAIL: try again once its owner runs). Distinct from every command's own
+/// codes (0/1/2) so a service manager can tell "not yet" from "failed".
+pub const EXIT_NO_SHARED_VM: i32 = 75;
+
+/// How long a shared-VM client waits for one to answer when nothing says
+/// (`--attach-timeout`, `BL_ATTACH_TIMEOUT`). Long enough for an owner started
+/// beside it at boot to bind its socket; short enough that a typo'd service
+/// fails while someone is still looking.
+pub const DEFAULT_ATTACH_TIMEOUT_SECS: u64 = 10;
+
+/// What a shared-VM client does when no shared VM answers it.
+#[derive(PartialEq, Eq, Debug, Clone, Copy)]
+pub enum SharedAbsent {
+    /// The command asked for a fresh VM (`--cold`, `:warm "off"`): that is not a
+    /// fallback, it is what was declared.
+    RunCold,
+    /// Wait up to the attach timeout for an owner's VM, then fail.
+    Wait,
+    /// Start one fully detached (its own session and service-manager scope, never
+    /// in this client's tree), then attach to it.
+    StartDetached,
+}
+
+/// The whole shared-VM-absent rule, pure. No transport runs a shared project's
+/// command in a VM of its own by surprise.
+pub fn shared_absent(t: Transport) -> SharedAbsent {
+    match t {
+        Transport::Cold => SharedAbsent::RunCold,
+        Transport::Attach => SharedAbsent::Wait,
+        Transport::Start | Transport::Require => SharedAbsent::StartDetached,
+    }
+}
+
+/// The attach timeout `argv` names (`--attach-timeout SECONDS`), else the default.
+/// A value that is not a number is the default: a typo must not make a client wait
+/// forever or not at all.
+pub fn attach_timeout(argv: &[String]) -> std::time::Duration {
+    let secs = flag_value(argv, ATTACH_TIMEOUT_FLAG)
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_ATTACH_TIMEOUT_SECS);
+    std::time::Duration::from_secs(secs)
+}
+
+/// The value of valued `flag` in `argv` before `--`, if present with a value.
+pub fn flag_value<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+    for (i, a) in argv.iter().enumerate() {
+        if a == "--" {
+            return None;
+        }
+        if a == flag {
+            return argv.get(i + 1).map(String::as_str).filter(|v| !v.is_empty());
+        }
+    }
+    None
+}
+
+/// How long a VM the launcher starts IMPLICITLY (for a command, not by `bl realm
+/// start`) lingers unused, when nothing configures it. Short on purpose: nobody
+/// asked for this VM, so it must not keep ~150-550 MB for the 8 h an explicitly
+/// started one does (`bl.realm-lifecycle/DEFAULT-IDLE-SECONDS`); two left behind
+/// by agent runs was the measured cost of the old 8 h. Pinned equal to
+/// `bl.realm-lifecycle/IMPLICIT-IDLE-SECONDS` by test/bl/vm/client_context_test.bl.
+pub const IMPLICIT_IDLE_SECONDS: u64 = 900;
+
+/// The declaration key for an implicit VM's idle limit: `:warm-idle SECONDS` at the
+/// top level of `env.bl` or the config (0: never).
+pub const WARM_IDLE_KEY: &str = "warm-idle";
+
+/// The idle limit of a VM started implicitly for `argv`: `--idle SECONDS` on the
+/// command, then `env.bl`'s `:warm-idle`, then the config's, then
+/// `IMPLICIT_IDLE_SECONDS`.
+pub fn implicit_idle(argv: &[String], tree_text: Option<&str>, config_text: Option<&str>) -> u64 {
+    flag_value(argv, IDLE_FLAG)
+        .and_then(|v| v.parse::<u64>().ok())
+        .or_else(|| {
+            [tree_text, config_text]
+                .into_iter()
+                .find_map(|t| t.and_then(|t| scan_top_integer(t, WARM_IDLE_KEY)))
+        })
+        .unwrap_or(IMPLICIT_IDLE_SECONDS)
+}
+
+/// A non-negative integer literal under top-level `:key` of a literal map,
+/// SCANNED (never evaluated): prose and nested maps cannot set it.
+fn scan_top_integer(text: &str, key: &str) -> Option<u64> {
+    let tokens = literal_tokens(text);
+    let needle = format!(":{key}");
+    tokens
+        .windows(2)
+        .find(|w| w[0].0 == 1 && w[0].1 == needle && w[1].0 == 1)
+        .and_then(|w| w[1].1.parse::<u64>().ok())
+}
+
+// ── environment knobs: one table, one parse step ─────────────────────────────
+
+/// What an environment knob means.
+#[derive(PartialEq, Eq, Debug, Clone, Copy)]
+pub enum KnobKind {
+    /// A `:warm` spelling (`off`/`attach`/`start`/`require`), as its flag.
+    Warm,
+    /// The pre-v2026.9 spelling: `off` is `--cold`, `auto`/`on` is `--warm`, and
+    /// the `:warm` spellings mean what they mean there; `queue` is retired.
+    LegacyDaemon,
+    /// Seconds, as `--attach-timeout`.
+    AttachTimeout,
+    /// Seconds, as `--idle`.
+    Idle,
+    /// Read by nothing any more; setting it earns a warning naming what replaced it.
+    Retired(&'static str),
+}
+
+/// EVERY environment variable that says how a command reaches a VM. One table:
+/// `apply_env_knobs` reads exactly these, docs/bl/00-the-cli.md lists exactly these
+/// (test/bl/vm/client_context_test.bl pins the two equal), and a knob is either
+/// honoured or warned about, never silently ignored.
+pub const ENV_KNOBS: &[(&str, KnobKind)] = &[
+    ("BL_WARM", KnobKind::Warm),
+    ("BL_DAEMON", KnobKind::LegacyDaemon),
+    ("BL_ATTACH_TIMEOUT", KnobKind::AttachTimeout),
+    ("BL_DAEMON_IDLE_SECONDS", KnobKind::Idle),
+    ("BL_DAEMON_ROOT", KnobKind::Retired("--root DIR")),
+    ("BL_DAEMON_READ_TIMEOUT", KnobKind::Retired("nothing: a warm VM's heartbeat proves it is alive")),
+];
+
+/// The flags that name a transport. A command line that has one keeps it: a flag
+/// beats an environment knob, as it beats every declaration.
+const TRANSPORT_FLAGS: &[&str] = &[COLD_FLAG, WARM_FLAG, ATTACH_FLAG, "--warm-required"];
+
+fn warm_flag(t: Transport) -> &'static str {
+    match t {
+        Transport::Cold => COLD_FLAG,
+        Transport::Attach => ATTACH_FLAG,
+        Transport::Start => WARM_FLAG,
+        Transport::Require => "--warm-required",
+    }
+}
+
+/// `argv` with every set environment knob turned into its flag, inserted at the
+/// front (where a global flag goes), and the warnings to print. THE one place the
+/// launcher reads its transport environment. A flag already on the command line
+/// wins over its knob; a knob whose value nothing accepts is a warning, not a
+/// silent no-op.
+pub fn apply_env_knobs(argv: &[String], env: impl Fn(&str) -> Option<String>) -> (Vec<String>, Vec<String>) {
+    let mut flags: Vec<String> = Vec::new();
+    let mut warnings = Vec::new();
+    for (name, kind) in ENV_KNOBS {
+        let Some(value) = env(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let bad = |what: &str| format!("bl: {name}={value} is not {what}; ignored");
+        match kind {
+            KnobKind::Warm | KnobKind::LegacyDaemon => {
+                let t = match (kind, value.as_str()) {
+                    (KnobKind::LegacyDaemon, "auto" | "on") => Some(Transport::Start),
+                    (KnobKind::LegacyDaemon, "queue") => {
+                        warnings.push(format!(
+                            "bl: {name}=queue is retired (a warm VM runs every request in its own process); ignored"
+                        ));
+                        continue;
+                    }
+                    _ => warm_spelling(&value),
+                };
+                let named = TRANSPORT_FLAGS.iter().any(|f| flag_present(argv, f) || flags.iter().any(|x| x == f));
+                match t {
+                    Some(t) if !named => flags.push(warm_flag(t).to_string()),
+                    Some(_) => {}
+                    None => warnings.push(bad("off, attach, start or require")),
+                }
+            }
+            KnobKind::AttachTimeout | KnobKind::Idle => {
+                let flag = if *kind == KnobKind::Idle { IDLE_FLAG } else { ATTACH_TIMEOUT_FLAG };
+                if value.parse::<u64>().is_err() {
+                    warnings.push(bad("a number of seconds"));
+                } else if flag_value(argv, flag).is_none() && !flags.iter().any(|f| f == flag) {
+                    flags.push(flag.to_string());
+                    flags.push(value.clone());
+                }
+            }
+            KnobKind::Retired(instead) => {
+                warnings.push(format!("bl: {name} is no longer read; use {instead}"));
+            }
+        }
+    }
+    flags.extend(argv.iter().cloned());
+    (flags, warnings)
+}
 
 /// The default for a project, by whether it shares its VM.
 pub fn default_transport(shared: bool) -> Transport {
@@ -182,6 +381,9 @@ pub fn declared_transport(argv: &[String], tree_text: Option<&str>, config_text:
     }
     if flag_present(argv, WARM_FLAG) {
         return Some(Transport::Start);
+    }
+    if flag_present(argv, ATTACH_FLAG) {
+        return Some(Transport::Attach);
     }
     [tree_text, config_text]
         .into_iter()
@@ -372,7 +574,7 @@ mod transport_tests {
         assert_eq!(declared_transport(&a(&[]), Some(":warm \"off\""), None), Some(Transport::Cold));
         let own = default_transport(false);
         let shared = default_transport(true);
-        assert_ne!(own, shared);
+        assert_eq!(own, shared, "neither starts a VM behind your back");
         // the project said "attach": a shared project still honours it
         assert_eq!(
             declared_transport(&a(&[]), Some(":warm \"attach\""), None).unwrap_or(shared),
@@ -415,9 +617,9 @@ mod transport_tests {
         assert_eq!(transport_from(&[], None, Some(":warm \"off\"")), Transport::Cold);
         assert_eq!(transport_from(&[], None, None), DEFAULT_TRANSPORT);
         assert_eq!(DEFAULT_TRANSPORT, Transport::Attach);
-        assert_eq!(DEFAULT_TRANSPORT_SHARED, Transport::Start);
+        assert_eq!(DEFAULT_TRANSPORT_SHARED, Transport::Attach);
         assert_eq!(default_transport(false), Transport::Attach, "an own VM is never started behind your back");
-        assert_eq!(default_transport(true), Transport::Start, "a shared VM is one process, once");
+        assert_eq!(default_transport(true), Transport::Attach, "a shared VM has an owner; a client never starts it by default");
     }
 
     /// Prose must not become policy: an unknown value is ignored, not obeyed.
@@ -558,5 +760,102 @@ mod transport_tests {
         assert_eq!(payload_argv(&a(&["--warm-required", "eval", "42"])), a(&["eval", "42"]));
         assert_eq!(payload_argv(&a(&["--warm-required", "run", "x.bl", "--", "--warm-required"])),
                    a(&["run", "x.bl", "--", "--warm-required"]));
+    }
+
+    /// A shared project's command never runs in a VM of its own by surprise: only
+    /// a declared `off` runs cold, `attach` waits for an owner, and only a declared
+    /// `start`/`require` starts one, detached.
+    #[test]
+    fn no_shared_vm_means_wait_or_a_detached_start_never_a_private_run() {
+        assert_eq!(shared_absent(DEFAULT_TRANSPORT_SHARED), SharedAbsent::Wait);
+        assert_eq!(shared_absent(Transport::Cold), SharedAbsent::RunCold);
+        assert_eq!(shared_absent(Transport::Attach), SharedAbsent::Wait);
+        assert_eq!(shared_absent(Transport::Start), SharedAbsent::StartDetached);
+        assert_eq!(shared_absent(Transport::Require), SharedAbsent::StartDetached);
+        assert_eq!(EXIT_NO_SHARED_VM, 75, "EX_TEMPFAIL: distinct from a command's 0/1/2");
+    }
+
+    #[test]
+    fn the_attach_timeout_is_a_flag_with_a_default() {
+        use std::time::Duration;
+        assert_eq!(attach_timeout(&a(&["run", "x"])), Duration::from_secs(DEFAULT_ATTACH_TIMEOUT_SECS));
+        assert_eq!(attach_timeout(&a(&["--attach-timeout", "3", "run", "x"])), Duration::from_secs(3));
+        assert_eq!(attach_timeout(&a(&["--attach-timeout", "0", "run"])), Duration::from_secs(0));
+        assert_eq!(attach_timeout(&a(&["--attach-timeout", "soon"])), Duration::from_secs(DEFAULT_ATTACH_TIMEOUT_SECS));
+        assert_eq!(attach_timeout(&a(&["run", "--", "--attach-timeout", "3"])),
+                   Duration::from_secs(DEFAULT_ATTACH_TIMEOUT_SECS), "-- ends the scan");
+        assert_eq!(super::verb_index(&a(&["--attach-timeout", "3", "run", "f"])), Some(2), "it takes a value");
+    }
+
+    /// An implicit VM idles out after 15 min unless something configures it.
+    #[test]
+    fn an_implicit_vm_has_a_short_idle_unless_configured() {
+        assert_eq!(IMPLICIT_IDLE_SECONDS, 900);
+        assert_eq!(implicit_idle(&a(&["run", "x"]), None, None), 900);
+        assert_eq!(implicit_idle(&a(&["--idle", "60", "run"]), Some("{:warm-idle 5}"), None), 60, "the flag wins");
+        assert_eq!(implicit_idle(&a(&["run"]), Some("{:name \"p\" :warm-idle 0}"), Some("{:warm-idle 7}")), 0, "env.bl, then config");
+        assert_eq!(implicit_idle(&a(&["run"]), None, Some("{:warm-idle 7}")), 7);
+        assert_eq!(implicit_idle(&a(&["run"]), Some("{:x {:warm-idle 5}} ; :warm-idle 6"), None), 900,
+                   "only a top-level literal counts");
+    }
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let owned: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        move |k: &str| owned.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+    }
+
+    /// BL_DAEMON=off is `--cold`, through the one table, and a flag on the command
+    /// line still wins over it.
+    #[test]
+    fn bl_daemon_off_is_the_cold_flag() {
+        let (argv, warnings) = apply_env_knobs(&a(&["version"]), env_of(&[("BL_DAEMON", "off")]));
+        assert_eq!(argv, a(&["--cold", "version"]));
+        assert!(warnings.is_empty());
+        assert_eq!(declared_transport(&argv, None, None), Some(Transport::Cold));
+        let (argv, _) = apply_env_knobs(&a(&["--warm", "version"]), env_of(&[("BL_DAEMON", "off")]));
+        assert_eq!(argv, a(&["--warm", "version"]), "the command line beats the environment");
+        let (argv, _) = apply_env_knobs(&a(&["run", "x", "--", "--warm"]), env_of(&[("BL_DAEMON", "off")]));
+        assert_eq!(argv[0], "--cold", "a program argument is not a flag");
+        let (argv, _) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[("BL_DAEMON", "auto")]));
+        assert_eq!(declared_transport(&argv, None, None), Some(Transport::Start));
+        let (argv, _) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[("BL_WARM", "off"), ("BL_DAEMON", "auto")]));
+        assert_eq!(declared_transport(&argv, None, None), Some(Transport::Cold), "BL_WARM is read first");
+        let (argv, _) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[]));
+        assert_eq!(argv, a(&["eval", "1"]), "no knob, no change");
+    }
+
+    /// Every knob in the table, set to a value it accepts, changes the command;
+    /// set to one it does not (or retired), it warns. Nothing is silently ignored.
+    #[test]
+    fn every_knob_is_honoured_or_warned_about() {
+        for (name, kind) in ENV_KNOBS {
+            let good = match kind {
+                KnobKind::Warm => "off",
+                KnobKind::LegacyDaemon => "off",
+                KnobKind::AttachTimeout | KnobKind::Idle => "5",
+                KnobKind::Retired(_) => "anything",
+            };
+            let (argv, warnings) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[(*name, good)]));
+            match kind {
+                KnobKind::Retired(_) => {
+                    assert_eq!(warnings.len(), 1, "{name} is retired: it must say so");
+                    assert!(warnings[0].contains(name));
+                }
+                _ => {
+                    assert_ne!(argv, a(&["eval", "1"]), "{name}={good} must change the command");
+                    assert!(warnings.is_empty(), "{name}={good}: {warnings:?}");
+                }
+            }
+            if !matches!(kind, KnobKind::Retired(_)) {
+                let (argv, warnings) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[(*name, "nonsense")]));
+                assert_eq!(argv, a(&["eval", "1"]), "{name}=nonsense changes nothing");
+                assert_eq!(warnings.len(), 1, "{name}=nonsense must warn");
+            }
+        }
+        let (_, warnings) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[("BL_DAEMON", "queue")]));
+        assert!(warnings[0].contains("retired"), "{warnings:?}");
+        let (argv, _) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[("BL_ATTACH_TIMEOUT", "4"), ("BL_DAEMON_IDLE_SECONDS", "30")]));
+        assert_eq!(attach_timeout(&argv), std::time::Duration::from_secs(4));
+        assert_eq!(implicit_idle(&argv, None, None), 30);
     }
 }
