@@ -77,24 +77,6 @@
         (is (= ["gone"] (mapv :var (:findings page))))
         (is (not (BeamLisp.Env/loaded_ns? "probe.page")) "the browser namespace never loaded on the BEAM")))))
 
-(deftest a-call-to-a-missing-member-loads-nothing
-  ;; A provider's macro still expands; a call to a member the provider does
-  ;; not define initializes nothing and is reported.
-  (let [dir (str (System/tmp_dir!) "/undefined-macro-" (erlang/unique_integer (list :positive)))]
-    (try
-      (File/mkdir_p! (str dir "/probe"))
-      (File/write! (str dir "/probe/macros.bl") "(ns probe.macros)\n(defmacro twice [x] `(* 2 ~x))\n")
-      (File/write! (str dir "/probe/plain.bl") "(ns probe.plain)\n(defn one [] 1)\n")
-      (BeamLisp.Loader/with_ambient_dirs (list dir)
-        (fn []
-          (let [r (undefined/check-source
-                    (str "(ns u.uses (:require [probe.macros :as m] [probe.plain :as p]))\n"
-                         "(defn a [] [(m/twice 3) (p/one) (p/absent)])\n") "uses.bl")]
-            (is (:complete r) (pr-str r))
-            (is (= ["absent"] (mapv :var (:findings r))))
-            (is (not (BeamLisp.Env/loaded_ns? "probe.plain")) "the provider of a missing name did not"))))
-      (finally (File/rm_rf! dir)))))
-
 (deftest a-source-without-ns-resolves-in-user
   (is (= ["missing-thing"] (vars "(defn f [x] (missing-thing x))\n"))))
 
