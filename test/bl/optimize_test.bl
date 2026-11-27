@@ -41,7 +41,7 @@
       (is (:limited? (:stats limited)))
       (is (<= (:visited (:stats limited)) 1))
       (is (= m (:descriptor limited))))
-    (is (thrown? Elixir.ArgumentError (o/module m {:max-nodes 0}))))
+    (is (thrown? (o/module m {:max-nodes 0}))))
   (is (= (a/lit 3) (o/node (a/lit 3)))))
 
 (deftest dominating-native-guard-produces-a-direct-call

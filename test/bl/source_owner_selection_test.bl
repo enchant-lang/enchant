@@ -13,6 +13,9 @@
       (String/replace "(defn- source_owner_cleanup_rows" "(defn select-rows")
       (String/replace ":beam_lisp_source_lease_domains" "(Process/get :selection-table)")))))
 (ns source-owner-selection-test)
+;; Defined by the BeamLisp/eval above from the real source; declared so
+;; `bl check` (which compiles without running) knows they exist.
+(declare select-rows)
 
 (deftest owner-death-selection-preserves-owned-rows-and-every-handoff
   (let [table (ets/new :selection-test (list :private :set))

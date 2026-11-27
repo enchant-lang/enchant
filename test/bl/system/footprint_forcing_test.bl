@@ -11,7 +11,8 @@
 
 (ns system.footprint-forcing-test
   (:require [system.footprint :as fp]
-            [system.analyze :as an]))
+            [system.analyze :as an]
+            [clojure.core-ext]))
 
 (defn- fresh-lazy [n] (lazy-seq (swap! n inc) (list 1 2 3)))
 

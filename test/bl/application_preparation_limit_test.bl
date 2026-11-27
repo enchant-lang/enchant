@@ -10,6 +10,9 @@
  (BeamLisp/eval (str "(ns application-preparation-limit-test)\n"
   (String/replace helpers "(defn- application!" "(defn admit"))))
 (ns application-preparation-limit-test)
+;; Defined by the BeamLisp/eval above from the real source; declared so
+;; `bl check` (which compiles without running) knows they exist.
+(declare admit encode-json! operation-limit)
 (defn request [n]
  {"version" 4 "source" (System/fetch_env! "BL_SDK_PRODUCT")
   "sources" (mapv #(str "src/dependency-" % ".bl") (range n))

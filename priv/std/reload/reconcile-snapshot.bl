@@ -100,7 +100,7 @@
                     (= (count captures) (count (:capture-kinds spec)))
                     (every? #{:data :connection} (:capture-kinds spec)))
       (refuse :unsealed-closed-callback-binding))
-     (doseq [[kind captured] (map vector (:capture-kinds spec) captures)]
+     (doseq [[kind captured] (map (fn [kind captured] [kind captured]) (:capture-kinds spec) captures)]
       (when (= :data kind)
        (data/check! captured {:max-nodes 32768 :max-depth 64 :max-bytes 1048576})))
      {:spec spec :captures captures})))))
@@ -152,7 +152,7 @@
                      [field nil]))) projected))]
    ;; Same-app Source-created DOMAIN Conn retention never promotes journal/Root
    ;; custody or writer authority. Foreign/undeclared private evidence refuses.
-   (doseq [[_ plan] plans [kind captured] (map vector (get-in plan [:spec :capture-kinds] []) (:captures plan []))]
+   (doseq [[_ plan] plans [kind captured] (map (fn [kind captured] [kind captured]) (get-in plan [:spec :capture-kinds] []) (:captures plan []))]
     (when (= :connection kind) (retention/retain! g captured)))
    (let [cfg (into {} (map
                 (fn [[field value]]

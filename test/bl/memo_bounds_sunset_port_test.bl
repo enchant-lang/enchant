@@ -102,7 +102,7 @@
 ;
 ; Run: bin/bl test test/bl/memo_bounds_sunset_port_test.bl
 
-(ns memo-bounds-sunset-port.test)
+(ns memo-bounds-sunset-port.test (:require [clojure.re]))
 
 ; ═══════════════════════════════════════════════════════════════════════════
 ; §1  native memo — helpers

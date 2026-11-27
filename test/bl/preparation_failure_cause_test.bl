@@ -10,6 +10,9 @@
                       "(defn- operation!"))]
  (BeamLisp/eval (str "(ns preparation-failure-cause-test)\n" helpers)))
 (ns preparation-failure-cause-test)
+;; Defined by the BeamLisp/eval above from the real source; declared so
+;; `bl check` (which compiles without running) knows they exist.
+(declare ended-message failure-note failure-cap failure-causes)
 
 (def fixture-directory
  (Path/join (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
