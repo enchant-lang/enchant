@@ -1018,6 +1018,8 @@ Every variable `bl` reads, once. A preference belongs in `env.bl`, `~/.config/bl
 | `BL_NIX_ARTIFACT_TEST_RECEIPT` | test | destination for a private native artifact fixture receipt |
 | `BL_PUBLICATION_TEST_DESTINATION` / `BL_PUBLICATION_TEST_HOLD_UNTIL` / `BL_PUBLICATION_TEST_RESULT` / `BL_PUBLICATION_TEST_SOURCE` | test | isolated publication fixture paths and synchronization |
 | `BL_Z3_TIMEOUT` / `BL_Z3_READ_TIMEOUT` | override | the z3 solver's time limits |
+| `BL_Z3_SOLVERS` | override | how many z3 processes the solver pool runs, read when the pool starts: a positive count (at most 64); unset, one per scheduler between 2 and 8 |
+| `BL_Z3_STALL_MS` | override | milliseconds the solver queue may stand still with every solver leased before waiting callers get private solvers (default 2000) |
 
 `BL_VERSION` is not a runtime override. The release workflow derives it from the
 selected SDK for release metadata; a release label never changes compiler Source.
