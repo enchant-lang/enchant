@@ -46,7 +46,24 @@
 ;; HEARTBEAT_SECS; a test pins the two together.
 (def HEARTBEAT-MS 5000)
 
-(defn heartbeat [id] (encode (tuple :bl VERSION :heartbeat id (System/monotonic_time :millisecond))))
+;; A beat may carry the command's PHASE (a short string, or nil): what the VM is
+;; doing for it — opening its realm, loading a namespace, running it. A client
+;; whose command has printed nothing shows it, so it is never silent
+;; (daemon.rs `QuietNotice`). Older clients ignore the extra element.
+(def PHASE-KEY :bl_request_phase)
+
+(defn phase-of
+  "The phase process `pid` declared (`(erlang/put PHASE-KEY …)`), or nil."
+  [pid]
+  (try
+    (let [r (erlang/process_info pid (tuple :dictionary PHASE-KEY))]
+      (when (tuple? r)
+        (let [v (elem r 1)] (when (erlang/is_binary v) v))))
+    (catch _ nil)))
+
+(defn heartbeat
+  ([id] (heartbeat id nil))
+  ([id phase] (encode (tuple :bl VERSION :heartbeat id (System/monotonic_time :millisecond) phase))))
 (defn exit [id code] (encode (tuple :bl VERSION :exit id code)))
 (defn failed [id code msg] (encode (tuple :bl VERSION :failed id code (str msg))))
 
