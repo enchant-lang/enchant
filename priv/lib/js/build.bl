@@ -737,7 +737,13 @@
         missing (atom missing)]
     (when (seq @missing)
       (throw (ex-info (str "js.build: " (count @missing) " unresolved name(s):\n"
-                           (join "\n" (map (fn [[in ns nm]] (str "  in " in ": " ns "/" nm)) (sort-by str (distinct @missing)))))
+                           (join "\n" (map (fn [[in ns nm]] (str "  in " in ": " ns "/" nm)) (sort-by str (distinct @missing))))
+                           (when (some (fn [[_ kind _]] (= kind "leaf")) @missing)
+                             (str "\n  A `leaf/Mod/fun/arity` is a host function with no JavaScript implementation."
+                                  "\n  Shared code (priv/boot rt.bl, compiler.bl …) is compiled for both targets: a"
+                                  "\n  host call added there needs a leaf in priv/lib/js/leaves.mjs (or host-leaves.mjs,"
+                                  "\n  portable-leaves.mjs) with the browser's meaning, or `beamOnly` when it has none."
+                                  "\n  test/bl/js_host_leaves_test.bl checks the shared code.")))
                       {:missing @missing})))
     (admission/check!)
     (File/mkdir_p! out)

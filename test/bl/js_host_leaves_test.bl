@@ -1,0 +1,70 @@
+; test/bl/js_host_leaves_test.bl — every host call shared code makes on the
+; JavaScript target has a JS leaf.
+;
+; rt.bl, compiler.bl and the rest of priv/boot are compiled for BOTH targets. A
+; host function the BEAM side starts calling there (`BeamLisp/path_apply`,
+; `BeamLisp/path_rule`: the cwd resolver, e82077ede) is a remote call in the JS
+; build too, and with no leaf in priv/lib/js/*.mjs every JS build stops at
+; `js.build: unresolved name leaf/…`. Before this test that surfaced only in the
+; long differentials (js_compiled_core, js_diff, js_portable_leaves). This one
+; builds exactly the shared code — the base every build compiles and the
+; in-page compiler (`js.eval`: compiler, anf, reader …) — and one probe of the
+; calls the compiler REWRITES on the BEAM (relative paths: `File/read!` →
+; `BeamLisp/resolve_path`, `Path/expand` → `BeamLisp/expand`), which must stay
+; as written for JS: a page has no process cwd. A failure lists every missing
+; leaf; add it beside its peers in priv/lib/js/leaves.mjs (or host-leaves.mjs,
+; portable-leaves.mjs) with the browser's meaning, or `beamOnly` when the
+; browser has none. Skipped when node is absent (the leaf names are asked of
+; leaves.mjs itself).
+(ns bl.js.host-leaves-test
+  (:require [bl.js :as js] [bl.util :as u]))
+
+(defn- tmp-dir [tag]
+  (let [d (str (or (System/get_env "TMPDIR") (System/tmp_dir!)) "/bl-jsleaves-" tag "-"
+               (System/unique_integer (u/to-list [:positive])))]
+    (File/mkdir_p! d)
+    d))
+
+(defn- build-error
+  "nil when `entry` builds, else the build's message (it names every missing leaf)."
+  [entry opts]
+  (try (do (js/build! entry opts) nil)
+       (catch e (ex-message e))))
+
+(deftest the-shared-boot-code-links-on-the-js-target
+  (if (nil? (System/find_executable "node"))
+    (is true "node not installed: skipped")
+    (let [out (tmp-dir "boot")]
+      (try
+        (let [err (build-error "js.eval" {:paths (list) :out out :stub "lower" :with "reader" :host "run"})]
+          (is (nil? err) (str "rt/core/compiler reach a host function with no JS leaf:\n" err)))
+        (finally (File/rm_rf! out))))))
+
+(def ^:private probe
+  "Host calls whose relative paths the BEAM compiler resolves against the
+   command's cwd. Each has a JS leaf as written (a browser-only answer or
+   `beamOnly`); none has one as rewritten."
+  (str "(ns PROBE)\n"
+       "(defn read [p] (File/read! p))\n"
+       "(defn exists [p] (File/exists? p))\n"
+       "(defn here [] (File/cwd!))\n"
+       "(defn expand [p] (Path/expand p))\n"
+       "(defn glob [p] (Path/wildcard p))\n"
+       "(defn joined [a b] (Path/join a b))\n"))
+
+(deftest a-call-the-beam-resolves-against-the-cwd-stays-as-written-for-js
+  (if (nil? (System/find_executable "node"))
+    (is true "node not installed: skipped")
+    (let [tag (str "p" (System/unique_integer (u/to-list [:positive])))
+          dir (tmp-dir "probe") src (str dir "/src") out (str dir "/out")
+          ns (str tag ".paths")]
+      (File/mkdir_p! (str src "/" tag))
+      (File/write! (str src "/" tag "/paths.bl") (String/replace probe "PROBE" ns))
+      (try
+        (let [err (build-error ns {:paths (list src) :out out})]
+          (is (nil? err) (str "a rewritten host call reached the JS target:\n" err))
+          (when (nil? err)
+            (let [text (File/read! (str out "/ns/" ns ".mjs"))]
+              (is (not (String/contains? text "Elixir.BeamLisp/resolve_path")) "no resolver call is emitted")
+              (is (String/contains? text "Elixir.File/read!/1") "the call is the host's own leaf"))))
+        (finally (File/rm_rf! dir))))))
