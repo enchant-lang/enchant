@@ -29,7 +29,7 @@
 ;
 ; Run:  bl test test/bl/reader_safety_port_test.bl
 
-(ns reader-safety-port.test)
+(ns reader-safety-port.test (:require [clojure.re]))
 
 ; --- guard-config scaffolding -------------------------------------------------
 

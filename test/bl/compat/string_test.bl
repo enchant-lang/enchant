@@ -23,7 +23,7 @@
 ;      where the reader accepts it, else via (char N).
 
 (ns compat.string-test
-  (:require [clojure.string :as s]))
+  (:require [clojure.string :as s] [clojure.re] [clojure.core-ext]))
 
 ; A codepoint as a one-character STRING. Clojure writes `\u2002` (a Character,
 ; whose (str …) is the character); beam-lisp represents a character as its

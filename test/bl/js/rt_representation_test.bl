@@ -12,7 +12,7 @@
    touch that layout. A new site fails the test. Move it behind the owning
    host module (BeamLisp.Vector/…, BeamLisp.Decimal/…) or list it here,
    with a JS-side answer."
-  (:require [bl.test :refer [deftest is]]))
+  (:require [bl.test :refer [deftest is]] [clojure.re]))
 
 (def ^:private allowed
   "{fn-name → [#{field …} reason]}."

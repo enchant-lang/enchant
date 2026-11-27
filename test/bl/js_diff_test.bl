@@ -7,7 +7,7 @@
 ; node is not installed.
 (ns bl.js.diff-test
   (:require [bl.cli] [bl.js :as js]
-            [bl.util :as u]))
+            [bl.util :as u] [clojure.re]))
 
 (def ^:private dir "test/js/diff")
 
