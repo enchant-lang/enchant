@@ -5,7 +5,7 @@
 // tree's own `env.bl`, which beats the machine's `~/.config/bl/config.bl`,
 // which beats DEFAULT_TRANSPORT. The decision itself reads no environment
 // variable. The environment knobs a harness or a saved service sets
-// (`BL_DAEMON=off`, `BL_WARM=…`; `ENV_KNOBS`) are turned into the SAME flags,
+// (`BL_WARM=…`, `BL_ATTACH_TIMEOUT`; `ENV_KNOBS`) are turned into the SAME flags,
 // once, before anything reads argv (`apply_env_knobs`), so a knob and its flag
 // cannot mean two things, and a knob nothing honours says so on stderr.
 //
@@ -123,9 +123,39 @@ pub fn attach_timeout(argv: &[String]) -> std::time::Duration {
     std::time::Duration::from_secs(secs)
 }
 
-/// The value of valued `flag` in `argv` before `--`, if present with a value.
+/// The commands the VM's CLI answers itself (`bl.cli/commands`, plus `ward`,
+/// which dispatch answers). A word in command position that is none of these —
+/// nor a launcher verb — names a project task, and every word after it is the
+/// task's argv (`bl.cli/command-state`). One list on each side;
+/// test/bl/vm/client_context_test.bl pins this one, bin/bl's and bl.cli's equal.
+pub const BUILTIN_COMMANDS: &[&str] = &[
+    "run", "world", "eval", "repl", "test", "build", "artifacts", "self-build", "deps", "seed",
+    "watch", "version", "doc", "js", "tasks", "lsp", "help", "check", "codebase", "lint", "fix",
+    "repair", "ask", "search", "oracle", "cache", "sync", "doctor", "serve", "monitor", "examples",
+    "mcp", "override", "install", "vm", "realm", "android", "ward",
+];
+
+/// Where the launcher's (and the VM's) own flags end in `argv`: at `--`, or at
+/// the word that names a project TASK (the first positional that is neither a
+/// builtin command nor a launcher verb), whichever comes first. `bl qualify
+/// --cold` hands `--cold` to the task, as the VM does; `bl --cold qualify` is cold.
+pub fn flags_end(argv: &[String]) -> usize {
+    let dd = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    match verb_index(argv) {
+        Some(i) if i < dd => {
+            let v = argv[i].as_str();
+            let builtin = BUILTIN_COMMANDS.contains(&v) || LAUNCHER_VERBS.contains(&v) || v == VERB_MAINTENANCE;
+            if builtin { dd } else { i }
+        }
+        _ => dd,
+    }
+}
+
+/// The value of valued `flag` in `argv` before `--` (and before a task's own
+/// words, `flags_end`), if present with a value.
 pub fn flag_value<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
-    for (i, a) in argv.iter().enumerate() {
+    let end = flags_end(argv);
+    for (i, a) in argv[..end].iter().enumerate() {
         if a == "--" {
             return None;
         }
@@ -180,9 +210,6 @@ fn scan_top_integer(text: &str, key: &str) -> Option<u64> {
 pub enum KnobKind {
     /// A `:warm` spelling (`off`/`attach`/`start`/`require`), as its flag.
     Warm,
-    /// The pre-v2026.9 spelling: `off` is `--cold`, `auto`/`on` is `--warm`, and
-    /// the `:warm` spellings mean what they mean there; `queue` is retired.
-    LegacyDaemon,
     /// Seconds, as `--attach-timeout`.
     AttachTimeout,
     /// Seconds, as `--idle`.
@@ -197,7 +224,10 @@ pub enum KnobKind {
 /// honoured or warned about, never silently ignored.
 pub const ENV_KNOBS: &[(&str, KnobKind)] = &[
     ("BL_WARM", KnobKind::Warm),
-    ("BL_DAEMON", KnobKind::LegacyDaemon),
+    // Retired in v2026.13: a service unit exporting `BL_DAEMON=off` silently made
+    // an explicit `--share-vm` run a private VM. A unit's default is now cold in
+    // the unit by itself (`unit_default`), so the knob has nothing left to say.
+    ("BL_DAEMON", KnobKind::Retired("--cold, --share-vm, or :warm in env.bl (a service unit already runs cold by default)")),
     ("BL_ATTACH_TIMEOUT", KnobKind::AttachTimeout),
     ("BL_DAEMON_IDLE_SECONDS", KnobKind::Idle),
     ("BL_DAEMON_ROOT", KnobKind::Retired("--root DIR")),
@@ -207,6 +237,37 @@ pub const ENV_KNOBS: &[(&str, KnobKind)] = &[
 /// The flags that name a transport. A command line that has one keeps it: a flag
 /// beats an environment knob, as it beats every declaration.
 const TRANSPORT_FLAGS: &[&str] = &[COLD_FLAG, WARM_FLAG, ATTACH_FLAG, "--warm-required"];
+
+/// The flags that choose a VM. Choosing one is asking for a VM, so an environment
+/// transport knob does not turn the command cold behind them.
+const VM_CHOICE_FLAGS: &[&str] = &[SHARED_FLAG, OWN_FLAG];
+
+/// Whether this process runs as (part of) a service unit: systemd sets
+/// `INVOCATION_ID` for every unit it runs, and the cgroup of a service's
+/// processes ends in `.service`. `env` and `cgroup` are passed in so the rule
+/// stays pure.
+pub fn in_unit(env: impl Fn(&str) -> Option<String>, cgroup: Option<&str>) -> bool {
+    env("INVOCATION_ID").is_some_and(|v| !v.trim().is_empty())
+        || cgroup.is_some_and(|text| {
+            text.lines()
+                .filter_map(|l| l.strip_prefix("0::"))
+                .any(|path| path.trim_end().ends_with(".service"))
+        })
+}
+
+/// The transport when NOTHING was declared (no flag, no `:warm` in env.bl or the
+/// config), given where the command runs. A command in a service unit runs cold
+/// in that unit: a VM the launcher started for it would live outside the unit's
+/// cgroup, beyond its memory limit and its stop. A shared project (`--share-vm`,
+/// `:vm "shared"`) declared its VM, so it still attaches; a lifecycle verb (`realm`,
+/// `vm`) talks to VMs itself. Anything declared is never passed through here.
+pub fn unit_default(default: Transport, shared: bool, lifecycle: bool, in_unit: bool) -> Transport {
+    if in_unit && !shared && !lifecycle {
+        Transport::Cold
+    } else {
+        default
+    }
+}
 
 fn warm_flag(t: Transport) -> &'static str {
     match t {
@@ -231,18 +292,12 @@ pub fn apply_env_knobs(argv: &[String], env: impl Fn(&str) -> Option<String>) ->
         };
         let bad = |what: &str| format!("bl: {name}={value} is not {what}; ignored");
         match kind {
-            KnobKind::Warm | KnobKind::LegacyDaemon => {
-                let t = match (kind, value.as_str()) {
-                    (KnobKind::LegacyDaemon, "auto" | "on") => Some(Transport::Start),
-                    (KnobKind::LegacyDaemon, "queue") => {
-                        warnings.push(format!(
-                            "bl: {name}=queue is retired (a warm VM runs every request in its own process); ignored"
-                        ));
-                        continue;
-                    }
-                    _ => warm_spelling(&value),
-                };
-                let named = TRANSPORT_FLAGS.iter().any(|f| flag_present(argv, f) || flags.iter().any(|x| x == f));
+            KnobKind::Warm => {
+                let t = warm_spelling(&value);
+                // argv beats env: a command line that names a transport, or a VM
+                // (`--share-vm`/`--own-vm`: a VM choice is not a cold one), keeps it
+                let named = TRANSPORT_FLAGS.iter().any(|f| flag_present(argv, f) || flags.iter().any(|x| x == f))
+                    || VM_CHOICE_FLAGS.iter().any(|f| flag_present(argv, f));
                 match t {
                     Some(t) if !named => flags.push(warm_flag(t).to_string()),
                     Some(_) => {}
@@ -328,7 +383,7 @@ fn vm_spelling(v: &str) -> Option<bool> {
 /// Is `flag` present in `argv` before a literal `--`? Everything after `--`
 /// belongs to the program being run, not to `bl`.
 pub fn flag_present(argv: &[String], flag: &str) -> bool {
-    for a in argv {
+    for a in &argv[..flags_end(argv)] {
         if a == "--" {
             return false;
         }
@@ -343,7 +398,8 @@ pub fn flag_present(argv: &[String], flag: &str) -> bool {
 /// `--root` with no value is not an override (the release reports the usage
 /// error). Returned as written; the caller canonicalizes.
 pub fn root_override(argv: &[String]) -> Option<PathBuf> {
-    for (i, a) in argv.iter().enumerate() {
+    let end = flags_end(argv);
+    for (i, a) in argv[..end].iter().enumerate() {
         if a == "--" {
             return None;
         }
@@ -468,9 +524,10 @@ pub fn effective_transport(wanted: Transport, payload_can_start: bool) -> Transp
 /// A native transport directive is consumed before the payload parses argv.
 /// Program arguments following `--` remain opaque.
 pub fn payload_argv(argv: &[String]) -> Vec<String> {
+    let end = flags_end(argv);
     let mut program = false;
-    argv.iter().filter_map(|argument| {
-        if argument == "--" { program = true; }
+    argv.iter().enumerate().filter_map(|(i, argument)| {
+        if argument == "--" || i >= end { program = true; }
         if !program && argument == "--warm-required" { None } else { Some(argument.clone()) }
     }).collect()
 }
@@ -804,24 +861,95 @@ mod transport_tests {
         move |k: &str| owned.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
     }
 
-    /// BL_DAEMON=off is `--cold`, through the one table, and a flag on the command
-    /// line still wins over it.
+    /// A project task's words are its own: the launcher stops reading its flags at
+    /// the task's name, exactly where `bl.cli/command-state` does.
     #[test]
-    fn bl_daemon_off_is_the_cold_flag() {
-        let (argv, warnings) = apply_env_knobs(&a(&["version"]), env_of(&[("BL_DAEMON", "off")]));
-        assert_eq!(argv, a(&["--cold", "version"]));
-        assert!(warnings.is_empty());
-        assert_eq!(declared_transport(&argv, None, None), Some(Transport::Cold));
-        let (argv, _) = apply_env_knobs(&a(&["--warm", "version"]), env_of(&[("BL_DAEMON", "off")]));
-        assert_eq!(argv, a(&["--warm", "version"]), "the command line beats the environment");
-        let (argv, _) = apply_env_knobs(&a(&["run", "x", "--", "--warm"]), env_of(&[("BL_DAEMON", "off")]));
-        assert_eq!(argv[0], "--cold", "a program argument is not a flag");
-        let (argv, _) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[("BL_DAEMON", "auto")]));
-        assert_eq!(declared_transport(&argv, None, None), Some(Transport::Start));
-        let (argv, _) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[("BL_WARM", "off"), ("BL_DAEMON", "auto")]));
-        assert_eq!(declared_transport(&argv, None, None), Some(Transport::Cold), "BL_WARM is read first");
+    fn a_tasks_words_are_its_argv_not_the_launchers_flags() {
+        let task = a(&["qualify", "--cold"]);
+        assert_eq!(flags_end(&task), 0, "the flags end at the task's name");
+        assert!(!flag_present(&task, COLD_FLAG), "`bl qualify --cold`: --cold is the task's");
+        assert_eq!(declared_transport(&task, None, None), None, "the transport is the default");
+        assert_eq!(payload_argv(&task), task, "the task's words reach the VM verbatim");
+        assert_eq!(declared_transport(&a(&["--cold", "qualify"]), None, None), Some(Transport::Cold), "`bl --cold qualify` is cold");
+        assert!(root_override(&a(&["qualify", "--root", "/x"])).is_none(), "a --root after the task is the task's");
+        assert_eq!(root_override(&a(&["--root", "/x", "qualify"])), Some(PathBuf::from("/x")));
+        assert!(!shared_for(&a(&["qualify", "--share-vm"]), None));
+        let (argv, _) = apply_env_knobs(&a(&["qualify", "--share-vm"]), env_of(&[("BL_WARM", "off")]));
+        assert_eq!(argv, a(&["--cold", "qualify", "--share-vm"]), "the task's --share-vm is no VM choice");
+        assert_eq!(payload_argv(&a(&["qualify", "--warm-required"])), a(&["qualify", "--warm-required"]));
+        // a builtin keeps every flag before `--`
+        assert!(flag_present(&a(&["test", "--cold", "x.bl"]), COLD_FLAG));
+        assert!(flag_present(&a(&["-p", "lib", "serve", "--cold", "x.bl"]), COLD_FLAG), "a valued flag's value is no verb");
+        assert!(!flag_present(&a(&["run", "x.bl", "--", "--cold"]), COLD_FLAG));
+        assert_eq!(flags_end(&a(&["which", "--json"])), 2, "a launcher verb is not a task");
+    }
+
+    /// BL_DAEMON is retired: any value warns once, naming what replaced it, and
+    /// changes nothing — it can no longer turn an explicit `--share-vm` cold.
+    #[test]
+    fn bl_daemon_is_retired_and_changes_nothing() {
+        for value in ["off", "auto", "on", "queue", "nonsense"] {
+            let (argv, warnings) = apply_env_knobs(&a(&["version"]), env_of(&[("BL_DAEMON", value)]));
+            assert_eq!(argv, a(&["version"]), "BL_DAEMON={value} changes nothing");
+            assert_eq!(warnings.len(), 1, "BL_DAEMON={value} warns once: {warnings:?}");
+            assert!(warnings[0].contains("BL_DAEMON") && warnings[0].contains("--share-vm"), "{warnings:?}");
+        }
+        // the observed failure: a unit exporting BL_DAEMON=off ran `--share-vm serve` in its own VM
+        let argv = a(&["--share-vm", "--attach-timeout", "120", "serve", "app.bl"]);
+        let (argv, _) = apply_env_knobs(&argv, env_of(&[("BL_DAEMON", "off")]));
+        assert_eq!(declared_transport(&argv, None, None), None, "nothing declared a transport");
+        assert!(shared_for(&argv, None));
+        assert_eq!(shared_absent(declared_transport(&argv, None, None).unwrap_or(DEFAULT_TRANSPORT_SHARED)),
+                   SharedAbsent::Wait, "BL_DAEMON=off + --share-vm attaches");
+    }
+
+    /// argv beats env beats config: BL_WARM applies only when argv names neither a
+    /// transport nor a VM; a VM choice on argv is not a cold one.
+    #[test]
+    fn argv_beats_env_beats_config() {
+        let (argv, w) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[("BL_WARM", "off")]));
+        assert!(w.is_empty());
+        assert_eq!(declared_transport(&argv, None, Some(":warm \"start\"")), Some(Transport::Cold), "env beats config");
+        let (argv, _) = apply_env_knobs(&a(&["--warm", "eval", "1"]), env_of(&[("BL_WARM", "off")]));
+        assert_eq!(declared_transport(&argv, None, None), Some(Transport::Start), "argv beats env");
+        for vm in ["--share-vm", "--own-vm"] {
+            let (argv, _) = apply_env_knobs(&a(&[vm, "serve", "x.bl"]), env_of(&[("BL_WARM", "off")]));
+            assert_eq!(argv, a(&[vm, "serve", "x.bl"]), "{vm} keeps its VM over BL_WARM=off");
+        }
+        let (argv, _) = apply_env_knobs(&a(&["--share-vm", "--cold", "eval", "1"]), env_of(&[("BL_WARM", "start")]));
+        assert_eq!(declared_transport(&argv, None, None), Some(Transport::Cold), "argv's own --cold still wins");
+        let (argv, _) = apply_env_knobs(&a(&["run", "x", "--", "--share-vm"]), env_of(&[("BL_WARM", "off")]));
+        assert_eq!(argv[0], "--cold", "a program argument is not a VM choice");
         let (argv, _) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[]));
         assert_eq!(argv, a(&["eval", "1"]), "no knob, no change");
+    }
+
+    /// In a service unit nothing declared means cold in the unit; an explicit VM
+    /// choice or a declaration still decides.
+    #[test]
+    fn a_service_unit_runs_cold_unless_a_vm_is_declared() {
+        let none = env_of(&[]);
+        let unit = env_of(&[("INVOCATION_ID", "0123abcd")]);
+        assert!(!in_unit(&none, None));
+        assert!(in_unit(&unit, None), "INVOCATION_ID marks a unit");
+        assert!(in_unit(&none, Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/knowledger-next.service\n")));
+        assert!(!in_unit(&none, Some("0::/user.slice/user-1000.slice/session-3.scope\n")));
+        assert!(!in_unit(&env_of(&[("INVOCATION_ID", " ")]), None));
+        // no knob + INVOCATION_ID → cold in the unit
+        let argv = a(&["serve", "app.bl"]);
+        let declared = declared_transport(&argv, None, None);
+        assert_eq!(declared, None);
+        assert_eq!(unit_default(default_transport(false), false, false, in_unit(&unit, None)), Transport::Cold);
+        assert_eq!(unit_default(Transport::Require, false, false, true), Transport::Cold, "a command-VM payload too");
+        assert_eq!(unit_default(default_transport(false), false, false, false), default_transport(false), "outside a unit: unchanged");
+        // INVOCATION_ID + --share-vm → attach (the shared path never asks unit_default for less)
+        assert_eq!(unit_default(DEFAULT_TRANSPORT_SHARED, true, false, true), Transport::Attach);
+        assert_eq!(shared_absent(unit_default(DEFAULT_TRANSPORT_SHARED, true, false, true)), SharedAbsent::Wait);
+        // a lifecycle verb keeps its default
+        assert_eq!(unit_default(Transport::Attach, false, true, true), Transport::Attach);
+        // a declaration never reaches the default
+        assert_eq!(declared_transport(&a(&["--warm", "serve", "x"]), None, None), Some(Transport::Start));
+        assert_eq!(declared_transport(&argv, Some(":warm \"start\""), None), Some(Transport::Start));
     }
 
     /// Every knob in the table, set to a value it accepts, changes the command;
@@ -831,7 +959,6 @@ mod transport_tests {
         for (name, kind) in ENV_KNOBS {
             let good = match kind {
                 KnobKind::Warm => "off",
-                KnobKind::LegacyDaemon => "off",
                 KnobKind::AttachTimeout | KnobKind::Idle => "5",
                 KnobKind::Retired(_) => "anything",
             };
@@ -852,8 +979,6 @@ mod transport_tests {
                 assert_eq!(warnings.len(), 1, "{name}=nonsense must warn");
             }
         }
-        let (_, warnings) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[("BL_DAEMON", "queue")]));
-        assert!(warnings[0].contains("retired"), "{warnings:?}");
         let (argv, _) = apply_env_knobs(&a(&["eval", "1"]), env_of(&[("BL_ATTACH_TIMEOUT", "4"), ("BL_DAEMON_IDLE_SECONDS", "30")]));
         assert_eq!(attach_timeout(&argv), std::time::Duration::from_secs(4));
         assert_eq!(implicit_idle(&argv, None, None), 30);

@@ -95,7 +95,13 @@
         ;; the realm (re)opens on them (U15); nil outside a checkout VM
         _ (dev-overlay/sync! valid-generation)
         ;; `--root DIR` names the realm; the cwd stays the client's (bl.cli/in-context)
-        vm (realm/open (realm-root (bl.cli/argv-realm-dir argv cwd)) valid-generation)]
+        root (realm-root (bl.cli/argv-realm-dir argv cwd))
+        _ (erlang/put :bl_request_phase (str "opening the realm of " root))
+        ;; a realm's own members (its index owner, its schedules) work in its
+        ;; root; this command works in the client's cwd (run-client)
+        vm (BeamLisp/with_cwd root (fn [] (realm/open root valid-generation)))
+        _ (erlang/put :bl_request_phase (str "running `bl " (join " " (take 6 argv))
+                                             (if (> (count argv) 6) " …" "") "` in realm " root))]
     ;; which realm served this command, for the session that accepted it
     ;; (`vm.session/REQUEST-REALM`): its stop closes the realms it opened, not another session's
     (erlang/put :vm_request_realm (:root vm))

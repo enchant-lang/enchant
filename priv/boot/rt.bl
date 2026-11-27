@@ -622,7 +622,11 @@
              (BeamLisp.Env/os_env_call fun args)
              (if (erlang/== :undefined (erlang/get :bl-osenv-overlay))
               (erlang/apply m fun args) (erlang/error :command_environment_host_unavailable)))
-            (erlang/apply m fun args))
+            ;; a path-taking host handle resolves relative paths against the
+            ;; command's working directory, as the static call does
+            (if (erlang/function_exported :Elixir.BeamLisp :path_apply 3)
+              (BeamLisp/path_apply m fun args)
+              (erlang/apply m fun args)))
            :else (erlang/error (Elixir.BeamLisp.CompileError/exception
                                  `(~(tuple2 :message
                                       (erlang/iolist_to_binary

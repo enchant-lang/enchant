@@ -360,7 +360,14 @@
                             ;; dependency_call unwraps for the worker; retain
                             ;; run/1's ordinary reply classification below.
                             (outcome (fn [] (dependency_call session run_action)))
-                            (GenServer/call own (tuple :run run_action) :infinity)))))
+                            ;; one loader per VM: a request waiting here says so,
+                            ;; and what the loader is doing (vm.wire `phase-of`)
+                            (let [prev-phase (Process/get :bl_request_phase)]
+                              (Process/put :bl_request_phase "waiting for the VM's loader")
+                              (try (GenServer/call own (tuple :run run_action) :infinity)
+                                (finally
+                                  (if (erlang/== nil prev-phase) (Process/delete :bl_request_phase)
+                                    (Process/put :bl_request_phase prev-phase)))))))))
                        (finally (when registration (BeamLisp.Execution/close! registration))))]
           (cond
             (and (erlang/is_tuple reply)

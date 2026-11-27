@@ -1,0 +1,164 @@
+; request_cwd_test.bl — a relative path means the command's working directory.
+;
+; A shared VM has ONE OS cwd and serves many clients. Measured with v2026.13's
+; candidate: electrimaroc's host read "apps/travaux/priv/dossier-design.css" at
+; request time and the cocompany app read "report/css/history.css" at load, both
+; against the VM's cwd: `could not read file`. Both worked cold.
+;
+; The rule: a command (and every process it spawns) has a working directory,
+; `BeamLisp/cwd` (bound by `BeamLisp/with_cwd`, conveyed by `Env/capture`/`bind`),
+; and every bl call that takes a relative path resolves against it in one place:
+; `BeamLisp/resolve_path` under the table `BeamLisp/path_rule`, which the compiler
+; applies to a static host call and RT to a host handle. Unbound (cold) nothing
+; changes.
+
+(ns vm.request-cwd-test
+  (:require [clojure.io :refer [slurp spit]]))
+
+(defn- scratch [tag]
+  (let [d (str (System/tmp_dir!) "/bl-request-cwd-" tag "-"
+               (erlang/list_to_binary (erlang/apply :os :getpid (list))) "-"
+               (erlang/apply :erlang :unique_integer (list (to-list [:positive]))))]
+    (erlang/apply :Elixir.File :rm_rf! (list d))
+    (erlang/apply :Elixir.File :mkdir_p! (list d))
+    d))
+
+(defn- raw [m f args] (erlang/apply m f args))
+
+(defn- open-realm
+  "A fresh env that is a realm named `key`, forked off :global."
+  [key]
+  (let [e (BeamLisp.Env/fork :global)]
+    (BeamLisp.Env/with_env e (fn [] (BeamLisp.Env/put_key (tuple :realm_key) key)))
+    e))
+
+(def LIB
+  ;; the two shapes that failed: a read at LOAD (a top-level def) and a read at
+  ;; REQUEST time in another process (a server's handler: here a spawned process)
+  (str "(ns rc-app (:require [clojure.io :refer [slurp]]))\n"
+       "(def css (File/read! \"style/app.css\"))\n"
+       "(defn serve-once [] (let [p (promise)] (spawn (fn [] (deliver p (slurp \"data.txt\")))) (deref p 5000 :timeout)))\n"))
+
+(defn- project [tag]
+  (let [d (scratch tag)]
+    (raw :Elixir.File :mkdir_p! (list (str d "/style")))
+    (raw :Elixir.File :write! (list (str d "/style/app.css") (str "css-" tag)))
+    (raw :Elixir.File :write! (list (str d "/data.txt") (str "data-" tag)))
+    (raw :Elixir.File :write! (list (str d "/rc-app.bl") LIB))
+    d))
+
+(defn- in-realm [e dir src]
+  (BeamLisp.Env/with_env e
+    (fn []
+      (BeamLisp/with_cwd dir
+        (fn []
+          (BeamLisp.Loader/with_ambient_dirs (list dir)
+            (fn [] (BeamLisp.Compiler/eval_string src (BeamLisp.Compiler/new_env "user") "request_cwd_test"))))))))
+
+(deftest two-realms-read-the-same-relative-path-concurrently-and-get-their-own
+  (let [a (project "a") b (project "b")
+        ra (open-realm "rca") rb (open-realm "rcb")
+        parent (erlang/self)
+        go (fn [e dir tag]
+             (spawn (fn []
+                      (let [seen (doall (for [_ (range 40)]
+                                          (in-realm e dir "(do (require 'rc-app) [rc-app/css (rc-app/serve-once) (File/read! \"data.txt\")])")))]
+                        (erlang/send parent [:seen tag seen])))))]
+    (go ra a "a")
+    (go rb b "b")
+    (let [got (into {} (for [_ (range 2)]
+                         (receive [:seen tag seen] [tag seen] (after 60000 [:timeout nil]))))]
+      (is (= 40 (count (get got "a"))))
+      (is (= 40 (count (get got "b"))))
+      (is (every? (fn [v] (= ["css-a" "data-a" "data-a"] v)) (get got "a"))
+          (str "realm A read only A's files: " (pr-str (distinct (get got "a")))))
+      (is (every? (fn [v] (= ["css-b" "data-b" "data-b"] v)) (get got "b"))
+          (str "realm B read only B's files: " (pr-str (distinct (get got "b"))))))
+    (raw :Elixir.File :rm_rf! (list a))
+    (raw :Elixir.File :rm_rf! (list b))))
+
+(deftest every-relative-path-api-resolves-against-the-commands-directory
+  (let [d (project "apis")]
+    (BeamLisp/with_cwd d
+      (fn []
+        (is (= d (BeamLisp/cwd)))
+        (is (= d (File/cwd!)) "File/cwd! is the command's")
+        (is (= (tuple :ok d) (File/cwd)))
+        (is (= "data-apis" (File/read! "data.txt")))
+        (is (= "data-apis" (slurp "data.txt")))
+        (spit "written.txt" "w")
+        (is (= "w" (raw :Elixir.File :read! (list (str d "/written.txt")))) "spit wrote under the command's dir")
+        (File/mkdir_p! "nested/deeper")
+        (is (raw :Elixir.File :dir? (list (str d "/nested/deeper"))))
+        (File/write! "nested/n.txt" "n")
+        (File/cp! "nested/n.txt" "nested/m.txt")
+        (File/rename! "nested/m.txt" "nested/o.txt")
+        (is (= "n" (raw :Elixir.File :read! (list (str d "/nested/o.txt")))))
+        (is (File/exists? "nested/o.txt"))
+        (is (File/dir? "style"))
+        (is (contains? (set (File/ls!)) "data.txt") "File/ls! with no argument lists the command's dir")
+        (is (contains? (set (File/ls! "style")) "app.css"))
+        (is (= (str d "/x/y") (Path/expand "x/y")))
+        (is (= (str d "/x") (Path/absname "x")))
+        (is (= "/elsewhere/x" (Path/expand "x" "/elsewhere")) "an absolute base is kept")
+        (is (= (str d "/sub/x") (Path/expand "x" "sub")) "a relative base is the command's")
+        (is (= "style/app.css" (Path/relative_to_cwd (str d "/style/app.css"))))
+        (is (= ["style/app.css"] (vec (Path/wildcard "style/*.css"))) "a relative glob answers relative paths")
+        (is (= (tuple :ok "data-apis") (file/read_file (String/to_charlist "data.txt"))) "an Erlang charlist path")
+        (is (= (tuple :ok (String/to_charlist d)) (file/get_cwd)))
+        (is (= "data-apis" (let [f File/read!] (f "data.txt"))) "a host handle resolves as the static call does")
+        (is (= "data-apis" (apply File/read! ["data.txt"])))
+        (is (= (str d "\n") (first (System/cmd "pwd" (list)))) "a command runs in the command's dir")
+        (is (= (str d "/style\n") (first (System/cmd "pwd" (list) (list (tuple :cd "style"))))) "a relative :cd is under it")
+        (is (= "/tmp/abs" (BeamLisp/resolve_path "/tmp/abs")) "an absolute path passes through")
+        (is (= :atom-path (BeamLisp/resolve_path :atom-path)) "a non-path passes through")))
+    (raw :Elixir.File :rm_rf! (list d))))
+
+(deftest spawned-processes-inherit-the-working-directory
+  (let [d (project "spawn") parent (erlang/self)]
+    (BeamLisp/with_cwd d
+      (fn []
+        (spawn (fn [] (erlang/send parent [:spawned (BeamLisp/cwd) (slurp "data.txt")])))
+        (is (= [d "data-spawn"] (receive [:spawned c v] [c v] (after 5000 :timeout))))
+        (is (= "data-spawn" @(future (slurp "data.txt"))) "a future too")
+        (let [t (BeamLisp.Refs/task_exec (fn [] (File/read! "data.txt")))]
+          (is (= "data-spawn" (Task/await t 5000)) "a task too"))))
+    (is (not= d (BeamLisp/cwd)) "the binding ends with its block")
+    (raw :Elixir.File :rm_rf! (list d))))
+
+(deftest a-relative-working-directory-is-under-the-one-it-replaces
+  (let [d (project "rel")]
+    (BeamLisp/with_cwd d
+      (fn [] (BeamLisp/with_cwd "style"
+               (fn [] (is (= (str d "/style") (BeamLisp/cwd)))
+                      (is (= "css-rel" (File/read! "app.css")))))))
+    (raw :Elixir.File :rm_rf! (list d))))
+
+(deftest cold-unbound-behaviour-is-unchanged
+  ;; a process with no working directory bound (a cold command, a VM-internal
+  ;; process): every call goes to the OS exactly as written
+  (let [parent (erlang/self)]
+    (erlang/spawn
+      (fn []
+        (erlang/send parent
+          [:cold [(Process/get :bl_cwd)
+           (BeamLisp/resolve_path "a/b")
+           (= (File/cwd!) (raw :Elixir.File :cwd! (list)))
+           (= (Path/expand "x") (raw :Elixir.Path :expand (list "x")))
+           (= (File/exists? "zz-no-such") (raw :Elixir.File :exists? (list "zz-no-such")))
+           (= (vec (Path/wildcard "*.zz-none")) (vec (raw :Elixir.Path :wildcard (list "*.zz-none"))))
+           (= (file/get_cwd) (raw :file :get_cwd (list)))]])))
+    (is (= [nil "a/b" true true true true true]
+           (receive [:cold r] r (after 5000 :timeout))))))
+
+(deftest the-rule-table-is-one-table
+  (is (= (tuple :args (list 0)) (BeamLisp/path_rule :Elixir.File :read! 1)))
+  (is (= (tuple :args (list 0 1)) (BeamLisp/path_rule :Elixir.File :cp! 2)))
+  (is (= (tuple :args (list 1)) (BeamLisp/path_rule :Elixir.File :ln_s 2)) "a symlink's target is stored as written")
+  (is (= (tuple :call :cwd) (BeamLisp/path_rule :Elixir.File :cwd! 0)))
+  (is (= (tuple :call :expand) (BeamLisp/path_rule :Elixir.Path :expand 1)))
+  (is (nil? (BeamLisp/path_rule :Elixir.Path :join 2)) "a pure path function is not a file access")
+  (is (nil? (BeamLisp/path_rule :Elixir.File :cd 1)) "File/cd moves the whole VM: the program's responsibility")
+  (is (nil? (BeamLisp/path_rule :Elixir.String :split 2))))
+
+(run-tests)
