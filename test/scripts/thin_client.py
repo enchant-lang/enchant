@@ -8,7 +8,8 @@ Exercises the real launcher and VMs in a private runtime directory:
       and warm;
     - the VM started for a command is not in the client's session or process tree,
       and idles out after the implicit default (`--idle 900`);
-    - BL_DAEMON=off is `--cold`: no VM is started; a retired knob warns;
+    - BL_DAEMON is retired: any value warns and changes nothing; `--cold`
+      starts no VM;
     - a `serve` client stopped with SIGTERM (systemd stop) stops its server and
       frees its port, and the VM keeps running.
 
@@ -186,10 +187,11 @@ with tempfile.TemporaryDirectory(prefix='bl-thin-client-') as scratch:
         serve_and_terminate(launcher, args.port, 'own VM serve')
         stop_all()
 
-        r = run(launcher, 'eval', '(println (System/pid))', extra={'BL_DAEMON': 'off'})
-        check('BL_DAEMON=off runs', r.returncode == 0, r.stderr[-2000:])
-        check('BL_DAEMON=off starts no VM', owned_vms() == [], owned_vms())
-        r = run(launcher, 'eval', '1', extra={'BL_DAEMON': 'off', 'BL_DAEMON_ROOT': '/x'})
+        r = run(launcher, '--cold', 'eval', '(println (System/pid))', extra={'BL_DAEMON': 'off'})
+        check('BL_DAEMON=off is retired: it warns', 'BL_DAEMON is no longer read' in r.stderr, r.stderr[-500:])
+        check('--cold runs', r.returncode == 0, r.stderr[-2000:])
+        check('--cold starts no VM', owned_vms() == [], owned_vms())
+        r = run(launcher, '--cold', 'eval', '1', extra={'BL_DAEMON_ROOT': '/x'})
         check('a retired knob is warned about', 'BL_DAEMON_ROOT is no longer read' in r.stderr, r.stderr[-500:])
         stop_all()
 

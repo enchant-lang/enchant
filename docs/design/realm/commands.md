@@ -109,9 +109,27 @@ These work on every command, before a literal `--`:
 | `--lines N`, `--follow` | `vm logs`: how much to show, and whether to keep going |
 
 A project or `~/.config/bl/config.bl` can declare `:warm "off" \| "attach" \| "start" \| "require"`.
-The order is flag, then the environment (`BL_WARM`, `BL_DAEMON`), then `env.bl`,
-then config, then the built-in default. Warm is the preferred path; `--cold` is
-the exception.
+The order is argv, then the environment (`BL_WARM`), then `env.bl`, then config,
+then the built-in default. A VM choice on argv (`--share-vm`, `--own-vm`) is a
+statement too: an environment transport knob never turns it cold; only `--cold`
+on argv itself does. Warm is the preferred path; `--cold` is the exception.
+
+**A service unit runs cold in its unit by default.** When the launcher runs
+inside a systemd unit (`INVOCATION_ID` set, or its cgroup is a `.service`) and
+nothing declares a transport, the command's VM is started in-process, inside the
+unit: never an implicit detached VM outside the unit's cgroup, where the unit's
+memory limit and its stop would not reach it. An explicit `--share-vm`, `--warm`
+or `:vm "shared"` still attaches to the shared VM, and a lifecycle verb (`realm`,
+`vm`) keeps its own rule. A source checkout's `./bin/bl` keeps its own warm VM
+(it is a development tool, not a service).
+
+| inside a unit | argv / env.bl / config say | transport |
+|---|---|---|
+| no | nothing | the default below (own VM: attach or a command VM; shared: attach) |
+| yes | nothing | **cold, in the unit** |
+| yes | `--share-vm` or `:vm "shared"` | attach to the shared VM (wait, exit 75) |
+| yes | `--warm` / `:warm "start"` | as declared |
+| any | `--cold` / `:warm "off"` | cold |
 
 ### The client owns its context
 
@@ -129,6 +147,13 @@ cd KIT && bl --share-vm --root DOC serve -p KIT serve.bl -- DOC
 
 `test/bl/vm/client_context_test.bl` runs one argv in all three modes and asserts
 the same resolution.
+
+The program's own relative paths follow the same cwd: `(File/read! "x.css")`,
+`slurp`, `Path/expand`, `System/cmd` and the rest resolve against the command's
+working directory, in the request and in every process it spawns, through one
+resolver (`BeamLisp/resolve_path`; [`caveats.md`](caveats.md) lists what it covers
+and what stays the program's responsibility). `test/bl/vm/request_cwd_test.bl`
+pins it.
 
 ### Who owns a VM
 
@@ -167,10 +192,23 @@ warning; none is silently ignored.
 | variable | becomes |
 |---|---|
 | `BL_WARM=off\|attach\|start\|require` | `--cold` / `--attach` / `--warm` / `--warm-required` |
-| `BL_DAEMON=off\|auto\|on` | `--cold` / `--warm` / `--warm` (the pre-v2026.9 spelling; `queue` is retired) |
 | `BL_ATTACH_TIMEOUT=SECONDS` | `--attach-timeout SECONDS` |
 | `BL_DAEMON_IDLE_SECONDS=SECONDS` | `--idle SECONDS` |
-| `BL_DAEMON_ROOT`, `BL_DAEMON_READ_TIMEOUT` | nothing: a warning names what replaced them |
+| `BL_DAEMON` (retired v2026.13), `BL_DAEMON_ROOT`, `BL_DAEMON_READ_TIMEOUT` | nothing: one warning names what replaced them |
+
+`BL_DAEMON=off` used to become `--cold` and so silently defeated an explicit
+`--share-vm` in a `work serve` unit that exported it: the service ran a VM of its
+own. Its only remaining job — keeping a service's VM inside its unit — is the
+unit default above.
+
+| knob state (before → after) | argv | v2026.12 transport | v2026.13 |
+|---|---|---|---|
+| `BL_DAEMON=off` | `--share-vm serve …` | cold (own VM in the unit) | warning; attach to the shared VM |
+| `BL_DAEMON=off` | `serve …` | cold | warning; cold in the unit (unit default) |
+| `BL_DAEMON=auto` | `eval …` | `--warm` | warning; default |
+| `BL_WARM=off` | `--share-vm serve …` | cold | attach (a VM choice is not cold) |
+| `BL_WARM=off` | `--share-vm --cold …` | cold | cold (argv's own `--cold`) |
+| `BL_WARM=off` | `eval …` | cold | cold |
 
 | exit | meaning |
 |---|---|

@@ -173,7 +173,7 @@
 
 (deftest every-documented-transport-knob-is-in-the-launchers-one-table
   (let [code (rust-knobs) docs (documented-knobs)]
-    (is (contains? code "BL_DAEMON") "BL_DAEMON=off is honoured, as v2026.9 honoured it")
+    (is (contains? code "BL_DAEMON") "BL_DAEMON is retired: in the table, so setting it warns")
     (is (>= (count code) 4))
     (is (= docs code)
         (str "docs/bl/00-the-cli.md and transport.rs ENV_KNOBS must list the same knobs; docs "
