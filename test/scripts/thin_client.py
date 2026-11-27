@@ -26,6 +26,7 @@ Run under a process-tree cap; every VM it starts is stopped.
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import socket
@@ -156,13 +157,16 @@ with tempfile.TemporaryDirectory(prefix='bl-thin-client-') as scratch:
         check(f'probe {flags} exits 0', r.returncode == 0, r.stderr[-2000:])
         return out.read_text()
 
-    expected = ('{:cwd "%s" :project "doc-project" :project-root "%s" :relative "%s/data.txt"}'
-                % (kit.resolve(), doc.resolve(), kit.resolve()))
+    def fields(text):
+        return dict(re.findall(r':([a-z-]+) "([^"]*)"', text))
+
+    expected = {'cwd': str(kit.resolve()), 'project': 'doc-project', 'project-root': str(doc.resolve()),
+                'relative': f'{kit.resolve()}/data.txt'}
     try:
         # ── checkout: cold and own VM ────────────────────────────────────────
         cold = probe(launcher, base / 'cold.edn', '--cold')
         check('cold resolves against the client cwd, --root picks the project',
-              sorted(cold.strip('{}').split(' :')) == sorted(expected.strip('{}').split(' :')), cold)
+              fields(cold) == expected, cold)
         own = probe(launcher, base / 'own.edn')
         check('own VM resolves exactly as cold', own == cold, own)
         vms = owned_vms()
@@ -192,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix='bl-thin-client-') as scratch:
         # ── shared: the checkout's SDK selection ─────────────────────────────
         sdk = run(launcher, 'eval', '(println (System/get_env "BL_SDK_PRODUCT"))').stdout.strip().splitlines()
         stop_all()
-        sdk = Path(sdk[-1]) if sdk else None
+        sdk = next((Path(l) for l in sdk if l.startswith('/nix/store/')), None)
         current = sdk and (sdk / 'image/priv/std/bl/cli.bl').is_file() \
             and 'in-context' in (sdk / 'image/priv/std/bl/cli.bl').read_text()
         if args.skip_shared or not current:
@@ -213,7 +217,7 @@ with tempfile.TemporaryDirectory(prefix='bl-thin-client-') as scratch:
             try:
                 r = run(bl, '--share-vm', '--attach-timeout', '300', 'eval', '(println (System/pid))')
                 check('an owner serves the client', r.returncode == 0, r.stderr[-1500:])
-                served = int(r.stdout.strip().splitlines()[-1])
+                served = next(int(l) for l in r.stdout.split() if l.isdigit())
                 check('the client ran in the owner\'s VM', served in owned_vms() and len(owned_vms()) == 1,
                       (served, owned_vms(), owner.pid))
                 shared = probe(bl, base / 'shared.edn', '--share-vm')
@@ -230,7 +234,7 @@ with tempfile.TemporaryDirectory(prefix='bl-thin-client-') as scratch:
             # A policy that allows a start: detached, never the client's.
             r = run(bl, '--share-vm', '--warm', 'eval', '(println (System/pid))')
             check('--warm starts a shared VM and runs there', r.returncode == 0, r.stderr[-1500:])
-            vm = int(r.stdout.strip().splitlines()[-1])
+            vm = next(int(l) for l in r.stdout.split() if l.isdigit())
             check('the started VM outlives its client', Path(f'/proc/{vm}').exists())
             check('the started VM is in its own session', stat(vm)['sid'] not in (me['sid'], os.getpid()))
             group = cgroup(vm)
