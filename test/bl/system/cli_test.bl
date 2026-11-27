@@ -40,6 +40,45 @@
     (is (= (list "-") (:args st)) "`-` is stdin, not a flag")
     (is (nil? (:unknown st)))))
 
+(deftest a-task-owns-the-argv-after-its-name
+  ;; `qualify` is no builtin, so it can only name a project task. What follows
+  ;; it is the task's own argv, flag-shaped words included.
+  (let [st (cli/command-state (list "qualify" "--serial" "x" "--json"))]
+    (is (= "qualify" (:cmd st)))
+    (is (nil? (:unknown st)) "a task's flag is not an unknown bl flag")
+    (is (= (list "--serial" "x" "--json") (:dd st)) "every word after the name is the task's")
+    (is (not (:json st)) "a bl flag after the task name belongs to the task")
+    (is (= (list) (:args st))))
+  (let [st (cli/command-state (list "qualify" "--" "--serial"))]
+    (is (= (list "--serial") (:dd st)) "one `--` after the name is still accepted, and dropped"))
+  (let [st (cli/command-state (list "qualify" "--" "--" "a"))]
+    (is (= (list "--" "a") (:dd st)) "only the first `--` is the separator"))
+  (let [st (cli/command-state (list "--json" "--cold" "qualify" "--serial"))]
+    (is (:json st) "bl flags before the task name are still bl's")
+    (is (:cold st))
+    (is (= (list "--serial") (:dd st))))
+  (let [st (cli/command-state (list "qualify" "-p"))]
+    (is (nil? (:error st)) "a valued bl flag's shape after the task name is the task's, not a missing value")
+    (is (= (list "-p") (:dd st))))
+  (let [st (cli/command-state (list "qualify"))]
+    (is (= (list) (:dd st)) "no task arguments is an empty argv")))
+
+(deftest a-task-argument-never-picks-the-realm
+  (is (= "/somewhere" (cli/argv-realm-dir (list "qualify" "--root" "/elsewhere") "/somewhere"))
+      "`--root` after a task name is the task's argument")
+  (is (= "/elsewhere" (cli/argv-realm-dir (list "--root" "/elsewhere" "qualify") "/somewhere"))
+      "`--root` before the task name is still bl's"))
+
+(deftest a-builtin-still-parses-its-flags-anywhere
+  (let [st (cli/command-state (list "test" "a.bl" "--async"))]
+    (is (:async st) "builtin commands keep the anywhere-before-`--` grammar")
+    (is (= (list "a.bl") (:args st))))
+  (let [st (cli/command-state (list "test" "--bogus"))]
+    (is (= "--bogus" (:unknown st)) "an unknown flag of a builtin is still refused"))
+  (is (cli/task-word? "qualify"))
+  (is (not (cli/task-word? "test")))
+  (is (not (cli/task-word? "ward")) "ward is answered by dispatch, not a task"))
+
 (deftest an-unknown-flag-is-reported
   (is (= "--nope" (:unknown (parse (list "eval" "--nope"))))))
 
