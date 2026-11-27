@@ -111,6 +111,36 @@
   (let [a (check/analyze-source "fns.bl" "(ns probe.fns)\n(defn a [x] (let [first (fn [c] (nth c 0))] (first x)))\n(defn b [map x] (map x))\n")]
     (is (= [] (:shadowed-calls a)) (pr-str (:shadowed-calls a)))))
 
+(def ^:private generated-client
+  "(ns probe.generated-client (:require [probe.generated-contract :as contract]))\n(defn digest [] contract/digest)\n")
+
+(deftest a-namespace-only-a-build-generates-is-unavailable-not-unreadable
+  (let [a (check/analyze-source "client.bl" generated-client)]
+    (is (= ["probe.generated-contract"] (:unavailable a)) (pr-str (select-keys a [:unavailable :analysis-error])))
+    (is (not (:unreadable a)))
+    (is (String/contains? (check/render {:files [a] :ok true :regressions []}) "unavailable=probe.generated-contract"))))
+
+(deftest a-generated-namespace-on-the-path-is-analyzed-as-the-build-compiles-it
+  ;; what `bl check -p DIR` does with the build's generated directory
+  (let [dir (tmp-dir)]
+    (try
+      (File/mkdir_p! (str dir "/probe"))
+      (File/write! (str dir "/probe/generated_contract.bl") "(ns probe.generated-contract)\n(def digest \"d\")\n")
+      (let [a (BeamLisp.Loader/with_ambient_dirs (list dir) (fn [] (check/analyze-source "client.bl" generated-client)))]
+        (is (nil? (:unavailable a)) (pr-str (select-keys a [:unavailable :analysis-error :unreadable])))
+        (is (not (:unreadable a)))
+        (is (= 1 (:fns a))))
+      (finally (File/rm_rf! dir)))))
+
+(deftest losing-a-dependency-fails-but-an-unreadable-baseline-is-only-described
+  (let [now {:path "client.bl" :unavailable ["probe.generated-contract"] :unreadable false
+             :diagnostics 0 :smells 0 :pure-fns [] :terminates-fns [] :eligible-fns []}
+        readable {:diagnostics 0 :smells 0 :unreadable false :pure-fns [] :terminates-fns [] :eligible-fns []}]
+    (is (= 1 (count (check/file-regressions readable now))))
+    (is (String/contains? (first (check/file-regressions readable now)) "unavailable: probe.generated-contract"))
+    (is (= [] (check/file-regressions (assoc readable :unreadable true) now)))
+    (is (= [] (check/file-regressions (assoc readable :unavailable ["probe.generated-contract"]) now)))))
+
 (deftest an-undefined-var-fails-whatever-the-baseline-says
   (let [a (check/analyze-source "probe.bl" undefined-src)
         accepted (select-keys a [:diagnostics :smells :unreadable :pure-fns :terminates-fns :eligible-fns])
