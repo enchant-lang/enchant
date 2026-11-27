@@ -52,14 +52,25 @@
 ;; (daemon.rs `QuietNotice`). Older clients ignore the extra element.
 (def PHASE-KEY :bl_request_phase)
 
-(defn phase-of
-  "The phase process `pid` declared (`(erlang/put PHASE-KEY …)`), or nil."
-  [pid]
+(defn- declared-phase [pid]
   (try
-    (let [r (erlang/process_info pid (tuple :dictionary PHASE-KEY))]
+    (let [r (when (erlang/is_pid pid) (erlang/process_info pid (tuple :dictionary PHASE-KEY)))]
       (when (tuple? r)
         (let [v (elem r 1)] (when (erlang/is_binary v) v))))
     (catch _ nil)))
+
+(def ^:private LOADER-WAIT "waiting for the VM's loader")
+
+(defn phase-of
+  "The phase process `pid` declared (`(erlang/put PHASE-KEY …)`), or nil. A
+   request queued on the VM's one loader (`BeamLisp.Loader.Server`) also says
+   what the loader is doing, for whichever request it is doing it."
+  [pid]
+  (let [p (declared-phase pid)]
+    (if (= p LOADER-WAIT)
+      (let [l (declared-phase (Process/whereis :Elixir.BeamLisp.Loader.Server))]
+        (if l (str p ", which is " l) (str p " (it is busy)")))
+      p)))
 
 (defn heartbeat
   ([id] (heartbeat id nil))
