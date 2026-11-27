@@ -983,6 +983,7 @@ Every variable `bl` reads, once. A preference belongs in `env.bl`, `~/.config/bl
 | `BEAM_LISP_MODEL_DIR` | override | where the embedding model's weights live |
 | `BEAM_LISP_Z3` / `BEAM_LISP_Z3_FORCE` | workaround | z3 provisioning (to be fixed, then deleted) |
 | `BL_CHECK_PROGRESS` | diagnostic | `1`: `bl check` names each source on stderr as it analyzes it |
+| `BL_MODULE_BUDGET` | override | the VM's module-table ceilings, `request=N,realm=N,reserve=N` (each a count or `N%` of the table): what one command's loads, one realm's modules and the platform's reserved room may take; defaults 25 %, 40 %, 10 %. A realm's env.bl `:module-budget {:request … :realm …}` wins. Past one, the load is refused with `{:kind :module_budget_exceeded …}` instead of the VM dying at the table's end |
 | `BL_REALM_UNIT_RESTORE` | override | `0`, `off` or `false`: a realm compiles every top-level unit from source instead of restoring its keyed compiled form |
 | `BL_REALM_UNIT_TIMES` | diagnostic | one stderr line per realm unit restore or compile, with its wall time |
 | `BL_CUSTODY_SCAN_CHECK` | diagnostic | after each exact-key custody cleanup, also run the full-table scan and fail on any row it still finds |
@@ -1017,6 +1018,7 @@ Every variable `bl` reads, once. A preference belongs in `env.bl`, `~/.config/bl
 | `BL_CUSTODY_EXTERNAL_CARGO_MANIFEST` / `BL_CUSTODY_TEST_GRANDCHILD` / `BL_CUSTODY_TEST_ROOT` / `BL_CUSTODY_TEST_SOURCE_SHA256` | test | private Cargo fixture and child-process custody controls |
 | `BL_NIX_ARTIFACT_TEST_RECEIPT` | test | destination for a private native artifact fixture receipt |
 | `BL_PUBLICATION_TEST_DESTINATION` / `BL_PUBLICATION_TEST_HOLD_UNTIL` / `BL_PUBLICATION_TEST_RESULT` / `BL_PUBLICATION_TEST_SOURCE` | test | isolated publication fixture paths and synchronization |
+| `BL_TEST_PRELOAD` | override | `0` makes `bl test` load each file's requires on its own instead of once into the run's base env |
 | `BL_Z3_TIMEOUT` / `BL_Z3_READ_TIMEOUT` | override | the z3 solver's time limits |
 | `BL_Z3_SOLVERS` | override | how many z3 processes the solver pool runs, read when the pool starts: a positive count (at most 64); unset, one per scheduler between 2 and 8 |
 | `BL_Z3_STALL_MS` | override | milliseconds the solver queue may stand still with every solver leased before waiting callers get private solvers (default 2000) |
