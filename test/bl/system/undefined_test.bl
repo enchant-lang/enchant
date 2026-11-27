@@ -52,6 +52,31 @@
     (is (:complete r) (pr-str r))
     (is (= ["missing-in-page"] (mapv :var (:findings r))))))
 
+(defn- with-browser-namespace
+  "Run `f` with a browser (`^:js`) namespace `probe.page` on the search path."
+  [f]
+  (let [dir (str (System/tmp_dir!) "/undefined-js-" (erlang/unique_integer (list :positive)))]
+    (try
+      (File/mkdir_p! (str dir "/probe"))
+      (File/write! (str dir "/probe/page.bl")
+                   "(ns ^:js probe.page)\n(defn shown [] (js/console.log 1))\n(defn hidden [] 2)\n")
+      (BeamLisp.Loader/with_ambient_dirs (list dir) f)
+      (finally (File/rm_rf! dir)))))
+
+(deftest a-browser-namespace-is-read-from-its-source-never-loaded
+  (with-browser-namespace
+    (fn []
+      (let [server (undefined/check-source
+                     (str "(ns u.server (:require [probe.page :as page :refer [hidden]]))\n"
+                          "(defn a [] [(page/shown) (hidden) (page/missing)])\n") "server.bl")
+            page (undefined/check-source
+                   "(ns ^:js u.page-two (:require [probe.page]))\n(defn b [] (probe.page/shown) (probe.page/gone))\n" "page_two.bl")]
+        (is (:complete server) (pr-str server))
+        (is (= ["missing"] (mapv :var (:findings server))))
+        (is (:complete page) (pr-str page))
+        (is (= ["gone"] (mapv :var (:findings page))))
+        (is (not (BeamLisp.Env/loaded_ns? "probe.page")) "the browser namespace never loaded on the BEAM")))))
+
 (deftest a-source-without-ns-resolves-in-user
   (is (= ["missing-thing"] (vars "(defn f [x] (missing-thing x))\n"))))
 
