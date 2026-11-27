@@ -179,4 +179,20 @@
         (str "docs/bl/00-the-cli.md and transport.rs ENV_KNOBS must list the same knobs; docs "
              (pr-str (sort docs)) " code " (pr-str (sort code))))))
 
+(deftest the-launcher-bin-bl-and-the-cli-agree-on-which-words-are-builtin
+  ;; a word in command position that is no builtin names a task, and every word
+  ;; after it is the task's (bl.cli/command-state); the launcher (flags_end) and
+  ;; bin/bl's loop stop reading flags there. Three lists, one set.
+  (let [t (rust "transport.rs")
+        body (first (String/split (second (String/split t "pub const BUILTIN_COMMANDS: &[&str] = &[")) "];"))
+        launcher (set (map second (re-seq #"\"([a-z0-9-]+)\"" body)))
+        cli (conj (set (keys cli/commands)) "ward")
+        sh (File/read! "bin/bl")
+        sh-line (first (filter (fn [l] (includes? l "run|world|eval")) (String/split sh "\n")))
+        sh-words (set (String/split (first (String/split (String/trim sh-line) ")")) "|"))]
+    (is (= cli launcher) (str "transport.rs BUILTIN_COMMANDS vs bl.cli/commands: "
+                              (pr-str (sort (concat (remove launcher cli) (remove cli launcher))))))
+    (is (= (into launcher (conj (set cli/LAUNCHER-VERBS) "maintenance")) sh-words)
+        (str "bin/bl's builtin words: " (pr-str (sort sh-words))))))
+
 (run-tests)

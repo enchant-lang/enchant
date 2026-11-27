@@ -280,7 +280,8 @@ fn direct_entry_main() {
     let Some(arg0) = std::env::args_os().next() else { return };
     let Some(root) = direct_entry_root(Path::new(&arg0)) else { return };
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let cold = args.iter().take_while(|a| a.as_str() != "--").any(|a| a == "--cold");
+    // the same scope as every launcher flag (`flags_end`), and as bin/bl's loop
+    let cold = flag_present(&args, COLD_FLAG);
     let preset = |key: &str| std::env::var_os(key).is_some_and(|v| !v.is_empty());
     std::env::remove_var("BL_INTERNAL_PRODUCER");
     std::env::remove_var(PLATFORM_SELECTED);

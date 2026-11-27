@@ -123,9 +123,39 @@ pub fn attach_timeout(argv: &[String]) -> std::time::Duration {
     std::time::Duration::from_secs(secs)
 }
 
-/// The value of valued `flag` in `argv` before `--`, if present with a value.
+/// The commands the VM's CLI answers itself (`bl.cli/commands`, plus `ward`,
+/// which dispatch answers). A word in command position that is none of these —
+/// nor a launcher verb — names a project task, and every word after it is the
+/// task's argv (`bl.cli/command-state`). One list on each side;
+/// test/bl/vm/client_context_test.bl pins this one, bin/bl's and bl.cli's equal.
+pub const BUILTIN_COMMANDS: &[&str] = &[
+    "run", "world", "eval", "repl", "test", "build", "artifacts", "self-build", "deps", "seed",
+    "watch", "version", "doc", "js", "tasks", "lsp", "help", "check", "codebase", "lint", "fix",
+    "repair", "ask", "search", "oracle", "cache", "sync", "doctor", "serve", "monitor", "examples",
+    "mcp", "override", "install", "vm", "realm", "android", "ward",
+];
+
+/// Where the launcher's (and the VM's) own flags end in `argv`: at `--`, or at
+/// the word that names a project TASK (the first positional that is neither a
+/// builtin command nor a launcher verb), whichever comes first. `bl qualify
+/// --cold` hands `--cold` to the task, as the VM does; `bl --cold qualify` is cold.
+pub fn flags_end(argv: &[String]) -> usize {
+    let dd = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    match verb_index(argv) {
+        Some(i) if i < dd => {
+            let v = argv[i].as_str();
+            let builtin = BUILTIN_COMMANDS.contains(&v) || LAUNCHER_VERBS.contains(&v) || v == VERB_MAINTENANCE;
+            if builtin { dd } else { i }
+        }
+        _ => dd,
+    }
+}
+
+/// The value of valued `flag` in `argv` before `--` (and before a task's own
+/// words, `flags_end`), if present with a value.
 pub fn flag_value<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
-    for (i, a) in argv.iter().enumerate() {
+    let end = flags_end(argv);
+    for (i, a) in argv[..end].iter().enumerate() {
         if a == "--" {
             return None;
         }
@@ -353,7 +383,7 @@ fn vm_spelling(v: &str) -> Option<bool> {
 /// Is `flag` present in `argv` before a literal `--`? Everything after `--`
 /// belongs to the program being run, not to `bl`.
 pub fn flag_present(argv: &[String], flag: &str) -> bool {
-    for a in argv {
+    for a in &argv[..flags_end(argv)] {
         if a == "--" {
             return false;
         }
@@ -368,7 +398,8 @@ pub fn flag_present(argv: &[String], flag: &str) -> bool {
 /// `--root` with no value is not an override (the release reports the usage
 /// error). Returned as written; the caller canonicalizes.
 pub fn root_override(argv: &[String]) -> Option<PathBuf> {
-    for (i, a) in argv.iter().enumerate() {
+    let end = flags_end(argv);
+    for (i, a) in argv[..end].iter().enumerate() {
         if a == "--" {
             return None;
         }
@@ -493,9 +524,10 @@ pub fn effective_transport(wanted: Transport, payload_can_start: bool) -> Transp
 /// A native transport directive is consumed before the payload parses argv.
 /// Program arguments following `--` remain opaque.
 pub fn payload_argv(argv: &[String]) -> Vec<String> {
+    let end = flags_end(argv);
     let mut program = false;
-    argv.iter().filter_map(|argument| {
-        if argument == "--" { program = true; }
+    argv.iter().enumerate().filter_map(|(i, argument)| {
+        if argument == "--" || i >= end { program = true; }
         if !program && argument == "--warm-required" { None } else { Some(argument.clone()) }
     }).collect()
 }
@@ -827,6 +859,29 @@ mod transport_tests {
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let owned: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         move |k: &str| owned.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+    }
+
+    /// A project task's words are its own: the launcher stops reading its flags at
+    /// the task's name, exactly where `bl.cli/command-state` does.
+    #[test]
+    fn a_tasks_words_are_its_argv_not_the_launchers_flags() {
+        let task = a(&["qualify", "--cold"]);
+        assert_eq!(flags_end(&task), 0, "the flags end at the task's name");
+        assert!(!flag_present(&task, COLD_FLAG), "`bl qualify --cold`: --cold is the task's");
+        assert_eq!(declared_transport(&task, None, None), None, "the transport is the default");
+        assert_eq!(payload_argv(&task), task, "the task's words reach the VM verbatim");
+        assert_eq!(declared_transport(&a(&["--cold", "qualify"]), None, None), Some(Transport::Cold), "`bl --cold qualify` is cold");
+        assert!(root_override(&a(&["qualify", "--root", "/x"])).is_none(), "a --root after the task is the task's");
+        assert_eq!(root_override(&a(&["--root", "/x", "qualify"])), Some(PathBuf::from("/x")));
+        assert!(!shared_for(&a(&["qualify", "--share-vm"]), None));
+        let (argv, _) = apply_env_knobs(&a(&["qualify", "--share-vm"]), env_of(&[("BL_WARM", "off")]));
+        assert_eq!(argv, a(&["--cold", "qualify", "--share-vm"]), "the task's --share-vm is no VM choice");
+        assert_eq!(payload_argv(&a(&["qualify", "--warm-required"])), a(&["qualify", "--warm-required"]));
+        // a builtin keeps every flag before `--`
+        assert!(flag_present(&a(&["test", "--cold", "x.bl"]), COLD_FLAG));
+        assert!(flag_present(&a(&["-p", "lib", "serve", "--cold", "x.bl"]), COLD_FLAG), "a valued flag's value is no verb");
+        assert!(!flag_present(&a(&["run", "x.bl", "--", "--cold"]), COLD_FLAG));
+        assert_eq!(flags_end(&a(&["which", "--json"])), 2, "a launcher verb is not a task");
     }
 
     /// BL_DAEMON is retired: any value warns once, naming what replaced it, and
