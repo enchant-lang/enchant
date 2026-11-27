@@ -967,7 +967,8 @@
    such a namespace compiled into the platform's `BeamLisp.Ns.<Ns>`; a second
    realm running the same entry file then raised `{:code_leased BeamLisp.Ns.<Ns>}`.
 
-   No-op at :global, outside any realm, for a namespace already placed (by
+   No-op at :global, outside any realm, while an artifact compiles
+   (`AOT/compile_source`: a build names its own modules), for a namespace already placed (by
    `do_load`, a package, or an earlier claim) and for one already loaded where the
    caller can see it (the platform's, or the global env's). A tier-owned name is
    the platform's unless the realm declares it a shadow; a name in `:uses` is left
@@ -977,6 +978,7 @@
   (if (or (erlang/not (erlang/is_binary ns))
           (erlang/== ns "core")
           (erlang/== :global (Process/get :bl_env :global))
+          (erlang/== true (Process/get :bl_artifact_compile))
           (erlang/== :undefined (ets/whereis :beam_lisp_vars))
           (row_present? (tuple :realm_local ns))
           (row_present? (tuple :realm_tier ns)))
