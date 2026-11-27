@@ -1,0 +1,253 @@
+; realm_concurrent_load_test.bl — loading in a shared VM: members of ONE realm
+; join each other's loads, and DIFFERENT realms load at the same time.
+;
+; Seen on the v2026.13 candidate (2026-11-27), one shared VM, one realm (two
+; services with the same project root): electrimaroc (`serve -p KIT
+; travaux/host.bl`) and knowledger-next (`serve -p KIT2 practice/review-host.bl`).
+; When knowledger-next's entry finished while electrimaroc was still loading,
+; knowledger-next died with `{:code_leased BeamLisp.Ns.R<key>.Practice.Review-host}`
+; after its server had started. Cause: an entry namespace's late defs wait behind
+; its shim's forwarding handler until a SETTLE rebuilds the shim; `web/serve` had
+; leased the shim; the settle at the end of the entry (or any later library load
+; in the realm, whose settle walks the env every member shares) then republished
+; a leased module and was refused. Alone, a library load between the last def and
+; `web/serve` happened to settle first; with the other member having loaded those
+; libraries already, nothing did.
+;
+; Also seen: every load in the VM ran in ONE process, so one realm's 90 s load
+; queued every other realm's. Each keyed realm now has its own loader (a lane).
+;
+; Run: bin/bl test test/bl/realm_concurrent_load_test.bl
+
+(ns realm-concurrent-load-test
+  (:require [vm.core :as vmc]))
+
+(defn- scratch [label]
+  (let [dir (str (System/tmp_dir!) "/" label "-" (erlang/unique_integer (list :positive)))]
+    (File/mkdir_p! dir)
+    dir))
+
+(defn- realm! [label]
+  (vmc/spawn-vm {:id (str "rcl@" label "-" (erlang/unique_integer (list :positive)))
+                 :root (scratch (str "rcl-root-" label))}))
+
+(defn- done! [vms dirs]
+  (doseq [vm vms] (vmc/drain vm) (File/rm_rf! (:root vm)))
+  (doseq [d dirs] (File/rm_rf! d)))
+
+(defn- in-member
+  "Run `f` as one member of realm `vm` — its own process, as a command is — and
+   answer its value, or [:raised message]."
+  [vm f]
+  (let [parent (erlang/self) ref (erlang/make_ref)]
+    (erlang/spawn (fn []
+                    (erlang/send parent
+                      (tuple ref (vmc/run vm (fn [] (try (f) (catch e [:raised (ex-message e)]))))))))
+    (receive [r v] :when (= r ref) v (after 120000 [:raised "timeout"]))))
+
+(defn- start-member
+  "`in-member`, started now, answered later: `(await m)`."
+  [vm f]
+  (let [parent (erlang/self) ref (erlang/make_ref)]
+    (erlang/spawn (fn []
+                    (receive :go :ok (after 10000 :timeout))
+                    (erlang/send parent
+                      (tuple ref (vmc/run vm (fn [] (try (f) (catch e [:raised (ex-message e)]))))))))))
+
+(defn- serve-in
+  "What `bl serve -p KIT ENTRY` does in `vm`, as one member."
+  [vm kit entry]
+  (in-member vm (fn []
+                  (BeamLisp.Env/add_search_path kit)
+                  (BeamLisp/run_file entry))))
+
+(defn- call-in [vm src]
+  (in-member vm (fn [] (BeamLisp.Compiler/eval_string src (BeamLisp.Compiler/new_env "user") "rcl"))))
+
+(defn- counted-lib
+  "A library namespace whose top level counts its own evaluations (in the
+   public ETS table `table`) and takes `ms` to load."
+  [kit ns table ms]
+  (File/write! (str kit "/" ns ".bl")
+    (str "(ns " ns ")\n"
+         "(erlang/apply :ets :update_counter (list " table " \"" ns "\" 1 (tuple \"" ns "\" 0)))\n"
+         "(Process/sleep " ms ")\n"
+         "(defn tag [] \"" ns "\")\n")))
+
+;; ── the root cause: a namespace leased by its own server keeps its late defs ──
+
+(defn- defns [n prefix]
+  (apply str (for [i (range n)] (str "(defn " prefix i " [] " i ")\n"))))
+
+(deftest an-entry-that-serves-its-own-namespace-and-keeps-defining
+  ;; nine defns force at least two shim versions (the old one stays loaded); the
+  ;; holder leases the shim as `web/serve` does; the defs after it are pending
+  (let [n (erlang/unique_integer (list :positive))
+        kit (scratch "rcl-lease-kit")
+        entry-ns (str "rcl-host" n) other-ns (str "rcl-other" n) lib-ns (str "rcl-late-lib" n)
+        entry (str kit "/" entry-ns ".bl")
+        other (str kit "/" other-ns ".bl")
+        vm (realm! "lease")]
+    (File/write! (str kit "/" lib-ns ".bl") (str "(ns " lib-ns ")\n(defn tag [] :late)\n"))
+    (File/write! entry
+      (str "(ns " entry-ns ")\n"
+           (defns 9 "early")
+           "(defn router [] :routed)\n"
+           ;; as `web/serve` holds its plug's modules for the listener's life
+           "(def holder (let [mods (BeamLisp.Env/callback_modules router)]"
+           " (BeamLisp.Refs/spawn_owned (fn [] (receive :stop :ok)) :plain mods)))\n"
+           "(Process/sleep 50)\n"
+           (defns 2 "late")
+           "(defn stop! [] (erlang/send holder :stop))\n"
+           ":served\n"))
+    (File/write! other (str "(ns " other-ns " (:require [" lib-ns "]))\n(" lib-ns "/tag)\n"))
+    (try
+      (is (= :served (serve-in vm kit entry))
+          "the entry's own settle leaves a leased shim forwarding (was {:code_leased …})")
+      (is (= :late (serve-in vm kit other))
+          "another member's load in the same realm settles past it (was {:code_leased …})")
+      (testing "every def is callable, the late ones through the forwarding routes"
+        (is (= 1 (call-in vm (str "(" entry-ns "/late1)"))))
+        (is (= :routed (call-in vm (str "(" entry-ns "/router)"))))
+        (is (= 8 (call-in vm (str "(" entry-ns "/early8)")))))
+      (call-in vm (str "(" entry-ns "/stop!)"))
+      (finally (done! [vm] [kit])))))
+
+;; ── single flight: members of one realm join a load ─────────────────────────
+
+(deftest two-members-of-one-realm-load-overlapping-namespaces-at-once
+  (let [n (erlang/unique_integer (list :positive))
+        table (keyword (str "rcl_compiles_" n))
+        _ (ets/new table (list :named_table :public :set))
+        kit (scratch "rcl-overlap-kit")
+        shared-a (str "rcl-shared-a" n) shared-b (str "rcl-shared-b" n)
+        own-a (str "rcl-own-a" n) own-b (str "rcl-own-b" n)
+        entry-a (str kit "/rcl-entry-a" n ".bl") entry-b (str kit "/rcl-entry-b" n ".bl")
+        vm (realm! "overlap")]
+    (counted-lib kit shared-a (str ":" (name table)) 400)
+    (counted-lib kit shared-b (str ":" (name table)) 400)
+    (counted-lib kit own-a (str ":" (name table)) 50)
+    (counted-lib kit own-b (str ":" (name table)) 50)
+    ;; the members require the shared pair in OPPOSITE orders, then their own
+    (File/write! entry-a (str "(ns rcl-entry-a" n " (:require [" shared-a "] [" shared-b "] [" own-a "]))\n"
+                              (defns 12 "a") "[(" shared-a "/tag) (" shared-b "/tag) (" own-a "/tag)]\n"))
+    (File/write! entry-b (str "(ns rcl-entry-b" n " (:require [" shared-b "] [" shared-a "] [" own-b "]))\n"
+                              (defns 12 "b") "[(" shared-b "/tag) (" shared-a "/tag) (" own-b "/tag)]\n"))
+    (try
+      (doseq [round (range 2)]
+        (let [pa (start-member vm (fn [] (BeamLisp.Env/add_search_path kit) (BeamLisp/run_file entry-a)))
+              pb (start-member vm (fn [] (BeamLisp.Env/add_search_path kit) (BeamLisp/run_file entry-b)))]
+          (erlang/send pa :go) (erlang/send pb :go)
+          (let [got (set (for [_ (range 2)] (receive [_ v] v (after 120000 [:raised "timeout"]))))]
+            (is (= #{[shared-a shared-b own-a] [shared-b shared-a own-b]} got)
+                (str "round " round ": both members load and run: " (pr-str got))))))
+      (testing "one compile per namespace: the second member joined the first's load"
+        (is (= 1 (elem (first (ets/lookup table shared-a)) 1)))
+        (is (= 1 (elem (first (ets/lookup table shared-b)) 1)))
+        (is (= 1 (elem (first (ets/lookup table own-a)) 1)))
+        (is (= 1 (elem (first (ets/lookup table own-b)) 1))))
+      (finally (ets/delete table) (done! [vm] [kit])))))
+
+;; ── different realms do not wait for each other ─────────────────────────────
+
+(deftest two-realms-load-at-the-same-time
+  (let [n (erlang/unique_integer (list :positive))
+        table (keyword (str "rcl_parallel_" n))
+        _ (ets/new table (list :named_table :public :set))
+        kit (scratch "rcl-parallel-kit")
+        slow (str "rcl-slow" n)
+        a (realm! "par-a") b (realm! "par-b")
+        load (fn [vm] (start-member vm (fn []
+                                         (BeamLisp.Env/add_search_path kit)
+                                         (let [t0 (erlang/monotonic_time :millisecond)]
+                                           (BeamLisp.Loader/ensure_loaded slow)
+                                           [(BeamLisp.Env/fetch! slow "tag") (- (erlang/monotonic_time :millisecond) t0)]))))]
+    (counted-lib kit slow (str ":" (name table)) 2000)
+    (try
+      (let [t0 (erlang/monotonic_time :millisecond)
+            pa (load a) pb (load b)]
+        (erlang/send pa :go) (erlang/send pb :go)
+        (let [got (vec (for [_ (range 2)] (receive [_ v] v (after 120000 [:raised "timeout"]))))
+              wall (- (erlang/monotonic_time :millisecond) t0)]
+          (is (every? (fn [r] (and (vector? r) (not= :raised (first r)))) got) (pr-str got))
+          (is (= 2 (elem (first (ets/lookup table slow)) 1)) "each realm compiled its own copy")
+          (println (str "    two realms, one 2000 ms load each: " wall " ms wall, " (pr-str (map second got))))
+          (is (< wall 3500) (str "the two loads overlapped (serial would be >= 4000 ms): " wall " ms"))))
+      (testing "each realm loaded in its own lane, which ends with the realm"
+        (let [ids (map (fn [vm] (vmc/run vm (fn [] (BeamLisp.Env/env_id)))) [a b])
+              lanes (BeamLisp.Loader.Server/lanes)]
+          (is (every? (fn [id] (erlang/is_pid (get lanes id))) ids) (pr-str lanes))
+          (is (not= (get lanes (first ids)) (get lanes (second ids))))
+          (vmc/drain a)
+          (is (nil? (get (BeamLisp.Loader.Server/lanes) (first ids))) "the drained realm's lane is gone")
+          (is (erlang/is_pid (get (BeamLisp.Loader.Server/lanes) (second ids))) "the other's is not")))
+      (finally (ets/delete table) (done! [b] [kit]) (File/rm_rf! (:root a))))))
+
+(deftest a-realm-loads-its-own-code-in-its-lane-and-nothing-else
+  ;; the realm's own namespace loads in its lane; a VM-wide `run/1` (a table, a
+  ;; replay) asked from a member stays on the VM's one loader
+  (let [n (erlang/unique_integer (list :positive))
+        kit (scratch "rcl-tier-kit")
+        lib (str "rcl-tier-user" n)
+        vm (realm! "tier")]
+    (File/write! (str kit "/" lib ".bl")
+      (str "(ns " lib ")\n"
+           "(def loaded-in (erlang/self))\n"
+           "(defn tag [] :ok)\n"))
+    (try
+      (let [r (in-member vm (fn []
+                              (BeamLisp.Env/add_search_path kit)
+                              (BeamLisp.Loader/ensure_loaded lib)
+                              ;; a VM-wide run/1 from a request still reaches the VM's loader
+                              [(BeamLisp.Env/fetch! lib "loaded-in")
+                               (BeamLisp.Loader.Server/run (fn [] (erlang/self)))
+                               (BeamLisp.Env/env_id)]))
+            [lane-pid vm-loader env-id] r]
+        (is (erlang/is_pid lane-pid) (pr-str r))
+        (is (= lane-pid (get (BeamLisp.Loader.Server/lanes) env-id)) "the realm's code loaded in its lane")
+        (is (= vm-loader (Process/whereis :Elixir.BeamLisp.Loader.Server)) "other loader work stays on the VM's loader"))
+      (finally (done! [vm] [kit])))))
+
+;; ── two members, two -p directories, one namespace ──────────────────────────
+
+(deftest two-members-with-different-files-for-one-namespace-are-refused
+  (let [n (erlang/unique_integer (list :positive))
+        ns (str "rcl-dup" n)
+        k1 (scratch "rcl-k1") k2 (scratch "rcl-k2")
+        link (str (scratch "rcl-link") "/kit")
+        vm (realm! "dup") vm2 (realm! "dup2")]
+    (File/write! (str k1 "/" ns ".bl") (str "(ns " ns ")\n(defn who [] :one)\n"))
+    (File/write! (str k2 "/" ns ".bl") (str "(ns " ns ")\n(defn who [] :two)\n"))
+    (File/ln_s! k1 link)
+    (try
+      (testing "a directory spelled twice (a symlink) is one directory"
+        (is (= :one (in-member vm (fn [] (BeamLisp.Env/add_search_path k1)
+                                    (BeamLisp.Loader/ensure_loaded ns)
+                                    (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! ns "who") (list))))))
+        (is (= :one (in-member vm (fn [] (BeamLisp.Env/add_search_path link)
+                                    (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! ns "who") (list))))))
+        (is (= 1 (count (filter (fn [d] (or (= d k1) (= d link)))
+                                (vmc/run vm (fn [] (BeamLisp.Env/search_paths))))))))
+      (testing "a member adding a directory with another file for a loaded namespace is refused, both files named"
+        (let [r (in-member vm (fn [] (BeamLisp.Env/add_search_path k2) :added))]
+          (is (and (vector? r) (= :raised (first r))
+                   (String/contains? (second r) (str k1 "/" ns ".bl"))
+                   (String/contains? (second r) (str k2 "/" ns ".bl")))
+              (pr-str r))))
+      (testing "two members whose directories disagree, before either loads: the load is refused"
+        (in-member vm2 (fn [] (BeamLisp.Env/add_search_path k1)))
+        (in-member vm2 (fn [] (BeamLisp.Env/add_search_path k2)))
+        (let [r (in-member vm2 (fn [] (BeamLisp.Loader/ensure_loaded ns) :loaded))]
+          (is (and (vector? r) (= :raised (first r))
+                   (String/contains? (second r) (str k1 "/" ns ".bl"))
+                   (String/contains? (second r) (str k2 "/" ns ".bl")))
+              (pr-str r))))
+      (testing "one command with both directories keeps the ordinary first-wins order"
+        (let [vm3 (realm! "dup3")]
+          (try
+            (is (= :two (in-member vm3 (fn [] (BeamLisp.Env/add_search_path k2)
+                                         (BeamLisp.Env/add_search_path k1)
+                                         (BeamLisp.Loader/ensure_loaded ns)
+                                         (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! ns "who") (list))))))
+            (finally (done! [vm3] [])))))
+      (finally (done! [vm vm2] [k1 k2 (Path/dirname link)])))))

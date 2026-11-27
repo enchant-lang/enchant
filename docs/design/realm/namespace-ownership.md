@@ -43,6 +43,16 @@ to trigger a load:
   tier is project code: two realms that put the same directory on their path each
   compile it into their own `R<key>` modules (and each has its own module-level state).
   Sharing one copy is only by `:uses` with a content hash.
+- **Members of ONE realm share its search path, so a namespace has one file there.**
+  Every command in a realm runs in the realm's env: their `-p` directories join one
+  search path and a realm namespace compiles into one `R<key>` module. A directory is
+  one directory however it is spelled (`Env/add_search_path` compares real paths: a
+  symlinked kit and the checkout it points to are one entry). When two members' `-p`
+  directories hold DIFFERENT files for one namespace, the realm refuses — the second
+  member's `-p` if the namespace is already loaded (`Loader/search_path_conflict!`),
+  else the load (`realm_source_unique!`) — naming both files. Neither command silently
+  runs the other's copy. Two directories of ONE command keep the ordinary first-wins
+  order. Two copies of a namespace need two realms (`--root`).
 - **A deferred `:require` loads in the env that declared it**, whoever makes the first
   call (`Loader/ensure_deferred`). Global code's deferred dependency loads globally even
   when a realm's request triggers it; the realm's own declarations load in the realm.
