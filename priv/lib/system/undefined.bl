@@ -59,11 +59,12 @@
    `{kind arity fname clause}` tuples in a list literal. Only tuples and lists
    are searched, so a quoted user map is never mistaken for code."
   [v acc]
-  (cond
-    (and (map? v) (= :defn-clause (get v :op))) (conj acc v)
-    (erlang/is_tuple v) (reduce (fn [a x] (embedded-clauses x a)) acc (erlang/tuple_to_list v))
-    (and (erlang/is_list v) (seq v)) (reduce (fn [a x] (embedded-clauses x a)) acc v)
-    :else acc))
+  (if (and (map? v) (= :defn-clause (get v :op)))
+    (conj acc v)
+    (reduce (fn [a x] (embedded-clauses x a)) acc
+            (cond (erlang/is_tuple v) (erlang/tuple_to_list v)
+                  (erlang/is_list v) v
+                  :else []))))
 
 (defn- clause-children [clause]
   (filter some? (list (:guard clause) (:body clause))))
@@ -395,12 +396,14 @@
 
 ; ── one source, isolated ─────────────────────────────────────────────────
 
-(def ^:private worker-bound-ms 60000)
+(defn- uncovered [reason]
+  {:complete false :references 0 :findings [] :reason {:error reason}})
 
 (defn- check-in-fork [src path]
   (let [forms (BeamLisp.Reader/read_string src path)
         envs (to-list (BeamLisp.Env/chain))
-        scope (BeamLisp.Env/fork)]
+        scope (BeamLisp.Env/fork)
+        previous (BeamLisp.Env/current_ns)]
     (try
       (BeamLisp.Env/with_env scope
         (fn []
@@ -412,38 +415,21 @@
                :findings (unresolved refs (source-resolver state))}
               {:complete false :references (count refs) :findings []
                :reason (select-keys state [:error :line])}))))
-      (finally (BeamLisp.Env/destroy scope)))))
+      (finally
+        (BeamLisp.Env/destroy scope)
+        (BeamLisp.Env/in_ns previous)))))
 
 (defn check-source
   "Undefined-var findings for source text `src` (from `path`, or nil):
    `{:complete bool :references n :findings [...] :reason ...}`. The source is
-   compiled, not loaded, in an owned worker and a fresh env fork; its header
-   forms load its requires, and nothing it defines outlives the check."
+   compiled, not run, in a fresh env fork that is destroyed afterwards; its
+   header forms load its requires and its macros are defined in the fork, so
+   nothing it defines outlives the check. A failure is coverage, never a
+   raise."
   ([src] (check-source src nil))
   ([src path]
-   (let [me (erlang/self)
-         token (BeamLisp.Env/source_capture_context!)
-         started (BeamLisp.Refs/spawn_owned
-                   (fn []
-                     (BeamLisp.Env/source_bind_context! token)
-                     (let [r (try (check-in-fork src path)
-                                  (catch e {:complete false :references 0 :findings []
-                                            :reason {:error (ex-message e)}}))]
-                       (erlang/send me [:undefined-result (erlang/self) r])
-                       (erlang/exit :shutdown)))
-                   :monitor (list))
-         worker (elem started 0) monitor (elem started 1)]
-     (receive
-       [:undefined-result observed r] :when (= observed worker)
-         (do (erlang/demonitor monitor (list :flush)) r)
-       [:DOWN observed :process pid reason] :when (and (= observed monitor) (= pid worker))
-         {:complete false :references 0 :findings []
-          :reason {:error (str "worker exited: " (pr-str reason))}}
-       (after worker-bound-ms
-         (do (erlang/exit worker :kill)
-             (receive [:DOWN observed :process pid _] :when (and (= observed monitor) (= pid worker)) :ok)
-             (receive [:undefined-result observed _] :when (= observed worker) :ok (after 0 nil))
-             {:complete false :references 0 :findings [] :reason {:error "timed out"}}))))))
+   (try (check-in-fork src path)
+     (catch e (uncovered (ex-message e))))))
 
 (defn loaded-findings
   "Findings for what a runner `collect`ed while LOADING `src` (from `path`)
