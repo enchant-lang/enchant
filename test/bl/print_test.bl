@@ -106,3 +106,70 @@
     (is (includes? s "Point{"))
     (is (includes? s ":x 1"))
     (is (includes? s ":y 2"))))
+
+; ── the printer family takes any number of arguments, as Clojure's ──────────
+;
+; `pr-str`, `prn-str`, `print-str`, `println-str` and the writers `pr`, `prn`,
+; `print`, `println` join their arguments' printed forms with ONE space; `pr*`
+; print readably (a string is quoted, nested ones too), `print*` do not; with
+; no arguments the `-str` forms are "" or "\n". A bare call at arity 0 or 1
+; links to a fixed export and at arity 2+ to the variadic one; `apply` and a
+; value use go through the seeded multi-fn instead, so both paths are pinned.
+
+(defn- capture-out
+  "[return-value stdout] of `(f)`, with this process's group leader on a StringIO."
+  [f]
+  (let [prev (Process/group_leader)
+        dev (erlang/element 2 (StringIO/open ""))]
+    (Process/group_leader (erlang/self) dev)
+    (let [r (try (f) (finally (Process/group_leader (erlang/self) prev)))]
+      [r (erlang/element 2 (StringIO/contents dev))])))
+
+(deftest pr-str-takes-any-number-of-arguments
+  (is (= "" (pr-str)))
+  (is (= "1" (pr-str 1)))
+  (is (= "1 2" (pr-str 1 2)))
+  (is (= "1 \"a\" :k" (pr-str 1 "a" :k)))
+  (is (= "nil nil" (pr-str nil nil)))
+  (is (= "\"a\" [\"b\" {:c \"d\"}]" (pr-str "a" ["b" {:c "d"}])) "nested strings stay quoted")
+  (is (= "\"say \\\"hi\\\"\" \"x\"" (pr-str "say \"hi\"" "x")) "an embedded quote is escaped")
+  (is (= "1 2 3" (apply pr-str [1 2 3])) "the value path agrees with the linked call")
+  (is (= "" (apply pr-str [])))
+  (is (= ["1" "\"a\""] (mapv pr-str [1 "a"]))))
+
+(deftest prn-str-ends-with-a-newline
+  (is (= "\n" (prn-str)))
+  (is (= "\"a\"\n" (prn-str "a")))
+  (is (= "1 nil\n" (prn-str 1 nil)))
+  (is (= "\"a\" [\"b\"] 3\n" (prn-str "a" ["b"] 3)))
+  (is (= "1 2 3\n" (apply prn-str [1 2 3]))))
+
+(deftest print-str-prints-top-level-strings-plainly
+  (is (= "" (print-str)))
+  (is (= "a" (print-str "a")))
+  (is (= "nil" (print-str nil)))
+  (is (= "a b" (print-str "a" "b")))
+  (is (= "a 1 :k" (print-str "a" 1 :k)))
+  (is (= "a nil c" (apply print-str ["a" nil "c"]))))
+
+(deftest println-str-ends-with-a-newline
+  (is (= "\n" (println-str)))
+  (is (= "a\n" (println-str "a")))
+  (is (= "a nil\n" (println-str "a" nil)))
+  (is (= "a b c\n" (println-str "a" "b" "c")))
+  (is (= "1 2\n" (apply println-str [1 2]))))
+
+(deftest the-writers-print-what-the-str-forms-return-and-answer-nil
+  (is (= [nil ""] (capture-out #(pr))))
+  (is (= [nil "\"a\""] (capture-out #(pr "a"))))
+  (is (= [nil "\"a\" nil [\"b\"]"] (capture-out #(pr "a" nil ["b"]))))
+  (is (= [nil "\n"] (capture-out #(prn))))
+  (is (= [nil "\"a\"\n"] (capture-out #(prn "a"))))
+  (is (= [nil "\"a\" 1\n"] (capture-out #(prn "a" 1))))
+  (is (= [nil ""] (capture-out #(print))))
+  (is (= [nil "a"] (capture-out #(print "a"))))
+  (is (= [nil "a b nil"] (capture-out #(print "a" "b" nil))))
+  (is (= [nil "\n"] (capture-out #(println))))
+  (is (= [nil "a\n"] (capture-out #(println "a"))))
+  (is (= [nil "a b c\n"] (capture-out #(println "a" "b" "c"))))
+  (is (= [nil "1 2 3"] (capture-out #(apply print [1 2 3])))))
