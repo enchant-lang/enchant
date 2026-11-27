@@ -128,7 +128,7 @@ calls this same namespace's `run` for the local path.
    unrelated failure (e.g. a name clash) it sends the reader to the wrong fix."
   [r]
   (u/io-err (str "bl watch: cannot start the watcher: " (why r)))
-  (if (and (string? (why r)) (re-find #"file_system" (why r)))
+  (if (and (string? (why r)) (String/contains? (why r) "file_system"))
     (u/io-err "  the live-reload engine needs the :file_system application; run `bl doctor`.")
     nil)
   1)
