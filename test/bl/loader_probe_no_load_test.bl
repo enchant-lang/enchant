@@ -1,0 +1,40 @@
+; maybe_load_macro under without_initialization never loads a provider to
+; learn whether an undeclared member is a macro: analysis runs no code.
+; Run: bin/bl --cold test test/bl/loader_probe_no_load_test.bl
+(ns loader-probe-no-load-test)
+
+(defn- provider-dir! [ns body]
+  (let [dir (Path/join (System/tmp_dir!) (str "bl-probe-" (erlang/unique_integer (list :positive))))]
+    (File/mkdir_p! dir)
+    (File/write! (Path/join dir (str (String/replace ns "-" "_") ".bl")) (str "(ns " ns ")\n" body "\n"))
+    dir))
+
+(defn- with-dirs [dir action]
+  (let [previous (Process/get :bl_fixed_dirs)]
+    (Process/put :bl_fixed_dirs (cons dir (or previous (BeamLisp.Env/load_paths))))
+    (try (action)
+      (finally (if (nil? previous) (Process/delete :bl_fixed_dirs) (Process/put :bl_fixed_dirs previous))))))
+
+(deftest an-undeclared-member-under-analysis-is-not-a-macro-and-loads-nothing
+  (let [ns (str "probe-provider-a" (erlang/unique_integer (list :positive)))
+        dir (provider-dir! ns "(defn declared [x] x)")]
+    (with-dirs dir
+      (fn []
+        (is (false? (BeamLisp.Env/loaded_ns? ns)))
+        (is (false? (BeamLisp.Loader/without_initialization
+                      (fn [] (BeamLisp.Loader/maybe_load_macro ns "missing"))))
+            "undeclared member answers not-a-macro")
+        (is (false? (BeamLisp.Env/loaded_ns? ns)) "the provider was not loaded")
+        (is (false? (BeamLisp.Loader/without_initialization
+                      (fn [] (BeamLisp.Loader/maybe_load_macro ns "declared"))))
+            "a declared function is not a macro either")
+        (is (false? (BeamLisp.Env/loaded_ns? ns)))))))
+
+(deftest outside-analysis-the-probe-still-loads-to-find-generated-macros
+  (let [ns (str "probe-provider-b" (erlang/unique_integer (list :positive)))
+        dir (provider-dir! ns "(defn declared [x] x)")]
+    (with-dirs dir
+      (fn []
+        (is (true? (BeamLisp.Loader/maybe_load_macro ns "missing"))
+            "compilation for execution keeps the conservative load")
+        (is (true? (BeamLisp.Env/loaded_ns? ns)))))))

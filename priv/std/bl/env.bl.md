@@ -253,7 +253,7 @@ problems reports all three in one pass.
 ```beam-lisp silent
 (def known-keys [:name :instance :bl :warm :vm :realm :shadow :uses :paths :tasks :ports
                  :schedules :env :tools :devtools :loading :doc :app :build :release :deps :browser :catalog :foundry :android
-                 :auth/imports :auth/realms :auth/realm :source/imports])
+                 :auth/imports :auth/realms :auth/realm :source/imports :module-budget])
 
 ;; How `bl` reaches a warm VM for this tree. The LAUNCHER reads this key (it must
 ;; decide before any VM exists), so the vocabulary lives in

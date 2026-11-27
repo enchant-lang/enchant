@@ -1,0 +1,113 @@
+; module_budget_test.bl — one VM, one module table, a budget per command and per realm.
+;
+; Seen 2026-11-27: a Backdesk `bl check` in a shared VM loaded 26,398 realm modules
+; and the VM died ("no more index entries in module_code (max=65536)"), taking
+; every realm with it. Publication now charges each new module name before it
+; loads, and refuses past a ceiling with a named error (Env/module_budget).
+;
+; Run: bin/bl test test/bl/module_budget_test.bl
+
+(ns module-budget-test
+  (:require [vm.core :as vmc]))
+
+(defn- scratch [label]
+  (let [dir (str (System/tmp_dir!) "/" label "-" (erlang/unique_integer (list :positive)))]
+    (File/mkdir_p! dir)
+    dir))
+
+(defn- realm! [label budget]
+  (vmc/spawn-vm (cond-> {:id (str "mb@" label "-" (erlang/unique_integer (list :positive)))
+                         :root (scratch (str "mb-root-" label))}
+                  budget (assoc :module-budget budget))))
+
+(defn- reason [e] (if (and (map? e) (contains? e :original)) (:original e) e))
+
+(defn- in-member
+  "Run `f` as one member (command) of `vm`, in its own process: its value, or
+   [:raised reason]."
+  [vm f]
+  (let [parent (erlang/self) ref (erlang/make_ref)]
+    (erlang/spawn (fn []
+                    (erlang/send parent
+                      (tuple ref (vmc/run vm (fn [] (try (f) (catch e [:raised (let [r (reason e)] (if (erlang/is_map r) (maps/get :original r r) r))]))))))))
+    (receive [r v] :when (= r ref) v (after 120000 [:raised :timeout]))))
+
+(defn- lib! [kit ns defns]
+  (File/write! (str kit "/" ns ".bl")
+    (str "(ns " ns ")\n"
+         (apply str (for [i (range defns)] (str "(defn f" i " [] " i ")\n")))))
+  ns)
+
+(defn- load-in [vm kit ns]
+  (in-member vm (fn []
+                  (BeamLisp.Env/add_search_path kit)
+                  (BeamLisp.Loader/ensure_loaded ns)
+                  (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! ns "f1") (list)))))
+
+(deftest the-defaults-are-fractions-of-the-table
+  (let [b (BeamLisp.Env/module_budget) limit (:limit b)]
+    (is (pos? limit))
+    (is (= (quot (* limit 25) 100) (:request b)))
+    (is (= (quot (* limit 40) 100) (:realm b)))
+    (is (= (quot (* limit 10) 100) (:reserve b)))))
+
+(deftest a-command-over-its-ceiling-is-refused-and-the-vm-keeps-serving
+  (let [n (erlang/unique_integer (list :positive))
+        kit (scratch "mb-kit")
+        big (lib! kit (str "mb-big" n) 40)
+        small (lib! kit (str "mb-small" n) 3)
+        a (realm! "tight" {:request 12})
+        b (realm! "other" nil)]
+    (try
+      (let [r (load-in a kit big)
+            err (when (and (vector? r) (= :raised (first r))) (second r))]
+        (is (map? err) (pr-str r))
+        (is (= :module_budget_exceeded (:kind err)) (pr-str r))
+        (is (= :request (:scope err)) (pr-str r))
+        (is (= (:key a) (:realm err)) (pr-str r))
+        (is (= 12 (:limit err)) (pr-str r))
+        (is (> (:count err) 12) (pr-str r)))
+      (is (= 1 (load-in b kit small)) "another realm still loads")
+      (is (= 1 (load-in a kit small)) "and so does another command of the same realm")
+      (finally
+        (doseq [vm [a b]] (vmc/drain vm) (File/rm_rf! (:root vm)))
+        (File/rm_rf! kit)))))
+
+(deftest a-realm-over-its-ceiling-is-refused
+  (let [n (erlang/unique_integer (list :positive))
+        kit (scratch "mb-realm-kit")
+        a (realm! "realm-cap" {:realm 30})]
+    (try
+      (is (= 1 (load-in a kit (lib! kit (str "mb-r1-" n) 10))))
+      (let [r (load-in a kit (lib! kit (str "mb-r2-" n) 30))
+            err (when (and (vector? r) (= :raised (first r))) (second r))]
+        (is (= :module_budget_exceeded (:kind err)) (pr-str r))
+        (is (= :realm (:scope err)) (pr-str r)))
+      (finally (vmc/drain a) (File/rm_rf! (:root a)) (File/rm_rf! kit)))))
+
+(deftest closing-a-realm-returns-its-share
+  (let [n (erlang/unique_integer (list :positive))
+        kit (scratch "mb-close-kit")
+        a (realm! "close" nil)]
+    (try
+      (is (= 1 (load-in a kit (lib! kit (str "mb-c" n) 8))))
+      (let [used (:realm (BeamLisp.Env/module_budget_usage (:key a) nil))]
+        (is (>= used 8) (str "the realm's modules are counted: " used)))
+      (vmc/drain a)
+      (is (= 0 (:realm (BeamLisp.Env/module_budget_usage (:key a) nil))) "given back on close")
+      (finally (File/rm_rf! (:root a)) (File/rm_rf! kit)))))
+
+(deftest a-cold-load-is-charged-only-to-the-vm
+  ;; no realm: no request or realm ceiling, only the table itself
+  (let [n (erlang/unique_integer (list :positive))
+        kit (scratch "mb-cold-kit")
+        ns (lib! kit (str "mb-cold" n) 40)
+        e (BeamLisp.Env/fork :global)
+        before (:vm (BeamLisp.Env/module_budget_usage nil nil))]
+    (try
+      (is (= 1 (BeamLisp.Env/with_env e
+                 (fn [] (BeamLisp.Loader/with_ambient_dirs (list kit)
+                          (fn [] (BeamLisp.Loader/ensure_loaded ns)
+                            (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! ns "f1") (list))))))))
+      (is (> (:vm (BeamLisp.Env/module_budget_usage nil nil)) before) "the VM's table is counted")
+      (finally (BeamLisp.Env/destroy e) (File/rm_rf! kit)))))
