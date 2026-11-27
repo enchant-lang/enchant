@@ -60,6 +60,23 @@ VM's cwd: `could not read file`. All three work cold. Now:
   for such calls (`erlang/apply :file …`, `open_port`): each passes an absolute path
   (registry, ports, gateway, inventory, caches under XDG directories).
 
+**A client is never silent (built).** A shared client that has to wait for its VM
+says so, and a command that has printed nothing for 10 s is announced on stderr
+every 30 s with the VM's phase for it: `opening the realm of ROOT`, `running bl …`,
+`waiting for the VM's loader, which is loading NS from PATH`. Measured cause of the
+silence (2026-11-27, knowledger-next as a shared client): every load in a VM runs in
+ONE process, `BeamLisp.Loader.Server`, so a request's `serve` of a large project
+queues behind every other realm's load in that VM, and before this nothing — not
+even the client — said so. Three services loading at once took 58 s (cocompany),
+94 s (electrimaroc) and failed (knowledger-next, below); alone knowledger-next took
+about 97 s, printing nothing the whole time.
+
+**Not yet isolated (measured).** Two `serve` commands loading entry files into the
+SAME realm at the same time (electrimaroc's `travaux/host.bl` and knowledger-next's
+`practice/review-host.bl`, both `--root knowledger`): the second failed with
+`{:code_leased BeamLisp.Ns.R<key>.Practice.Review-host}` after its server started.
+Started one after the other they both serve (200, 200). Open.
+
 **Not isolated (measured).** *Environment.* A project's `:env` is written into the
 node's OS environment by `bl.cli/with-project`, so a process that never bound a
 project reads the last one's values. *Registered names.* A named process, an ETS
