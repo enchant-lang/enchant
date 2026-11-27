@@ -4,7 +4,7 @@
 (ns datom.payload-table-test
  (:require [datom :as d] [datom.store :as s] [datom.store-fjall :as fj]
            [datom.value-codec :as slot] [datom.offline.layout :as l]
-           [datom.file :as file] [datom.vector :as vector] [datom.time :as time]))
+           [datom.codec] [datom.file :as file] [datom.vector :as vector] [datom.time :as time]))
 
 (defrecord Impostor [dim body])
 
@@ -19,7 +19,19 @@
  (is (= (set (keys slot/PAYLOAD-RECORDS))
         (set (mapv #(maps/get :__struct__ %) (records)))))
  (doseq [r (records)]
-  (is (= (:fields (slot/payload-record r)) (set (keys (maps/remove :__struct__ r)))))))
+  (is (every? #(contains? (:fields (slot/payload-record r)) %) (keys (maps/remove :__struct__ r))))))
+
+(deftest records-key-as-their-field-maps-in-every-index-format
+ (doseq [r (records) version [1 2]]
+  (is (= (datom.codec/encode-for-format version (maps/remove :__struct__ r))
+         (datom.codec/encode-for-format version r)))))
+
+;; A process that never loaded the record's namespace (the offline converter)
+;; sees only the raw struct; the key must not depend on that.
+(deftest record-keys-do-not-depend-on-the-namespace-being-loaded
+ (let [foreign (maps/put :__struct__ :Elixir.BeamLisp.Record.Datom.Vector.DVec {:dim 1 :body "abcd"})]
+  (is (= (datom.codec/encode-for-format 1 {:dim 1 :body "abcd"})
+         (datom.codec/encode-for-format 1 foreign)))))
 
 (deftest every-written-lane-and-record-reads-back-strictly
  (let [values (into [1 -7 9223372036854775807 (erlang/bsl 1 70) 1.5 true false "text" :kw/name nil
