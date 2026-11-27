@@ -48,6 +48,13 @@ to trigger a load:
   when a realm's request triggers it; the realm's own declarations load in the realm.
   It loads what the declaring env would have loaded, from the dirs captured at
   declaration, so the triggering realm chooses neither the source nor the caps.
+- **A build names its own modules.** `AOT/compile_source` and `compile_host_file`
+  bind `:bl_artifact_compile`, and a claim stands aside: an artifact compiled from
+  inside a realm keeps the names the build gives it (a realm package that wants
+  `R<key>` names writes the segment first, through `Loader/namespace_context`).
+- **The home is decided at declaration, so read it after.** `Emit/module_for ns` asked
+  in a realm before `ns` is declared answers the platform's name; once declared it
+  answers `R<key>`.
 - **An env that declares a realm but has no key refuses** project code (`:keyless`,
   "the realm env loading it has no key") instead of publishing it under the platform's
   name.

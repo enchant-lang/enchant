@@ -44,7 +44,11 @@ and application env `:dossier-languages`; it binds `PORT` (default 4071), so eac
 must set `PORT`. `live.app`'s `:live-sessions` registry is named through
 `proc.instance/name`, keyed by env id in a forked env but a bare atom at `:global`.
 `live.diff`'s keyless-warning switch is one per VM. `proc.table/hold` with a fixed name
-collides by atom. Registered names are the program's choice, so the loader does not
+collides by atom. Measured on this branch with three realms in one VM running the
+kit's `serve.bl`: with Omega off all three serve their own document; with Omega on,
+realms 2 and 3 fail (`undefined var: buffer.model/request!`) because
+`dossier.live/open!` finds realm 1's state under `:dossier.live/state` and calls realm
+1's closures from their own envs. That key has to be per realm (env id or doc path). Registered names are the program's choice, so the loader does not
 rename them.
 
 **Watch for.** Anything stored in `persistent_term`, an ETS table or a named
