@@ -11,8 +11,9 @@
 ;   3. a question asked from INSIDE a conversation never waits behind itself;
 ;   4. a one-shot question whose solver outran the port deadline gets an `error`
 ;      VERDICT, its z3 is killed rather than abandoned, and the next one answers;
-;   5. a fenced borrower that gives up holds nothing afterwards;
-;   6. the memo answers a repeated MODEL question (the planner's shape).
+;   5. a holder waiting on its own queued child is released by the stall rule;
+;   6. a fenced borrower that gives up holds nothing afterwards;
+;   7. the memo answers a repeated MODEL question (the planner's shape).
 
 (ns z3.queue.test
   (:require [z3]
@@ -135,6 +136,40 @@
           (is (<= (count settled) 2) (str "no leaked z3 beside the pool's own two: " (pr-str settled))))
         (is (= "sat" (:status (z3pool/check "(assert true)\n" false))) "and the next question answers")
         (is (= 0 (z3pool/busy)))))))
+
+(deftest a-holder-waiting-on-its-own-queued-child-is-not-a-hang
+  ;; Every solver is held by a conversation that waits for a CHILD it spawned,
+  ;; and each child asks the pool. The children queue behind their own parents:
+  ;; nothing will ever be returned. The stall rule must release them.
+  (let [old (System/get_env "BL_Z3_STALL_MS")]
+    (try
+      (System/put_env "BL_Z3_STALL_MS" "300")
+      (with-capacity 2
+        (fn []
+          (let [parent (erlang/self) tag (erlang/make_ref)
+                holder (fn [i]
+                         (spawn
+                           (fn []
+                             (z3pool/with-solver
+                               (fn []
+                                 (erlang/send parent [:holding i])
+                                 (let [me (erlang/self)
+                                       _ (spawn (fn [] (erlang/send me [:child-said
+                                                         (try (:status (z3pool/check (str "(declare-const c" i " Int) (assert (> c" i " " i "))") false))
+                                                              (catch e (str "ERR " (pr-str e))))])))
+                                       said (receive [:child-said v] v (after 30000 :hung))]
+                                   (erlang/send parent [tag i said])))))))
+                _ (holder 0)
+                _ (holder 1)
+                got (collect tag 2 40000)
+                st (z3pool/stats)]
+            (is (= 2 (count got)) (str "both holders heard from their child: " (pr-str got)))
+            (is (every? (fn [[_ v]] (= "sat" v)) got) (str "and each child got an answer, not a hang: " (pr-str got)))
+            (is (<= 2 (:overflowed st)) (str "released by the stall rule: " (pr-str st)))
+            (is (= 0 (:waiting st)) "nobody is left in the line")
+            (Process/sleep 100)
+            (is (= 0 (z3pool/busy)) "and the holders returned their solvers"))))
+      (finally (if (nil? old) (System/delete_env "BL_Z3_STALL_MS") (System/put_env "BL_Z3_STALL_MS" old))))))
 
 (deftest a-fenced-borrower-that-gives-up-holds-nothing
   (with-capacity 2
