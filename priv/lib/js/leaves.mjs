@@ -624,6 +624,13 @@ Object.assign(LEAVES, {
   "Elixir.BeamLisp.Loader/resolvable?/1": (ns) => ENV["ns_exists?"](ns),
   "Elixir.BeamLisp.Loader/source_decl/2": () => null,
 
+  // the command's working directory (priv/host/beam_lisp.bl `path_rule`,
+  // `path_apply`): a page has no process cwd, so no call's paths are rewritten
+  // (the rule table is empty) and a host handle invoked by value applies as
+  // written. Shared rt.bl/compiler.bl reach both behind function_exported.
+  "Elixir.BeamLisp/path_rule/3": () => null,
+  "Elixir.BeamLisp/path_apply/3": (m, f, args) => LEAVES["erlang/apply/3"](m, f, args),
+
   // core/rt functions the compiler reaches by MODULE name (not linked as core
   // globals): their BL definitions, on the JS value model
   "Elixir.BeamLisp.Ns.Core/tuple__bl_v/1": (xs) => new Tup(arr(xs)),
