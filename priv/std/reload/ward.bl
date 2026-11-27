@@ -41,7 +41,7 @@
 ; there is no shared mutable ground for one file to pull out from under another.
 
 (ns reload.ward
-  (:require [reload.check :as check] [reload.runtime :as runtime] [env] [typed] [proc.fence] [bl.trace :as trace]))
+  (:require [reload.check :as check] [reload.runtime :as runtime] [env] [typed] [proc.fence] [bl.trace :as trace] [system.undefined :as undefined]))
 
 ;; ── coherence pre-check ───────────────────────────────────────────────────
 
@@ -196,22 +196,27 @@
    recording the top-level form being evaluated. A raise is re-thrown as an
    ex-info whose data is `{::load-crash {:line l :cause e :stack st}}`, so the
    caller can say WHERE."
-  [src path]
+  ([src path] (load-source! src path (atom [])))
+  ([src path references]
   ;; the same steps as `Compiler/eval_string`, which `env/eval` runs with a
   ;; fresh env for the current namespace: read, eval each form in the namespace
-  ;; the previous one left, then settle the defs' shims once.
+  ;; the previous one left, then settle the defs' shims once. Each form is
+  ;; compiled once; the global references its ANF makes are added to
+  ;; `references` so the loaded file can be checked for undefined vars.
   (let [env (BeamLisp.Compiler/new_env (BeamLisp.Env/current_ns))
         forms (to-list (BeamLisp.Reader/read_string src path))
         v (reduce (fn [_ form]
                     (try
-                      (BeamLisp.Compiler/eval_form form (assoc env :ns (BeamLisp.Env/current_ns)))
+                      (let [[value refs] (undefined/eval-form form (assoc env :ns (BeamLisp.Env/current_ns)))]
+                        (swap! references into refs)
+                        value)
                       (catch e
                         (throw (ex-info "load crash" {::load-crash {:line (form-line form) :cause e
                                                                     :stack __STACKTRACE__}})))))
                   nil forms)]
     (when (erlang/function_exported :Elixir.BeamLisp.Link :settle 0)
       (BeamLisp.Link/settle))
-    v))
+    v)))
 
 (defn- load-crash-error
   "The `:incoherent` error for a file that raised while loading: the message,
@@ -261,9 +266,18 @@
         (fn []
           (bind-manager-scope! scope)
           (try
-           (let [warns (check-source ns src)]
+           (let [warns (check-source ns src)
+                 references (atom [])]
             (BeamLisp.TestRT/declarations
-              (fn [] (if (some? path) (load-source! src path) (env/eval src))))
+              (fn [] (if (some? path) (load-source! src path references) (env/eval src))))
+            ;; Every reference the loaded file compiled must resolve now that
+            ;; the whole file and its requires are loaded. A miss would raise
+            ;; only on the branch that reaches it; here it fails the file.
+            (if-let [missing (seq (undefined/loaded-findings @references src path))]
+             {:ns ns :status :incoherent :warnings warns
+              :errors (mapv (fn [f] (cond-> (select-keys f [:kind :msg :ns :var])
+                                      (and (some? path) (pos? (:line f))) (assoc :at (str path ":" (:line f)))))
+                            missing)}
             (let [result (BeamLisp.TestRT/run_ns ns)
                   totals {:tests (:tests result) :pass (:pass result)
                           :fail (:fail result) :error (:error result)}
@@ -271,7 +285,7 @@
                   failed? (not (and (= 0 (:fail totals)) (= 0 (:error totals))))]
               {:ns ns :status (if failed? :failed :passed) :totals totals
                :reports (vec failures) :repair (when failed? (diagnose-processes src))
-               :warnings warns}))
+               :warnings warns})))
             (catch e
               {:ns ns :status :incoherent :warnings []
                :errors [(load-crash-error e __STACKTRACE__ path)]})

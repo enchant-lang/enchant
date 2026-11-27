@@ -73,6 +73,25 @@
     (is (some #(= :type-mismatch (:kind %)) (:diagnostic-info a)))
     (is (some #(= "=-0→zero?*" (:name %)) (:smell-info a)))))
 
+(def undefined-src "(ns probe.undef)\n(defn f [xs] (if (empty? xs) 0 (map vector xs xs)))\n")
+
+(deftest an-undefined-var-is-a-diagnostic
+  (let [a (check/analyze-source "probe.bl" undefined-src)]
+    (is (= 1 (count (:undefined-vars a))) (pr-str (:undefined-coverage a)))
+    (is (= "vector" (:var (first (:undefined-vars a)))))
+    (is (= 2 (:line (first (:undefined-vars a)))))
+    (is (some #(= :undefined-var (:kind %)) (:diagnostic-info a)))
+    (is (= (:diagnostics a) (count (:diagnostic-info a))))
+    (is (pos? (:diagnostics a)))
+    (is (get-in a [:undefined-coverage :complete]))))
+
+(deftest an-undefined-var-fails-whatever-the-baseline-says
+  (let [a (check/analyze-source "probe.bl" undefined-src)
+        accepted (select-keys a [:diagnostics :smells :unreadable :pure-fns :terminates-fns :eligible-fns])
+        regs (check/file-regressions accepted a)]
+    (is (= 1 (count regs)) (pr-str regs))
+    (is (String/contains? (first regs) "undefined var probe.undef/vector (probe.bl:2)"))))
+
 ; ── the baseline on disk ──────────────────────────────────────────────
 
 (deftest json-report-preserves-qualified-footprint-identities

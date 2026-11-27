@@ -29,7 +29,16 @@ The regression rule, applied per file:
 - more smells than the baseline → fail;
 - a file the baseline parses and the run does not → fail;
 - a function the baseline records as pure, terminating or native-eligible that the run does not →
-  fail, named.
+  fail, named;
+- any undefined var → fail, named, whatever the baseline says. A reference to
+  a var that does not exist is never an accepted state.
+
+Undefined vars come from `system.undefined`: the source is loaded form by form
+in an isolated env fork, every global reference the compiler emits is
+collected, and after the last form each one is asked of the runtime's own
+resolver (`Env/fetch`, `Env/fetch_exact`). They are also counted among the
+diagnostics. A source that does not load reports `:undefined-coverage
+{:complete false}` and no findings rather than a guess.
 
 Improvements never fail. `--update` records the current state as the new
 baseline. With no baseline at all, `bl check` prints the metrics and tells you
@@ -37,7 +46,7 @@ to create one; that first run is a measurement, not a verdict.
 
 ```beam-lisp
 (ns bl.check
-  (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [deodorant] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance]))
+  (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [deodorant] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance] [system.undefined :as undefined]))
 ```
 
 ## Which sources a check reads
@@ -156,8 +165,16 @@ keeps the cost one analysis per file instead of one per function.
             ;; the compiler's compact facts are retained, never rule verdicts.
             smells (:smells (lint/lint-forms rules path src
                               (or @forms (lsp/retained-forms digest) (BeamLisp.Reader/read_string src))))]
-        (let [diagnostics (into (:diagnostic-info core) (typed/ambient-warnings))]
+        ;; Undefined vars load the source in an isolated fork, so they are
+        ;; measured outside the retained compiler facts: a dependency that
+        ;; drops a name changes this answer without changing this source.
+        (let [unbound (undefined/check-source src path)
+              diagnostics (-> (:diagnostic-info core)
+                              (into (:findings unbound))
+                              (into (typed/ambient-warnings)))]
           (assoc core :path path :sha digest :smells (count smells) :smell-info (vec smells)
+                 :undefined-vars (:findings unbound)
+                 :undefined-coverage (select-keys unbound [:complete :references :reason])
                  :diagnostic-info diagnostics :diagnostics (count diagnostics))))
       (catch error
         (assoc (unreadable-metrics path digest)
@@ -281,7 +298,8 @@ diagnostics or smells fails the gate, and it has no proofs to lose yet.
 
 (defn file-regressions
   "The named regressions in one file: a diagnostics count up, a smell count up,
-   an unreadable file the baseline reads, and any function that lost a proof.
+   an unreadable file the baseline reads, any undefined var (whatever the
+   baseline says), and any function that lost a proof.
    A nil `base` is a file the baseline does not know — measured against zero."
   [base now]
   (let [path (:path now)
@@ -299,6 +317,8 @@ diagnostics or smells fails the gate, and it has no proofs to lose yet.
              [(str "✗ smells " (:smells base) " → " (:smells now) " (" path ")")] [])
            (if (and (:unreadable now) (not (:unreadable base)))
              [(str "✗ unreadable (" path ")")] [])
+           (map (fn [f] (str "✗ undefined var " (:ns f) "/" (:var f) " (" path ":" (:line f) ")"))
+                (:undefined-vars now))
            (if (empty? pure) [] [(named "pure" pure)])
            (if (empty? terminates) [] [(named "terminates" terminates)])
            (if (empty? eligible) [] [(named "eligible" eligible)])))))
@@ -380,6 +400,7 @@ each named regression, then the verdict.
   [f]
   (str (:path f) "  diags=" (:diagnostics f) " smells=" (:smells f)
        " fns=" (:fns f) " pure=" (:pure f) " eligible=" (:eligible f)
+       (when (seq (:undefined-vars f)) (str " undefined=" (count (:undefined-vars f))))
        (when-let [error (:analysis-error f)] (str " error=" (:message error)))))
 
 (defn render
