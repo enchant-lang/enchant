@@ -59,18 +59,32 @@
         (let [v (elem r 1)] (when (erlang/is_binary v) v))))
     (catch _ nil)))
 
-(def ^:private LOADER-WAIT "waiting for the VM's loader")
+(defn- waiting-for-loader? [p]
+  (and (string? p) (String/starts_with? p "waiting for the ") (String/ends_with? p "'s loader")))
+
+(defn- loader-of
+  "The loader process `pid` is queued on (`:bl_request_loader`, written by
+   `Loader.Server/run`): its realm's lane or the VM's loader."
+  [pid]
+  (try
+    (let [r (when (erlang/is_pid pid) (erlang/process_info pid (tuple :dictionary :bl_request_loader)))
+          l (when (tuple? r) (elem r 1))]
+      (if (erlang/is_pid l) l (Process/whereis :Elixir.BeamLisp.Loader.Server)))
+    (catch _ (Process/whereis :Elixir.BeamLisp.Loader.Server))))
 
 (defn phase-of
   "The phase process `pid` declared (`(erlang/put PHASE-KEY …)`), or nil. A
-   request queued on the VM's one loader (`BeamLisp.Loader.Server`) also says
-   what the loader is doing, for whichever request it is doing it."
-  [pid]
-  (let [p (declared-phase pid)]
-    (if (= p LOADER-WAIT)
-      (let [l (declared-phase (Process/whereis :Elixir.BeamLisp.Loader.Server))]
-        (if l (str p ", which is " l) (str p " (it is busy)")))
-      p)))
+   request queued on a loader (its realm's lane, or the VM's
+   `BeamLisp.Loader.Server`) also says what that loader is doing, for whichever
+   request it is doing it — and, when the lane is itself waiting for the VM's
+   loader, what that one is doing."
+  ([pid] (phase-of pid 3))
+  ([pid depth]
+   (let [p (declared-phase pid)]
+     (if (and (waiting-for-loader? p) (pos? depth))
+       (let [l (phase-of (loader-of pid) (dec depth))]
+         (if l (str p ", which is " l) (str p " (it is busy)")))
+       p))))
 
 (defn heartbeat
   ([id] (heartbeat id nil))
