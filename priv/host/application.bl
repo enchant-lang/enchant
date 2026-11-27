@@ -51,11 +51,15 @@
 ;     module does not override it, so it is ported rather than dropped: a
 ;     callback module missing `stop/1` is not what `beam_lisp.app` ships.
 ;
-;   * `config_change/3` is an OPTIONAL `Application` callback that the live
-;     module does NOT define (`Application.behaviour_info(:optional_callbacks)`
-;     lists it beside `prep_stop/1` and `start_phase/3`). It is therefore NOT
-;     added here — this module's export surface IS the port's contract, and a
-;     "helpful" extra callback would be a surface the live module never had.
+;   * `prep_stop/1` is the one OPTIONAL callback this module adds. OTP runs it
+;     before the supervision tree stops, which is the only point at which the
+;     stopping lifecycle can be recorded strictly before Env exits. Without it,
+;     a caller that reaches the stopped Env could not tell a shutdown from a
+;     crash.
+;
+;   * `config_change/3` and `start_phase/3` are OPTIONAL `Application`
+;     callbacks that the live module does NOT define. They are therefore NOT
+;     added here: this module's export surface is the port's contract.
 ;
 ;   * the `-behaviour Application` attribute IS carried — `compile_host_file`'s
 ;     `:behaviour` option is how a pinned host records it, so `env.bl`'s `:mod`
@@ -102,6 +106,16 @@
           ; with error/1 hid the loader/compiler failure behind start/2.
           (erlang/raise __EXCEPTION_KIND__ e __STACKTRACE__))))
     result))
+
+(defn prep_stop
+  "The OTP `prep_stop/1` callback, run by the application master BEFORE it
+   stops the supervisor. It records the stopping lifecycle in Env's shared
+   table, so a caller that reaches the stopped Env gets `bl is stopping`. The
+   shared tables outlive the tree (see `BeamLisp.Env`'s keeper), so no caller
+   meets a missing table. Returns the state unchanged for `stop/1`."
+  [state]
+  (BeamLisp.Env/mark_stopping)
+  state)
 
 (defn stop
   "The OTP `stop/1` callback: what `use Application` generates for the live

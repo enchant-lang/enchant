@@ -9,10 +9,10 @@
 ;   * SURFACE — the pinned probe's exports, its `-behaviour` attribute and its
 ;     callback coverage, diffed against `Elixir.BeamLisp.Application` AND
 ;     against `Application`'s own `behaviour_info/1`. The migrated callback
-;     and its probe both lack the Elixir-generated `__info__/1`; the
-;     OPTIONAL callbacks the production module does not define (`config_change/3`,
-;     `prep_stop/1`, `start_phase/3`) must stay undefined, because the export
-;     surface IS the contract a port has to reproduce.
+;     and its probe both lack the Elixir-generated `__info__/1`. `prep_stop/1`
+;     is the one optional callback the port adds (Env's stopping lifecycle);
+;     the others (`config_change/3`, `start_phase/3`) must stay undefined,
+;     because the export surface IS the contract a port has to reproduce.
 ;
 ;   * CUTOVER — the same source compiled at the PRODUCTION atom and loaded over
 ;     the live module (the live beam saved and put back in `finally`), so the
@@ -108,6 +108,9 @@
 
 (defn- exported? [mod c] (erlang/function_exported mod (elem c 0) (elem c 1)))
 
+(defn- without-prep-stop [callbacks]
+  (filter (fn [c] (not (erlang/== c (tuple :prep_stop 1)))) callbacks))
+
 ; ── the surface: what the callback module exports, and what it must not ───
 
 (deftest application-pinned-surface-is-the-live-callback-module
@@ -126,8 +129,11 @@
       ; production beam has no compiler-generated Elixir introspection export.
       (is (= () (filter (fn [e] (not (exported? probe e))) (functional-exports live)))
           "all production callbacks are reproduced")
-      (is (= (functional-exports live) (exports probe))
-          "the pinned export surface equals the live module's minus __info__/1")
+      ; The one deliberate addition is `prep_stop/1` (Env's stopping
+      ; lifecycle); the floor's beam carries it once the seed is regenerated.
+      (is (= (without-prep-stop (functional-exports live)) (without-prep-stop (exports probe)))
+          "the pinned export surface equals the live module's minus __info__/1 and prep_stop/1")
+      (is (erlang/function_exported probe :prep_stop 1))
 
       ; The OTP callbacks themselves, by name and arity.
       (is (erlang/function_exported probe :start 2))
@@ -151,16 +157,16 @@
       (is (every? (fn [c] (exported? probe c)) (required-callbacks)))
       (is (every? (fn [c] (exported? live c)) (required-callbacks)))
 
-      ; ...and the OPTIONAL callbacks stay undefined on BOTH. `config_change/3`
-      ; is the one a "helpful" port would be tempted to add; the live module
-      ; does not ship it, so neither does this one.
+      ; ...and the OPTIONAL callbacks other than `prep_stop/1` stay undefined
+      ; on BOTH. `config_change/3` is the one a "helpful" port would be tempted
+      ; to add; the live module does not ship it, so neither does this one.
       (is (= (list (tuple :config_change 3) (tuple :prep_stop 1) (tuple :start_phase 3))
              (optional-callbacks)))
       (is (not (erlang/function_exported live :config_change 3))
           "precondition: the live module defines no config_change/3")
-      (is (every? (fn [c] (not (exported? probe c))) (optional-callbacks))
-          "no optional Application callback is invented by the port")
-      (is (every? (fn [c] (not (exported? live c))) (optional-callbacks)))
+      (is (every? (fn [c] (not (exported? probe c))) (without-prep-stop (optional-callbacks)))
+          "no other optional Application callback is invented by the port")
+      (is (every? (fn [c] (not (exported? live c))) (without-prep-stop (optional-callbacks))))
 
       ; REPRODUCIBLE: the same source compiled again is the same bytes. The
       ; seed records a sha256 per host beam and `seed/check` re-derives it, so
@@ -342,7 +348,7 @@
 
         ; THE PINNED BEAM REALLY RAN: the code path above selects the isolated
         ; test beam, whose functions-only exports match the production callback.
-        (is (includes? text "exports=[module_info: 0, module_info: 1, start: 2, stop: 1]") text)
+        (is (includes? text "exports=[module_info: 0, module_info: 1, prep_stop: 1, start: 2, stop: 1]") text)
         (is (not (includes? text "__info__: 1"))
             "the isolated callback has no Elixir-generated introspection export")
 
