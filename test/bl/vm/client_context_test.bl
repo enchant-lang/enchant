@@ -19,7 +19,7 @@
 
 (ns vm.client-context-test
   (:require [bl.cli :as cli] [bl.realm-lifecycle :as lifecycle] [vm.session :as session]
-            [vm.paths :as paths] [vm.gateway :as gw] [clojure.re :refer [re-seq]]))
+            [vm.paths :as paths] [vm.gateway :as gw] [clojure.edn :as edn] [clojure.re :refer [re-seq]]))
 
 ;; A session that claims a name asks for a gateway; a test leaves no process behind.
 (gw/set-starter! (fn [_bin] :not-started))
@@ -83,7 +83,7 @@
               :else (recur err))))))))
 
 (defn- report [out]
-  (when (File/exists? out) (read-string (File/read! out))))
+  (when (File/exists? out) (edn/read-string (File/read! out))))
 
 (defn- run-cold
   "What a cold `bl` does with this argv in `cwd`: the CLI in this process."
