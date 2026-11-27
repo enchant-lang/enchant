@@ -281,6 +281,61 @@
         (fn [callback] (bind_dependency session callback))
         (fn [callback] (BeamLisp.Env/convey callback))))))))
 
+;; ── realm lanes ──────────────────────────────────────────────────────────────
+;;
+;; One loader process per realm env, started on first use and found through a
+;; `persistent_term` map {env-id → pid} under `{this-module :lanes}` (written
+;; only on a lane's start and stop, so its global-GC cost is paid once per realm).
+;; A lane is an UNLINKED instance of this same GenServer: its loads own their
+;; process-made state (an ETS table a realm namespace creates at load) for the
+;; realm's life, and `vm.core/drain` ends it with the realm (`stop_lane/1`).
+
+(defn lane
+  "The loader process of realm env `key`, started (unlinked) on first use. A
+   start is one `:global` transaction (the map is rewritten whole), so two
+   members of a realm that ask at once get one lane."
+  [key]
+  (let [own (erlang/element 2 (erlang/fun_info (fn [] nil) :module))
+        slot (tuple own :lanes)
+        known (maps/get key (persistent_term/get slot (maps/new)) nil)]
+    (if (and (erlang/is_pid known) (erlang/is_process_alive known))
+      known
+      ;; one lock for every lane's start and stop: the map is rewritten whole
+      (global/trans (tuple slot (erlang/self))
+        (fn []
+          (let [lanes (persistent_term/get slot (maps/new))
+                again (maps/get key lanes nil)]
+            (if (and (erlang/is_pid again) (erlang/is_process_alive again))
+              again
+              (let [started (GenServer/start own :ok)]
+                (if (and (erlang/is_tuple started) (erlang/== :ok (erlang/element 1 started)))
+                  (let [pid (erlang/element 2 started)]
+                    (persistent_term/put slot (maps/put key pid lanes))
+                    pid)
+                  (erlang/error (tuple :loader_lane_start_failed key started)))))))))))
+
+(defn lanes
+  "The live realm lanes, {env-id → pid}: instrumentation and tests."
+  []
+  (let [own (erlang/element 2 (erlang/fun_info (fn [] nil) :module))]
+    (maps/filter (fn [_k pid] (erlang/is_process_alive pid))
+      (persistent_term/get (tuple own :lanes) (maps/new)))))
+
+(defn stop_lane
+  "End realm env `key`'s lane (the realm is closing): forget it, then kill it.
+   Its requesters are the realm's own processes, already halted by the drain."
+  [key]
+  (let [own (erlang/element 2 (erlang/fun_info (fn [] nil) :module))
+        slot (tuple own :lanes)]
+    (global/trans (tuple slot (erlang/self))
+      (fn []
+        (let [lanes (persistent_term/get slot (maps/new))
+              pid (maps/get key lanes nil)]
+          (when (erlang/is_pid pid)
+            (persistent_term/put slot (maps/remove key lanes))
+            (erlang/exit pid :kill))
+          :ok)))))
+
 (defn run
   "Run `fun` in the loader process, inline when the caller is already INSIDE it.
 
@@ -296,13 +351,36 @@
    the result, `{:raised, e, stacktrace}` is re-raised with the caller's own
    `reraise/2` shape (with the ORIGINAL trace), `{:thrown, v}` is re-thrown as
    a genuine `:throw`. A non-zero-arity argument is the live guard's
-   `FunctionClauseError`."
+   `FunctionClauseError`.
+
+   REALM LANES. A caller that binds `:bl_loader_target` to a realm env id (the
+   loader does, for a namespace whose home is that realm: `Loader`
+   `ensure_loaded_into`) is served by that realm's own loader process, its
+   LANE (`lane/1`), not by the VM's: one realm's long load no longer queues
+   every other realm behind it. Everything else — tier, shared and global
+   loads, and every other `run/1` caller (VM-wide tables, AOT replay, per-env
+   initializers) — stays on the VM's one loader. The call graph between them
+   is one-way: a lane may call the VM's loader (a realm namespace requiring a
+   library), the VM's loader never waits for a lane (a realm-targeted run
+   inside it runs inline, as before), so no cycle can form. Inside one lane
+   loads are serial exactly as they were in the one server, so two members of
+   a realm asking for the same namespace join one load."
   [fun]
   (if (erlang/is_function fun 0)
-    (if (Process/get :bl_in_loader_server)
-      (erlang/apply fun (list))
-      (let [own (erlang/element 2 (erlang/fun_info (fn [] nil) :module))]
-        (if (erlang/== nil (Process/whereis own))
+    (if (and (Process/get :bl_in_loader_server)
+             ;; inline, except a lane asking for the VM's loader (one-way edge)
+             (or (erlang/== nil (Process/get :bl_loader_lane))
+                 (erlang/not (erlang/== nil (Process/get :bl_loader_target)))))
+      ;; the target names THIS run's loader only: work nested inside it (a
+      ;; VM-wide table, a replay) asks for its own
+      (let [target (Process/get :bl_loader_target)]
+        (Process/delete :bl_loader_target)
+        (try (erlang/apply fun (list))
+          (finally (if (erlang/== nil target) nil (Process/put :bl_loader_target target)))))
+      (let [own (erlang/element 2 (erlang/fun_info (fn [] nil) :module))
+            lane-key (Process/get :bl_loader_target)]
+        (if (or lane-key (erlang/not (erlang/== nil (Process/whereis own))))
+          :ok
           (let [started (start_link (list))]
             (cond
               (and (erlang/is_tuple started)
@@ -315,8 +393,7 @@
 
               :else
                 (erlang/error
-                  (Elixir.CaseClauseError/exception (list (tuple :term started))))))
-          :ok)
+                  (Elixir.CaseClauseError/exception (list (tuple :term started)))))))
         ;; This is the owning process boundary for every caller, including
         ;; direct AOT repair/build users. Search dirs have separate explicit
         ;; ownership; registered Env/project/osenv/diagnostics scopes convey.
@@ -360,12 +437,45 @@
                             ;; dependency_call unwraps for the worker; retain
                             ;; run/1's ordinary reply classification below.
                             (outcome (fn [] (dependency_call session run_action)))
-                            ;; one loader per VM: a request waiting here says so,
-                            ;; and what the loader is doing (vm.wire `phase-of`)
-                            (let [prev-phase (Process/get :bl_request_phase)]
-                              (Process/put :bl_request_phase "waiting for the VM's loader")
-                              (try (GenServer/call own (tuple :run run_action) :infinity)
+                            ;; a request waiting here says so, and which loader
+                            ;; it waits for, so vm.wire `phase-of` can say what
+                            ;; that loader is doing
+                            (let [prev-phase (Process/get :bl_request_phase)
+                                  prev-loader (Process/get :bl_request_loader)
+                                  server (if lane-key (lane lane-key) own)
+                                  from-lane (Process/get :bl_loader_lane)
+                                  me (erlang/self)
+                                  loading (Process/get :bl_loading)
+                                  action (cond
+                                           lane-key
+                                           (fn []
+                                             (Process/put :bl_loader_lane lane-key)
+                                             (try (erlang/apply run_action (list))
+                                               (finally (Process/delete :bl_loader_lane))))
+                                           ;; a lane's job served by the VM's loader runs
+                                           ;; as that lane: its file locks are re-entrant
+                                           ;; and its in-progress loads are a cycle, as
+                                           ;; they were when both ran in one process
+                                           from-lane
+                                           (fn []
+                                             (let [prev-req (Process/get :bl_loader_requester)
+                                                   prev-loading (Process/get :bl_loading)]
+                                               (Process/put :bl_loader_requester me)
+                                               (when loading (Process/put :bl_loading loading))
+                                               (try (erlang/apply run_action (list))
+                                                 (finally
+                                                   (if (erlang/== nil prev-req) (Process/delete :bl_loader_requester)
+                                                     (Process/put :bl_loader_requester prev-req))
+                                                   (if (erlang/== nil prev-loading) (Process/delete :bl_loading)
+                                                     (Process/put :bl_loading prev-loading))))))
+                                           :else run_action)]
+                              (Process/put :bl_request_phase
+                                (if lane-key "waiting for the realm's loader" "waiting for the VM's loader"))
+                              (Process/put :bl_request_loader (if lane-key server (Process/whereis own)))
+                              (try (GenServer/call server (tuple :run action) :infinity)
                                 (finally
+                                  (if (erlang/== nil prev-loader) (Process/delete :bl_request_loader)
+                                    (Process/put :bl_request_loader prev-loader))
                                   (if (erlang/== nil prev-phase) (Process/delete :bl_request_phase)
                                     (Process/put :bl_request_phase prev-phase)))))))))
                        (finally (when registration (BeamLisp.Execution/close! registration))))]
