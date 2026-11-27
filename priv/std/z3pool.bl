@@ -199,7 +199,10 @@
 ;; the waiter is monitored (a dead waiter leaves the line), and every checkin,
 ;; every borrower's death and a short retry tick (for a solver OTP is still
 ;; restarting) hands the head of the line the next free solver. A waiter waits
-;; exactly as long as the queue ahead of it takes and is never refused for it.
+;; exactly as long as the queue ahead of it takes and is never refused for it —
+;; and never longer than a stall: if no lease moves for `stall-ms`, the callers
+;; parked through it get private solvers (`spill`), so a holder blocked on its
+;; own queued child cannot turn the old failure into a hang.
 
 (defn- tree-pid
   "The pool's supervisor pid, through the keeper — the one place children are
@@ -237,6 +240,7 @@
     (when (some? monref)
       (Process/demonitor (key monref) (list :flush)))
     (assoc st
+           :progress-at (if (contains? (:leases st) lease) (now-ms) (:progress-at st))
            :leases (dissoc (:leases st) lease)
            :holders (dissoc (:holders st) lease)
            :mon (if (nil? monref) (:mon st) (dissoc (:mon st) (key monref))))))
@@ -253,6 +257,7 @@
             :holders (assoc (:holders st) lease [who req])
             :mon (assoc (:mon st) monref lease)
             :granted (inc (:granted st))
+            :progress-at (now-ms)
             :high-water (max (:high-water st) n))]))
 
 (defn- arm-retry
@@ -264,16 +269,45 @@
         (assoc st :retry true))
     st))
 
+(defn stall-ms
+  "How long the pool may make NO progress — no lease granted, none returned —
+   while callers wait, before the ones that have waited that long are released
+   to private solvers. `BL_Z3_STALL_MS`, default 2000, read per use."
+  []
+  (BeamLisp.Z3Port/env_ms "BL_Z3_STALL_MS" 2000))
+
+(defn- spill
+  "THE LIVENESS RULE. Every solver is leased, someone is waiting, and for
+   `stall-ms` not one lease has been granted or returned. The pool cannot tell
+   a long conversation from a holder that is waiting — directly or through any
+   chain of processes — on a caller parked in this very line; a queue that
+   only waits would hang in the second case. So each caller that has waited at
+   least `stall-ms` through the stall is answered `{:overflow true}` and runs
+   on a private solver of its own (see `with-lease`). Backpressure holds
+   whenever the pool is moving; only a stalled pool spills, and only to the
+   callers already parked, so the spill is bounded by the line itself."
+  [st]
+  (let [now (now-ms) limit (stall-ms)]
+    (if (or (empty? (:waiting st)) (< (- now (:progress-at st)) limit))
+      st
+      (let [due? (fn [w] (>= (- now (nth w 4)) limit))
+            due (filter due? (:waiting st))]
+        (doseq [w due]
+          (Process/demonitor (nth w 3) (list :flush))
+          (GenServer/reply (nth w 0) {:overflow true}))
+        (assoc st :waiting (vec (remove due? (:waiting st)))
+                  :overflowed (+ (:overflowed st) (count due)))))))
+
 (defn- serve
   "Give free solvers to the head of the line, in arrival order, until either
-   runs out."
+   runs out — and when the pool has stalled, release the parked (`spill`)."
   [st]
   (loop [st st]
     (if (empty? (:waiting st))
       st
       (let [c (free-solver st)]
         (if (nil? c)
-          (arm-retry st)
+          (arm-retry (spill st))
           (let [[from who req wref t0] (first (:waiting st))
                 [got st2] (grant (assoc st :waiting (vec (rest (:waiting st)))) c who req wref)
                 waited (- (now-ms) t0)]
@@ -297,7 +331,8 @@
 
   (init [capacity]
     (ok {:leases {} :holders {} :mon {} :waiting [] :capacity capacity
-         :high-water 0 :granted 0 :parked 0 :max-queue 0 :max-wait-ms 0 :retry false}))
+         :high-water 0 :granted 0 :parked 0 :max-queue 0 :max-wait-ms 0 :retry false
+         :overflowed 0 :progress-at (now-ms)}))
 
   ;; A request joins the BACK of the line even when a solver is free while others
   ;; wait — first come, first served — and `serve` then hands out what is free.
@@ -340,7 +375,8 @@
   (handle-call [:stats] [_from st]
     (reply {:capacity (:capacity st) :busy (count (:leases st)) :waiting (count (:waiting st))
             :high-water (:high-water st) :granted (:granted st) :parked (:parked st)
-            :max-queue (:max-queue st) :max-wait-ms (:max-wait-ms st)}
+            :max-queue (:max-queue st) :max-wait-ms (:max-wait-ms st)
+            :overflowed (:overflowed st)}
            st))
 
   (handle-info :z3-retry [st]
@@ -525,8 +561,14 @@
    (a question asked inside its own conversation) is not sent to the back of the
    line behind itself — that would wait on its own release — it takes a free
    pool solver if there is one this instant, else a private solver started for
-   the nested lease and stopped after. A holder therefore never waits, so the
-   line always moves."
+   the nested lease and stopped after. A holder therefore never waits on its
+   own line. A holder waiting on ANOTHER process that asks (a child it spawned,
+   a server it called) cannot be recognised from here — `spawn` records no
+   parent and the env chain is shared by every process of a file — so that
+   case is closed by the registry's liveness rule instead (`spill`): a pool
+   that makes no progress for `stall-ms` releases its parked callers to
+   private solvers. Waiting is bounded by the line or by the stall, never by
+   nothing."
   [ms g]
   (if (some? (current))
     (do
@@ -539,10 +581,16 @@
     (do
       (ensure!)
       (let [got (checkout! ms)]
-        (when (nil? got)
-          (throw (str "no z3 solver free within " ms "ms (pool of " (pool-size) ")")))
-        (try (g (:solver got))
-          (finally (checkin! (:lease got))))))))
+        (cond
+          (nil? got)
+          (throw (str "no z3 solver free within " ms "ms (pool of " (pool-size) ")"))
+          ;; released by a stalled pool (`spill`): a private solver, no lease
+          (:overflow got)
+          (let [own (start-link z3-solver -2)]
+            (try (g own) (finally (stop own))))
+          :else
+          (try (g (:solver got))
+            (finally (checkin! (:lease got)))))))))
 
 (defn with-solver
   "Run `f` holding ONE solver for a whole conversation. The caller takes its
