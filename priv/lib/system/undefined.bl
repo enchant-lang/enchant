@@ -184,12 +184,34 @@
 
 (defn- ok? [answer] (and (tuple? answer) (= :ok (elem answer 0))))
 
+(declare js-namespace? provider-definitions)
+
+(defn- provider-defines?
+  ;; A name the declaration scan cannot account for (a definition another
+  ;; macro generates, or a name that does not exist): compile the provider's
+  ;; source the way this check compiles the file, without running it, and read
+  ;; what it defines. Nothing of the provider loads.
+  [ns name]
+  (contains? (provider-definitions ns) [ns name]))
+
+(defn- declared? [ns name]
+  (some? (try (BeamLisp.Loader/source_decl ns name) (catch _ nil))))
+
 (defn- exact? [ns name]
-  ;; A provider that cannot initialize in this VM (a checker realm may refuse
-  ;; it) still declares its names in its source; the loader's declaration
-  ;; scan reads them without running anything.
-  (or (ok? (try (BeamLisp.Env/fetch_exact ns name) (catch _ :error)))
-      (some? (try (BeamLisp.Loader/source_decl ns name) (catch _ nil)))))
+  ;; Resolving a name must not load its provider: `Env/fetch_exact` initializes
+  ;; a namespace that is not loaded yet, and a check that did that for every
+  ;; qualified reference loaded a whole project into the checking VM (Backdesk:
+  ;; 26,398 body modules, then "no more index entries in module_code"). So a
+  ;; loaded namespace answers from its bindings, and any other from its
+  ;; source declarations (the loader's scan, which runs nothing). A browser
+  ;; (`^:js`) namespace is never loaded on the BEAM. Only a name the scan
+  ;; cannot account for (a definition another macro generates) falls back to
+  ;; the runtime's own lookup.
+  (cond
+    (js-namespace? ns) (declared? ns name)
+    (BeamLisp.Env/loaded_ns? ns) (ok? (try (BeamLisp.Env/fetch_exact ns name) (catch _ :error)))
+    (declared? ns name) true
+    :else (provider-defines? ns name)))
 
 ;; Names a compat namespace interns INTO `core` when it loads (clojure.core-ext
 ;; interns `vector`, `char`, `empty`…). The loader installs them before a
@@ -352,6 +374,21 @@
                  (and (some? (:interop metadata)) (= :keyword (typed/node-tag (:interop metadata)))
                       (= "javascript" (typed/node-name (:interop metadata))))))))
 
+(defn js-namespace?
+  "Whether `ns` is a browser namespace (`(ns ^:js …)`) on this check's source
+   paths, read from its source and never loaded. Memoized per process."
+  [ns]
+  (let [k (tuple :system.undefined/js-namespace ns) hit (Process/get k :none)]
+    (if (not= :none hit) hit
+      (let [answer (boolean
+                     (try
+                       (when (and (string? ns) (not (BeamLisp.Env/loaded_ns? ns)))
+                         (when-let [path (BeamLisp.Loader/source_path ns)]
+                           (js-source? (BeamLisp.Reader/read_string (BeamLisp.Loader/read_source path) path))))
+                       (catch _ false)))]
+        (Process/put k answer)
+        answer))))
+
 (def ^:private header-heads #{"ns" "in-ns" "require" "alias" "refer" "import" "use" "refer-clojure"})
 (def ^:private definers
   {:Elixir.BeamLisp.Env #{:intern :define_per_env}
@@ -415,16 +452,112 @@
           (BeamLisp.Env/put_link ns name shadow-link))
         (update state :shadowed conj ns))))
 
+(defn- header-requires [form]
+  (try (mapcat (fn [[_ h]] (map str (to-list (or (:requires h) []))))
+               (BeamLisp.AOT/namespace_header form))
+    (catch _ [])))
+
+(defn- replay-header!
+  "An `(ns …)` form's effects as `bl` replays an SDK header (aot.bl): the
+   namespace, its aliases, refers and core excludes, with each non-browser
+   require declared as the form would declare it and each browser (`^:js`)
+   one only recorded. A `:refer :all` of a browser namespace refers its
+   source declarations."
+  [form]
+  (doseq [[ns header] (BeamLisp.AOT/namespace_header form)]
+    (BeamLisp.Env/declare_ns ns)
+    (BeamLisp.Env/in_ns ns)
+    (doseq [spec (to-list (or (:require_specs header) []))]
+      (let [target (elem spec 0)]
+        (if (js-namespace? target)
+          ;; deferred exactly as an aliased require is, whatever its spelling:
+          ;; known to exist, found where its source is, never run
+          (do (BeamLisp.Env/note_deferred target (elem (BeamLisp.Loader/declaration_source_context target) 0))
+              (BeamLisp.Env/declare_ns target))
+          (try (BeamLisp.Loader/declare_require target (elem spec 1) (elem spec 2)) (catch _ nil)))))
+    (doseq [pair (to-list (or (:aliases header) []))]
+      (BeamLisp.Env/add_alias ns (elem pair 0) (elem pair 1)))
+    (doseq [pair (to-list (or (:refers header) []))]
+      (BeamLisp.Env/add_refer ns (elem pair 0) (elem pair 1)))
+    (doseq [target (to-list (or (:refer_alls header) []))]
+      (if (js-namespace? target)
+        (doseq [name (keys (or (try (BeamLisp.Loader/source_decls target) (catch _ nil)) {}))]
+          (BeamLisp.Env/add_refer ns name target))
+        (BeamLisp.Env/add_refer_all ns target)))
+    (BeamLisp.Env/add_core_excludes ns (or (:core-excludes header) (list)))))
+
+;; ── compiling without initializing what is not needed ───────────────────
+;;
+;; The compiler asks the loader whether `p/m` is a macro; when `p`'s source
+;; does not declare `m`, the loader cannot tell and INITIALIZES `p`
+;; (Loader/maybe_load_macro). For a check that is exactly the case of a name
+;; nothing defines, and it would load the provider (a browser namespace even
+;; fails to load). So each form compiles with initialization refused. On a
+;; refusal for provider `p`, the form's calls into `p` decide: when one names
+;; a member `p` declares as a macro or value, or one `p`'s compiled source
+;; defines (a macro-generated member), `p` must load for expansion to be
+;; sound and it loads; otherwise none of those members exists, they are
+;; reported, and the form is not compiled further.
+
+(defn- refused-provider [e]
+  (let [o (try (:original e) (catch _ nil))]
+    (when (and (erlang/is_tuple o) (= 2 (erlang/tuple_size o))
+               (= :sdk_declaration_stage_load_refused (elem o 0)))
+      (elem o 1))))
+
+(defn- calls-into
+  "The members of `provider` the reader `form` calls, by alias, by full name
+   or through a refer, in namespace `ns`."
+  [form ns provider]
+  (let [f (typed/node-form form)
+        here (if (and (= :list (typed/node-tag f)) (seq (typed/node-items f)))
+               (let [h (typed/node-form (first (typed/node-items f)))]
+                 (when (= :symbol (typed/node-tag h))
+                   (let [s (typed/node-name h) i (String/split s "/" (list (tuple :parts 2)))]
+                     (if (= 2 (count i))
+                       (when (= provider (or (BeamLisp.Env/alias_target ns (first i)) (first i))) [(second i)])
+                       (when (= provider (BeamLisp.Env/refer_source ns s)) [s])))))
+               nil)]
+    (into (vec here) (mapcat (fn [c] (calls-into c ns provider)) (reader-children f)))))
+
+(defn- compile-guarded
+  "`[node refs]`: the compiled form, or nil and the references to members
+   that do not exist when compiling it would have initialized a provider."
+  [form env]
+  (loop [tries 0]
+    (let [r (try [:ok (BeamLisp.Loader/without_initialization (fn [] (c/compile form env)))]
+              (catch e (if-let [p (refused-provider e)] [:refused p] (throw e))))]
+      (if (= :ok (first r)) [(second r) []]
+        (let [p (second r)
+              members (distinct (calls-into form (:ns env) p))
+              needed? (fn [m] (or (contains? #{:macro :value} (try (BeamLisp.Loader/source_decl p m) (catch _ nil)))
+                                  (and (not (js-namespace? p)) (contains? (provider-definitions p) [p m]))))]
+          (if (or (empty? members) (some needed? members))
+            (if (or (> tries 16) (js-namespace? p))
+              (throw (ex-info (str "compiling needs " p " initialized") {:provider p}))
+              (do (BeamLisp.Loader/load_provider p) (recur (inc tries))))
+            [nil (mapv (fn [m] {:ns p :name m :exact true :line (or (form-line form) 0) :col 0
+                                :file (:file env) :form form})
+                       members)]))))))
+
 (defn- step [state form path]
   (let [ns (BeamLisp.Env/current_ns)
         state (shadow! state ns)
         base (assoc (BeamLisp.Compiler/new_env ns) :file path)
         env (if (:js? state) (assoc base :target :js :js-interop true) base)
-        node (c/compile form env)
+        [node missing] (compile-guarded form env)
         head (head-of form)]
-    (when (or (contains? header-heads head) (and (= "defmacro" head) (not (:js? state))))
+    (cond
+      ;; A header that requires a browser namespace, or a browser source's own
+      ;; header, is replayed as data so no `^:js` namespace loads on the BEAM.
+      (and (= "ns" head) (or (:js? state) (:replay-headers? state) (some js-namespace? (header-requires form))))
+      (replay-header! form)
+      (nil? node) nil
+      (or (contains? header-heads head) (and (= "defmacro" head) (not (:js? state))))
       (evaluate! (if (:js? state) (c/compile form base) node)))
     (-> state
+        (update :references into missing)
+        (update :partial-forms (fnil + 0) (if (nil? node) 1 0))
         (update :requires into (if (contains? header-heads head) (symbol-names form) #{}))
         (update :references into (form-references node form env))
         (update :local-calls into (form-local-calls node form env))
@@ -437,14 +570,47 @@
   "Compile reader `forms` in the CURRENT env without loading them.
    `{:complete bool :references [...] :defined #{[ns name]} :own #{ns}}`;
    a form that does not compile ends coverage with its `:error` and `:line`."
-  [forms path envs]
-  (reduce
-    (fn [state form]
-      (try (step state form path)
-        (catch e (reduced (assoc state :complete false :error (ex-message e) :line (form-line form))))))
-    {:complete true :references [] :local-calls [] :defined #{} :own #{} :requires #{} :shadowed #{} :envs envs
-     :clj? (clj-path? path) :js? (js-source? forms)}
-    (to-list forms)))
+  ([forms path envs] (compile-forms forms path envs {}))
+  ([forms path envs options]
+   (reduce
+     (fn [state form]
+       (try (step state form path)
+         (catch e (reduced (assoc state :complete false :error (ex-message e) :line (form-line form))))))
+     (merge {:complete true :references [] :local-calls [] :defined #{} :own #{} :requires #{} :shadowed #{} :envs envs
+             :clj? (clj-path? path) :js? (js-source? forms)}
+            options)
+     (to-list forms))))
+
+(defn- provider-definitions
+  "The `[ns name]` definitions a provider's source makes, compiled in a nested
+   fork and never run; memoized per check process by path and content."
+  [ns]
+  (let [path (try (BeamLisp.Loader/source_path ns) (catch _ nil))
+        src (when path (try (BeamLisp.Loader/read_source path) (catch _ nil)))
+        k (tuple :system.undefined/provider ns (when src (erlang/phash2 src)))
+        hit (Process/get k :none)]
+    (cond
+      (nil? src) #{}
+      (not= :none hit) hit
+      :else
+      (let [_ (Process/put k #{}) ; a cycle answers from what is known so far
+            forms (BeamLisp.Reader/read_string src path)
+            envs (to-list (BeamLisp.Env/chain))
+            scope (BeamLisp.Env/fork)
+            previous (BeamLisp.Env/current_ns)
+            defined (try
+                      (BeamLisp.Env/with_env scope
+                        (fn []
+                          (BeamLisp.Env/in_ns "user")
+                          ;; the provider's own header is replayed, never run: running
+                          ;; an `ns` form of a resolvable namespace may load it
+                          (:defined (compile-forms forms path envs {:replay-headers? true}))))
+                      (catch _ #{})
+                      (finally
+                        (BeamLisp.Env/destroy scope)
+                        (BeamLisp.Env/in_ns previous)))]
+        (Process/put k defined)
+        defined))))
 
 (defn source-resolver
   "`resolves?` for a compiled, unloaded source: its own namespaces answer
