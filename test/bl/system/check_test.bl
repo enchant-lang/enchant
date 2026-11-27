@@ -141,6 +141,54 @@
     (is (= [] (check/file-regressions (assoc readable :unreadable true) now)))
     (is (= [] (check/file-regressions (assoc readable :unavailable ["probe.generated-contract"]) now)))))
 
+(defn- write-project!
+  "`n` provider namespaces `probe.<tag>.p<i>` of five functions each, a browser
+   namespace `probe.<tag>-page`, and a consumer source that requires them all
+   and calls one function of each (plus one that does not exist)."
+  [dir tag n]
+  (File/mkdir_p! (str dir "/probe/" tag))
+  (doseq [i (range n)]
+    (File/write! (str dir "/probe/" tag "/p" i ".bl")
+                 (str "(ns probe." tag ".p" i ")\n"
+                      (apply str (map (fn [k] (str "(defn f" k " [x] (+ x " k "))\n")) (range 5))))))
+  (File/write! (str dir "/probe/" tag "_page.bl") (str "(ns ^:js probe." tag "-page)\n(defn shown [] (js/console.log 1))\n"))
+  (str "(ns probe." tag ".consumer (:require [probe." tag "-page :as page] "
+       (apply str (map (fn [i] (str "[probe." tag ".p" i " :as p" i "] ")) (range n))) "))\n"
+       "(defn all [x] [(page/shown) "
+       (apply str (map (fn [i] (str "(p" i "/f" (mod i 5) " x) ")) (range n))) "(p0/missing x)])\n"))
+
+(defn- checker-own?
+  ;; The only modules a check may leave loaded: the evaluation modules its own
+  ;; header and macro forms compile to (`BeamLisp.Eval.M<n>`), never a
+  ;; namespace module, a namespace body (`BeamLisp.Ns.Fn.…`) or a class.
+  [m]
+  (String/starts_with? (Atom/to_string m) "Elixir.BeamLisp.Eval.M"))
+
+(deftest checking-a-project-loads-none-of-its-modules
+  ;; The undefined-var check once initialized every provider a qualified
+  ;; reference named; over Backdesk that loaded the whole project into the
+  ;; checking VM until the code table ran out ("no more index entries in
+  ;; module_code", 26,398 body modules). A check compiles; it loads nothing.
+  (let [dir (tmp-dir)]
+    (try
+      (let [warm (write-project! dir "warm" 3)
+            cold (write-project! dir "cold" 40)
+            names (map (fn [i] (str "probe.cold.p" i)) (range 40))
+            check (fn [path src] (BeamLisp.Loader/with_ambient_dirs (list dir) (fn [] (check/analyze-source path src))))
+            ;; the first check loads the CHECKER (lsp, engines); measure the second
+            _ (check "warm.bl" warm)
+            loaded (fn [] (set (map (fn [entry] (elem entry 0)) (code/all_loaded))))
+            atoms (erlang/system_info :atom_count)
+            before (loaded)
+            a (check "cold.bl" cold)
+            added (vec (sort (map str (filter (fn [m] (not (checker-own? m))) (remove before (loaded))))))]
+        (is (= ["missing"] (mapv :var (:undefined-vars a))) (pr-str (select-keys a [:undefined-vars :undefined-coverage :analysis-error])))
+        (is (= [] added) (str "modules loaded by checking 40 providers: " (pr-str added)))
+        (is (not-any? #(BeamLisp.Env/loaded_ns? %) names) "no provider namespace was initialized")
+        (is (not (BeamLisp.Env/loaded_ns? "probe.cold-page")) "a browser require is never loaded on the BEAM")
+        (println "check-load-probe: atoms grew by" (- (erlang/system_info :atom_count) atoms)))
+      (finally (File/rm_rf! dir)))))
+
 (deftest an-undefined-var-fails-whatever-the-baseline-says
   (let [a (check/analyze-source "probe.bl" undefined-src)
         accepted (select-keys a [:diagnostics :smells :unreadable :pure-fns :terminates-fns :eligible-fns])
