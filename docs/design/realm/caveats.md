@@ -37,19 +37,47 @@ sharing is a project's declaration, not the build's default (FUP-151,
 **Not built.** One console with a page per realm. A shared VM starts no dashboard,
 because the dashboard's pages read one root.
 
-**Measured singletons in common libraries (2026-11-27).** The bl-org-dossier kit keeps
-`persistent_term` keys `:dossier.live/state` and `:dossier/writer` (fixed: a second
-realm adopts the first realm's store and writer closures), `:dossier.catalogue/prose`,
-and application env `:dossier-languages`; it binds `PORT` (default 4071), so each realm
-must set `PORT`. `live.app`'s `:live-sessions` registry is named through
-`proc.instance/name`, keyed by env id in a forked env but a bare atom at `:global`.
-`live.diff`'s keyless-warning switch is one per VM. `proc.table/hold` with a fixed name
-collides by atom. Measured on this branch with three realms in one VM running the
-kit's `serve.bl`: with Omega off all three serve their own document; with Omega on,
-realms 2 and 3 fail (`undefined var: buffer.model/request!`) because
-`dossier.live/open!` finds realm 1's state under `:dossier.live/state` and calls realm
-1's closures from their own envs. That key has to be per realm (env id or doc path). Registered names are the program's choice, so the loader does not
-rename them.
+**Measured singletons in common libraries (2026-11-27).** The bl-org-dossier kit kept
+`persistent_term` keys `:dossier.live/state` and `:dossier/writer`: a second realm
+adopted the first realm's store and writer closures. With three realms in one VM
+running the kit's `serve.bl` and Omega on, realms 2 and 3 failed (`undefined var:
+buffer.model/request!`) calling realm 1's closures from their own envs.
+
+**Library state is keyed by its context (2026-11-27, `shared-vm/lib-state` and the
+kit's `dossier-host`).** The rule: state a library keeps for a document or a program
+is keyed by the context that owns it — a value the caller holds, the request's
+document context, `proc.instance/name`/`identity` (application instance, else the
+realm env), or a `^:per-env` def — never a bare VM-global key. Registered names a
+*program* chooses (`{:name …}`, `Process/register`, `proc.table/hold NAME`, a named
+ETS table) stay the program's responsibility: the loader does not rename them, and
+two realms that pick the same name collide by design.
+
+| Singleton | Now keyed by |
+|---|---|
+| kit `:dossier.live/state` | the store value `dossier.live/open` returns, held in the document's `dossier.host` context (`live/adapter`); the older `open!`/`route`/`page`/`source` calls use a `^:per-env` cell |
+| kit `:dossier/writer` | the request's document context (`dossier.storage/with-writer`, bound by `dossier.host/router` from its `:live :write`), else a `^:per-env` installed writer |
+| kit `:dossier.catalogue/prose`, `[:dossier.catalogue/cache path]` | a memo in the namespace's own atom: pure functions of the kit's code and a file's text |
+| kit application env `:dossier-languages` | a `^:per-env` registry (`dossier.design/register!`) |
+| `live.diff` keyless-warning switch | `proc.instance/identity` of the caller |
+| `harness` keeper `:harness-keeper` | `proc.instance/name` (one keeper per realm; it writes one project's documents) |
+| `harness.mcp` `served` | `proc.instance/identity` |
+| `live.app` `:live-sessions` | already `proc.instance/name`: one registry per realm env. The bare atom at `:global` is the one global env's own name, not shared with any realm (`realm_library_state_test`) |
+
+The kit's `PORT` default (4071) is the program's choice: each realm sets `PORT`, a
+second realm without one fails to bind rather than sharing.
+
+**Audited and left VM-wide on purpose** (they hold VM resources or content-addressed
+caches, never one document's or realm's state): `data.cache-pool` ledger (the VM's
+cache budget), `document.xberg` in-flight counter and `datom.query.rank-query` workers
+(VM concurrency budgets), `datom.query.rank-build` VM stamp, `oracle` memo (keyed by the
+SMT text), `datom.attr-basis` and `datom.query.corpus` tables (keyed by store
+identity), `z3pool`'s keeper, `diagnostics.otp`'s logger handler and the Explorer
+backend default (one OTP logger and one Explorer app per node). `diagnostics` config
+is already per env; `bl.dev-overlay` is per checkout root. **Still shared:**
+`credential.pending`'s default attempt store (`mem-pending` with no name) is one ETS
+table per VM; attempts are keyed by unguessable state tokens, so realms cannot
+consume each other's by accident, but a realm that needs separation names its own
+store. `vm.*` services (`vm.exec`, `vm.repl`, `vm.gateway`) are the VM's own.
 
 **Watch for.** Anything stored in `persistent_term`, an ETS table or a named
 process in a `vm.*` namespace is a singleton. Grep for it before declaring a

@@ -35,9 +35,15 @@
             [deodorant.advice :as adv]
             [vm.core :as vmc]
             [vm.owner :as owner]
-            [vm.scope :as scope]))
+            [vm.scope :as scope]
+            [proc.instance :as instance]))
 
+;; The keeper's logical name. It writes ONE project's session documents, so its
+;; OTP name is that project's (`proc.instance/name`: the application instance or
+;; realm env), never a bare VM-wide atom: two realms sharing a VM each start
+;; their own keeper instead of finding the first realm's.
 (def KEEPER :harness-keeper)
+(defn- keeper-name [] (instance/name KEEPER))
 
 (def EVAL-TIMEOUT-MS
   "How long one cell may run before it is killed. Under an MCP client's own
@@ -233,7 +239,7 @@
                                  (fenced fmt (pr-str reason))))
           (noreply (close-turn st sid :crashed)))))))
 
-(defn running? [] (some? (Process/whereis KEEPER)))
+(defn running? [] (some? (instance/whereis KEEPER)))
 
 (defn start-keeper
   "Start the keeper for project `root` (idempotent). `vm` is the project VM
@@ -241,19 +247,19 @@
    (see the keeper's init). Returns its pid."
   ([root vm] (start-keeper root vm {}))
   ([root vm opts]
-   (if (running?)
-     (Process/whereis KEEPER)
-     (let [pid (core/start keeper (merge opts {:root root :vm vm}) {:name KEEPER})]
+   (if-let [pid (instance/whereis KEEPER)]
+     pid
+     (let [pid (core/start keeper (merge opts {:root root :vm vm}) {:name (keeper-name)})]
        (when (some? vm) (owner/adopt (:id vm) :harness pid))
        pid))))
 
 (defn stop-keeper
   "Stop the keeper and every turn it runs. Session documents stay on disk."
   []
-  (when (running?) (core/stop KEEPER))
+  (when-let [pid (instance/whereis KEEPER)] (core/stop pid))
   :ok)
 
-(defn- keep! [msg] (call KEEPER msg :infinity))
+(defn- keep! [msg] (call (keeper-name) msg :infinity))
 
 ;; ── evaluation ──────────────────────────────────────────────────────────────
 
