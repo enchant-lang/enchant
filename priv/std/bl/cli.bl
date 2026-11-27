@@ -276,8 +276,11 @@
           (and (starts-with? a "-") (not= a "-"))
           (assoc-in st [:unknown] a)
 
-          ;; first positional is the command, the rest are arguments
-          (nil? (:cmd st)) (recur more (assoc-in st [:cmd] a))
+          ;; first positional is the command, the rest are arguments. `:tail`
+          ;; keeps the words after it verbatim: when the command names a
+          ;; project task they are the task's argv (`command-state`), which
+          ;; this grammar cannot know without the command table.
+          (nil? (:cmd st)) (recur more (assoc-in (assoc-in st [:cmd] a) [:tail] (vec more)))
           :else            (recur more (add-arg st a)))))))
 
 ;; ── the client's context ──────────────────────────────────────────────
@@ -330,11 +333,15 @@
   [st]
   (or (:root st) (:cwd st) (BeamLisp/cwd)))
 
+(declare command-state)
+
 (defn argv-realm-dir
   "`realm-dir` for a raw `argv` run in `cwd`: what a VM asks before it opens the
    realm a request belongs to (bl.daemon/handle-in-vm)."
   [argv cwd]
-  (realm-dir (in-context (parse-argv (to-list argv)) cwd)))
+  ;; `command-state`, not `parse-argv`: a `--root` after a task's name is the
+  ;; task's argument, so it must not pick the realm either.
+  (realm-dir (in-context (command-state (to-list argv)) cwd)))
 
 ;; `bl.cli/code-paths` is the public name for the `bl.util` helper, so a
 ;; caller that starts from `parse-argv` (a test, the daemon) reads the code
@@ -1269,6 +1276,36 @@
         (watch-task name task argv)
         (do (run-program (:run task) argv) 0)))))
 
+;; ── a task's argv is its own ────────────────────────────────────────
+;;
+;; A word in command position that is no builtin can only name a project task
+;; (or nothing, which dispatch reports as an unknown command). Everything after
+;; that word is the task's argv, flag-shaped words included, the way everything
+;; after `bl run FILE --` is the program's: `bl qualify --serial` hands the task
+;; `--serial` instead of failing as an unknown bl flag. Flags BEFORE the word
+;; stay bl's. One `--` right after the word is still accepted, and dropped.
+
+(defn task-word?
+  "Whether `cmd`, in command position, can only name a project task: it is
+   neither a builtin command nor `ward` (which dispatch answers itself)."
+  [cmd]
+  (and (string? cmd) (not (or (= "ward" cmd) (contains? commands cmd)))))
+
+(defn command-state
+  "Parse `argv` for dispatch. A builtin command gets `parse-argv`'s state as
+   is. A task word gets the state of the flags BEFORE it, its name as `:cmd`,
+   and every word after it as `:dd` (the program argv `run-task` passes on)."
+  [argv]
+  (let [st (parse-argv argv)
+        cmd (:cmd st)]
+    (if-not (task-word? cmd)
+      st
+      (let [tail (or (:tail st) [])
+            head (take (- (count argv) (count tail) 1) argv)
+            own (if (= "--" (first tail)) (rest tail) tail)]
+        (assoc-in (assoc-in (parse-argv (concat head [cmd])) [:dd] (apply list own))
+                  [:tail] tail)))))
+
 (defn dispatch [st]
   (let [cmd (:cmd st)]
     (if (= cmd "ward")
@@ -1307,7 +1344,7 @@
     ;; here, once and unconditionally, is what makes "this command remembered to
     ;; register paths and that one did not" unrepresentable.
     (u/register-store-paths!)
-    (let [st (in-context (parse-argv argv) (BeamLisp/cwd))]
+    (let [st (in-context (command-state argv) (BeamLisp/cwd))]
       (cond
         (:error st)   (do (u/io-err (str "bl: " (:error st))) 2)
         (:unknown st) (do (u/io-err (str "bl: unknown flag " (:unknown st))) 2)
