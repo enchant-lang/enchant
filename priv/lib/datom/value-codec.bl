@@ -389,10 +389,11 @@
 ;; Records are keyed by their struct tag (datom.schema is a leaf below the
 ;; namespaces that define them, so the tags are spelled here and pinned to
 ;; the actual constructors by the table test). :type is the value type whose
-;; typed writer produces the record; :db.type/term admits any term.
+;; typed writer produces the record; :db.type/term admits any term. A staged
+;; DFile may carry :body; the offline file check refuses one that persisted.
 (def PAYLOAD-RECORDS
   {:Elixir.BeamLisp.Record.Datom.File.DFile
-     {:type :db.type/file :fields #{:sha :size :media-type}}
+     {:type :db.type/file :fields #{:sha :size :media-type :body}}
    :Elixir.BeamLisp.Record.Datom.Vector.DVec
      {:type :db.type/vector :fields #{:dim :body}}
    :Elixir.BeamLisp.Record.Datom.Time.Interval

@@ -5,14 +5,15 @@
  (:require [datom.offline.reindex :as r] [datom.offline.verify :as verify]
            [datom.offline.audit :as audit] [datom.offline.layout :as l]
            [datom.store-fjall :as fj] [datom.store :as s] [datom.schema :as schema]
-           [datom.index :as index]))
+           [datom.index :as index] [datom.vector :as vector]))
 
 (def key-def {:db/ident :fixture/key :db/valueType :db.type/string
               :db/cardinality :db.cardinality/one :db/unique :db.unique/identity})
 (def link-def {:db/ident :fixture/link :db/valueType :db.type/ref})
 (def bound (r/job-binding (l/digest :source-runtime) (l/digest :tool)
                          (l/digest :sealed-snapshot) (l/digest :storage-manifest)))
-(def sch (assoc (schema/empty-schema) :fixture/key key-def :fixture/link link-def))
+(def vec-def {:db/ident :fixture/vec :db/valueType :db.type/vector})
+(def sch (assoc (schema/empty-schema) :fixture/key key-def :fixture/link link-def :fixture/vec vec-def))
 (defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn refusal [f] (try (f) nil (catch error (ex-data error))))
 (defn rows [st] (audit/fold-pages st nil nil conj []))
@@ -126,3 +127,23 @@
     (is (= :duplicate-schema-entity-referenced (:reason refused)))
     (is (= [:fixture/link] (:idents refused))))
    (finally (s/close source)))))
+
+(deftest legacy-record-keys-are-found-and-rekeyed
+ ;; db92b849 keyed a record value as the plain map of its fields; so does
+ ;; the codec now, whether or not the record's namespace is loaded.
+ (let [embedding (vector/embedding [0.6 0.8])
+       fact [700 :fixture/vec embedding (+ l/FIRST-TX 1) true]
+       legacy (assoc fact 2 (maps/remove :__struct__ embedding))
+       source (seed (vec (concat (boot-copy 500 l/FIRST-TX key-def) (boot-copy 502 l/FIRST-TX vec-def))))
+       target (fj/open-fresh) scratch (fj/open-fresh)]
+  (try
+   (fj/commit-raw! source (mapv (fn [idx] [:put (l/key-for 1 idx legacy) (erlang/term_to_binary fact)])
+                                (index/indexes-for sch :fixture/vec)))
+   (is (= (l/key-for 1 :eavt fact) (l/key-for 1 :eavt legacy)))
+   (let [inspected (audit/inspect-store source 1)]
+    (is (= 7 (get-in inspected [:indexes :eavt])))
+    (drain (r/begin! source target bound))
+    (let [proof (verify/verify! source target scratch bound)]
+     (is (= 7 (:datoms proof)))
+     (is (= (erlang/term_to_binary fact) (fj/raw-get target (l/key-for 2 :eavt fact))))))
+   (finally (s/close source) (s/close target) (s/close scratch)))))

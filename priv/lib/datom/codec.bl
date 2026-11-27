@@ -49,7 +49,7 @@
 ; one, then encode fixed-width big-endian. 8 bytes covers the entity-id
 ; and transaction range with room to spare.
 
-(ns datom.codec)
+(ns datom.codec (:require [datom.value-codec]))
 
 (def INDEX-VERSION 2)
 
@@ -505,6 +505,23 @@
     (erlang/is_list v)
       (erlang/iolist_to_binary
         (to-list [(tag-byte (if (= 1 encoding) TAG-LIST TAG-VECTOR)) (encode-seq encoding (to-list v)) (tag-byte 0)]))
+
+    ; A declared payload RECORD (datom.value-codec PAYLOAD-RECORDS: a file,
+    ; an embedding, a time interval) keys as the map of its fields, which is
+    ; what `map?` gives when its namespace is loaded. Decided from the raw
+    ; struct tag, so a process that never loaded datom.vector (the offline
+    ; converter) computes the same key as the runtime that wrote it, instead
+    ; of falling to the opaque-term branch below. Runtimes through db92b849
+    ; wrote these keys; a converter keying them opaquely refused them as
+    ; source-key mismatches and would have re-keyed them wrongly.
+    (some? (datom.value-codec/payload-record v))
+      (let [fields (maps/remove :__struct__ v)
+            ks (sorted-keys fields)]
+        (erlang/iolist_to_binary
+          (to-list [(tag-byte TAG-MAP)
+                    (encode-count (count ks))
+                    (encode-seq encoding ks)
+                    (encode-seq encoding (mapv (fn [k] (maps/get k fields)) ks))])))
 
     ; A SORTED collection encodes exactly as its hashed sibling.
     ; `(= (sorted-set 1 2) #{1 2})` is true — sortedness is an INDEX
