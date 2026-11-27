@@ -110,5 +110,6 @@ system *is*; the plan says how to get there.
 | not built | per-realm pages under one console: a shared VM serves no dashboard (its pages read one root) |
 | built | **namespace isolation by realm**: a project's namespaces compile into modules named from its realm (`R<key>`); a declared `:shadow` replaces a library namespace for that realm only; `:uses` shares source by content hash (`S<hash>`); an undeclared replacement of a library namespace is refused with a named error; a closed realm's modules are deleted |
 | built | a client that disconnects cancels its command |
+| built | **a working directory per command**: the client's cwd, conveyed to what it spawns; every bl path API resolves against it through one resolver (`BeamLisp/resolve_path`, see [`caveats.md`](caveats.md#1-sharing-a-vm-what-is-isolated-and-what-is-not)) |
 | not built | project-local environment in a shared VM: a project's `:env` is still written to the node's OS environment (FUP-151) |
 | not built | the content-addressed cache for realm-local code (FUP-155): it loads from source, interpreted |
