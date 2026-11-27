@@ -360,3 +360,62 @@
         (= tag LANE-DATOM) (decode-datom b)
         :else (decode b)))))
 
+
+;; ── the payload table: what a store can hold, for writer AND reader ─
+;;
+;; One declaration of every slot lane and every record a datom value may be,
+;; consulted by the writer's type admission (datom.schema) and by the strict
+;; offline reader (datom.offline.layout). A lane or record that is not here
+;; cannot be admitted by the typed writer and is refused, by name, offline —
+;; so a new payload kind cannot reach disk without becoming readable by the
+;; converter in the same change (test/bl/datom/payload_table_test.bl).
+;;
+;; :fixed n     the payload is exactly n bytes (lane byte included)
+;; :bool        two bytes, the second 0 or 1
+;; :text        raw UTF-8 after the lane byte
+;; :datom       the packed datom lane; its v is itself a slot payload
+;; :etf offset  term_to_binary starting at `offset`
+
+(def LANES
+  {LANE-LONG {:shape :fixed :size 9}
+   LANE-FLOAT {:shape :fixed :size 9}
+   LANE-BOOL {:shape :bool}
+   LANE-STR {:shape :text}
+   LANE-KEYWORD {:shape :text}
+   LANE-DATOM {:shape :datom}
+   LANE-ESC {:shape :etf :offset 1}
+   LEGACY-ETF {:shape :etf :offset 0}})
+
+;; Records are keyed by their struct tag (datom.schema is a leaf below the
+;; namespaces that define them, so the tags are spelled here and pinned to
+;; the actual constructors by the table test). :type is the value type whose
+;; typed writer produces the record; :db.type/term admits any term.
+(def PAYLOAD-RECORDS
+  {:Elixir.BeamLisp.Record.Datom.File.DFile
+     {:type :db.type/file :fields #{:sha :size :media-type}}
+   :Elixir.BeamLisp.Record.Datom.Vector.DVec
+     {:type :db.type/vector :fields #{:dim :body}}
+   :Elixir.BeamLisp.Record.Datom.Time.Interval
+     {:type :db.type/time :fields #{:from :to :resolution :calendar}}
+   :Elixir.BeamLisp.Record.Datom.Time.IntervalSet
+     {:type :db.type/term :fields #{:spans}}})
+
+(defn payload-record
+  "The PAYLOAD-RECORDS entry for raw value `v` when it is a declared record
+   whose fields are within its declaration, else nil. Raw map inspection
+   only: no protocol dispatch, so it is safe on undecoded-trust data."
+  [v]
+  (when (and (erlang/is_map v) (maps/is_key :__struct__ v))
+    (let [entry (maps/get (maps/get :__struct__ v) PAYLOAD-RECORDS nil)]
+      (when (and entry
+                 (every? (fn [k] (contains? (:fields entry) k))
+                         (to-list (maps/keys (maps/remove :__struct__ v)))))
+        entry))))
+
+(defn typed-record-admitted?
+  "Writer side: a record-shaped value for typed attribute `t` must be a
+   declared record of that type. Plain maps keep their structural check."
+  [v t]
+  (if (and (erlang/is_map v) (maps/is_key :__struct__ v))
+    (= t (:type (payload-record v)))
+    true))

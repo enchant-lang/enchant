@@ -1,0 +1,62 @@
+;; One payload table (datom.value-codec LANES / PAYLOAD-RECORDS) is consulted
+;; by the typed writer and by the strict offline reader. Every lane the writer
+;; emits and every record it persists must read back offline.
+(ns datom.payload-table-test
+ (:require [datom :as d] [datom.store :as s] [datom.store-fjall :as fj]
+           [datom.value-codec :as slot] [datom.offline.layout :as l]
+           [datom.file :as file] [datom.vector :as vector] [datom.time :as time]))
+
+(defrecord Impostor [dim body])
+
+(defn embedding [] (vector/embedding [0.6 0.8 0.0]))
+(defn records []
+ [(file/->DFile (crypto/hash :sha256 "x") 1 "text/plain")
+  (embedding)
+  (time/interval :year 2026 :month 6)
+  (time/interval-set [(time/interval :year 2025) (time/interval :year 2026)])])
+
+(deftest the-record-table-names-the-actual-constructors
+ (is (= (set (keys slot/PAYLOAD-RECORDS))
+        (set (mapv #(maps/get :__struct__ %) (records)))))
+ (doseq [r (records)]
+  (is (= (:fields (slot/payload-record r)) (set (keys (maps/remove :__struct__ r)))))))
+
+(deftest every-written-lane-and-record-reads-back-strictly
+ (let [values (into [1 -7 9223372036854775807 (erlang/bsl 1 70) 1.5 true false "text" :kw/name nil
+                     [1 "two" :three] {:a [1 2]} #{1 2} (list 1 2)]
+                    (records))]
+  (doseq [v values]
+   (let [raw (slot/encode-slot [42 :fixture/value v l/FIRST-TX true])]
+    (is (contains? slot/LANES (l/byte-at raw 0)))
+    (is (= (slot/decode-slot raw) (l/checked-slot raw)))
+    ;; The value's own payload, as the datom lane embeds it, is a lane too.
+    (is (contains? slot/LANES (l/byte-at (slot/encode v) 0)))))
+  ;; And the legacy whole-datom ETF envelope of the same values.
+  (doseq [v values]
+   (let [raw (erlang/term_to_binary [42 :fixture/value v l/FIRST-TX true])]
+    (is (= (slot/decode-slot raw) (l/checked-slot raw)))))))
+
+(deftest undeclared-lanes-and-records-refuse-offline
+ (is (= :offline-invalid-slot
+        (try (l/checked-slot (erlang/list_to_binary (list 7 1 2 3))) nil
+         (catch error (:kind (ex-data error))))))
+ (is (= :offline-invalid-slot
+        (try (l/checked-slot (slot/encode-slot [42 :fixture/value (->Impostor 1 "abcd") l/FIRST-TX true])) nil
+         (catch error (:kind (ex-data error)))))))
+
+(deftest a-store-written-by-the-runtime-reads-back-offline
+ (let [c (d/connect-with (fj/open (s/fresh-path ".payload-table"))
+          [{:db/ident :chunk/embedding :db/valueType :db.type/vector}
+           {:db/ident :chunk/when :db/valueType :db.type/time}
+           {:db/ident :chunk/term :db/valueType :db.type/term}])]
+  (try
+   (d/transact! c [{:db/id -1 :chunk/embedding (embedding) :chunk/when (time/interval :year 2026)
+                    :chunk/term (last (records))}])
+   (let [rows (fj/raw-page (:store c) (l/bytes [1]) nil (l/bytes [1 255]) 4096 16777216)]
+    (is (pos? (count (:entries rows))))
+    (doseq [[_ raw] (:entries rows)]
+     (is (= (slot/decode-slot raw) (l/checked-slot raw)))))
+   ;; The typed writer admits only declared records of the attribute's type.
+   (is (some? (try (d/transact! c [{:db/id -1 :chunk/embedding (->Impostor 1 (erlang/list_to_binary (list 0 0 128 63)))}]) nil
+               (catch error error))))
+   (finally (d/close! c)))))
