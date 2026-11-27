@@ -233,13 +233,34 @@
                             st (if (and (erlang/is_tuple current)
                                         (erlang/== :ok (erlang/element 1 current)))
                                  (erlang/element 2 current) nil)]
-                        (when (and (erlang/is_tuple st) (erlang/< 0 (erlang/element 2 st)))
+                        ;; A shim whose old version is still leased (a server
+                        ;; started from this namespace holds its code) keeps its
+                        ;; forwarding routes instead: every def stays callable
+                        ;; through them, and a later settle exports them once the
+                        ;; lease ends. A load must never fail on this rebuild —
+                        ;; least of all a load by ANOTHER member of the realm,
+                        ;; whose settle walks the env they share.
+                        (when (and (erlang/is_tuple st) (erlang/< 0 (erlang/element 2 st))
+                                   (erlang/not (BeamLisp.Env/code_publication_blocked?
+                                                 (BeamLisp.Emit/module_for ns))))
                           (let [mod (BeamLisp.Emit/module_for ns)
                                 all_defs (BeamLisp.Env/ns_defs ns)
-                                beam (compile_shim mod all_defs ns)]
-                            (BeamLisp.Env/publish_binaries! (list beam) (erlang/element 3 st))
-                            (ets/match_delete :beam_lisp_vars (tuple (tuple env :fwd ns :_ :_) :_))
-                            (BeamLisp.Env/put_key (tuple :shim_state ns)
-                              (tuple (erlang/map_size all_defs) 0 (erlang/element 3 st)))
-                            (BeamLisp.Env/mark_emitted ns mod))))))))))))))
+                                beam (compile_shim mod all_defs ns)
+                                published (try (BeamLisp.Env/publish_binaries! (list beam) (erlang/element 3 st)) true
+                                            (catch e
+                                              (let [reason (if (erlang/is_map e) (maps/get :original e nil) nil)]
+                                                (if (and (erlang/is_tuple reason)
+                                                         (erlang/== 2 (erlang/tuple_size reason))
+                                                         (or (erlang/== :code_leased (erlang/element 1 reason))
+                                                             (erlang/== :code_in_use (erlang/element 1 reason))))
+                                                  false
+                                                  (erlang/apply :erlang :raise
+                                                    (list __EXCEPTION_KIND__
+                                                          (if (erlang/== :exit __EXCEPTION_KIND__) (erlang/element 2 e) e)
+                                                          __STACKTRACE__))))))]
+                            (when published
+                              (ets/match_delete :beam_lisp_vars (tuple (tuple env :fwd ns :_ :_) :_))
+                              (BeamLisp.Env/put_key (tuple :shim_state ns)
+                                (tuple (erlang/map_size all_defs) 0 (erlang/element 3 st)))
+                              (BeamLisp.Env/mark_emitted ns mod)))))))))))))))
   :ok)
