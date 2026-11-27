@@ -31,7 +31,7 @@
 
 (ns vm.core
   (:require [vm.owner :as owner] [vm.scope :as scope] [vm.osenv :as osenv] [env]
-            [bl.source-imports :as source-imports]))
+            [vm.spec :as vspec] [bl.source-imports :as source-imports]))
 
 ;; The one grant a project VM must NEVER carry: node-wide halt. A command that
 ;; wants to end its sandbox calls `vm.scope/halt`, which is substrate, not a
@@ -50,25 +50,61 @@
 (def REALM-KEY-ROW :realm_key)
 (def REALM-DECL-ROW :realm_decl)
 
-(defn- mark-realm!
-  "Record, IN the realm's env, whose it is: its key and what its project declares about
-   the namespaces it owns. The loader reads both through the env chain, so they follow
-   the env into every process spawned under it, and are gone with it when it is
-   destroyed. A spec with no key (a test's bare spec) is no realm: nothing is recorded,
-   and its loads behave as before."
-  [e spec]
-  (when (some? (:key spec))
-   ;; Resolve constants before installing realm_key changes name resolution.
-   ;; No namespace lookup should happen in the half-configured new scope.
-   (let [key-row REALM-KEY-ROW decl-row REALM-DECL-ROW paths-row :realm_uses_paths]
-    ;; this realm's loads are written to <root>/.bl/realm-sources.v1 for the
-    ;; checkout client (loader.bl); the manifest exists from the era's start
-    (BeamLisp.Loader/source_manifest_begin (:root spec))
-    (env/with-env e
-      (fn []
-        (BeamLisp.Env/put_key (tuple key-row) (:key spec))
-        (BeamLisp.Env/put_key (tuple decl-row) (:decl spec))
-        (BeamLisp.Env/put_key (tuple paths-row) (or (:uses-paths spec) {})))))))
+(defn- realm-identity
+  "The key and declaration a realm env is made with. A spec from `vm.spec/read`
+   carries both (the key is the hash of the project root). A bare spec (a
+   test's, a tool's) gets a key derived from its id and root — bounded and stable,
+   so reopening it reuses its module-name atoms, and distinct per id, so two bare
+   VMs over one directory never share (or retire) each other's modules — and an
+   empty declaration. There is no keyless realm: its code would be published
+   under the platform's module names and shared by every realm in the VM."
+  [spec]
+  (let [root (:root spec)
+        key (or (:key spec)
+                (if (or (some? (:id spec)) (string? root))
+                  (subs (erlang/apply :string :lowercase
+                          (list (erlang/apply :binary :encode_hex
+                                  (list (erlang/apply :crypto :hash
+                                          (list :sha256 (str "bare-realm:" (:id spec) "|" root)))))))
+                        0 vspec/REALM-KEY-LEN)
+                  (throw (ex-info "a realm needs a :key, an :id or a :root" {:spec (dissoc spec :env)}))))
+        decl (or (:decl spec)
+                 (let [r (when (string? root) (Path/expand root))]
+                   {:shadow [] :uses {} :overrides (if r (str r "/overrides") "") :root r}))]
+    {:key key :decl decl}))
+
+(defn realm-env
+  "THE constructor of a realm env: fork the warm base with the realm's caps and
+   heap ceiling, and record, IN that env and before any code runs in it, whose it
+   is — its key, what its project declares about the namespaces it owns, and the
+   paths of its declared shared sources. The loader reads these through the env
+   chain (`BeamLisp.Loader/claim_namespace`, `do_load`), so they follow the env
+   into every process spawned under it and are gone with it when it is destroyed.
+   Returns {:env e :key k :decl d}."
+  [spec]
+  (let [base (or (:base spec) :global)
+        caps (vm-caps spec)
+        heap (:max-heap-words spec)
+        {:keys [key decl]} (realm-identity spec)
+        ;; Resolve constants before installing realm_key changes name resolution.
+        ;; No namespace lookup should happen in the half-configured new scope.
+        key-row REALM-KEY-ROW decl-row REALM-DECL-ROW paths-row :realm_uses_paths
+        uses-paths (or (:uses-paths spec) {})
+        e (if (nil? heap)
+            (env/fork base {:caps caps})
+            (env/fork base {:caps caps :max-heap-words heap}))]
+    (try
+      ;; a PROJECT realm's loads are written to <root>/.bl/realm-sources.v1 for
+      ;; the checkout client (loader.bl); the manifest exists from the era's start
+      (when (and (some? (:key spec)) (string? (:root spec)))
+        (BeamLisp.Loader/source_manifest_begin (:root spec)))
+      (env/with-env e
+        (fn []
+          (BeamLisp.Env/put_key (tuple key-row) key)
+          (BeamLisp.Env/put_key (tuple decl-row) decl)
+          (BeamLisp.Env/put_key (tuple paths-row) uses-paths)))
+      {:env e :key key :decl decl}
+      (catch error (env/destroy e) (throw error)))))
 
 (defn spawn-vm
   "Materialize a VM from `spec`. Forks a capped env off the warm `:base` (or
@@ -78,12 +114,9 @@
   (owner/start)
   (let [base (or (:base spec) :global)
         caps (vm-caps spec)
-        heap (:max-heap-words spec)
-        e (if (nil? heap)
-            (env/fork base {:caps caps})
-            (env/fork base {:caps caps :max-heap-words heap}))]
+        realm (realm-env spec)
+        e (:env realm)]
     (try
-     (mark-realm! e spec)
      (when (seq (:source-imports spec))
       (env/with-env e
        #(source-imports/activate! {:root (:root spec) :paths (:source-paths spec)
@@ -97,9 +130,9 @@
          (BeamLisp.Loader/with_load_path (or (:root spec) (File/cwd!))
           (fn [] (BeamLisp.Ns.Rt/invoke admit (list (:decl spec)))))))))
     {:id (:id spec)
-     :key (:key spec)
+     :key (:key realm)
      :alias (:alias spec)
-     :decl (:decl spec)
+     :decl (:decl realm)
      :root (:root spec)
      ;; the tree's declared periodic work rides on the VM value: the manager arms
      ;; it from here (`vm.sched/start-for` reads `:schedules`), so a VM that drops
