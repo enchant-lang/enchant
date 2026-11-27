@@ -514,7 +514,7 @@
 ;; (`claim_namespace`, called by `BeamLisp.Env/declare_ns`: an `(ns …)` form, an
 ;; `in-ns`, a deferred `:require`), or when the loader loads its file (`do_load`),
 ;; whichever comes first. Either way the answer is written once, in the env that
-;; holds the realm's key, from facts the realm's constructor recorded
+;; declares it (beside its definitions), from facts the realm's constructor recorded
 ;; (`vm.core/realm-env`), so neither the name alone nor the process that happened
 ;; to trigger the load decides it. An entry file (`bl run FILE`, `bl serve FILE`)
 ;; is never `do_load`ed; its `(ns …)` form is what claims it.
@@ -945,12 +945,6 @@
 
 ;; ── claiming a namespace for the realm that declares it ─────────────────────
 
-(defn- realm_owner_env
-  "The innermost env on the caller's chain that holds a realm key, or nil."
-  []
-  (Enum/find (BeamLisp.Env/chain)
-    (fn [env] (ets/member :beam_lisp_vars (tuple env :realm_key)))))
-
 (defn- row_present?
   [k]
   (let [r (BeamLisp.Env/lookup k)]
@@ -958,7 +952,7 @@
 
 (defn claim_namespace
   "Decide, once per realm, the module home of namespace `ns` as it is DECLARED in
-   the calling env, and record it in the env that holds the realm's key.
+   the calling env, and record it in that env.
 
    `BeamLisp.Env/declare_ns` calls this for every declaration (an `(ns …)` form,
    `in-ns`, a deferred `:require`), so a namespace that never goes through
@@ -997,15 +991,12 @@
             :else
             (let [home (cond (erlang/not owned) :realm
                              (decl_has? decl :shadow ns) :shadow
-                             :else :tier)
-                  owner (realm_owner_env)
-                  write (fn []
-                          (if (erlang/== home :tier)
-                            (BeamLisp.Env/put_key (tuple :realm_tier ns) true)
-                            (BeamLisp.Env/put_key (tuple :realm_local ns) (segment_for ns home realm))))]
-              (if (or (erlang/== nil owner) (erlang/== owner (BeamLisp.Env/env_id)))
-                (write)
-                (BeamLisp.Env/with_env owner write))
+                             :else :tier)]
+              ;; In the declaring env, beside the definitions it is about to
+              ;; hold — where `do_load` records a loaded namespace too.
+              (if (erlang/== home :tier)
+                (BeamLisp.Env/put_key (tuple :realm_tier ns) true)
+                (BeamLisp.Env/put_key (tuple :realm_local ns) (segment_for ns home realm)))
               :ok)))))))
 
 ;; The module-name segment a realm-local namespace sits under. A realm's own and
