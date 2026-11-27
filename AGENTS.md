@@ -69,7 +69,8 @@ Requests carry their own cwd, argv and environment. Runtime source changes
 replace that VM before the next request. Project edits keep the compiler VM:
 pure document analysis reuses its environment and content caches; a realm that
 has executed project definitions retires before running changed code. Automatic
-VMs skip dashboards and project schedules and remain running until stopped; use
+VMs skip dashboards and project schedules, run detached in their own scope, and
+idle out after 15 minutes unused (`--idle N` / `:warm-idle N` to change); use
 `./bin/bl realm stop` to stop it explicitly.
 
 Use `./bin/bl --cold ...` when a check needs a fresh VM. The first command and

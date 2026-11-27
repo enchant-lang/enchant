@@ -403,33 +403,22 @@ fn stop_checkout_daemon(root: &Path) -> bool {
     false
 }
 
-fn checkout_memory_bound(command: Command) -> Command {
-    #[cfg(target_os = "linux")]
-    {
-        let runtime = PathBuf::from(format!("/run/user/{}", unsafe { libc_getuid() }));
-        if runtime.join("systemd/private").exists() {
-            return checkout_scope(command);
-        }
-    }
-    command
+#[cfg(test)]
+fn checkout_scope(command: Command) -> Command {
+    user_scope(command, format!("bl-checkout-{}-{}", std::process::id(), now_secs()), true)
 }
 
-fn checkout_scope(command: Command) -> Command {
+/// `command` run in a scope `unit` of the USER's service manager: its own cgroup,
+/// so a VM started from inside another unit (a `work serve` service, a `work run`
+/// job) is not stopped with it. `memory_bound` caps it (4G, 512M swap), as every
+/// checkout and command VM is.
+fn user_scope(command: Command, unit: String, memory_bound: bool) -> Command {
     let mut bounded = Command::new("systemd-run");
-    bounded.arg(format!(
-        "--unit=bl-checkout-{}-{}",
-        std::process::id(),
-        now_secs()
-    ));
-    bounded.args([
-        "--user",
-        "--scope",
-        "--quiet",
-        "--collect",
-        "--property=MemoryMax=4G",
-        "--property=MemorySwapMax=512M",
-        "--",
-    ]);
+    bounded.arg(format!("--unit={unit}"));
+    if memory_bound {
+        bounded.args(["--property=MemoryMax=4G", "--property=MemorySwapMax=512M"]);
+    }
+    bounded.args(["--user", "--scope", "--quiet", "--collect", "--"]);
     // systemd-run resolves its bus using XDG_RUNTIME_DIR. Restore the caller's
     // original runtime directory only in the executed CLI (including test sockets).
     bounded.args(["env", "-u", "XDG_RUNTIME_DIR"]);

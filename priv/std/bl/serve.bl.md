@@ -52,7 +52,7 @@ file; what a developer opens is `http://web.<project>.test`.
   ([default] (or @port-override default))
   ([name default]
    (let [n (name-str name)
-         root (BeamLisp/cwd)
+         root (u/project-root)
          want (or @port-override (declared n) default)
          r (vm.ports/claim
              n want
@@ -70,7 +70,7 @@ file; what a developer opens is `http://web.<project>.test`.
    or nil when the tree declares none. The number is a PREFERENCE: the registry
    is what decides whether it is this process's to take."
   [name]
-  (get-in (env/project (BeamLisp/cwd)) [:ports (name-str name) :port]))
+  (get-in (env/project (u/project-root)) [:ports (name-str name) :port]))
 ```
 
 ## The access log's shape
@@ -99,7 +99,7 @@ foreground-server shape, not a log shape.
    bool}}` — or nil when it declares none. A declaration is a PREFERENCE: the
    flag and the program's own literal both outrank it."
   []
-  (let [v (get-in (env/project (BeamLisp/cwd)) [:serve :access-log :pretty])]
+  (let [v (get-in (env/project (u/project-root)) [:serve :access-log :pretty])]
     (if (or (= true v) (= false v)) v nil)))
 
 (defn pretty
@@ -160,7 +160,7 @@ server; a program that starts its server and returns parks here forever.
       (try
         (BeamLisp/with_argv (u/to-list (or (:dd st) []))
           (fn []
-            (let [project (env/project (BeamLisp/cwd))
+            (let [project (env/project (u/project-root))
                   entry (u/resolve target)
                   policy (:loading project)]
               (when (nil? policy)
