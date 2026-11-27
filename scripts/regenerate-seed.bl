@@ -211,7 +211,11 @@
                [:beam_lisp_native_start_code :protected :set]]]
   (when-not (erlang/is_pid owner) (throw (ex-info "Actual Env is absent" {:kind :bootstrap-native-env-missing})))
   (doseq [[table protection type] tables]
-   (when-not (and (= owner (ets/info table :owner)) (= protection (ets/info table :protection))
+   ;; Shared public tables belong to Env's table keeper so that no Env death
+   ;; deletes them; Env's custody tables stay owned by the actual Env.
+   (when-not (and (= (if (= :public protection) (Process/whereis :Elixir.BeamLisp.Env.TableKeeper) owner)
+                     (ets/info table :owner))
+                  (= protection (ets/info table :protection))
                   (= type (ets/info table :type)))
     (throw (ex-info "Actual native table custody mismatch"
                    {:kind :bootstrap-native-table-custody :table table}))))
