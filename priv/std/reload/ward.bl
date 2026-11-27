@@ -329,7 +329,7 @@
       (let [mons (doall (map (fn [pid] (erlang/monitor :process pid)) mine))]
         (doseq [pid mine] (erlang/exit pid :shutdown))
         (let [deadline (+ (erlang/monotonic_time :millisecond) REAP-GRACE-MS)]
-          (doseq [[pid mon] (map vector mine mons)]
+          (doseq [[pid mon] (map (fn [p m] [p m]) mine mons)]
             (let [left (max 0 (- deadline (erlang/monotonic_time :millisecond)))]
               (receive
                 [:DOWN m :process _ _] :when (= m mon) :ok
