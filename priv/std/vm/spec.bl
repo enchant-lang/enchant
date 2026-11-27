@@ -158,6 +158,7 @@
      :base (or (:base merged) :global)
      :caps (or (:caps merged) :all)
      :max-heap-words (:max-heap-words merged)
+     :module-budget (:module-budget merged)
      :apps (or (:apps merged) {})
      :ports (or (:ports merged) {})
      :schedules decls}))

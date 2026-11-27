@@ -446,12 +446,17 @@
                                   from-lane (Process/get :bl_loader_lane)
                                   me (erlang/self)
                                   loading (Process/get :bl_loading)
+                                  ;; the command a lane's job loads for: its modules
+                                  ;; are charged to it (Env module budget)
+                                  request (or (Process/get :bl_module_request) me)
                                   action (cond
                                            lane-key
                                            (fn []
                                              (Process/put :bl_loader_lane lane-key)
+                                             (Process/put :bl_module_request request)
                                              (try (erlang/apply run_action (list))
-                                               (finally (Process/delete :bl_loader_lane))))
+                                               (finally (Process/delete :bl_loader_lane)
+                                                        (Process/delete :bl_module_request))))
                                            ;; a lane's job served by the VM's loader runs
                                            ;; as that lane: its file locks are re-entrant
                                            ;; and its in-progress loads are a cycle, as

@@ -9,8 +9,16 @@
 ;; not exist is the fixture, and the loader refuses such a reference in a
 ;; file's own source.
 (BeamLisp/eval "(ns eval-closed-test)\n(defn- deliberately-unbound-borrowed-helper [] closed-expression-intentionally-unbound)")
+(defn- demand-load!
+ "A reference into a namespace its owner requires by alias is demand-driven: the
+  namespace loads on the first call, not with its requirer. Resolve the way that
+  call would, so whether a helper is bound never depends on what ran before."
+ [ns]
+ (when (and (string? ns) (not (BeamLisp.Env/loaded_ns? ns)))
+  (try (BeamLisp.Loader/ensure_loaded ns) (catch _ nil))))
 (defn- unresolved-globals [expression]
  (let [global? (= :global (:op expression))
+       _ (when global? (demand-load! (:ns expression)))
        raw (when global? (BeamLisp.Env/lookup (tuple (:ns expression) (:name expression))))
        resolved? (when global?
                    (if (= :exact (:lookup expression))
@@ -133,17 +141,21 @@
  (is (nil? (Process/get :closed-test-tenant))))
 
 (deftest repeated-expressions-do-not-create-code-or-intern-source-names
- (result "(+ 20 22)")
- (let [atoms (erlang/system_info :atom_count) modules (count (code/all_loaded))]
-  (doseq [index (range 30)]
-   (is (= :refused (:status (closed/check (str ":closed-new-unknown-keyword-" index)))))
-   (let [r (closed/run "(host/binary)" {:max-heap-words 32768 :max-data-bytes 4194304
-                  :operations {"host/binary" {:effect :read :fn
-                    (fn [] (let [value (binary/copy "x" 2097152)] (erlang/garbage_collect) value))}}})]
-  (is (= :error (:status r))) (is (= :worker-exit (:kind r))))
- (is (= 42 (:value (result "(+ 20 22)")))))
-  (is (= atoms (erlang/system_info :atom_count)))
-  (is (= modules (count (code/all_loaded))))))
+ ;; A delta against a baseline taken here, after one warm-up round of every
+ ;; path below: whatever the VM had loaded before this test (other files, a
+ ;; lazily loaded dependency of the first round) is outside the measurement.
+ (let [round (fn [index]
+               (is (= :refused (:status (closed/check (str ":closed-new-unknown-keyword-" index)))))
+               (let [r (closed/run "(host/binary)" {:max-heap-words 32768 :max-data-bytes 4194304
+                              :operations {"host/binary" {:effect :read :fn
+                                (fn [] (let [value (binary/copy "x" 2097152)] (erlang/garbage_collect) value))}}})]
+                 (is (= :error (:status r))) (is (= :worker-exit (:kind r))))
+               (is (= 42 (:value (result "(+ 20 22)")))))]
+  (round "warm-up")
+  (let [atoms (erlang/system_info :atom_count) modules (count (code/all_loaded))]
+   (doseq [index (range 30)] (round index))
+   (is (= 0 (- (erlang/system_info :atom_count) atoms)) "no atom was interned by 30 more rounds")
+   (is (= 0 (- (count (code/all_loaded)) modules)) "no module was loaded by 30 more rounds"))))
 
 (deftest partial-language-and-error-data-have-explicit-safe-boundaries
  (is (= :refused (:status (closed/check "((fn [& xs] (recur xs)) 1)"))))
