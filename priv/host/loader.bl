@@ -2453,6 +2453,15 @@
 
       (erlang/not (erlang/== nil kind)) false
 
+      ;; The source does not declare `member`, so only running the provider
+      ;; could show a macro that another macro generates. Analysis (compilation
+      ;; under `without_initialization`) never runs code: an undeclared member of
+      ;; a provider that is not already loaded is not a macro, and the caller
+      ;; reports it as unresolved instead of loading the whole provider.
+      (and (erlang/== true (Process/get :bl_loader_initialization_blocked))
+           (erlang/not (BeamLisp.Env/loaded_ns? provider)))
+        false
+
       (resolvable? provider)
         (do (load_provider provider) true)
 

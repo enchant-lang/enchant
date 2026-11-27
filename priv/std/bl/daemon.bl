@@ -105,9 +105,17 @@
     ;; which realm served this command, for the session that accepted it
     ;; (`vm.session/REQUEST-REALM`): its stop closes the realms it opened, not another session's
     (erlang/put :vm_request_realm (:root vm))
-    (mgr/run (:id vm)
-             (client-environment os-env)
-             (fn [] (run-client argv cwd)))))
+    ;; the command's id for the VM's module budget: what its loads cost is its
+    ;; own, and given back when it ends (Env/module_budget)
+    (let [request (erlang/make_ref)]
+      (erlang/put :bl_module_request request)
+      (try
+        (mgr/run (:id vm)
+                 (client-environment os-env)
+                 (fn [] (run-client argv cwd)))
+        (finally
+          (erlang/erase :bl_module_request)
+          (BeamLisp.Env/module_budget_release! :request request))))))
 
 (defn boot-manager
   "Start the global VM manager (idempotent). The daemon's Elixir boot calls this

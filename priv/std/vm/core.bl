@@ -90,6 +90,8 @@
         ;; No namespace lookup should happen in the half-configured new scope.
         key-row REALM-KEY-ROW decl-row REALM-DECL-ROW paths-row :realm_uses_paths
         uses-paths (or (:uses-paths spec) {})
+        budget-row :realm_module_budget
+        budget (when (map? (:module-budget spec)) (:module-budget spec))
         e (if (nil? heap)
             (env/fork base {:caps caps})
             (env/fork base {:caps caps :max-heap-words heap}))]
@@ -102,7 +104,9 @@
         (fn []
           (BeamLisp.Env/put_key (tuple key-row) key)
           (BeamLisp.Env/put_key (tuple decl-row) decl)
-          (BeamLisp.Env/put_key (tuple paths-row) uses-paths)))
+          (BeamLisp.Env/put_key (tuple paths-row) uses-paths)
+          ;; env.bl `:module-budget`: this realm's module ceilings (Env/module_budget)
+          (when budget (BeamLisp.Env/put_key (tuple budget-row) budget))))
       {:env e :key key :decl decl}
       (catch error (env/destroy e) (throw error)))))
 
@@ -256,6 +260,9 @@
     ;; realm's, so it goes before the realm's modules are retired
     (when (erlang/function_exported :Elixir.BeamLisp.Loader.Server :stop_lane 1)
       (BeamLisp.Loader.Server/stop_lane env-id))
+    ;; and its share of the VM's module budget
+    (when (and (some? (:key vm)) (erlang/function_exported :Elixir.BeamLisp.Env :module_budget_release! 2))
+      (BeamLisp.Env/module_budget_release! :realm (:key vm)))
     (env/destroy (:env vm))
     (let [children (retire (:env vm))]
      (assoc r :status (:status children) :pending (:pending children)
