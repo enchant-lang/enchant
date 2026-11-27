@@ -6,7 +6,7 @@ A namespace name is a claim on a BEAM module name. Two projects in one VM that d
 |---|---|---|---|
 | `:tier` | std, lib, boot, compat, build: the platform | `BeamLisp.Ns.<Ns>`, loaded once per VM | the build only |
 | `:realm` | a project file no tier owns | `BeamLisp.Ns.R<key>.<Ns>` | that project |
-| `:shadow` | a project file that replaces a tier namespace, for this realm only | `BeamLisp.Ns.R<key>.<Ns>` | that project, **if `env.bl` declares it** |
+| `:shadow` | a project file that replaces a tier namespace, for this realm only | `BeamLisp.Ns.R<key>.<Ns>` | that project, **if `env.bl` declares it, or a `-p` / `:paths` directory of the realm defines it** |
 | `:shared` | a project file declared shared with a content hash | `BeamLisp.Ns.S<hash>.<Ns>` | every project declaring that hash |
 | `:refuse` | a project file whose name a tier owns, undeclared | none | nobody: a named load error |
 
@@ -20,7 +20,10 @@ A namespace name is a claim on a BEAM module name. Two projects in one VM that d
 ```
 
 - **Shadowing is allowed, within the realm.** It exists so a project can carry an improved library until the improvement merges into main; the diff between the shadow and the library *is* the change to merge. Other realms, the gateway and the console keep the library's version, and library namespaces already linked to the original keep calling it.
-- **An undeclared shadow is refused**, naming the namespace, the file, the library's owner and the line to add. This keeps a stray file, or a `priv/std` left on `BEAM_LISP_PATH`, from silently replacing platform code (FUP-152).
+- **A `-p` or `:paths` directory is a declaration.** The same argv means the same code cold and in a realm. Cold, such a directory is first on the search path, so a library namespace it defines replaces the platform's. In a realm, the namespaces the directory defines that a library tier (lib, compat) also ships are the realm's shadows, as if listed in `:shadow`: recorded when the directory joins the realm's path (`Env/add_search_path` → `Loader/note_path_shadows!`, for env.bl `:paths` when a command binds the project and for every `-p`), compiled as `R<key>`, seen by that realm only, even when the VM already runs the platform's copy (`Loader/loaded_for?`: a shadow is loaded only when the realm loaded its own; a deferred `:require` of one loads at once, so the compiler never resolves its names against the platform's copy).
+- **A shadow is whole.** A realm that already runs the platform's copy of a namespace (`{:realm_tier ns}`, written the first time the realm resolves it to the VM's copy) refuses a directory that would shadow it, naming both files (`-p REFUSED`): code the realm already compiled calls the platform's. Give the realm the directory from its first command, or use another realm.
+- **The runtime's own namespaces are never shadowed by a directory.** A directory's copy of a boot, build or std namespace (std unless declared in `:shadow`) is recorded as refused; requiring it from the realm is a named `LOAD REFUSED` listing every such file on the realm's path.
+- **An undeclared shadow is refused**, naming the namespace, the file, the library's owner and the line to add. This keeps a stray file in the working directory, or a `priv/std` left on `BEAM_LISP_PATH`, from silently replacing platform code (FUP-152).
 - **Shared code is declared with its hash.** The hash is of the dependency's source closure. Two projects with the same hash share one module; two with different hashes get two modules and cannot clash. A shared namespace may require only tier or shared namespaces, so it cannot reach into one realm's private code.
 
 ## When the home is decided, and by whom

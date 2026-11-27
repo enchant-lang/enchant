@@ -352,8 +352,15 @@
   (assert_initialization_allowed! ns)
   (let [loading (Process/get :bl_loading (MapSet/new))]
     (cond
-      (or (erlang/== ns "core") (BeamLisp.Env/loaded_ns? ns))
+      (erlang/== ns "core")
       :ok
+
+      ;; a -p / :paths copy of a namespace the runtime itself runs on
+      (path_runtime ns realm)
+      (erlang/error (Elixir.RuntimeError/exception (runtime_shadow_message ns realm)))
+
+      (loaded_for? ns target-env realm)
+      (note_platform_use! ns target-env realm)
 
       (MapSet/member? loading ns)
       :ok
@@ -415,7 +422,9 @@
                   (restore-pdict :bl_load_realm prev_realm)
                   (restore-pdict :bl_search_dirs prev)
                   (restore-pdict :bl_fixed_dirs prev_fixed)))))))))]
-        (timed :loader-wait run-loader)))))
+        (let [r (timed :loader-wait run-loader)]
+          (note_platform_use! ns target-env realm)
+          r)))))
 
 (defn- with_loader_target
   "Run `f` with `:bl_loader_target` bound to `key` (a realm env id: that realm's
@@ -475,7 +484,7 @@
   [ns]
   (cond
     (or (erlang/== ns "core")
-        (BeamLisp.Env/loaded_ns? ns)
+        (loaded_for? ns (Process/get :bl_load_env) (Process/get :bl_load_realm))
         (MapSet/member? (Process/get :bl_loading (MapSet/new)) ns))
     :ok
 
@@ -534,7 +543,7 @@
    `loaded_ns?` inside and short-circuits."
   [ns]
   (assert_initialization_allowed! ns)
-  (if (BeamLisp.Env/loaded_ns? ns)
+  (if (loaded_for? ns (Process/get :bl_load_env) (Process/get :bl_load_realm))
     :ok
     (let [r (find_file ns)]
       (if (ok-result? r)
@@ -548,7 +557,7 @@
           (erlang/apply :global :trans
             (list (tuple (load_lock_resource path) (or (Process/get :bl_loader_requester) (erlang/self)))
                   (fn []
-                    (if (BeamLisp.Env/loaded_ns? ns)
+                    (if (loaded_for? ns (Process/get :bl_load_env) (Process/get :bl_load_realm))
                       :ok
                       (do_load ns path content))))))
         (do_load_miss ns r)))))
@@ -630,11 +639,16 @@
   []
   (let [key (env_row (tuple :realm_key))
         decl (env_row (tuple :realm_decl))
-        paths (env_row (tuple :realm_uses_paths))]
+        paths (env_row (tuple :realm_uses_paths))
+        shadows (env_row (tuple :realm_path_shadows))]
     (if (and (erlang/== nil key) (erlang/== nil decl))
       nil
-      (let [facts (maps/put :key key (maps/put :decl decl (maps/new)))]
-        (if (and paths (erlang/> (maps/size paths) 0)) (maps/put :uses-paths paths facts) facts)))))
+      (let [facts (maps/put :key key (maps/put :decl decl (maps/new)))
+            facts (if (and paths (erlang/> (maps/size paths) 0)) (maps/put :uses-paths paths facts) facts)]
+        (if (erlang/is_map shadows)
+          (maps/put :path-shadows (maps/get :shadow shadows (maps/new))
+            (maps/put :path-runtime (maps/get :runtime shadows (maps/new)) facts))
+          facts)))))
 
 ;; ── the realm's source manifest ─────────────────────────────────────────────
 ;;
@@ -964,7 +978,8 @@
        (namespace_home kind
       (and (erlang/not (erlang/== kind :tier)) (tier_owns? ns))
       (or (decl_has? decl :shadow ns)
-          (and (erlang/not (erlang/== nil ovr)) (under_dir? path ovr)))
+          (and (erlang/not (erlang/== nil ovr)) (under_dir? path ovr))
+          (path_shadow_file? ns path realm))
       (decl_has? decl :uses ns)
       (erlang/not (erlang/== nil key))
       (erlang/not (erlang/== nil decl)))))))
@@ -1063,7 +1078,7 @@
           (row_present? (tuple :realm_tier ns)))
     :ok
     (let [realm (realm_facts)]
-      (if (or (erlang/== nil realm) (BeamLisp.Env/loaded_ns? ns))
+      (if (or (erlang/== nil realm) (loaded_for? ns (BeamLisp.Env/env_id) realm))
         :ok
         (let [key (maps/get :key realm nil)
               decl (maps/get :decl realm nil)
@@ -1076,6 +1091,7 @@
             :else
             (let [home (cond (erlang/not owned) :realm
                              (decl_has? decl :shadow ns) :shadow
+                             (path_shadow ns realm) :shadow
                              :else :tier)]
               ;; In the declaring env, beside the definitions it is about to
               ;; hold — where `do_load` records a loaded namespace too.
@@ -1336,7 +1352,8 @@
 (defn search_path_conflict!
   "`Env/add_search_path` asks, in a realm env, before `dir` joins the path: does
    `dir` hold a different file for a namespace this realm already loaded? Then
-   refuse, naming both files."
+   refuse, naming both files. Otherwise the library namespaces `dir` defines
+   become the realm's shadows (`note_path_shadows!`)."
   [dir]
   (when (realm_facts)
     (Enum/each (ets/match_object :beam_lisp_vars
@@ -1348,7 +1365,198 @@
           (when (and other (erlang/not (erlang/== (BeamLisp.Env/real_path loaded)
                                                  (BeamLisp.Env/real_path other))))
             (erlang/error (Elixir.RuntimeError/exception
-                            (realm_conflict_message ns loaded other))))))))
+                            (realm_conflict_message ns loaded other)))))))
+    (note_path_shadows! dir))
+  :ok)
+
+;; ── a -p directory shadows the library, for its realm ──────────────────────
+;;
+;; The same argv means the same code cold and in a realm. Cold, a `-p` (or env.bl
+;; `:paths`) directory comes first on the search path, so a library namespace it
+;; defines replaces the platform's. In a realm that directory is the realm's, so the
+;; namespaces it defines that a library tier (lib, compat) also ships are the realm's
+;; SHADOWS, as if env.bl listed them in `:shadow`: recorded when the directory joins
+;; the realm's path (`Env/add_search_path`, for env.bl `:paths` when a command binds
+;; the project and for each `-p`), compiled as `R<key>`, seen by this realm only. A
+;; shadow is whole: when the realm already runs the platform's copy of one of them,
+;; the directory is refused, naming both files. The runtime's own namespaces (boot,
+;; build, and std unless declared in `:shadow`) are never shadowed by a directory:
+;; requiring one is a named refusal listing them.
+
+(defn- runtime_tiers [] (list "boot" "build" "std"))
+
+(defn- tier_relatives
+  "Every source under the library tiers as `{relative-path tier-name}`, memoised per
+   tier layout (the image cannot change under a running VM)."
+  []
+  (let [dirs (BeamLisp.Tiers/dirs)
+        key (tuple :bl_tier_relatives dirs)
+        hit (persistent_term/get key nil)]
+    (if (erlang/not (erlang/== nil hit))
+      hit
+      (let [rels (Enum/flat_map (BeamLisp.Tiers/sources)
+                   (fn [path]
+                     (let [d (Enum/find dirs (fn [d] (String/starts_with? path (erlang/iolist_to_binary (list d "/")))))]
+                       (if (erlang/== nil d)
+                         (list)
+                         (list (tuple (erlang/binary_part path (erlang/+ 1 (erlang/byte_size d))
+                                                          (erlang/- (erlang/byte_size path) (erlang/+ 1 (erlang/byte_size d))))
+                                      (Path/basename d)))))))]
+        (persistent_term/put key rels)
+        rels))))
+
+(defn- top_names
+  "The entries directly under `dir`, as a set (empty when it cannot be listed)."
+  [dir]
+  (let [r (File/ls dir)]
+    (if (and (erlang/is_tuple r) (erlang/== :ok (erlang/element 1 r)))
+      (MapSet/new (erlang/element 2 r))
+      (MapSet/new))))
+
+(defn tier_names_in
+  "`{ns path tier}` for each namespace a tier ships that `dir` also defines, with the
+   file in `dir` that serves it as the search path reads it (first wins). Only the
+   tier paths whose first segment `dir` holds are looked at, so a large project
+   directory costs one listing."
+  [dir]
+  (let [top (top_names dir)]
+    (if (erlang/== 0 (MapSet/size top))
+      (list)
+      (Enum/uniq_by
+        (Enum/flat_map (tier_relatives)
+          (fn [row]
+            (let [rel (erlang/element 1 row)]
+              (if (erlang/not (MapSet/member? top (erlang/hd (String/split rel "/"))))
+                (list)
+                (let [p (Path/join dir rel)]
+                  (if (erlang/not (File/regular? p))
+                    (list)
+                    (let [ns (declared_ns (read_source p))
+                          served (if (erlang/is_binary ns) (file_for_in ns dir) nil)]
+                      (if (and (erlang/is_binary served) (tier_owns? ns))
+                        (list (tuple ns served (erlang/element 2 row)))
+                        (list)))))))))
+        (fn [t] (erlang/element 1 t))))))
+
+(defn- path_shadow
+  "The file of the realm's path that shadows tier namespace `ns`, or nil."
+  [ns realm]
+  (if (erlang/is_map realm) (maps/get ns (maps/get :path-shadows realm (maps/new)) nil) nil))
+
+(defn- path_runtime
+  "The file of the realm's path that would replace runtime namespace `ns`, or nil."
+  [ns realm]
+  (if (erlang/is_map realm) (maps/get ns (maps/get :path-runtime realm (maps/new)) nil) nil))
+
+(defn- path_shadow_file?
+  "Whether `path` is the realm's recorded shadow for `ns`."
+  [ns path realm]
+  (let [sp (path_shadow ns realm)]
+    (and (erlang/is_binary sp) (erlang/is_binary path)
+         (erlang/== (Path/expand sp) (Path/expand path)))))
+
+(defn- realm_shadows?
+  "Whether keyed realm `realm` replaces tier namespace `ns` with its own copy: a
+   `-p`/`:paths` directory of its path defines it, or env.bl declares it in :shadow."
+  [ns realm]
+  (and (erlang/is_map realm)
+       (erlang/not (erlang/== nil (maps/get :key realm nil)))
+       (or (erlang/not (erlang/== nil (path_shadow ns realm)))
+           (decl_has? (maps/get :decl realm nil) :shadow ns))))
+
+(defn- loaded_for?
+  "Whether `ns` is loaded for a load into `env` of realm `realm`. A namespace the
+   realm shadows is loaded only when the realm loaded its own copy: the platform's,
+   loaded for the VM, is not it."
+  [ns env realm]
+  (if (and (realm_shadows? ns realm)
+           (erlang/not (erlang/== nil env)) (erlang/not (erlang/== :global env)))
+    (BeamLisp.Env/loaded_in_scope? env ns)
+    (BeamLisp.Env/loaded_ns? ns)))
+
+(defn- note_platform_use!
+  "A keyed realm that resolved `ns` to the VM's copy records it once (`{:realm_tier
+   ns}`), so a directory joining its path later cannot shadow it for half the realm."
+  [ns env realm]
+  (when (and (erlang/is_map realm)
+             (erlang/not (erlang/== nil (maps/get :key realm nil)))
+             (erlang/not (erlang/== :global env))
+             (erlang/== env (BeamLisp.Env/env_id))
+             (erlang/not (erlang/== true (Process/get :bl_artifact_compile)))
+             (erlang/not (erlang/== :undefined (ets/whereis :beam_lisp_vars)))
+             (erlang/not (realm_shadows? ns realm))
+             (erlang/not (row_present? (tuple :realm_tier ns)))
+             (erlang/not (row_present? (tuple :realm_local ns))))
+    (BeamLisp.Env/put_key (tuple :realm_tier ns) true))
+  :ok)
+
+(defn- shadow_too_late_message
+  [ns file dir]
+  (let [r (find_file ns (BeamLisp.Tiers/dirs))
+        platform (if (ok-result? r) (erlang/element 2 r) "the platform's compiled copy")]
+    (erlang/iolist_to_binary
+      (list "bl: -p REFUSED — " dir " defines the library namespace `" ns "`:
+  " file
+            "
+  but this realm already runs the platform's copy:
+  " platform
+            "
+  A -p (or env.bl :paths) directory replaces a library namespace for its whole realm,"
+            " never for half of it: code this realm already compiled calls the platform's copy."
+            "
+  Give the realm this directory from its first command, or run this command in a"
+            " realm of its own (--root)."))))
+
+(defn- runtime_shadow_message
+  [ns realm]
+  (let [runtime (maps/get :path-runtime realm (maps/new))]
+    (erlang/iolist_to_binary
+      (list "bl: LOAD REFUSED — " (maps/get ns runtime) " would replace `" ns
+            "`, a namespace the runtime itself runs on.
+"
+            "  A -p or env.bl :paths directory replaces library namespaces (lib, compat) for its"
+            " realm, never the runtime's own (boot, build, std). On this realm's path:"
+            (Enum/map (Enum/sort (maps/keys runtime))
+              (fn [n] (list "
+    " n "  " (maps/get n runtime))))
+            "
+  Remove or rename those files; a deliberate replacement of a std namespace is"
+            " declared in env.bl :shadow."))))
+
+(defn- note_path_shadows!
+  "Record, in the realm env `dir` is joining, the tier namespaces `dir` defines:
+   library ones as the realm's shadows, runtime ones as refused. Refuses `dir` when
+   the realm already runs the platform's copy of one it would shadow."
+  [dir]
+  (let [realm (realm_facts)]
+    (when (and (erlang/is_map realm)
+               (erlang/not (erlang/== nil (maps/get :key realm nil)))
+               (erlang/not (under_tier? (Path/join dir "_"))))
+      (let [decl (maps/get :decl realm nil)
+            shadows (maps/get :path-shadows realm (maps/new))
+            runtime (maps/get :path-runtime realm (maps/new))
+            fresh (Enum/reject (tier_names_in dir)
+                    (fn [t] (or (maps/is_key (erlang/element 1 t) shadows)
+                                (maps/is_key (erlang/element 1 t) runtime))))
+            runtime? (fn [t] (and (list-member? (runtime_tiers) (erlang/element 3 t))
+                                  (erlang/not (and (erlang/== "std" (erlang/element 3 t))
+                                                   (decl_has? decl :shadow (erlang/element 1 t))))))
+            lib (Enum/reject fresh runtime?)
+            run (Enum/filter fresh runtime?)]
+        (when (erlang/not (erlang/== (list) fresh))
+          (Enum/each lib
+            (fn [t]
+              (let [ns (erlang/element 1 t)]
+                (when (and (row_present? (tuple :realm_tier ns))
+                           (erlang/not (row_present? (tuple :realm_local ns))))
+                  (erlang/error (Elixir.RuntimeError/exception
+                                  (shadow_too_late_message ns (erlang/element 2 t) dir)))))))
+          (BeamLisp.Env/put_key (tuple :realm_path_shadows)
+            (maps/put :shadow
+              (Enum/reduce lib shadows (fn [t acc] (maps/put (erlang/element 1 t) (erlang/element 2 t) acc)))
+              (maps/put :runtime
+                (Enum/reduce run runtime (fn [t acc] (maps/put (erlang/element 1 t) (erlang/element 2 t) acc)))
+                (maps/new))))))))
   :ok)
 
 ; ── attribution: name the file and the form a load failed on ────────────────
@@ -1845,12 +2053,27 @@
    `:refer :all` and everything in the preboot tier load NOW.
 
    A target that is none of those is loaded anyway, so the loader raises its
-   usual missing/wrong-namespace diagnostic AT THE `(ns …)` FORM."
+   usual missing/wrong-namespace diagnostic AT THE `(ns …)` FORM.
+
+   A target the calling realm SHADOWS (its `-p`/`:paths` copy of a library
+   namespace) loads now, unless the realm already has it: deferred, the compiler
+   would resolve its names against the platform's copy the VM may already run,
+   and the realm would run half of each."
   ([target] (declare_require target nil nil))
   ([target alias refer]
    :when (string? target)
+   (let [realm (if (erlang/== :undefined (ets/whereis :beam_lisp_vars)) nil (realm_facts))]
    (cond
-     (or (erlang/== "core" target) (BeamLisp.Env/loaded_ns? target)) :ok
+     (erlang/== "core" target) :ok
+
+     (path_runtime target realm)
+       (erlang/error (Elixir.RuntimeError/exception (runtime_shadow_message target realm)))
+
+     (and (realm_shadows? target realm)
+          (erlang/not (erlang/== :global (BeamLisp.Env/env_id))))
+       (if (BeamLisp.Env/loaded_in_scope? (BeamLisp.Env/env_id) target) :ok (ensure_loaded target))
+
+     (BeamLisp.Env/loaded_ns? target) (note_platform_use! target (BeamLisp.Env/env_id) realm)
 
      (erlang/not (BeamLisp.Env/seeded?)) (ensure_loaded target)
 
@@ -1865,7 +2088,7 @@
          (BeamLisp.Env/declare_ns target)
          :ok)
 
-     :else (ensure_loaded target))))
+     :else (ensure_loaded target)))))
 
 (defn- deferred_owner
   "The innermost env on the caller's chain that holds `target`'s deferred
@@ -1897,7 +2120,7 @@
   (let [dirs (BeamLisp.Env/deferred_dirs target)]
     (if (erlang/== nil dirs)
       :ok
-      (if (or (erlang/== "core" target) (BeamLisp.Env/loaded_ns? target))
+      (if (or (erlang/== "core" target) (loaded_for? target (BeamLisp.Env/env_id) (realm_facts)))
         :ok
         (let [owner (deferred_owner target)]
           (if (or (erlang/== nil owner) (erlang/== owner (BeamLisp.Env/env_id)))

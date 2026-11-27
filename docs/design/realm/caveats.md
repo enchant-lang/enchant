@@ -112,6 +112,20 @@ spellings of one directory (`~/.claude/skills/bl-org-dossier` links to the check
 one entry on the realm's path; two different files for one namespace are refused
 (`namespace-ownership.md`).
 
+**A `-p` directory means the same code in a realm (built, `shared-vm/parity`).**
+Measured with the v2026.13 candidate: loom-kit (`bl --share-vm --root CWD serve -p
+CWD/research/loom-style examples/loom/kit.bl`) failed in a realm with `paint.bl:52:
+SDK declaration metadata is unavailable for loom.tone/ladder`; cold it ran. The `-p`
+directory holds newer copies of loom.* namespaces the lib tier also ships. Cold, the
+directory wins (first on the path); in the realm the platform kept `loom.tone` (already
+loaded for the VM), the project's `loom.paint` compiled against it, and the SDK's
+declaration check refused the mix with that obscure message. Now a `-p`/`:paths`
+directory's copy of a library namespace is the realm's shadow, recorded when the
+directory joins the path; a realm that already runs the platform's copy refuses the
+directory naming both files; a directory's copy of a runtime (std, boot, build)
+namespace is a named refusal when required ([`namespace-ownership.md`](namespace-ownership.md),
+`test/bl/realm_path_shadow_test.bl`).
+
 **Not isolated (measured).** *Environment.* A project's `:env` is written into the
 node's OS environment by `bl.cli/with-project`, so a process that never bound a
 project reads the last one's values. *Registered names.* A named process, an ETS
