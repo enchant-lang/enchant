@@ -95,13 +95,17 @@
   (case (:kind classification)
    :index
     (if (= :eavt (:index classification))
-     (let [d (l/checked-datom raw (:basis source-audit))
-           prepared (reduce (fn [p idx] (put-row target p (l/key-for 2 idx d) raw))
+     (let [d (l/checked-datom raw (:basis source-audit))]
+      (if (audit/canonicalized? source-audit d)
+       ;; A redundant legacy schema copy: its canonical entity holds the same
+       ;; assertion. No index row or uniqueness event is written for it.
+       (update prepared :canonicalized inc)
+       (let [prepared (reduce (fn [p idx] (put-row target p (l/key-for 2 idx d) raw))
                        prepared (index/indexes-for (:schema source-audit) (get d 1)))
            prepared (update prepared :datoms inc)]
       (if (contains? (:unique-attrs source-audit) (get d 1))
        (update (put-row target prepared (unique/event-key d) raw) :events inc)
-       prepared))
+       prepared))))
      prepared)
    :counter (update (put-row target prepared key raw) :authoritative inc)
    :authoritative (update (put-row target prepared key raw) :authoritative inc)
@@ -112,13 +116,14 @@
  (let [target (:target job)
        page (fj/raw-page (:source job) nil (:after s) nil PAGE-ROWS PAGE-BYTES)
        prepared (reduce #(prepare-row job %1 %2)
-                  {:ops [] :pending {} :datoms 0 :events 0 :authoritative 0} (:entries page))
+                  {:ops [] :pending {} :datoms 0 :events 0 :authoritative 0 :canonicalized 0} (:entries page))
        next (-> s (assoc :after (or (:last page) (:after s))
                          :phase (if (:done? page) :checking-uniqueness :copying))
                   (update :source-rows + (count (:entries page)))
                   (update :datoms + (:datoms prepared))
                   (update :events + (:events prepared))
-                  (update :authoritative + (:authoritative prepared)))]
+                  (update :authoritative + (:authoritative prepared))
+                  (update :canonicalized #(+ (or % 0) (:canonicalized prepared))))]
   ;; Event rows and cursor share this SAME atomic batch. No second progress
   ;; database or cross-store transaction is needed to recover a page.
   (fj/commit-raw! target (conj (:ops prepared) [:put STATE-KEY (slot/encode-slot next)]))
@@ -155,4 +160,4 @@
                  :copying (copy-step job s)
                  :checking-uniqueness (uniqueness-step job s)
                  s)]
-     (select-keys next [:phase :source-rows :datoms :authoritative :events]))))))
+     (select-keys next [:phase :source-rows :datoms :authoritative :events :canonicalized]))))))

@@ -40,17 +40,21 @@
 
 (def SCHEMA-FIELDS (set schema/SCHEMA-ATTRS))
 
-(defn- window-datoms [st version index components basis]
+(defn- window-datoms
+ ;; One attribute entity's history is small. The :db/ident window of a legacy
+ ;; store holds every boot's copy of the schema, so it gets a wider budget.
+ ([st version index components basis] (window-datoms st version index components basis 16384 16777216))
+ ([st version index components basis max-rows max-bytes]
  (let [lo (l/prefix version index components)]
   (:rows
    (fold-pages st lo (l/prefix-end lo)
     (fn [out [key raw]]
      (let [size (+ (:bytes out) (erlang/byte_size key) (erlang/byte_size raw))]
-      (when (or (>= (count (:rows out)) 16384) (> size 16777216))
+      (when (or (>= (count (:rows out)) max-rows) (> size max-bytes))
        (l/refuse! :offline-schema-history-budget))
       (let [d (l/checked-datom raw basis)]
        (when-not (= key (l/key-for version index d)) (l/refuse! :offline-source-key-mismatch))
-       {:rows (conj (:rows out) d) :bytes size}))) {:rows [] :bytes 0}))))
+       {:rows (conj (:rows out) d) :bytes size}))) {:rows [] :bytes 0})))))
 
 (defn- live-schema-datoms [datoms version]
  (let [latest (reduce (fn [m d]
@@ -66,33 +70,100 @@
    (when (> (count choices) 1) (l/refuse! :offline-ambiguous-schema)))
   live))
 
+;; ── legacy duplicate schema ─────────────────────────────────────────
+;; Runtimes up to db92b849 re-transacted every installed definition on a
+;; FRESH entity id at each boot (`definition-datoms` with `next-entity-id`, a
+;; resolved id that bypassed :db/ident upsert). Such a store carries the same
+;; :db/ident on N attribute entities whose histories are identical. Data datoms
+;; name attributes by keyword, never by these ids, so the copies are pure
+;; redundancy. Conversion keeps ONE canonical entity per ident (earliest
+;; assertion, then lowest id) and elides the redundant copies' schema rows;
+;; every other payload stays byte-identical. Copies that ever differed, carry
+;; anything but schema fields, retract anything, or are referenced by a ref
+;; value refuse by name: those need a human migration, not a mapping.
+
+(defn- schema-entity [st version basis id]
+ (let [all (window-datoms st version :eavt [id] basis)
+       history (filterv #(contains? SCHEMA-FIELDS (get % 1)) all)
+       live (live-schema-datoms history version)]
+  {:id id :history history :other (- (count all) (count history))
+   :definitions (schema/schema-from-datoms (mapv #(subvec % 0 3) live))
+   :names (set (mapv #(get % 2) (filterv #(= :db/ident (get % 1)) history)))
+   :first-tx (if (seq history) (apply min (mapv #(get % 3) history)) 0)
+   :assertions (set (mapv (fn [d] [(get d 1) (codec/encode-for-format version (get d 2))]) history))
+   :retracts? (some #(not (get % 4)) history)}))
+
+(defn- canonical-group
+ "One canonical attribute entity for a group of entities defining `name`, or
+  a named refusal when the copies are not provably the same attribute."
+ [name members]
+ (let [ordered (sort-by (fn [m] [(:first-tx m) (:id m)]) members)
+       canonical (first ordered)
+       aliases (rest ordered)]
+  (when-not (and (every? #(= (:assertions canonical) (:assertions %)) aliases)
+                 (every? #(= #{name} (:names %)) ordered)
+                 (not-any? :retracts? ordered)
+                 (every? #(zero? (:other %)) aliases))
+   (l/refuse-with! :offline-ambiguous-schema {:reason :divergent-duplicate-definitions :idents [name]}))
+  {:ident name :entity (:id canonical) :aliases (vec (sort (mapv :id aliases)))
+   :rows (reduce + 0 (mapv #(count (:history %)) aliases))}))
+
 (defn recover-schema [st version basis]
- (let [idents (window-datoms st version :aevt [:db/ident] basis)
-       ids (vec (set (mapv first idents)))
+ (let [idents (window-datoms st version :aevt [:db/ident] basis 1048576 67108864)
+       ids (vec (sort (set (mapv first idents))))
+       entities (:entities
+                 (reduce (fn [out id]
+                          (let [entity (schema-entity st version basis id)
+                                size (+ (:bytes out) (erlang/byte_size (erlang/term_to_binary (:history entity))))]
+                           (when (> size 67108864) (l/refuse! :offline-schema-budget))
+                           {:entities (conj (:entities out) entity) :bytes size}))
+                         {:entities [] :bytes 0} ids))
+       by-name (reduce (fn [m entity]
+                        (reduce (fn [m name] (update m name #(conj (or % []) entity)))
+                                m (keys (:definitions entity)))) {} entities)
+       ;; Refuse every divergent ident at once, so an operator sees the whole set.
+       divergent (vec (sort (keep (fn [[name members]]
+                                   (when (> (count members) 1)
+                                    (try (canonical-group name members) nil
+                                     (catch error (if (= :offline-ambiguous-schema (:kind (ex-data error))) name (throw error))))))
+                                  by-name)))
+       _ (when (seq divergent)
+           (l/refuse-with! :offline-ambiguous-schema {:reason :divergent-duplicate-definitions :idents divergent}))
+       canonical (vec (sort-by #(str (:ident %))
+                       (keep (fn [[name members]] (when (> (count members) 1) (canonical-group name members))) by-name)))
+       aliases (into {} (mapcat (fn [g] (mapv (fn [a] [a (:entity g)]) (:aliases g))) canonical))
+       kept (filterv #(not (contains? aliases (:id %))) entities)
        recovered
-        (reduce (fn [result id]
-          (let [history (filterv #(contains? SCHEMA-FIELDS (get % 1))
-                          (window-datoms st version :eavt [id] basis))
-                live (live-schema-datoms history version)
-                definitions (schema/schema-from-datoms (mapv #(subvec % 0 3) live))
-                names (set (mapv #(get % 2) (filterv #(= :db/ident (get % 1)) history)))
+        (reduce (fn [result entity]
+          (let [definitions (:definitions entity) history (:history entity) names (:names entity)
                 was-unique? (some #(and (= :db/unique (get % 1)) (get % 4)) history)
                 was-file? (some #(and (= :db/valueType (get % 1)) (= :db.type/file (get % 2)) (get % 4)) history)]
            (doseq [[name definition] definitions]
             (when (or (contains? (:definitions result) name) (schema/validate-attr-def definition))
-             (l/refuse! :offline-ambiguous-schema)))
+             (l/refuse-with! :offline-ambiguous-schema {:reason :invalid-or-conflicting-definition :idents [name]})))
            (let [next {:definitions (merge (:definitions result) definitions)
                        :file-attrs (if was-file? (into (:file-attrs result) names) (:file-attrs result))
                        :historical-unique (if was-unique? (into (:historical-unique result) names)
                                               (:historical-unique result))}]
             (when (> (erlang/byte_size (erlang/term_to_binary next)) 16777216)
              (l/refuse! :offline-schema-budget))
-            next))) {:definitions {} :historical-unique #{} :file-attrs #{}} ids)
+            next))) {:definitions {} :historical-unique #{} :file-attrs #{}} kept)
        sch (merge (schema/empty-schema) (:definitions recovered))]
-  {:schema sch :schema-digest (l/digest sch)
+  {:schema sch
+   ;; The alias mapping is part of what conversion promises, so it is bound
+   ;; into the same digest the job, proof and publication recheck. A store
+   ;; without duplicates keeps its previous digest.
+   :schema-digest (l/digest (if (seq aliases) {:schema sch :aliases aliases} sch))
    :file-attrs (:file-attrs recovered)
+   :aliases aliases :canonical canonical
    :unique-attrs (into (:historical-unique recovered)
                   (filterv #(schema/unique? sch %) (keys sch)))}))
+
+(defn canonicalized?
+ "Whether source datom `d` is a redundant legacy schema copy that conversion
+  elides (its canonical entity carries the identical assertion)."
+ [inspected d]
+ (contains? (:aliases inspected) (get d 0)))
 
 (defn- committed-marks [st basis]
  (let [raw (fj/raw-get st (l/derived-key [:datom.attr-basis]))
@@ -145,6 +216,10 @@
            :index
             (let [d (l/checked-datom raw basis) idx (:index classification) a (get d 1)]
              (when-not (= key (l/key-for version idx d)) (l/refuse! :offline-source-key-mismatch))
+             (when (and (= idx :eavt) (seq (:aliases recovered)) (schema/ref? sch a)
+                        (contains? (:aliases recovered) (get d 2)))
+              (l/refuse-with! :offline-ambiguous-schema
+               {:reason :duplicate-schema-entity-referenced :idents [a]}))
              (if (= idx :eavt)
               (do (require-copy! st version :aevt d)
                   (when (and (contains? covered a) (schema/indexed? sch a))
@@ -152,13 +227,14 @@
                   (when (and (contains? covered a) (schema/ref? sch a))
                    (require-copy! st version :vaet d)))
               (require-copy! st version :eavt d))
-             (update-in acc [:indexes idx] inc))
+             (cond-> (update-in acc [:indexes idx] inc)
+              (and (= idx :eavt) (contains? (:aliases recovered) (get d 0))) (update :canonicalized inc)))
            :counter (do (l/checked-slot raw) (update acc :authoritative inc))
            :authoritative (do (l/checked-slot raw) (update acc :authoritative inc))
            :format (update acc :format-entries inc)
            :cache (update acc :disposable inc))))
         {:entries 0 :bytes 0 :digest (crypto/hash_init :sha256)
          :indexes {:eavt 0 :aevt 0 :avet 0 :vaet 0}
-         :authoritative 0 :format-entries 0 :disposable 0})]
+         :authoritative 0 :format-entries 0 :disposable 0 :canonicalized 0})]
   (merge state recovered
    (assoc result :digest (String/downcase (binary/encode_hex (crypto/hash_final (:digest result))))))))
