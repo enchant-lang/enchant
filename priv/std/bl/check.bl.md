@@ -34,7 +34,7 @@ The regression rule, applied per file:
   a var that does not exist is never an accepted state.
 
 Undefined vars come from `system.undefined`: the source is compiled form by
-form in an owned worker and an isolated env fork, never run (only its header
+form in an isolated env fork, never run (only its header
 forms and macros are evaluated, into the fork). Every global reference the
 compiler emits is collected and, after the last form, resolved through the
 runtime's candidates in the runtime's order — the source's own definitions,
