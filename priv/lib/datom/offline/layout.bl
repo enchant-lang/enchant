@@ -1,7 +1,7 @@
 ;; Explicit persisted-format readers. No Conn, initialization, application
 ;; callback or current-runtime format admission is involved in offline reads.
 (ns datom.offline.layout
- (:require [datom.codec :as codec] [datom.value-codec :as slot] [datom.file :as file]))
+ (:require [datom.codec :as codec] [datom.value-codec :as slot]))
 
 (def FIRST-TX 1000000)
 (def ENTITY-KEY (erlang/list_to_binary (list 0 101)))
@@ -14,6 +14,12 @@
 (defn refuse! [kind]
  (throw (ex-info "Offline Datom preparation refused; retain the captured generation"
            {:kind kind})))
+
+(defn refuse-with!
+ "Refuse with bounded, non-payload diagnostics (schema names, reasons)."
+ [kind data]
+ (throw (ex-info "Offline Datom preparation refused; retain the captured generation"
+           (assoc data :kind kind))))
 
 (defn bytes [values] (erlang/list_to_binary (to-list values)))
 (defn starts? [value prefix]
@@ -36,15 +42,15 @@
                (refuse! :offline-unknown-index)))))
 
 (declare checked-slot-in)
-(def FILE-TAG (maps/get :__struct__ (file/->DFile nil nil nil)))
 (defn- validation-view [value]
- ;; Walk RAW closed terms only, before protocol dispatch. Allow this one inert
- ;; application-independent record in the validation view. The original value
- ;; and serialized bytes are returned unchanged; unknown structs still refuse.
+ ;; Walk RAW closed terms only, before protocol dispatch. Records declared in
+ ;; the shared payload table (value-codec PAYLOAD-RECORDS: files, embeddings,
+ ;; time intervals) are inert, application-independent data; validate their
+ ;; fields as plain maps. The original value and serialized bytes are
+ ;; returned unchanged; undeclared structs still refuse.
  (cond
   (erlang/is_map value)
-   (let [plain (if (erlang/=:= FILE-TAG (maps/get :__struct__ value nil))
-                 (maps/remove :__struct__ value) value)]
+   (let [plain (if (slot/payload-record value) (maps/remove :__struct__ value) value)]
     (maps/from_list
      (Enum/map (maps/to_list plain)
       (fn [pair] (tuple (validation-view (elem pair 0)) (validation-view (elem pair 1)))))))
@@ -71,25 +77,24 @@
   value))
 
 (defn- checked-slot-in [raw depth]
+ ;; Lanes come from the shared payload table (value-codec LANES), the same
+ ;; declaration the writer encodes against. An undeclared lane refuses.
  (when-not (and (erlang/is_binary raw) (< 0 (erlang/byte_size raw) 16777217) (< depth 64))
   (refuse! :offline-invalid-slot))
- (let [n (erlang/byte_size raw) lane (byte-at raw 0)]
-  (case lane
-   131 (checked-etf raw)
-   255 (checked-etf (erlang/binary_part raw 1 (- n 1)))
-   6 (do
-       (when (or (< n 19) (> (byte-at raw 17) 1)
-                 (>= (+ 19 (byte-at raw 18)) n))
-        (refuse! :offline-invalid-slot))
-       (let [offset (+ 19 (byte-at raw 18))]
-        (checked-slot-in (erlang/binary_part raw offset (- n offset)) (inc depth)))
-       (slot/decode-slot raw))
-   1 (do (when-not (= n 9) (refuse! :offline-invalid-slot)) (slot/decode-slot raw))
-   5 (do (when-not (= n 9) (refuse! :offline-invalid-slot)) (slot/decode-slot raw))
-   2 (do (when (or (not= n 2) (> (byte-at raw 1) 1)) (refuse! :offline-invalid-slot))
-         (slot/decode-slot raw))
-   3 (slot/decode-slot raw)
-   4 (slot/decode-slot raw)
+ (let [n (erlang/byte_size raw) lane (byte-at raw 0) spec (get slot/LANES lane)]
+  (case (:shape spec)
+   :etf (checked-etf (if (zero? (:offset spec)) raw (erlang/binary_part raw (:offset spec) (- n (:offset spec)))))
+   :datom (do
+            (when (or (< n 19) (> (byte-at raw 17) 1)
+                      (>= (+ 19 (byte-at raw 18)) n))
+             (refuse! :offline-invalid-slot))
+            (let [offset (+ 19 (byte-at raw 18))]
+             (checked-slot-in (erlang/binary_part raw offset (- n offset)) (inc depth)))
+            (slot/decode-slot raw))
+   :fixed (do (when-not (= n (:size spec)) (refuse! :offline-invalid-slot)) (slot/decode-slot raw))
+   :bool (do (when (or (not= n 2) (> (byte-at raw 1) 1)) (refuse! :offline-invalid-slot))
+             (slot/decode-slot raw))
+   :text (slot/decode-slot raw)
    (refuse! :offline-invalid-slot))))
 
 (defn checked-slot
