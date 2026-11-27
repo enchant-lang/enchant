@@ -41,7 +41,8 @@
   "The flags that take the NEXT token as their value. One list: the launcher keeps
    the same one (tooling/drop/src/launcher.rs `VALUED`), and a test pins them equal
    so a flag added to one cannot silently be a verb in the other."
-  #{"-p" "--path" "--code-path" "-o" "--out" "--tier" "--jobs" "--port" "--root" "--log" "--idle" "--lines"})
+  #{"-p" "--path" "--code-path" "-o" "--out" "--tier" "--jobs" "--port" "--root" "--log" "--idle" "--lines"
+    "--attach-timeout"})
 
 (defn verb-position
   "The index of the first token of `argv` that is the VERB — not a flag and not a
@@ -206,6 +207,7 @@
           ;; them here so `realm start --root` and a cold `--root` agree.
           (= a "--cold")         (recur more (assoc-in st [:cold] true))
           (= a "--warm")         (recur more (assoc-in st [:warm] true))
+          (= a "--attach")       (recur more (assoc-in st [:attach] true))
           (= a "--foreground")   (recur more (assoc-in st [:foreground] true))
           ;; which VM answers: the launcher reads these two before any VM exists;
           ;; the parser accepts them so a command carrying one is not "unknown".
@@ -224,6 +226,15 @@
               (if (nil? n)
                 (assoc-in st [:error] (str "--idle needs a number of seconds, got " (first more)))
                 (recur (rest more) (assoc-in st [:idle] n)))))
+          ;; how long a client that needs a shared VM waits for one to answer
+          ;; (the launcher acts on it; parsed here so it is not "unknown")
+          (= a "--attach-timeout")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --attach-timeout")
+            (let [n (parse-int (first more))]
+              (if (nil? n)
+                (assoc-in st [:error] (str "--attach-timeout needs a number of seconds, got " (first more)))
+                (recur (rest more) (assoc-in st [:attach-timeout] n)))))
           (= a "--lines")
           (if (empty? more)
             (assoc-in st [:error] "missing value for --lines")
@@ -268,6 +279,62 @@
           ;; first positional is the command, the rest are arguments
           (nil? (:cmd st)) (recur more (assoc-in st [:cmd] a))
           :else            (recur more (add-arg st a)))))))
+
+;; ── the client's context ──────────────────────────────────────────────
+;; A command is the CLIENT's: its files are named relative to the directory the
+;; client ran in, whichever VM answers. Cold, the process cwd is that directory;
+;; warm (own or shared VM), the request frame carries it and the VM binds it as
+;; `BeamLisp/cwd`. `--root DIR` names the REALM (the project whose env.bl binds
+;; and whose VM answers) and nothing else: it never moves the cwd. Every path the
+;; CLI interprets itself is made absolute here, once, before dispatch, so no verb
+;; can resolve one against a different directory than another verb does.
+
+(def PATH-FLAGS
+  "The parsed keys whose values are paths the CLI opens itself. A list key
+   (`:paths`, `:code-paths`) has each element resolved."
+  [:paths :code-paths :log :out :root :scratch :bin :lock :ebin])
+
+(def ENTRY-VERBS
+  "The verbs whose FIRST argument is a file the CLI opens itself. `-` (stdin)
+   is not a path."
+  #{"run" "serve" "watch"})
+
+(defn- absolute [cwd p]
+  (if (or (not (string? p)) (= "-" p) (= "" p)) p (Path/expand p cwd)))
+
+(defn in-context
+  "`st` (a `parse-argv` result) with every path the CLI interprets made absolute
+   against `cwd`, the CLIENT's directory, and `:cwd` set to it. Pure. The one
+   canonicalization step: cold, own-VM and shared-VM runs call it with the same
+   `cwd` and so resolve the same argv to the same files."
+  [st cwd]
+  (let [abs (fn [p] (absolute cwd p))
+        st (reduce (fn [acc k]
+                     (let [v (get acc k)]
+                       (cond
+                         (nil? v) acc
+                         (string? v) (assoc acc k (abs v))
+                         :else (assoc acc k (map abs v)))))
+                   st PATH-FLAGS)
+        args (:args st)
+        st (if (and (contains? ENTRY-VERBS (:cmd st)) (seq args))
+             (assoc st :args (cons (abs (first args)) (rest args)))
+             st)]
+    (assoc st :cwd cwd)))
+
+(defn realm-dir
+  "The directory whose project this command belongs to: `--root DIR` when
+   given (absolute after `in-context`), else the client's cwd. The VM's realm
+   and the bound env.bl are both found from here (the nearest env.bl at or
+   above it)."
+  [st]
+  (or (:root st) (:cwd st) (BeamLisp/cwd)))
+
+(defn argv-realm-dir
+  "`realm-dir` for a raw `argv` run in `cwd`: what a VM asks before it opens the
+   realm a request belongs to (bl.daemon/handle-in-vm)."
+  [argv cwd]
+  (realm-dir (in-context (parse-argv (to-list argv)) cwd)))
 
 ;; `bl.cli/code-paths` is the public name for the `bl.util` helper, so a
 ;; caller that starts from `parse-argv` (a test, the daemon) reads the code
@@ -1097,11 +1164,13 @@
    namespaces (see bl.override) — is a library root by CONVENTION: no env.bl
    entry, no flag, the same doctrine that makes the compiler's own .bl
    available by default."
-  []
-  (let [p (without-shadowed-tasks (project-of (BeamLisp/cwd)))]
+  ([] (with-project (BeamLisp/cwd)))
+  ([dir]
+  (let [p (without-shadowed-tasks (project-of dir))]
+    (u/set-project-root! (let [f (env/find dir)] (if (some? f) (Path/dirname f) (Path/expand dir))))
     (when (seq (:source/imports p)) (source-imports/activate! p))
     (u/each (fn [d] (BeamLisp.Env/add_search_path d)) (:paths p))
-    (let [ovr (u/resolve "overrides")]
+    (let [ovr (Path/expand "overrides" (u/project-root))]
       (when (File/dir? ovr) (BeamLisp.Env/add_search_path ovr)))
     ;; An empty standalone project does not create a command overlay. This
     ;; preserves raw API behavior and lets an older floor run the seed command.
@@ -1118,7 +1187,7 @@
         (throw (ex-info "Invalid authenticated namespace project" {:errors (:errors p)})))
       (BeamLisp.Loader/ensure_loaded "auth.imports")
       ((BeamLisp.Env/fetch! "auth.imports" "activate!") p))
-    p))
+    p)))
 
 (defn project-value
   "The project value `with-project` bound, or nil before any command bound
@@ -1238,7 +1307,7 @@
     ;; here, once and unconditionally, is what makes "this command remembered to
     ;; register paths and that one did not" unrepresentable.
     (u/register-store-paths!)
-    (let [st (parse-argv argv)]
+    (let [st (in-context (parse-argv argv) (BeamLisp/cwd))]
       (cond
         (:error st)   (do (u/io-err (str "bl: " (:error st))) 2)
         (:unknown st) (do (u/io-err (str "bl: unknown flag " (:unknown st))) 2)
@@ -1248,8 +1317,8 @@
         ;; command run with the tree's project bound: the same env.bl a daemon
         ;; request reads, since warmth is an optimization and never a
         ;; difference in meaning.
-        (nil? (:cmd st)) (do (with-project) ((get-in commands ["repl"]) nil st))
-        :else (do (with-project) (dispatch st))))
+        (nil? (:cmd st)) (do (with-project (realm-dir st)) ((get-in commands ["repl"]) nil st))
+        :else (do (with-project (realm-dir st)) (dispatch st))))
     (catch e
       (if (closed-output? e)
         ;; stdout went away (`bl watch DIR | head`, `bl ask … | grep -q`): a
@@ -1337,10 +1406,12 @@
 (defn run-argv
  "Command-scoped project and environment; restore both even on errors."
  [argv]
- (let [project (erlang/get PROJECT-KEY) overlay (erlang/get osenv/PDICT-KEY)]
+ (let [project (erlang/get PROJECT-KEY) overlay (erlang/get osenv/PDICT-KEY)
+       root (erlang/get u/PROJECT-ROOT-KEY)]
   (try (run-argv-bound argv)
    (finally
     (if (= :undefined project) (erlang/erase PROJECT-KEY) (erlang/put PROJECT-KEY project))
+    (if (= :undefined root) (erlang/erase u/PROJECT-ROOT-KEY) (erlang/put u/PROJECT-ROOT-KEY root))
     (if (= :undefined overlay) (erlang/erase osenv/PDICT-KEY) (erlang/put osenv/PDICT-KEY overlay))))))
 
 (defn main [argv]

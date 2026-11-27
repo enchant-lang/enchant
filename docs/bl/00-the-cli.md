@@ -928,9 +928,11 @@ Flags may appear anywhere before `--`.
 | `--install-hook` | check: install the pre-commit hook |
 | `--json` | machine-readable output where a command offers it |
 | `--cold` | run in a fresh VM; never use a warm one |
-| `--warm` | use the warm VM, starting one if none runs |
-| `--root DIR` | the project root the warm VM is keyed on |
-| `--idle SECONDS` | `realm start`: stop the VM after this long unused (default 28800; 0 never) |
+| `--warm` | use the warm VM, starting one (detached) if none runs |
+| `--attach` | use the warm VM if one runs; never start one |
+| `--attach-timeout SECONDS` | a shared-VM client: how long to wait for the shared VM before exiting 75 (default 10) |
+| `--root DIR` | the project (realm) the command belongs to; relative paths still mean the client's cwd |
+| `--idle SECONDS` | `realm start`: stop the VM after this long unused (default 28800; 0 never); on any other command, the idle limit of a VM started for it (default 900) |
 | `--log PATH` | `realm start`: where the VM writes what it prints |
 | `--lines N` | `vm logs`: how many lines to show (default 50) |
 | `--follow` | `vm logs`: keep printing as the VM writes |
@@ -948,6 +950,12 @@ Every variable `bl` reads, once. A preference belongs in `env.bl`, `~/.config/bl
 | `BEAM_LISP_AOT_BACKEND` | protocol | backend label supplied by native bootstrap; code generation uses `:core` |
 | `BEAM_LISP_EBIN` | protocol | prebuilt compiler-image directory for bootstrap tools |
 | `BL_BOOTSTRAP_SEED` | protocol | explicit compiler-floor directory for bootstrap and recovery |
+| `BL_WARM` | transport | `off`, `attach`, `start` or `require`: the `:warm` spelling as a flag (`--cold`, `--attach`, `--warm`, `--warm-required`); a flag on the command line wins |
+| `BL_DAEMON` | transport | the pre-v2026.9 spelling: `off` is `--cold`, `auto`/`on` is `--warm`, the `:warm` spellings as for `BL_WARM`; `queue` is retired and warned about |
+| `BL_ATTACH_TIMEOUT` | transport | seconds, as `--attach-timeout` |
+| `BL_DAEMON_IDLE_SECONDS` | transport | seconds, as `--idle` |
+| `BL_DAEMON_ROOT` | retired | read by nothing; setting it prints a warning naming `--root DIR` |
+| `BL_DAEMON_READ_TIMEOUT` | retired | read by nothing (the warm VM's heartbeat proves it is alive); setting it prints a warning |
 | `BL_ANDROID_JAVA_HOME` | override | JDK home for Android builds (default `/usr/lib/jvm/java-21-openjdk`) |
 | `BL_ANDROID_ABI` | override | Android ABI for this invocation: `x86_64` or `arm64-v8a`; `--abi` wins, and blank uses the `env.bl` selection |
 | `BL_ANDROID_NATIVES` | override | immutable Android native-product bundle whose ABI, Source/API contract and library hash match the selected SDK |

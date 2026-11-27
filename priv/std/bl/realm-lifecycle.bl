@@ -2,7 +2,18 @@
 (ns bl.realm-lifecycle
   (:require [vm.client :as client] [vm.paths :as paths] [bl.env :as project]))
 
-(def DEFAULT-IDLE-SECONDS 28800)
+(def DEFAULT-IDLE-SECONDS
+  "How long a VM someone STARTED (`bl realm start`) lingers unused; 0 never (a
+   service manager that owns the VM passes `--idle 0`)."
+  28800)
+
+(def IMPLICIT-IDLE-SECONDS
+  "How long a VM the launcher started FOR a command lingers unused, unless
+   `--idle`, `:warm-idle` or `BL_DAEMON_IDLE_SECONDS` says otherwise. Nobody asked
+   for that VM, so it does not keep its memory for the 8 h a started one does.
+   The launcher passes it as `--idle` (tooling/drop/src/transport.rs
+   `IMPLICIT_IDLE_SECONDS`; test/bl/vm/client_context_test.bl pins the two equal)."
+  900)
 
 (defn root-of [st]
   (let [cwd (BeamLisp/cwd)
