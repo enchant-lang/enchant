@@ -94,14 +94,14 @@
   [port old-name old-form new-name new-form param]
   (let [q `(not (forall ((~param Int)) (= (~old-name ~param)
                                         (~new-name ~param))))
-        verdict (verdict port [old-form new-form (s/assert q)])]
-    (if (= "unknown" verdict)
+        status (verdict port [old-form new-form (s/assert q)])]
+    (if (= "unknown" status)
       ; sample the sign corners where truncation and clause folds bite
       (every? (fn [pt]
                 (let [d `(not (= (~old-name ~pt) (~new-name ~pt)))]
                   (= "unsat" (verdict port [old-form new-form (s/assert d)]))))
               [0 1 (- 0 1) 7 (- 0 8) 100])
-      (= "unsat" verdict))))
+      (= "unsat" status))))
 
 (deftest term-parity
   (let [port (BeamLisp.Z3Port/open)]
