@@ -1,0 +1,43 @@
+; realm_deferred_require_test.bl — a deferred `:require` made by GLOBAL code is
+; initialized in the env that declared it, whoever makes the first call.
+;
+; `(ns a (:require [b :as b]))` declares `b` and the first direct call into it
+; loads it (`Loader/ensure_ready/1`). When that first call ran in a realm (a
+; realm-owned service's request process), `b` was loaded into the REALM: its
+; module became realm-local while `a`'s global beam still called the platform
+; module, so the call raised "module BeamLisp.Ns.B is not available" (seen as
+; HTTP 500 from Work's document pool on v2026.12 in development loading).
+;
+; Run: bin/bl test test/bl/realm_deferred_require_test.bl
+
+(ns realm-deferred-require-test
+  (:require [vm.spec :as spec] [vm.manager :as manager]))
+
+(defn- scratch [label]
+  (let [dir (str (System/tmp_dir!) "/" label "-" (erlang/unique_integer (list :positive)))]
+    (File/mkdir_p! dir)
+    dir))
+
+(deftest a-realm-first-call-into-a-global-deferred-require-reaches-it
+  (let [n (erlang/unique_integer (list :positive))
+        a (str "rdr-caller" n) b (str "rdr-target" n)
+        lib (scratch "rdr-lib") root (scratch "rdr-realm")]
+    (File/write! (str lib "/" a ".bl") (str "(ns " a " (:require [" b " :as t]))\n(defn go [] (t/hit))\n"))
+    (File/write! (str lib "/" b ".bl") (str "(ns " b ")\n(defn hit [] :hit)\n"))
+    (File/write! (str root "/env.bl") "{:name \"rdr\"}")
+    ;; Global code loads the caller; its require of the target stays deferred.
+    ;; At :global explicitly: a warm `bl test` runs this file inside the
+    ;; checkout's own realm, where an unqualified load is that realm's code.
+    (BeamLisp.Env/with_env :global
+      (fn [] (BeamLisp.Loader/with_ambient_dirs (list lib) (fn [] (BeamLisp.Loader/ensure_loaded a)))))
+    (is (not (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Env/loaded_ns? b)))) "the target is declared, not loaded")
+    (manager/start)
+    (let [vm (manager/ensure (spec/read root))
+          caller (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Emit/module_for a)))]
+      (try
+        (let [result (BeamLisp.Env/with_env (:env vm)
+                       (fn [] (try (erlang/apply caller :go (list)) (catch e [:raised (ex-message e)]))))]
+          (is (= :hit result) (pr-str result))
+          (is (erlang/function_exported (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Emit/module_for b))) :hit 0)
+              "the target's platform module is loaded"))
+        (finally (manager/drain (:id vm)) (File/rm_rf! root) (File/rm_rf! lib))))))

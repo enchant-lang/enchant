@@ -1,0 +1,175 @@
+; realm_code_identity_test.bl — the home of a realm's code is decided by WHO OWNS THE
+; DECLARATION, never by the namespace name or by whoever happened to load it.
+;
+; Seen on v2026.12 in one shared VM: two realms ran the same entry file
+; (`bl --share-vm --root ROOT_N serve -p KIT KIT/serve.bl -- DOC_N`). The entry file
+; is evaluated by `BeamLisp/run_file`, never by the loader's `do_load`, so its
+; `(ns serve …)` was never recorded as realm-local and compiled into the platform's
+; `BeamLisp.Ns.Serve`. The second realm died at load with
+; `{:code_leased BeamLisp.Ns.Serve}` (or, had the lease not caught it, replaced the
+; first realm's code and its module-level state).
+;
+; The rule pinned here: a realm env is made by ONE constructor (`vm.core/realm-env`)
+; that records its key before any code runs; every namespace DECLARED in a keyed env
+; (an entry file's `(ns …)`, a `-p` library's, a REPL's) is named `R<key>`; an env
+; that declares a realm but carries no key refuses to publish project code; closing a
+; realm retires its modules.
+;
+; Run: bin/bl test test/bl/realm_code_identity_test.bl
+
+(ns realm-code-identity-test
+  (:require [vm.core :as vmc]))
+
+(defn- scratch [label]
+  (let [dir (str (System/tmp_dir!) "/" label "-" (erlang/unique_integer (list :positive)))]
+    (File/mkdir_p! dir)
+    dir))
+
+(defn- kit!
+  "A kit like bl-org-dossier's: an entry file with module-level state taken from
+   argv (`(def doc-path …)`), requiring a library from the same `-p` directory.
+   Names are unique per call so a warm test VM never sees a previous run's."
+  []
+  (let [n (erlang/unique_integer (list :positive))
+        kit (scratch "rci-kit")
+        entry-ns (str "rci-serve" n) lib-ns (str "rci-lib" n)
+        entry (str kit "/" entry-ns ".bl")]
+    (File/write! (str kit "/" lib-ns ".bl")
+                 (str "(ns " lib-ns ")\n(def opened (atom 0))\n(defn tag [] (str \"lib:\" (swap! opened inc)))\n"))
+    (File/write! entry
+                 (str "(ns " entry-ns " (:require [" lib-ns " :as lib]))\n"
+                      "(def doc-path (first (BeamLisp/argv)))\n"
+                      "(defn who [] (str doc-path \">\" (lib/tag)))\n"
+                      "(who)\n"))
+    {:kit kit :entry entry :entry-ns entry-ns :lib-ns lib-ns}))
+
+(defn- realm!
+  "A realm through the one constructor, as a bare spec (no :key: the constructor
+   derives it)."
+  [label]
+  (vmc/spawn-vm {:id (str "rci@" label) :root (scratch (str "rci-root-" label))}))
+
+(defn- serve-in
+  "What `bl serve -p KIT ENTRY -- DOC` does in `vm`: put KIT on the realm's search
+   path, then run ENTRY with DOC as argv. Answers the entry's last value, or
+   [:raised message]."
+  [vm k doc]
+  (vmc/run vm
+    (fn []
+      (try
+        (BeamLisp.Env/add_search_path (:kit k))
+        (BeamLisp/with_argv (list doc) (fn [] (BeamLisp/run_file (:entry k))))
+        (catch e [:raised (ex-message e)])))))
+
+(defn- call-in [vm src]
+  (vmc/run vm
+    (fn [] (try (BeamLisp.Compiler/eval_string src (BeamLisp.Compiler/new_env "user") "rci")
+             (catch e [:raised (ex-message e)])))))
+
+(defn- camel [ns] (Atom/to_string (BeamLisp.Emit/base_module_for ns)))
+(defn- realm-module [key ns]
+  (String/replace (camel ns) "Elixir.BeamLisp.Ns." (str "Elixir.BeamLisp.Ns.R" key ".")))
+(defn- loaded-names [] (set (map (fn [m] (Atom/to_string m)) (map first (code/all_loaded)))))
+
+(defn- done! [vms k]
+  (doseq [vm vms] (vmc/drain vm))
+  (File/rm_rf! (:kit k))
+  (doseq [vm vms] (File/rm_rf! (:root vm))))
+
+(deftest a-realm-made-without-a-key-gets-one-before-any-code-runs
+  (let [vm (realm!  "keyed")]
+    (try
+      (is (string? (:key vm)) "the constructor derived the key")
+      (is (= (:key vm) (vmc/run vm (fn [] (elem (BeamLisp.Env/lookup (tuple :realm_key)) 1))))
+          "the key row is in the realm's env")
+      (is (map? (vmc/run vm (fn [] (elem (BeamLisp.Env/lookup (tuple :realm_decl)) 1))))
+          "so is the declaration")
+      (finally (vmc/drain vm) (File/rm_rf! (:root vm))))))
+
+(deftest two-realms-run-the-same-entry-file-one-after-the-other
+  (let [k (kit!) a (realm! "seq-a") b (realm! "seq-b")]
+    (try
+      (is (= "doc-A>lib:1" (serve-in a k "doc-A")))
+      (is (= "doc-B>lib:1" (serve-in b k "doc-B"))
+          "the second realm loads the same file into its own modules (was {:code_leased …})")
+      (testing "each keeps its own module-level state, the entry's and the library's"
+        (is (= "doc-A>lib:2" (call-in a (str "(" (:entry-ns k) "/who)"))))
+        (is (= "doc-B>lib:2" (call-in b (str "(" (:entry-ns k) "/who)")))))
+      (testing "the modules are named from each realm; the platform name is never made"
+        (let [names (loaded-names)]
+          (is (contains? names (realm-module (:key a) (:entry-ns k))))
+          (is (contains? names (realm-module (:key b) (:entry-ns k))))
+          (is (contains? names (realm-module (:key a) (:lib-ns k))) "a -p library is the realm's own")
+          (is (contains? names (realm-module (:key b) (:lib-ns k))))
+          (is (not (contains? names (camel (:entry-ns k)))))
+          (is (not (contains? names (camel (:lib-ns k)))))))
+      (finally (done! [a b] k)))))
+
+(deftest two-realms-run-the-same-entry-file-at-once
+  (let [k (kit!) parent (erlang/self)]
+    (doseq [round (range 3)]
+      (let [a (realm! "con-a") b (realm! "con-b")
+            go (fn [vm doc]
+                 (erlang/spawn (fn []
+                                 (receive :go :ok (after 10000 :timeout))
+                                 (erlang/send parent (tuple doc (serve-in vm k doc))))))
+            pa (go a "doc-A") pb (go b "doc-B")]
+        (try
+          (erlang/send pa :go) (erlang/send pb :go)
+          (let [got (into {} (for [_ (range 2)]
+                               (receive [doc r] [doc r] (after 120000 [:timeout :timeout]))))]
+            (is (= "doc-A>lib:1" (get got "doc-A")) (str "round " round ": " (pr-str got)))
+            (is (= "doc-B>lib:1" (get got "doc-B")) (str "round " round ": " (pr-str got))))
+          (is (= "doc-A>lib:2" (call-in a (str "(" (:entry-ns k) "/who)"))))
+          (is (= "doc-B>lib:2" (call-in b (str "(" (:entry-ns k) "/who)"))))
+          (finally (doseq [vm [a b]] (vmc/drain vm) (File/rm_rf! (:root vm)))))))
+    (File/rm_rf! (:kit k))))
+
+(deftest closing-a-realm-retires-its-modules
+  (let [k (kit!) a (realm! "close-a") b (realm! "close-b")]
+    (try
+      (serve-in a k "doc-A")
+      (serve-in b k "doc-B")
+      (let [r (vmc/drain a)]
+        (is (= :retired (:status r)) (pr-str r))
+        (is (pos? (:purged r)) (pr-str r)))
+      (let [names (loaded-names)]
+        (is (not (contains? names (realm-module (:key a) (:entry-ns k)))) "the entry's module is gone")
+        (is (not (contains? names (realm-module (:key a) (:lib-ns k)))) "the library's too")
+        (is (not (some (fn [n] (String/starts_with? n (str "Elixir.BeamLisp.Ns.R" (:key a) "."))) names))))
+      (is (= "doc-B>lib:2" (call-in b (str "(" (:entry-ns k) "/who)"))) "the other realm is untouched")
+      (finally (vmc/drain b) (File/rm_rf! (:kit k)) (File/rm_rf! (:root a)) (File/rm_rf! (:root b))))))
+
+;; An env that says it is a realm (it carries a declaration) but has no key cannot
+;; be made by `vm.core/realm-env`. If one appears anyway, the loader refuses to
+;; publish project code from it rather than naming it as the platform's.
+(deftest a-realm-env-without-a-key-cannot-publish-project-code
+  (is (= :keyless (BeamLisp.Loader/namespace_home :project false false false false true)))
+  (is (= :keyless (BeamLisp.Loader/namespace_home :path true true false false true)))
+  (is (= :tier (BeamLisp.Loader/namespace_home :tier true false false false true))
+      "the platform's own code loads as ever")
+  (let [n (erlang/unique_integer (list :positive))
+        lib (scratch "rci-keyless")
+        own (str "rci-keyless-own" n) req (str "rci-keyless-req" n)
+        e (BeamLisp.Env/fork :global)]
+    (File/write! (str lib "/" req ".bl") (str "(ns " req ")\n(defn f [] 1)\n"))
+    (BeamLisp.Env/with_env e (fn [] (BeamLisp.Env/put_key (tuple :realm_decl) {:shadow [] :uses {}})))
+    (try
+      (let [in-e (fn [f]
+                   (BeamLisp.Env/with_env e
+                     (fn []
+                       (BeamLisp.Loader/with_ambient_dirs (list lib)
+                         (fn [] (try (f) (catch x [:raised (ex-message x)])))))))
+            refused? (fn [r ns] (and (vector? r) (= :raised (first r))
+                                     (String/contains? (second r) "has no key")
+                                     (String/contains? (second r) ns)))]
+        (testing "a namespace declared in it (an entry file's `(ns …)`)"
+          (let [r (in-e #(BeamLisp.Env/declare_ns own))]
+            (is (refused? r own) (pr-str r))))
+        (testing "a project file the loader would load for it"
+          (let [r (in-e #(BeamLisp.Loader/ensure_loaded req))]
+            (is (refused? r req) (pr-str r))))
+        (let [names (loaded-names)]
+          (is (not (contains? names (camel own))) "nothing was published under the platform's name")
+          (is (not (contains? names (camel req))))))
+      (finally (BeamLisp.Env/destroy e) (File/rm_rf! lib)))))
