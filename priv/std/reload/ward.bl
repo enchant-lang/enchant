@@ -480,6 +480,42 @@
       base
       (catch error (env/destroy base) (throw error)))))
 
+(defn- entry-requires
+  "The namespaces one entry's `(ns …)` form requires, in order; [] for a
+   source-less entry or one whose header cannot be read (the file's own run
+   reports why)."
+  [entry]
+  (let [src (entry-src entry)]
+    (if (string? src)
+      (try (vec (second (BeamLisp.SourceGraph/header src))) (catch _ []))
+      [])))
+
+(defn- preload-requires!
+  "Load, once, into the BASE, every namespace the run's files require.
+
+   Inside a realm (a warm VM) a project namespace's home is `:realm`: the
+   loader evaluates it into the CALLER's env (`Loader/do_load`, target
+   `:bl_load_env`), and a file's caller is its own fork. Each fork was
+   destroyed with its file, so every file — and every warm request — compiled
+   the project's whole require closure again, serialized through the one
+   `Loader.Server`. A cold VM has no realm: the same namespaces go to `:global`
+   and load once for the whole run. Loading them into the base gives the warm
+   run the cold run's sharing exactly — project definitions once per run, the
+   file's OWN definitions and writes still isolated in its fork — and the base
+   dies with the run, so the next run reads current source.
+
+   A namespace that fails here is left to the file that requires it: the
+   failure is not recorded as loaded, so the file's own load repeats it and
+   reports it where it belongs. `BL_TEST_PRELOAD=0` keeps the per-file loads
+   (for comparison)."
+  [base sources]
+  (let [nss (distinct (mapcat entry-requires sources))]
+    (when (seq nss)
+      (env/with-env base
+        (fn []
+          (doseq [ns nss]
+            (try (BeamLisp.Loader/ensure_loaded ns) (catch _ nil))))))))
+
 (defn- emit-start!
   "Fire a `:file-start` event before a file runs — the BEAM-native progress idiom:
    the runner reports it is about to work, so a live view shows a RUNNING tile
@@ -615,6 +651,7 @@
    ([sources on-event options]
     (let [base (warm-base) continue? (:continue? options)]
      (try
+      (when-not (= "0" (System/get_env "BL_TEST_PRELOAD")) (preload-requires! base sources))
       ;; Consume once without memoized lazy result cells retaining earlier
       ;; source/result graphs. A host may hand over between complete files;
       ;; it never interrupts a file or counts unrun input as success.
