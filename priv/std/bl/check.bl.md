@@ -28,6 +28,11 @@ The regression rule, applied per file:
 - more diagnostics than the baseline → fail;
 - more smells than the baseline → fail;
 - a file the baseline parses and the run does not → fail;
+- a file the baseline analyzed that now requires a namespace no source path of
+  the check provides → fail, as `unavailable`. That is its own state, not
+  `:unreadable`: a namespace a build generates (into a directory it passes to
+  `bl js build -p`) is not on the project's paths, so the file is reported as
+  `unavailable=NS`, and `bl check -p DIR` analyzes it as the build compiles it;
 - a function the baseline records as pure, terminating or native-eligible that the run does not →
   fail, named;
 - any undefined var → fail, named, whatever the baseline says. A reference to
@@ -54,7 +59,7 @@ to create one; that first run is a measurement, not a verdict.
 
 ```beam-lisp
 (ns bl.check
-  (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [deodorant] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance] [system.undefined :as undefined] [bl.test :as bt] [reload.ward :as ward]))
+  (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [deodorant] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance] [system.undefined :as undefined] [bl.test :as bt] [reload.ward :as ward] [reader-node :as rn]))
 ```
 
 ## Which sources a check reads
@@ -134,6 +139,38 @@ keeps the cost one analysis per file instead of one per function.
    :diagnostics 0 :smells 0 :fns 0 :pure 0 :terminates 0 :eligible 0
    :pure-fns [] :terminates-fns [] :eligible-fns [] :fn-info []})
 
+(defn unavailable-requires
+  "The namespaces `src`'s `(ns …)` header requires that no source path of this
+   check provides — never loading anything (`Loader/resolvable?`). A
+   namespace a build GENERATES (Backdesk's browser modules write
+   `desk.call.contract` into `.local/browser/call/generated` and pass that
+   directory to `bl js build -p`) exists only on the build's path."
+  [src]
+  (try
+    (let [forms (to-list (BeamLisp.Reader/read_string src))
+          header (first (filter (fn [form]
+                                  (let [f (rn/node-form form)]
+                                    (and (= :list (rn/node-tag f))
+                                         (let [h (rn/node-form (first (rn/node-items f)))]
+                                           (and (= :symbol (rn/node-tag h)) (= "ns" (rn/node-name h)))))))
+                                forms))]
+      (if (nil? header) []
+        (vec (sort (filter (fn [ns] (not (BeamLisp.Loader/resolvable? ns)))
+                           (distinct (mapcat (fn [[_ h]] (map str (to-list (or (:requires h) []))))
+                                             (BeamLisp.AOT/namespace_header header))))))))
+    (catch _ [])))
+
+(defn- unavailable-metrics
+  "The metrics of a source that cannot be analyzed because a namespace it
+   requires is not available to this check: a state of its own, not
+   `:unreadable` — the source may be perfectly sound, the check just cannot
+   see its dependency. Passing the dependency's directory with `-p` (as the
+   build does) makes it analyzable."
+  [path digest missing error]
+  (assoc (unreadable-metrics path digest)
+         :unreadable false :unavailable missing
+         :analysis-error {:stage :dependency :message (pr-str error)}))
+
 (def ^:private core-builds (atom 0))
 (defn work-stats [] {:core-builds @core-builds})
 
@@ -192,8 +229,11 @@ keeps the cost one analysis per file instead of one per function.
                  :undefined-coverage (select-keys unbound [:complete :references :reason])
                  :diagnostic-info diagnostics :diagnostics (count diagnostics))))
       (catch error
-        (assoc (unreadable-metrics path digest)
-               :analysis-error {:stage :analysis :message (pr-str error)})))))
+        (let [missing (unavailable-requires src)]
+          (if (and (seq missing) (String/contains? (pr-str error) "namespace not found"))
+            (unavailable-metrics path digest missing error)
+            (assoc (unreadable-metrics path digest)
+                   :analysis-error {:stage :analysis :message (pr-str error)})))))))
 
 (defn analyze-source
   "Diagnostics, always-current house rules and function facts for one source."
@@ -238,7 +278,8 @@ keeps the cost one analysis per file instead of one per function.
                :eligible (sum-by :eligible files)
                :diagnostics (sum-by :diagnostics files)
                :smells (sum-by :smells files)
-               :unreadable (count (filter (fn [f] (:unreadable f)) files))}}))
+               :unreadable (count (filter (fn [f] (:unreadable f)) files))
+               :unavailable (count (filter (fn [f] (seq (:unavailable f))) files))}}))
 ```
 
 ## The baseline on disk
@@ -258,7 +299,7 @@ the command's cwd, so the file survives a move to another checkout.
    :metrics (:metrics report)
    :files (reduce (fn [m f]
                     (assoc m (:path f)
-                           (select-keys f [:sha :diagnostics :smells :unreadable
+                           (select-keys f [:sha :diagnostics :smells :unreadable :unavailable
                                            :pure-fns :terminates-fns :eligible-fns])))
                   {} (:files report))})
 
@@ -332,6 +373,12 @@ diagnostics or smells fails the gate, and it has no proofs to lose yet.
              [(str "✗ smells " (:smells base) " → " (:smells now) " (" path ")")] [])
            (if (and (:unreadable now) (not (:unreadable base)))
              [(str "✗ unreadable (" path ")")] [])
+           ;; A file that becomes unanalyzable because a dependency vanished
+           ;; from the check's paths lost its coverage: that fails too. One
+           ;; the baseline could not read either (unreadable or unavailable)
+           ;; is only described more honestly now.
+           (if (and (seq (:unavailable now)) (not (:unavailable base)) (not (:unreadable base)))
+             [(str "✗ unavailable: " (join ", " (:unavailable now)) " not available to check (" path ")")] [])
            (map (fn [f] (str "✗ undefined var " (:ns f) "/" (:var f) " (" path ":" (:line f) ")"))
                 (:undefined-vars now))
            (if (empty? pure) [] [(named "pure" pure)])
@@ -416,7 +463,10 @@ each named regression, then the verdict.
   (str (:path f) "  diags=" (:diagnostics f) " smells=" (:smells f)
        " fns=" (:fns f) " pure=" (:pure f) " eligible=" (:eligible f)
        (when (seq (:undefined-vars f)) (str " undefined=" (count (:undefined-vars f))))
-       (when-let [error (:analysis-error f)] (str " error=" (:message error)))))
+       (when (seq (:unavailable f))
+         (str " unavailable=" (join "," (:unavailable f))
+              " (not on this check's source paths; a namespace generated at build time needs its directory: -p DIR)"))
+       (when-let [error (when-not (seq (:unavailable f)) (:analysis-error f))] (str " error=" (:message error)))))
 
 (defn render
   "The human report: a metrics line per file, the note when there is no
