@@ -13,6 +13,12 @@
 ; bug, not a test of it. The child prints one `key=value` line per observation
 ; and this suite asserts on them.
 ;
+; CHECKOUT-ONLY: the children run this checkout's `priv/host/application.bl`,
+; compiled from the working directory, under `elixir`. Against a release drop
+; (no source tree, no `elixir`) the suite fails at once and says which one is
+; missing; to check a drop's Env, look for `BeamLisp.Env.TableKeeper` owning
+; `:beam_lisp_vars` in that drop's VM instead.
+;
 ; Run: bin/bl test test/bl/env_table_lifetime_test.bl
 
 (ns env.table-lifetime-test)
@@ -73,7 +79,23 @@
     "  receive do {:reader, r, _n} -> r after 10000 -> :timeout end\n"
     "end\n"))
 
+(defn- checkout-gap
+  "Why this suite cannot run here, or nil: it needs a bl checkout's host source
+   and `elixir`, which a release drop has neither of."
+  []
+  (cond
+    (not (File/regular? (Path/join (BeamLisp/cwd) "priv/host/application.bl")))
+    (str "checkout-only: no priv/host/application.bl under " (BeamLisp/cwd) "; run from a bl checkout")
+    (nil? (System/find_executable "elixir"))
+    "checkout-only: `elixir` is not on PATH; the child VMs are started with it"
+    :else nil))
+
 (defn- run-child [body]
+  (if-let [gap (checkout-gap)]
+    (tuple 1 gap)
+    (run-child* body)))
+
+(defn- run-child* [body]
   (let [dir (tmp-dir) script (Path/join dir "child.exs") app-dir (Path/join dir "app")]
     (File/mkdir_p! app-dir)
     (try
