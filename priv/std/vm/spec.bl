@@ -68,7 +68,7 @@
   (try
     (let [r (System/cmd "git"
               (to-list ["-C" root "rev-parse" "--abbrev-ref" "HEAD"])
-              (to-list [(->tuple-2 :stderr_to_stdout false)]))
+              (to-list [(tuple :stderr_to_stdout false)]))
           out (elem r 0)]
       (erlang/apply :string :trim (list out)))
     (catch _ nil)))
