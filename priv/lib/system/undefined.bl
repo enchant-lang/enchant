@@ -108,7 +108,42 @@
                   node))
 
 (defn- form-references [node form env]
-  (references node {:line (or (form-line form) 0) :col 0 :file (:file env)}))
+  (mapv #(assoc % :form form)
+        (references node {:line (or (form-line form) 0) :col 0 :file (:file env)})))
+
+; ANF linearization moves a reference out from under the call that holds it,
+; so the line it inherits can be its definition's. The reader form still has
+; the symbol where it was written: the innermost positioned node around the
+; first spelling of the name is the finding's place. A reference a macro
+; built has no spelling and keeps the form's line.
+
+(defn- reader-children [f]
+  (when (erlang/is_tuple f)
+    (let [x (when (>= (erlang/tuple_size f) 2) (elem f 1))]
+      (cond
+        (erlang/is_list x)
+        (mapcat (fn [i] (if (and (erlang/is_tuple i) (= 2 (erlang/tuple_size i)) (not (erlang/is_atom (elem i 0))))
+                          [(elem i 0) (elem i 1)] [i]))
+                x)
+        (and (erlang/is_tuple x) (not= :symbol (elem f 0))) [x]
+        :else nil))))
+
+(defn- locate [node match? at]
+  (let [pos (typed/node-pos node)
+        at (if (and (map? pos) (int? (:line pos))) [(:line pos) (or (:col pos) 0)] at)
+        f (typed/node-form node)]
+    (if (= :symbol (typed/node-tag f))
+      (when (and (string? (typed/node-name f)) (match? (typed/node-name f))) at)
+      (some (fn [child] (locate child match? at)) (reader-children f)))))
+
+(defn- placed [r]
+  (let [name (:name r)
+        match? (if (:exact r)
+                 (fn [s] (String/ends_with? s (str "/" name)))
+                 (fn [s] (= s name)))
+        at (when (:form r) (try (locate (:form r) match? nil) (catch _ nil)))]
+    (cond-> (dissoc r :form)
+      at (assoc :line (first at) :col (second at)))))
 
 (defn eval-form
   "Compile `form` in `env` once, evaluate it exactly as `Compiler/eval_form`
@@ -179,12 +214,13 @@
   ([r context] ((resolver (merge {:defined? loaded-defined? :own #{}} context)) r)))
 
 (defn- finding [r]
+  (let [r (placed r)]
   {:kind :undefined-var :severity :error
    :ns (:ns r) :var (:name r)
    :line (or (:line r) 0) :col (or (:col r) 0) :file (:file r)
    :msg (str "undefined var: " (:ns r) "/" (:name r)
              (when (:exact r) " (qualified reference)")
-             " — nothing defines it; it fails when this code runs")})
+             " — nothing defines it; it fails when this code runs")}))
 
 (defn unresolved
   "One finding per distinct reference `resolves?` refuses (its first position).
@@ -213,7 +249,7 @@
 ; `Env.define_per_env`, `Link.defvar`, `Multi.define_multi` and
 ; `Multi.define_protocol` calls its definitions compile to (so `defrecord`'s
 ; `->R`/`map->R`, `declare` and every macro that expands to a definition
-; count), plus a protocol's method names.
+; count), plus a protocol's method names and a `defnative`'s functions.
 ;
 ; A namespace the source defines is resolved from the SOURCE, not from the
 ; live image, which may still hold a name the edit removed: own definitions,
@@ -224,6 +260,19 @@
 
 (defn- clj-path? [path]
   (boolean (and (string? path) (or (String/ends_with? path ".clj") (String/ends_with? path ".cljc")))))
+
+(defn- js-source?
+  "Whether the source's `ns` grants JavaScript interop (`^:js`,
+   `^{:interop :javascript}`): its forms compile for the JavaScript target,
+   the same choice system.analyze makes, and are never evaluated here."
+  [forms]
+  (let [declaration (first (filter #(= "ns" (head-of %)) (to-list forms)))
+        items (when declaration (typed/node-items (typed/node-form declaration)))
+        metadata (when items (typed/node-pos (second items)))]
+    (boolean (or (= true (:js metadata))
+                 (= :javascript (:interop metadata))
+                 (and (some? (:interop metadata)) (= :keyword (typed/node-tag (:interop metadata)))
+                      (= "javascript" (typed/node-name (:interop metadata))))))))
 
 (def ^:private header-heads #{"ns" "in-ns" "require" "alias" "refer" "import" "use" "refer-clojure"})
 (def ^:private definers
@@ -249,16 +298,16 @@
         (when (= :symbol (typed/node-tag h)) (typed/node-name h))))))
 
 (defn- protocol-methods
-  "The method names of a `(defprotocol P \"doc\"? (m [x]) …)` reader form."
+  "The method names of a `(defprotocol P \"doc\"? (m [x]) …)` reader form, and
+   the functions of a `(defnative \"crate\" (f 1) …)` declaration (which
+   compiles to a runtime `vm.native/declare` call, not to a definition)."
   [form ns]
-  (if-not (= "defprotocol" (head-of form)) #{}
-    (into #{}
-      (keep (fn [item]
-              (let [f (typed/node-form item)]
-                (when (= :list (typed/node-tag f))
-                  (let [h (typed/node-form (first (typed/node-items f)))]
-                    (when (= :symbol (typed/node-tag h)) [ns (typed/node-name h)]))))))
-      (drop 2 (typed/node-items (typed/node-form form))))))
+  (if-not (contains? #{"defprotocol" "defnative"} (head-of form)) #{}
+    (reduce (fn [acc item]
+              (let [f (typed/node-form item)
+                    h (when (= :list (typed/node-tag f)) (typed/node-form (first (typed/node-items f))))]
+                (if (and h (= :symbol (typed/node-tag h))) (conj acc [ns (typed/node-name h)]) acc)))
+            #{} (drop 2 (typed/node-items (typed/node-form form))))))
 
 (defn symbol-names
   "Every symbol name in a reader form (a header's required namespaces)."
@@ -287,11 +336,12 @@
 (defn- step [state form path]
   (let [ns (BeamLisp.Env/current_ns)
         state (shadow! state ns)
-        env (assoc (BeamLisp.Compiler/new_env ns) :file path)
+        base (assoc (BeamLisp.Compiler/new_env ns) :file path)
+        env (if (:js? state) (assoc base :target :js :js-interop true) base)
         node (c/compile form env)
         head (head-of form)]
-    (when (or (contains? header-heads head) (= "defmacro" head))
-      (evaluate! node))
+    (when (or (contains? header-heads head) (and (= "defmacro" head) (not (:js? state))))
+      (evaluate! (if (:js? state) (c/compile form base) node)))
     (-> state
         (update :requires into (if (contains? header-heads head) (symbol-names form) #{}))
         (update :references into (form-references node form env))
@@ -310,7 +360,7 @@
       (try (step state form path)
         (catch e (reduced (assoc state :complete false :error (ex-message e) :line (form-line form))))))
     {:complete true :references [] :defined #{} :own #{} :requires #{} :shadowed #{} :envs envs
-     :clj? (clj-path? path)}
+     :clj? (clj-path? path) :js? (js-source? forms)}
     (to-list forms)))
 
 (defn source-resolver

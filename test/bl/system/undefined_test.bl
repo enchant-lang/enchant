@@ -41,6 +41,17 @@
   (is (= ["nope" "nada"]
          (vars "(ns u.once)\n(defn a [] (nope 1))\n(defn b [] (nope 2) nada)\n"))))
 
+(deftest a-finding-names-the-line-where-the-symbol-is-written
+  (let [f (first (:findings (undefined/check-source
+                              "(ns u.lines)\n(defn f [xs]\n  (let [a 1]\n    (map (fn [x] (nowhere x a)) xs)))\n")))]
+    (is (= "nowhere" (:var f)))
+    (is (= 4 (:line f)) (pr-str f))))
+
+(deftest a-javascript-namespace-compiles-for-its-target
+  (let [r (undefined/check-source "(ns ^:js u.page)\n(defn f [] (js/console.log 1) (missing-in-page))\n")]
+    (is (:complete r) (pr-str r))
+    (is (= ["missing-in-page"] (mapv :var (:findings r))))))
+
 (deftest a-source-without-ns-resolves-in-user
   (is (= ["missing-thing"] (vars "(defn f [x] (missing-thing x))\n"))))
 
@@ -112,7 +123,9 @@
                        "(defmethod shape :circle [s] (:r s))\n"
                        "(defn d [s] (shape s))\n"
                        "(defonce cache (atom {}))\n"
-                       "(defn e [] @cache)\n")))))
+                       "(defn e [] @cache)\n"
+                       "(defnative \"no_such_crate\" (native-f 1))\n"
+                       "(defn f [x] (native-f x))\n")))))
 
 (deftest quoted-data-and-dynamic-lookups-are-not-references
   (is (= [] (vars (str "(ns u.dynamic)\n"
