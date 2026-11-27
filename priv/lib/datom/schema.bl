@@ -59,7 +59,7 @@
 ; loses a value that should have accumulated. It is the most consequential
 ; thing schema says.
 
-(ns datom.schema)
+(ns datom.schema (:require [datom.value-codec]))
 
 ;; ── value types ─────────────────────────────────────────────────────
 
@@ -328,7 +328,8 @@
            (erlang/is_integer (get v :from))
            (erlang/is_integer (get v :to))
            (<= (get v :from) (get v :to))
-           (keyword? (get v :resolution)))
+           (keyword? (get v :resolution))
+           (datom.value-codec/typed-record-admitted? v t))
 
     ; Every BEAM term inhabits `:db.type/term`. This is not a hole in the
     ; type system, it is the point of one: codec.bl gives a total order to
@@ -357,7 +358,8 @@
            (erlang/is_integer (get v :dim))
            (> (get v :dim) 0)
            (erlang/is_binary (get v :body))
-           (= (erlang/byte_size (get v :body)) (* 4 (get v :dim))))
+           (= (erlang/byte_size (get v :body)) (* 4 (get v :dim)))
+           (datom.value-codec/typed-record-admitted? v t))
 
     ; A `:db.type/file` value is a `DFile` (see datom/file.bl): a 32-byte
     ; sha256, a non-negative size, an optional media-type string. A STAGED
@@ -373,7 +375,8 @@
            (or (nil? (get v :media-type)) (string? (get v :media-type)))
            (or (nil? (get v :body))
                (and (erlang/is_binary (get v :body))
-                    (= (erlang/byte_size (get v :body)) (get v :size)))))
+                    (= (erlang/byte_size (get v :body)) (get v :size))))
+           (datom.value-codec/typed-record-admitted? v t))
 
     :else false))
 

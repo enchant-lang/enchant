@@ -113,6 +113,15 @@
    (save! job record (assoc (state record) :proofs proofs))
    {:tree before :preserved (conserved target spec) :proofs proofs})))
 
+(defn- canonicalization
+ "Receipt of legacy duplicate-schema canonicalization for one store: which
+  entity now carries each ident, which identical copies were elided, and how
+  many redundant schema rows that removed. Data rows are untouched."
+ [proof]
+ {"rows" (:canonicalized proof)
+  "idents" (to-list (mapv (fn [g] {"ident" (str (:ident g)) "entity" (:entity g)
+                                  "aliases" (to-list (:aliases g)) "rows" (:rows g)})
+                          (:canonical proof)))})
 (defn- ready [intent snapshot verified]
  (let [id (l/digest {:version 1 :intent intent :snapshot (:tree-digest snapshot)})]
   {"version" 1 "protocol" "datom-offline-root-v1" "application" (get-in intent [:manifest :application])
@@ -122,8 +131,12 @@
    "dataVersion" (get-in intent [:manifest :data-version]) "keyFormat" 2 "destination" (:destination intent)
    "tree" {"sha256" (get-in verified [:tree :sha256]) "entries" (get-in verified [:tree :entries])}
    "preserved" {"sha256" (get-in verified [:preserved :sha256]) "entries" (get-in verified [:preserved :entries])}
-   "stores" (to-list (mapv (fn [result] {"id" (:store result) "path" (:path result)
-                          "proof" (l/digest (:proof result)) "blobs" (l/digest (:blobs result))}) (:proofs verified)))}))
+   "stores" (to-list (mapv (fn [result]
+                           (cond-> {"id" (:store result) "path" (:path result)
+                                    "proof" (l/digest (:proof result)) "blobs" (l/digest (:blobs result))}
+                            (seq (get-in result [:proof :canonical]))
+                             (assoc "schemaCanonicalization" (canonicalization (:proof result)))))
+                         (:proofs verified)))}))
 (defn- generation [receipt]
  {"version" 1 "protocol" "datom-generation-v1" "generation" (get receipt "generation")
   "ready" (l/digest receipt) "keyFormat" 2 "dataVersion" (get receipt "dataVersion")})
