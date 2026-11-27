@@ -1,0 +1,69 @@
+;; Schema installation is idempotent by :db/ident. Runtimes through db92b849
+;; transacted every definition on a fresh resolved entity id at each install,
+;; so a store reopened N times carried N copies of its whole schema.
+(ns datom.schema-identity-test
+ (:require [datom :as d] [datom.store :as s] [datom.store-fjall :as fj]))
+
+(def definitions
+ [{:db/ident :ident/name :db/valueType :db.type/string :db/unique :db.unique/identity}
+  {:db/ident :ident/count :db/valueType :db.type/long}
+  {:db/ident :ident/tags :db/valueType :db.type/keyword :db/cardinality :db.cardinality/many}])
+
+(defn history-count [c] (count (vec (d/datoms (d/history (d/db c)) :eavt))))
+(defn holders [c ident] (mapv d/datom-e (vec (d/datoms (d/db c) :avet :db/ident ident))))
+(defn ident-history [c] (count (vec (d/datoms (d/history (d/db c)) :aevt :db/ident))))
+
+(deftest reconnecting-with-the-same-schema-writes-nothing-after-the-first
+ (let [path (s/fresh-path ".schema-identity")
+       first (d/connect-with (fj/open path) definitions)]
+  (d/transact! first [{:db/id -1 :ident/name "one" :ident/count 1}])
+  (let [after-first (history-count first) basis (d/basis-t (d/db first))]
+   (d/close! first)
+   (doseq [_ (range 5)]
+    (let [c (d/connect-with (fj/open path) definitions)]
+     (try
+      (is (= after-first (history-count c)))
+      (is (= basis (d/basis-t (d/db c))))
+      (doseq [definition definitions]
+       (is (= 1 (count (holders c (:db/ident definition))))))
+      (finally (d/close! c)))))
+   (let [c (d/connect-with (fj/open path) definitions)]
+    (try
+     ;; Repeated installs by independent components: also nothing new.
+     (doseq [_ (range 5)] (d/install-schema! c definitions))
+     (is (= after-first (history-count c)))
+     (is (= (count definitions) (ident-history c)))
+     (finally (d/close! c)))))))
+
+(deftest a-changed-definition-evolves-the-existing-attribute-entity
+ (let [path (s/fresh-path ".schema-identity-evolve")
+       c (d/connect-with (fj/open path) definitions)
+       entity (first (holders c :ident/count))]
+  (try
+   (d/transact! c [{:db/id -1 :ident/name "one" :ident/count 7}])
+   (d/install-schema! c [{:db/ident :ident/count :db/valueType :db.type/long :db/index true}])
+   (is (= [entity] (holders c :ident/count)))
+   (is (= (count definitions) (ident-history c)))
+   (is (= [7] (mapv d/datom-v (vec (d/datoms (d/db c) :avet :ident/count 7)))))
+   (d/install-schema! c [{:db/ident :ident/count :db/valueType :db.type/long}])
+   (is (= [entity] (holders c :ident/count)))
+   (finally (d/close! c)))
+  (let [c (d/connect-with (fj/open path) [])]
+   (try
+    (is (= [entity] (holders c :ident/count)))
+    (is (not (:db/index (get (d/schema c) :ident/count))))
+    (finally (d/close! c))))))
+
+(deftest a-second-entity-cannot-claim-an-existing-ident
+ (let [c (d/connect-with (fj/open (s/fresh-path ".schema-identity-claim")) definitions)]
+  (try
+   (let [before (history-count c)
+         refused (try (d/transact! c [[:db/add 987654 :db/ident :ident/count]]) nil
+                  (catch error error))]
+    (is (some? refused))
+    (is (= before (history-count c)))
+    (is (= 1 (count (holders c :ident/count))))
+    ;; A tempid still upserts onto the holder rather than conflicting.
+    (d/transact! c [{:db/id -1 :db/ident :ident/count :db/doc "counted"}])
+    (is (= 1 (count (holders c :ident/count)))))
+   (finally (d/close! c)))))
