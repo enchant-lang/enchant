@@ -300,6 +300,15 @@ def main():
                 return source.read_bytes() if source.is_file() else (ROOT / "priv/host" / leaf).read_bytes()
             return subprocess.check_output(["git", "show", f"HEAD:priv/host/{leaf}"], cwd=ROOT)
 
+        # Hosts this checker does not install (application.bl, ...) are still
+        # compiled from source by their own suites. Give those suites the
+        # checkout's source; the image's installed beams are unchanged.
+        installed = {"aot.bl", "aot_cache.bl", "build_plan.bl", "bootstrap.bl", "env.bl", "loader.bl",
+                     "reader.bl", "lazy_memo.bl", "package_authority.bl", "seq_cursor_enumerable.bl",
+                     "lazy_seq_enumerable.bl"}
+        for source in sorted((ROOT / "priv/host").glob("*.bl")):
+            if source.name not in installed:
+                shutil.copy2(source, root / "priv/host" / source.name)
         edited = root / "edited-hosts"
         edited.mkdir(exist_ok=True)
         for leaf in ("aot.bl", "aot_cache.bl", "build_plan.bl", "bootstrap.bl", "env.bl", "loader.bl", "reader.bl", "lazy_memo.bl", "package_authority.bl", "seq_cursor_enumerable.bl", "lazy_seq_enumerable.bl"):
