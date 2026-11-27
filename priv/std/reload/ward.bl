@@ -292,6 +292,52 @@
                :errors [(load-crash-error e __STACKTRACE__ path)]})
             (finally (close-manager-scope!))))))))
 
+(defn- chained-to?
+  "Whether live `pid` runs bound to `scope` or to an env forked from it: its
+   own `:bl_env_chain` names the scope. One dictionary key is read, never the
+   whole dictionary; a dead pid answers false."
+  [pid scope]
+  (let [row (erlang/process_info pid (tuple :dictionary :bl_env_chain))]
+    (and (erlang/is_tuple row)
+         (let [chain (elem row 1)]
+           (and (erlang/is_list chain) (lists/member scope chain))))))
+
+(defn- registered? [pid]
+  (let [row (erlang/process_info pid :registered_name)]
+    (and (erlang/is_tuple row) (erlang/is_atom (elem row 1)))))
+
+(def ^:private REAP-GRACE-MS 2000)
+
+(defn- reap-file-processes!
+  "End what a finished file left running. The worker's `:shutdown` exit takes
+   down what the file LINKED; a process it spawned unlinked (`spawn`, a server
+   started without a link, an HTTP handler conveyed the file's env) outlived it,
+   kept serving the next file, and held its realm's old code so neither purge
+   nor the realm-unit restore could reclaim it (`AOT/realm_unit_code_free?`).
+
+   Narrow by construction: only processes whose OWN env chain names this file's
+   fork — `spawn` conveys it, raw `erlang/spawn` and every node service do not.
+   Registered processes are left alone: a node registry (Env, Loader.Server,
+   the datom connection registry) can be inside a conveyed callback of this
+   file at this instant without belonging to it. `:shutdown` first, so a
+   supervisor the file started unwinds its children; `:kill` after the grace."
+  [scope]
+  (let [me (erlang/self)
+        mine (filter (fn [pid] (and (not= pid me) (chained-to? pid scope) (not (registered? pid))))
+                     (erlang/processes))]
+    (when (seq mine)
+      (let [mons (doall (map (fn [pid] (erlang/monitor :process pid)) mine))]
+        (doseq [pid mine] (erlang/exit pid :shutdown))
+        (let [deadline (+ (erlang/monotonic_time :millisecond) REAP-GRACE-MS)]
+          (doseq [[pid mon] (map (fn [p m] [p m]) mine mons)]
+            (let [left (max 0 (- deadline (erlang/monotonic_time :millisecond)))]
+              (receive
+                [:DOWN m :process _ _] :when (= m mon) :ok
+                (after left
+                  (do (erlang/exit pid :kill)
+                      (receive [:DOWN m :process _ _] :when (= m mon) :ok)))))))))
+    nil))
+
 (defn run-file
   "Run a source file in a fresh fork and an owned monitored worker with a clean
    mailbox. Coherence findings are advisory warnings. Results are correlated by
@@ -349,7 +395,9 @@
                   (receive [:ward-result observed _] :when (= observed worker) :ok (after 0 nil))
                   {:ns ns :status :incoherent :warnings []
                    :errors [{:kind :timeout :msg "test worker timed out" :diagnostic diagnostic}]}))))
-          (finally (env/destroy scope))))))))
+          (finally
+            (reap-file-processes! scope)
+            (env/destroy scope))))))))
 
 ;; ── run a suite of files ──────────────────────────────────────
 
@@ -479,6 +527,42 @@
       (env/with-env base (fn [] (env/eval "(ns ward.warm (:require [core]))")))
       base
       (catch error (env/destroy base) (throw error)))))
+
+(defn- entry-requires
+  "The namespaces one entry's `(ns …)` form requires, in order; [] for a
+   source-less entry or one whose header cannot be read (the file's own run
+   reports why)."
+  [entry]
+  (let [src (entry-src entry)]
+    (if (string? src)
+      (try (vec (second (BeamLisp.SourceGraph/header src))) (catch _ []))
+      [])))
+
+(defn- preload-requires!
+  "Load, once, into the BASE, every namespace the run's files require.
+
+   Inside a realm (a warm VM) a project namespace's home is `:realm`: the
+   loader evaluates it into the CALLER's env (`Loader/do_load`, target
+   `:bl_load_env`), and a file's caller is its own fork. Each fork was
+   destroyed with its file, so every file — and every warm request — compiled
+   the project's whole require closure again, serialized through the one
+   `Loader.Server`. A cold VM has no realm: the same namespaces go to `:global`
+   and load once for the whole run. Loading them into the base gives the warm
+   run the cold run's sharing exactly — project definitions once per run, the
+   file's OWN definitions and writes still isolated in its fork — and the base
+   dies with the run, so the next run reads current source.
+
+   A namespace that fails here is left to the file that requires it: the
+   failure is not recorded as loaded, so the file's own load repeats it and
+   reports it where it belongs. `BL_TEST_PRELOAD=0` keeps the per-file loads
+   (for comparison)."
+  [base sources]
+  (let [nss (distinct (mapcat entry-requires sources))]
+    (when (seq nss)
+      (env/with-env base
+        (fn []
+          (doseq [ns nss]
+            (try (BeamLisp.Loader/ensure_loaded ns) (catch _ nil))))))))
 
 (defn- emit-start!
   "Fire a `:file-start` event before a file runs — the BEAM-native progress idiom:
@@ -615,6 +699,7 @@
    ([sources on-event options]
     (let [base (warm-base) continue? (:continue? options)]
      (try
+      (when-not (= "0" (System/get_env "BL_TEST_PRELOAD")) (preload-requires! base sources))
       ;; Consume once without memoized lazy result cells retaining earlier
       ;; source/result graphs. A host may hand over between complete files;
       ;; it never interrupts a file or counts unrun input as success.

@@ -1,0 +1,105 @@
+; ward_realm_preload_test.bl — inside a realm, a run loads its project
+; namespaces ONCE, into the run's base, and each file stays isolated.
+;
+; In a realm a project namespace's home is :realm, so the loader evaluates it
+; into the env that asks for it. ward used to let each file's own fork ask, so
+; every file — and every warm `bl test` — compiled the project's whole require
+; closure again. ward now asks from its base before the first file forks
+; (`reload.ward/preload-requires!`). These tests build a realm env the way
+; realm_unit_restore_test does (a fork of :global carrying :realm_key and
+; :realm_decl) and run ward inside it, over files that require one project
+; namespace whose top-level form counts its own loads.
+;
+; Asserted:
+;   · the namespace loads once per run for two files, and its home is :realm;
+;   · its readiness row lives in the file's PARENT (the base), not the file's
+;     own fork and not the realm env — the base owns the load;
+;   · file A's own definitions and its redefinition of a project var are not
+;     visible to file B;
+;   · a second run reads the edited source (and loads it once again).
+
+(ns reload.ward-realm-preload-test
+  (:require [reload.ward :as ward]))
+
+(def ^:private probe :ward_realm_preload_probe)
+
+(defn- shared-src [value]
+  (str "(ns wrp.shared)\n"
+       "(def loads (ets/update_counter :ward_realm_preload_probe :loads 1))\n"
+       "(def value " value ")\n"
+       "(defn get-value [] value)\n"))
+
+(defn- realm-env [key]
+  (let [e (BeamLisp.Env/fork :global)]
+    (BeamLisp.Env/with_env e
+      (fn []
+        (BeamLisp.Env/put_key (tuple :realm_key) key)
+        (BeamLisp.Env/put_key (tuple :realm_decl) {:shadow [] :uses {}})))
+    e))
+
+(defn- in-realm [root key f]
+  (let [e (realm-env key)]
+    (try
+      (BeamLisp.Env/with_env e
+        (fn [] (BeamLisp.Loader/with_search_dir root f)))
+      (finally (BeamLisp.Env/destroy e)))))
+
+;; File A: the namespace is ready in its parent only, its home is :realm; then
+;; it defines its own var, redefines the project var IN ITS FORK, and leaves a
+;; registry row — none of which B may see.
+(def ^:private file-a
+  (str "(ns wrp.a (:require [wrp.shared :as s] [env]))\n"
+       "(deftest a-sees-the-base-load\n"
+       "  (let [chain (BeamLisp.Env/chain)]\n"
+       "    (is (= :realm (BeamLisp.Loader/ns_home \"wrp.shared\")))\n"
+       "    (is (not (BeamLisp.Env/ns_ready_in? (list (first chain)) \"wrp.shared\")) \"not loaded into the file's own fork\")\n"
+       "    (is (BeamLisp.Env/ns_ready_in? (list (second chain)) \"wrp.shared\") \"loaded into the run's base\")\n"
+       "    (is (not (BeamLisp.Env/ns_ready_in? (drop 2 chain) \"wrp.shared\")) \"not into the realm or :global\")))\n"
+       "(def a-own 1)\n"
+       "(BeamLisp.Env/with_ns \"wrp.shared\" (fn [] (env/eval \"(def value 99)\")))\n"
+       "(BeamLisp.Env/put_key (tuple :ward_realm_preload_row) :a)\n"
+       "(deftest a-mutated-its-fork (is (= (tuple :ok 99) (BeamLisp.Env/fetch \"wrp.shared\" \"value\"))))\n"))
+
+(def ^:private file-b
+  (str "(ns wrp.b (:require [wrp.shared :as s]))\n"
+       "(deftest b-is-isolated-from-a\n"
+       "  (is (= (tuple :ok 1) (BeamLisp.Env/fetch \"wrp.shared\" \"value\")) \"A's redefinition stayed in A's fork\")\n"
+       "  (is (= 1 (s/get-value)) \"code compiled for the project var still answers the source value\")\n"
+       "  (is (= :error (BeamLisp.Env/fetch \"wrp.a\" \"a-own\")) \"A's own def is gone\")\n"
+       "  (is (= :error (BeamLisp.Env/lookup (tuple :ward_realm_preload_row))) \"A's row is gone\"))\n"))
+
+(def ^:private file-c
+  (str "(ns wrp.c (:require [wrp.shared :as s]))\n"
+       "(deftest c-reads-the-edit (is (= 2 (s/get-value))))\n"))
+
+(defn- statuses [r] (mapv (fn [f] [(:ns f) (:status f)]) (:files r)))
+
+(deftest a-realm-run-loads-its-project-namespace-once-into-the-base
+  (let [root (Path/join (System/tmp_dir!) (str "ward-realm-preload-" (erlang/unique_integer (list :positive))))
+        key (str "Wrp" (erlang/unique_integer (list :positive)))
+        path (Path/join root "wrp/shared.bl")
+        ;; Inside the realm env this file's own vars are not on the chain (the
+        ;; realm is a fork of :global): take them as locals first.
+        a file-a b file-b c file-c st statuses edited (shared-src 2) run ward/run tbl probe]
+    (File/mkdir_p! (Path/dirname path))
+    (File/write! path (shared-src 1))
+    (ets/new probe (list :named_table :public))
+    (ets/insert probe (tuple :loads 0))
+    (try
+      (in-realm root key
+        (fn []
+          (let [r1 (run (list a b))]
+            (is (:ok? r1) (pr-str [(st r1) (:files r1)]))
+            (is (= [["wrp.a" :passed] ["wrp.b" :passed]] (st r1)))
+            (is (= 1 (elem (first (ets/lookup tbl :loads)) 1))
+                "two files requiring it: one load in the run")
+            (is (not (BeamLisp.Env/loaded_ns? "wrp.shared"))
+                "the realm env does not keep the run's load: the base died with the run"))
+          (File/write! path edited)
+          (let [r2 (run (list c))]
+            (is (:ok? r2) (pr-str [(st r2) (:files r2)]))
+            (is (= 2 (elem (first (ets/lookup tbl :loads)) 1))
+                "the next run loads the edited source once"))))
+      (finally
+        (ets/delete probe)
+        (File/rm_rf root)))))
