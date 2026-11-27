@@ -10,8 +10,13 @@
 (def probe-source
  (str
  "(ns cli.application-probe (:require [proc.inventory :as inv] [reload.generation :as g]))
+  ;; The registered Env must be the supervisor's own Env child, not an Env a
+  ;; namespace entry auto-booted outside the tree. (The shared tables belong
+  ;; to Env's table keeper, so their owner no longer identifies the Env.)
   (when-not (and (Process/whereis :Elixir.BeamLisp.Supervisor)
-                 (= (Process/whereis :Elixir.BeamLisp.Env) (ets/info :beam_lisp_owner_index :owner)))
+                 (some (fn [child] (and (= :Elixir.BeamLisp.Env (elem child 0))
+                                        (= (Process/whereis :Elixir.BeamLisp.Env) (elem child 1))))
+                       (Supervisor/which_children :Elixir.BeamLisp.Supervisor)))
    (throw (ex-info \"CLI omitted supervised runtime startup\" {})))
   ;; K1b: a plain run does not start the owner collector; the first actor does.
   (when (Process/whereis :beam_lisp_owner_registry)
