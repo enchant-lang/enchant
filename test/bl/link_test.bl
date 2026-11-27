@@ -294,11 +294,13 @@
 
 (deftest a-def-is-callable-before-settle-and-exported-after
   (let [ns "probe.link.fwd"
-        mod (BeamLisp.Emit/module_for ns)
         src (str "(ns probe.link.fwd)\n"
                  (apply str (map (fn [i] (str "(defn g" i " [x] (+ x " i "))\n")) (range 40)))
-                 "(def early (g39 1))\n")]
-    (BeamLisp.Compiler/eval_string src (BeamLisp.Compiler/new_env "probe.link.fwd") nil)
+                 "(def early (g39 1))\n")
+        _ (BeamLisp.Compiler/eval_string src (BeamLisp.Compiler/new_env "probe.link.fwd") nil)
+        ;; After the declaration: inside a realm (a warm `bl test`) the namespace
+        ;; is the realm's, BeamLisp.Ns.R<key>.Probe.Link.Fwd.
+        mod (BeamLisp.Emit/module_for ns)]
     (is (= 40 (BeamLisp.Env/fetch! ns "early")) "a def is callable mid-load, through the shim")
     (is (erlang/function_exported mod :g39 1) "eval_string settled: every def is exported")
     (is (= 105 (erlang/apply mod :g5 (list 100))))

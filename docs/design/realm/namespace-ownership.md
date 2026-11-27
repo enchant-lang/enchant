@@ -35,7 +35,7 @@ to trigger a load:
 - **A namespace declared in a keyed env is the realm's** the first time it is declared:
   `BeamLisp.Env/declare_ns` (an `(ns …)` form, `in-ns`, a deferred `:require`) calls
   `BeamLisp.Loader/claim_namespace`, which writes `{:realm_local ns} → R<key>` in the env
-  holding the key. This covers code the loader never `do_load`s: the entry file of
+  that declares it, beside its definitions (as `do_load` does). This covers code the loader never `do_load`s: the entry file of
   `bl run FILE` / `bl serve FILE`, a REPL's `(ns …)`, an `eval`. A tier-owned name stays
   the platform's (`{:realm_tier ns}`) unless declared `:shadow`; a `:uses` name is left to
   `do_load`, which checks its hash first.
