@@ -574,34 +574,124 @@ fn write_log_header(file: &mut std::fs::File, root: &Path) {
     let _ = writeln!(file, "--- {} bl vm start ({}) ---", now_secs(), root.display());
 }
 
-/// Spawn the release's `realm start --foreground [--root <root>|--share-vm] --log
-/// <log>` fully detached, so the VM outlives this launcher. stdout and stderr
-/// both land in the SAME log file, so a VM that fails to boot leaves a trace
-/// instead of silence in /dev/null; the log is opened here and its path handed to
-/// the VM so `bl vm logs` reads the very file this launcher's child writes. When
-/// no log can be opened the streams fall back to null — logging must never stop
-/// a start. Returns the log path when one was opened.
-#[cfg(unix)]
-fn start_daemon_detached(bin: &Path, root: &Path, build: &str, shared: bool, commands_only: bool) -> Option<PathBuf> {
-    start_daemon_child(bin, root, build, shared, commands_only).log
-}
-
 /// A VM this launcher started: its log, where this start's section of that log
-/// begins, and the child process, so a waiter can tell that it already exited.
+/// begins, and the process the launcher spawned (with `detach_vm` that is the
+/// intermediate that hands the VM off and exits 0), so a waiter can tell that a
+/// start failed. `refused` says why no VM was started at all.
 #[cfg(unix)]
 struct StartedVm {
     log: Option<PathBuf>,
     section: u64,
     child: Option<std::process::Child>,
+    refused: Option<String>,
 }
 
-/// Idle bound of an auto-started command VM, in seconds (see `start_daemon_child`).
+/// How a VM the launcher starts is started: FOR a command (`commands_only`, and
+/// `idle` from `transport::implicit_idle`, 15 min unless configured), or because a
+/// user asked with `bl realm start` (`idle` the `--idle` they passed, else the
+/// release's own default, 8 h).
 #[cfg(unix)]
-const COMMAND_VM_IDLE_SECONDS: &str = "28800";
+pub struct VmStart {
+    pub commands_only: bool,
+    pub idle: Option<u64>,
+}
 
-/// `start_daemon_detached`, keeping the child and the start of its log section.
+/// The service-manager unit a VM the launcher starts runs in. A SHARED VM is one
+/// per user and build: `bl-shared-<build>`, so `systemctl --user status
+/// bl-shared-<build>.scope` finds it and a second start collides by name instead
+/// of doubling it. A runtime directory other than the user's own (a test's private
+/// one) is part of the endpoint's identity, so it is part of the name too. An own
+/// VM is one of many over time (a restart may overlap the old one's drain), so its
+/// name is unique per start; a checkout's keeps the `bl-checkout-` prefix its
+/// tooling lists.
 #[cfg(unix)]
-fn start_daemon_child(bin: &Path, root: &Path, build: &str, shared: bool, commands_only: bool) -> StartedVm {
+fn vm_unit_name(root: &Path, build: &str, shared: bool) -> String {
+    let default_runtime = format!("/run/user/{}", unsafe { libc_getuid() });
+    let suffix = match std::env::var("XDG_RUNTIME_DIR") {
+        Ok(dir) if !dir.is_empty() && dir != default_runtime => format!("-{}", &sha256_hex(dir.as_bytes())[..8]),
+        _ => String::new(),
+    };
+    let build = if build.is_empty() { "legacy" } else { build };
+    if shared && build != SRC_BUILD {
+        format!("bl-shared-{build}{suffix}")
+    } else if checkout_root().is_some() {
+        format!("bl-checkout-{}-{}", std::process::id(), now_secs())
+    } else {
+        format!("bl-vm-{}-{build}-{}{suffix}", tree_id(root), std::process::id())
+    }
+}
+
+/// Whether this process runs inside a service unit (its cgroup is a `.service`):
+/// a VM started in it would be stopped with it.
+#[cfg(target_os = "linux")]
+fn inside_service_unit() -> bool {
+    std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|text| {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("0::"))
+            .any(|path| path.trim_end().ends_with(".service"))
+    })
+}
+
+/// Whether the user's service manager can be asked for a scope.
+#[cfg(target_os = "linux")]
+fn user_manager_reachable() -> bool {
+    Path::new(&format!("/run/user/{}/systemd/private", unsafe { libc_getuid() })).exists()
+}
+
+/// `cmd`, made the start of a VM that is NEVER part of the caller: it runs in its
+/// own session, outside the caller's process group (a Ctrl+C or a hang-up of the
+/// caller's terminal does not reach it), re-parented away from the caller (a
+/// double fork: the spawned process exits 0 once the VM is on its own), and, when
+/// the user's service manager is reachable, in its own scope `unit`, so stopping
+/// the caller's unit (a `work serve` service is one) does not stop it. Without a
+/// service manager, a caller that IS a service cannot give a VM a lifetime of its
+/// own, so the start is refused with the reason: the VM would die with the unit
+/// and strand every other client on it.
+#[cfg(unix)]
+fn detach_vm(cmd: Command, unit: String, memory_bound: bool) -> Result<Command, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut c = if user_manager_reachable() {
+            user_scope(cmd, unit, memory_bound)
+        } else if inside_service_unit() {
+            return Err("no user service manager is reachable, and a VM started from inside this \
+                        service unit would stop with it; start the VM's owner explicitly \
+                        (`bl --share-vm realm start --foreground` as its own service)".to_string());
+        } else {
+            cmd
+        };
+        unsafe {
+            c.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                match libc::fork() {
+                    -1 => Err(std::io::Error::last_os_error()),
+                    0 => Ok(()),
+                    _ => libc::_exit(0),
+                }
+            });
+        }
+        Ok(c)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (unit, memory_bound);
+        let mut c = cmd;
+        c.process_group(0);
+        Ok(c)
+    }
+}
+
+/// Spawn the release's `realm start --foreground [--root <root>|--share-vm] --log
+/// <log>` fully detached (`detach_vm`), so the VM outlives this launcher AND its
+/// process tree, session and service unit. stdout and stderr both land in the SAME
+/// log file, so a VM that fails to boot leaves a trace instead of silence in
+/// /dev/null; the log is opened here and its path handed to the VM so `bl vm logs`
+/// reads the very file this launcher's child writes. When no log can be opened the
+/// streams fall back to null — logging must never stop a start.
+#[cfg(unix)]
+fn start_daemon_child(bin: &Path, root: &Path, build: &str, shared: bool, how: VmStart) -> StartedVm {
     use std::process::Stdio;
     let log = log_path(root, build, shared);
     let mut file = log.as_deref().and_then(open_log);
@@ -612,18 +702,20 @@ fn start_daemon_child(bin: &Path, root: &Path, build: &str, shared: bool, comman
     let log_arg = log.clone().unwrap_or_else(|| PathBuf::from(NULL_LOG));
     let mut cmd = release_command(bin);
     cmd.args(warm_start_argv(root, shared, &log_arg));
-    let command_vm = commands_only && command_vm_for(bin);
+    let command_vm = how.commands_only && command_vm_for(bin);
+    if let Some(idle) = how.idle {
+        // An implicit VM idles out after `transport::implicit_idle` (15 min unless
+        // configured); an explicit `bl realm start --idle N` passes its N through.
+        cmd.args([IDLE_FLAG.to_string(), idle.to_string()]);
+    }
     if command_vm {
-        // An auto-started VM idles out like `bl realm start`'s default (8 h,
-        // `bl.realm-lifecycle/DEFAULT-IDLE-SECONDS`). With `--idle 0` every
-        // project that ever ran a warm command kept a 250-550 MB VM until
-        // someone ran `bl realm stop`; the next command after an idle exit pays
-        // one start, as the first command did.
-        cmd.args(["--idle", COMMAND_VM_IDLE_SECONDS, "--no-ui", "--commands-only"]);
+        cmd.args(["--no-ui", "--commands-only"]);
     }
-    if checkout_root().is_some() || command_vm {
-        cmd = checkout_memory_bound(cmd);
-    }
+    let cmd = match detach_vm(cmd, vm_unit_name(root, build, shared), checkout_root().is_some() || command_vm) {
+        Ok(c) => c,
+        Err(why) => return StartedVm { log: None, section, child: None, refused: Some(why) },
+    };
+    let mut cmd = cmd;
     cmd.stdin(Stdio::null());
     // The SAME file feeds stdout and stderr. If it cannot be duplicated it is
     // unusable, so both streams fall back to null together — the one fallback
@@ -639,7 +731,7 @@ fn start_daemon_child(bin: &Path, root: &Path, build: &str, shared: bool, comman
         }
     }
     let child = cmd.spawn().ok();
-    StartedVm { log: if opened { log } else { None }, section, child }
+    StartedVm { log: if opened { log } else { None }, section, child, refused: None }
 }
 
 /// How a wait for a started VM ended.
@@ -805,17 +897,13 @@ fn is_tree_root(dir: &Path) -> bool {
         || (dir.join(LAUNCHER_REL).exists() && dir.join("releases").is_dir())
 }
 
-/// The cwd the request frame carries, absolute: the process cwd, unless an
-/// explicit `--root DIR` says to act as if the command ran in DIR. That holds in
-/// EVERY mode — a shared VM resolves the realm from this cwd, and an own VM
-/// serves DIR's tree — so the frame never disagrees with what the user asked
-/// for. DIR is canonicalized; if it cannot be, it is passed as written (the
-/// release reports a bad path).
-pub fn request_cwd(cwd: &Path, argv: &[String]) -> PathBuf {
-    match root_override(argv) {
-        Some(dir) => std::fs::canonicalize(&dir).unwrap_or(dir),
-        None => cwd.to_path_buf(),
-    }
+/// The cwd the request frame carries: the CLIENT's process cwd, in every mode
+/// and whatever `--root DIR` says. `--root` names the realm (the VM finds it in
+/// argv, `bl.cli/argv-realm-dir`); it never moves the directory the client's
+/// relative paths mean. A frame that carried DIR instead made `bl --share-vm
+/// --root DOC serve serve.bl` read `DOC/serve.bl` warm and `./serve.bl` cold.
+pub fn request_cwd(cwd: &Path, _argv: &[String]) -> PathBuf {
+    cwd.to_path_buf()
 }
 
 // ── the client: attach + stream ─────────────────────────────────────────────
@@ -960,9 +1048,9 @@ pub fn try_attach(root: &Path, argv: &[String], shared: bool) -> Attach {
 #[cfg(unix)]
 fn request_frame(root: &Path, argv: &[String]) -> Vec<u8> {
     let here = std::env::current_dir().unwrap_or_else(|_| root.to_path_buf());
-    // The request carries the cwd the command should act in: the process cwd,
-    // or `--root DIR`'s realpath. An own VM serves DIR's tree; a shared VM
-    // resolves the realm from it — one rule for both modes.
+    // The request carries the CLIENT's cwd, whatever `--root` says: the VM picks
+    // the realm from argv's `--root` (or this cwd) and binds this cwd, so a
+    // relative file means the same file cold, own-VM and shared.
     let cwd = request_cwd(&here, argv);
     let env_paths = collect_env_paths();
     // THE CALLER'S ENVIRONMENT, on the wire. A daemon runs a request in its OWN
@@ -1373,7 +1461,7 @@ mod tests {
             .stderr(Stdio::from(file))
             .spawn()
             .unwrap();
-        let mut vm = StartedVm { log: Some(log.clone()), section, child: Some(child) };
+        let mut vm = StartedVm { log: Some(log.clone()), section, child: Some(child), refused: None };
         let started = std::time::Instant::now();
         // a deadline of 10 minutes: only the exit can end this wait early
         let outcome = wait_for_vm(|| false, vm.child.as_mut(), 3000, std::time::Duration::from_millis(200));
@@ -1813,22 +1901,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
-    /// `--root DIR` sets the request cwd to DIR's realpath in EVERY mode; no
-    /// override keeps the process cwd, and a valueless `--root` is not one.
+    /// The request cwd is the client's in EVERY mode: `--root DIR` names the
+    /// realm (read from argv in the VM) and never moves the cwd, so a relative
+    /// entry file resolves the same cold, own-VM and shared.
     #[test]
-    fn root_override_sets_the_request_cwd_in_every_mode() {
-        let d = std::env::temp_dir().join(format!("drop-request-cwd-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let dir = std::fs::canonicalize(&d).unwrap();
+    fn the_request_cwd_is_the_clients_whatever_root_says() {
         let here = Path::new("/home/somewhere");
         let a = |args: &[&str]| args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(request_cwd(here, &a(&["--root", "/tmp", "serve", "serve.bl"])), here);
+        assert_eq!(request_cwd(here, &a(&["run"])), here);
+        assert_eq!(request_cwd(here, &a(&["--root"])), here);
+    }
 
-        let with_root = a(&["--root", &dir.to_string_lossy(), "run"]);
-        assert_eq!(request_cwd(here, &with_root), dir, "an override acts in DIR");
-        assert_eq!(request_cwd(here, &a(&["run"])), here, "no override, process cwd");
-        assert_eq!(request_cwd(here, &a(&["--root"])), here, "no value, no override");
-
-        let _ = std::fs::remove_dir_all(&d);
+    /// A shared VM is one unit per user and build (a second start collides by
+    /// name); a private runtime directory is part of its identity.
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_vm_runs_in_a_unit_named_for_its_build() {
+        let prev = std::env::var_os("XDG_RUNTIME_DIR");
+        std::env::set_var("XDG_RUNTIME_DIR", format!("/run/user/{}", unsafe { libc_getuid() }));
+        assert_eq!(vm_unit_name(Path::new("/a"), "c1e7c0de", true), "bl-shared-c1e7c0de");
+        assert_eq!(vm_unit_name(Path::new("/b"), "c1e7c0de", true), "bl-shared-c1e7c0de", "one per build, not per project");
+        std::env::set_var("XDG_RUNTIME_DIR", "/tmp/private-runtime");
+        let private = vm_unit_name(Path::new("/a"), "c1e7c0de", true);
+        assert!(private.starts_with("bl-shared-c1e7c0de-") && private.len() == "bl-shared-c1e7c0de-".len() + 8, "{private}");
+        assert!(vm_unit_name(Path::new("/a"), "c1e7c0de", false).starts_with("bl-"));
+        match prev {
+            Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+            None => std::env::remove_var("XDG_RUNTIME_DIR"),
+        }
     }
 }
