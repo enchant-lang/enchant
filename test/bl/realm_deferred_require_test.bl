@@ -26,15 +26,18 @@
     (File/write! (str lib "/" b ".bl") (str "(ns " b ")\n(defn hit [] :hit)\n"))
     (File/write! (str root "/env.bl") "{:name \"rdr\"}")
     ;; Global code loads the caller; its require of the target stays deferred.
-    (BeamLisp.Loader/with_ambient_dirs (list lib) (fn [] (BeamLisp.Loader/ensure_loaded a)))
-    (is (not (BeamLisp.Env/loaded_ns? b)) "the target is declared, not loaded")
+    ;; At :global explicitly: a warm `bl test` runs this file inside the
+    ;; checkout's own realm, where an unqualified load is that realm's code.
+    (BeamLisp.Env/with_env :global
+      (fn [] (BeamLisp.Loader/with_ambient_dirs (list lib) (fn [] (BeamLisp.Loader/ensure_loaded a)))))
+    (is (not (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Env/loaded_ns? b)))) "the target is declared, not loaded")
     (manager/start)
     (let [vm (manager/ensure (spec/read root))
-          caller (BeamLisp.Emit/module_for a)]
+          caller (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Emit/module_for a)))]
       (try
         (let [result (BeamLisp.Env/with_env (:env vm)
                        (fn [] (try (erlang/apply caller :go (list)) (catch e [:raised (ex-message e)]))))]
           (is (= :hit result) (pr-str result))
-          (is (erlang/function_exported (BeamLisp.Emit/module_for b) :hit 0)
+          (is (erlang/function_exported (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Emit/module_for b))) :hit 0)
               "the target's platform module is loaded"))
         (finally (manager/drain (:id vm)) (File/rm_rf! root) (File/rm_rf! lib))))))

@@ -130,7 +130,15 @@
   "Like `compile_file/2` but for an in-memory source string."
   ([source] (compile_source source (list)))
   ([source opts]
-   (isolated_definition_collection (fn [] (compile_source_unit source opts)))))
+   ;; An artifact's module names are the artifact's, not the calling realm's:
+   ;; a realm's `claim_namespace` must not rename what a build emits. A realm
+   ;; package that wants realm-named modules writes their segment first
+   ;; (`Loader/namespace_context`), which a claim never overrides.
+   (let [previous (Process/get :bl_artifact_compile)]
+     (Process/put :bl_artifact_compile true)
+     (try (isolated_definition_collection (fn [] (compile_source_unit source opts)))
+       (finally (if (erlang/== nil previous) (Process/delete :bl_artifact_compile)
+                  (Process/put :bl_artifact_compile previous)))))))
 
 ; Artifact production handles name process-local compiler DATA, never an SDK
 ; origin, native command or publication grant. No resource survives an active
