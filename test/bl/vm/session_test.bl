@@ -225,9 +225,9 @@
       (let [out (fn [src]
                   (let [r (client-run root (list "eval" src))]
                     (erlang/iolist_to_binary (to-list (:outs r)))))]
-        (is (= "42\n:ok\n" (out "(println 42)")))
-        (is (= "héllo ✓\n:ok\n" (out "(println \"héllo ✓\")")))
-        (is (= ":a\n[1 2]\n:ok\n" (out "(do (println :a) (println [1 2]))"))))
+        (is (= "42\nnil\n" (out "(println 42)")))
+        (is (= "héllo ✓\nnil\n" (out "(println \"héllo ✓\")")))
+        (is (= ":a\n[1 2]\nnil\n" (out "(do (println :a) (println [1 2]))"))))
       (session/stop listener))))
 
 ;; ── a silent command is not a lost one ──────────────────────────────────────
