@@ -48,7 +48,10 @@
   "What kit's realm met: the VM already runs the platform's copy (another realm, or a
    library the platform loaded, required it)."
   []
-  (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Loader/ensure_loaded SHADOWED)))
+  ;; a closure run in another env sees that env's vars, not this namespace's:
+  ;; every value it needs is bound to a local first
+  (let [ns SHADOWED]
+    (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Loader/ensure_loaded ns))))
   (is (BeamLisp.Env/loaded_ns? SHADOWED)))
 
 (defn- raised? [r needle]
@@ -57,20 +60,21 @@
 (deftest the-same-argv-resolves-the-same-file-cold-and-in-a-realm
   (platform-loaded!)
   (let [cold (BeamLisp.Env/fork :global)
-        vm (realm! "same")]
+        vm (realm! "same")
+        dir SHADOW-DIR ns SHADOWED]
     (try
       (testing "cold: the -p directory is first on the search path"
         (let [r (BeamLisp.Env/with_env cold
                   (fn []
-                    (BeamLisp.Env/add_search_path SHADOW-DIR)
-                    [(BeamLisp.Loader/source_path SHADOWED) (BeamLisp.Loader/ns_home SHADOWED)]))]
+                    (BeamLisp.Env/add_search_path dir)
+                    [(BeamLisp.Loader/source_path ns) (BeamLisp.Loader/ns_home ns)]))]
           (is (= FIXTURE (first r)) (pr-str r))
           (is (= :global (second r)) "no realm: the tree's own copy, as before")))
       (testing "in a realm, the same -p: the same file, as the realm's shadow"
         (is (= [FIXTURE :shadow]
                (in vm (fn []
-                        (BeamLisp.Env/add_search_path SHADOW-DIR)
-                        [(BeamLisp.Loader/source_path SHADOWED) (BeamLisp.Loader/ns_home SHADOWED)]))))
+                        (BeamLisp.Env/add_search_path dir)
+                        [(BeamLisp.Loader/source_path ns) (BeamLisp.Loader/ns_home ns)]))))
         (is (= "the project's"
                (eval-in vm (str "(ns user (:require [" SHADOWED " :as s])) (s/whose)")))
             "and it runs, although the VM already runs the platform's copy")
@@ -82,10 +86,10 @@
 
 (deftest two-realms-one-shadowing-one-not-each-see-their-own
   (platform-loaded!)
-  (let [a (realm! "own") b (realm! "platform")
+  (let [a (realm! "own") b (realm! "platform") dir SHADOW-DIR
         src (str "(ns user (:require [" SHADOWED " :as s])) ")]
     (try
-      (in a (fn [] (BeamLisp.Env/add_search_path SHADOW-DIR)))
+      (in a (fn [] (BeamLisp.Env/add_search_path dir)))
       (is (= "the project's" (eval-in a (str src "(s/whose)"))))
       (is (= :Elixir.BeamLisp.Ns.System.Ir-smells
              (eval-in b (str src "(BeamLisp.Link/module_for \"" SHADOWED "\")")))
@@ -97,10 +101,10 @@
 
 (deftest a-directory-cannot-shadow-what-the-realm-already-runs
   (platform-loaded!)
-  (let [vm (realm! "late")]
+  (let [vm (realm! "late") dir SHADOW-DIR]
     (try
       (eval-in vm (str "(ns user (:require [" SHADOWED "])) 1"))
-      (let [r (in vm (fn [] (BeamLisp.Env/add_search_path SHADOW-DIR)))]
+      (let [r (in vm (fn [] (BeamLisp.Env/add_search_path dir)))]
         (is (raised? r "-p REFUSED") (pr-str r))
         (is (raised? r SHADOWED) "names the namespace")
         (is (raised? r FIXTURE) "the directory's file")
