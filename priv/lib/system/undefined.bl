@@ -42,7 +42,7 @@
 ; made could otherwise be reported missing. Coverage is reported, never guessed.
 
 (ns system.undefined
-  (:require [system.ir :as ir] [compiler :as c] [lower] [typed]))
+  (:require [system.ir :as ir] [system.shadowed :as shadowed] [compiler :as c] [lower] [typed]))
 
 ; ── the references a compiled form makes ─────────────────────────────────
 
@@ -118,6 +118,11 @@
   (mapv #(assoc % :form form)
         (references node {:line (or (form-line form) 0) :col 0 :file (:file env)})))
 
+(defn- form-local-calls [node form env]
+  (mapv #(assoc % :ns (:ns env) :form form :file (:file env)
+                  :line (or (form-line form) 0) :col 0)
+        (shadowed/calls node)))
+
 ; ANF linearization moves a reference out from under the call that holds it,
 ; so the line it inherits can be its definition's. The reader form still has
 ; the symbol where it was written: the innermost positioned node around the
@@ -163,7 +168,8 @@
    (a `defprotocol` inside a `deftest`)."
   [form env]
   (let [node (c/compile form env)
-        collected {:references (form-references node form env) :defined (definitions-in node #{})}]
+        collected {:references (form-references node form env) :defined (definitions-in node #{})
+                   :local-calls (form-local-calls node form env)}]
     [(evaluate! node) collected]))
 
 (defn collect
@@ -171,7 +177,8 @@
   [acc collected]
   (-> acc
       (update :references (fnil into []) (:references collected))
-      (update :defined (fnil into #{}) (:defined collected))))
+      (update :defined (fnil into #{}) (:defined collected))
+      (update :local-calls (fnil into []) (:local-calls collected))))
 
 ; ── resolution against the live image ────────────────────────────────────
 
@@ -270,6 +277,41 @@
                    (cond-> (update acc :seen conj k)
                      (not (resolves? r)) (update :findings conj (finding r))))))
              {:seen #{} :findings []} refs))))
+
+;; ── a local called in place of the var it shadows ──────────────────────
+
+(defn- locate-call
+  ;; the innermost positioned node around the first call spelled `(name …)`
+  [node name at]
+  (let [pos (typed/node-pos node)
+        at (if (and (map? pos) (int? (:line pos))) [(:line pos) (or (:col pos) 0)] at)
+        f (typed/node-form node)]
+    (if (and (= :list (typed/node-tag f)) (seq (typed/node-items f))
+             (let [h (typed/node-form (first (typed/node-items f)))]
+               (and (= :symbol (typed/node-tag h)) (= name (typed/node-name h)))))
+      at
+      (some (fn [child] (locate-call child name at)) (reader-children f)))))
+
+(defn shadowed-findings
+  "One finding per local binding (system.shadowed) that holds a known
+   non-function value, is called in head position, and has the name of a var
+   `resolves?` would otherwise resolve there."
+  ([calls resolves?] (shadowed-findings calls resolves? shadowed/suspect?))
+  ([calls resolves? suspect?]
+  (:findings
+    (reduce (fn [acc c]
+              (if (or (contains? (:seen acc) (:local c)) (not (suspect? c))
+                      (not (resolves? {:ns (:ns c) :name (:name c) :exact false})))
+                acc
+                (let [at (when (:form c) (try (locate-call (:form c) (:name c) nil) (catch _ nil)))]
+                  (-> acc
+                      (update :seen conj (:local c))
+                      (update :findings conj
+                        {:kind :shadowed-call :severity :warning :ns (:ns c) :var (:name c) :file (:file c)
+                         :line (if at (first at) (:line c)) :col (if at (second at) 0)
+                         :msg (str "(" (:name c) " …) calls the local `" (:name c) "`, which holds a value,"
+                                   " not the var `" (:name c) "` it shadows; rename the local or qualify the call")})))))
+            {:seen #{} :findings []} calls))))
 
 ; ── a source checked without being loaded ────────────────────────────────
 ;
@@ -385,6 +427,7 @@
     (-> state
         (update :requires into (if (contains? header-heads head) (symbol-names form) #{}))
         (update :references into (form-references node form env))
+        (update :local-calls into (form-local-calls node form env))
         (update :defined into (definitions-in node #{}))
         (update :defined into (protocol-methods form ns))
         (update :own conj ns)
@@ -399,7 +442,7 @@
     (fn [state form]
       (try (step state form path)
         (catch e (reduced (assoc state :complete false :error (ex-message e) :line (form-line form))))))
-    {:complete true :references [] :defined #{} :own #{} :requires #{} :shadowed #{} :envs envs
+    {:complete true :references [] :local-calls [] :defined #{} :own #{} :requires #{} :shadowed #{} :envs envs
      :clj? (clj-path? path) :js? (js-source? forms)}
     (to-list forms)))
 
@@ -442,8 +485,13 @@
           (let [state (merge (compile-forms forms path envs) (select-keys options [:test? :test-names]))
                 refs (:references state)]
             (if (:complete state)
-              {:complete true :references (count refs)
-               :findings (unresolved refs (source-resolver state))}
+              (cond-> {:complete true :references (count refs)
+                       :findings (unresolved refs (source-resolver state))
+                       :shadowed-calls (shadowed-findings (:local-calls state) (source-resolver state))}
+                ;; measurement only: what the rule would add if parameters counted
+                (:measure-params? options)
+                (assoc :param-calls (shadowed-findings (:local-calls state) (source-resolver state)
+                                                       #(= :param (:class %)))))
               {:complete false :references (count refs) :findings []
                :reason (select-keys state [:error :line])}))))
       (finally
@@ -476,3 +524,14 @@
         defined? (fn [ns name] (or (contains? defined [ns name]) (loaded-defined? ns name)))]
     (unresolved (:references collected)
                 (fn [r] (resolves? r {:requires requires :clj? (clj-path? path) :defined? defined?})))))
+
+(defn loaded-shadowed
+  "Shadowed-call findings for what a runner `collect`ed while LOADING `src`."
+  [collected src path]
+  (let [forms (to-list (BeamLisp.Reader/read_string src path))
+        requires (reduce (fn [acc form] (if (contains? header-heads (head-of form)) (into acc (symbol-names form)) acc))
+                         #{} forms)
+        defined (or (:defined collected) #{})
+        defined? (fn [ns name] (or (contains? defined [ns name]) (loaded-defined? ns name)))]
+    (shadowed-findings (:local-calls collected)
+                       (fn [r] (resolves? r {:requires requires :clj? (clj-path? path) :defined? defined?})))))

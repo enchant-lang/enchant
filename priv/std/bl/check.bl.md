@@ -42,7 +42,10 @@ refer, core, sugar; a qualified member through `Env/fetch_exact`. They are
 also counted among the diagnostics. A test file — `bl.test/test-file?`, the
 predicate `bl test` picks its corpus with — compiles with the test library in
 core, as `bl test` runs it; in any other file `deftest`, `is` and the rest of
-that library are undefined. A source that does not compile reports
+that library are undefined. The same walk reports a call through a LOCAL that
+holds a known non-function value and has the name of a var it shadows
+(`(let [first (plan …)] (first xs))` calls the map); that is a diagnostic,
+counted like any other, but not an absolute failure. A source that does not compile reports
 `:undefined-coverage {:complete false}` and no findings rather than a guess.
 
 Improvements never fail. `--update` records the current state as the new
@@ -181,9 +184,11 @@ keeps the cost one analysis per file instead of one per function.
               unbound (undefined/check-source src path {:test? test? :test-names test-names})
               diagnostics (-> (:diagnostic-info core)
                               (into (:findings unbound))
+                              (into (:shadowed-calls unbound))
                               (into (typed/ambient-warnings)))]
           (assoc core :path path :sha digest :smells (count smells) :smell-info (vec smells)
                  :undefined-vars (:findings unbound)
+                 :shadowed-calls (vec (:shadowed-calls unbound))
                  :undefined-coverage (select-keys unbound [:complete :references :reason])
                  :diagnostic-info diagnostics :diagnostics (count diagnostics))))
       (catch error

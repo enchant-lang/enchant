@@ -99,6 +99,18 @@
     (is (seq (:undefined-vars a)) (pr-str (:undefined-coverage a)))
     (is (every? #(= 2 (:line %)) (:undefined-vars a)) (pr-str (:undefined-vars a)))))
 
+(deftest a-value-called-in-place-of-the-var-it-shadows-is-a-diagnostic
+  (let [a (check/analyze-source "pickup.bl" "(ns probe.pickup)\n(defn pick [plan xs]\n  (let [first (assoc plan :x 1)] [(:x first) (first (filter odd? xs))]))\n")
+        f (first (:shadowed-calls a))]
+    (is (= 1 (count (:shadowed-calls a))) (pr-str (:shadowed-calls a)))
+    (is (= ["first" 3 :shadowed-call] [(:var f) (:line f) (:kind f)]))
+    (is (some #(= :shadowed-call (:kind %)) (:diagnostic-info a)))
+    (is (= [] (:undefined-vars a)))))
+
+(deftest a-function-local-or-a-parameter-is-not-a-shadowed-call
+  (let [a (check/analyze-source "fns.bl" "(ns probe.fns)\n(defn a [x] (let [first (fn [c] (nth c 0))] (first x)))\n(defn b [map x] (map x))\n")]
+    (is (= [] (:shadowed-calls a)) (pr-str (:shadowed-calls a)))))
+
 (deftest an-undefined-var-fails-whatever-the-baseline-says
   (let [a (check/analyze-source "probe.bl" undefined-src)
         accepted (select-keys a [:diagnostics :smells :unreadable :pure-fns :terminates-fns :eligible-fns])
