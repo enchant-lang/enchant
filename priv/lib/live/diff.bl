@@ -36,7 +36,7 @@
 ; trees. So the ops are not merely "plausible" — applying them to the old
 ; tree reconstructs the new one exactly.
 
-(ns live.diff (:require [live.hiccup :as hiccup]))
+(ns live.diff (:require [live.hiccup :as hiccup] [proc.instance :as instance]))
 
 ;; ── node accessors (a node is [:tag attrs? child*]) ─────────────────
 
@@ -299,16 +299,27 @@
 ;; actually matters. Silence it with `(set-keyless-warning! false)`.
 
 (def ^:private warn-flag :live.diff/warned-keyless)
-(def ^:private warn-enabled (atom true))
+;; The switch belongs to the program that flips it, not to the VM: one realm
+;; silencing the nudge must not silence another realm sharing this VM. Keyed
+;; by the caller's application instance / env (`proc.instance/identity`).
+(def ^:private silenced (atom #{}))
+(defn- switch-key [] (instance/identity :live.diff/keyless-warning))
 
 (defn set-keyless-warning!
-  "Enable/disable the dev warning about unkeyed diffed lists (default on)."
+  "Enable/disable the dev warning about unkeyed diffed lists (default on) for
+   this program (its application instance or env), not for the whole VM."
   [on?]
-  (reset! warn-enabled on?))
+  (let [k (switch-key)]
+    (swap! silenced (fn [s] (if on? (disj s k) (conj s k))))
+    (boolean on?)))
+
+(defn keyless-warning?
+  "Whether this program (application instance or env) gets the warning."
+  [] (not (contains? @silenced (switch-key))))
 
 (defn- warn-keyless! [tag old-n new-n]
   ;; fire at most once per process — a nudge, not a per-frame flood
-  (when (and @warn-enabled (nil? (Process/get warn-flag)))
+  (when (and (nil? (Process/get warn-flag)) (keyless-warning?))
     (Process/put warn-flag true)
     (erlang/apply :io :put_chars
       (list :standard_error
