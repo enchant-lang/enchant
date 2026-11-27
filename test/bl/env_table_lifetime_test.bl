@@ -114,7 +114,9 @@
 
 (def ^:private stop-script
   (str
+    "say.(\"app-callback\", {List.to_string(:code.which(BeamLisp.Application)), function_exported?(BeamLisp.Application, :prep_stop, 1)})\n"
     "Application.stop(:beam_lisp)\n"
+    "say.(\"lifecycle-after-stop\", :ets.lookup(:beam_lisp_vars, :bl_env_lifecycle))\n"
     "say.(\"env-after-stop\", Process.whereis(BeamLisp.Env))\n"
     "say.(\"exists-after-stop\", exists.())\n"
     "say.(\"reader-after-stop\", reader_result.())\n"
@@ -166,6 +168,7 @@
   (let [r (run-child stop-script) text (elem r 1)]
     (is (= 0 (elem r 0)) text)
     (is (has text "env-after-stop=nil") text)
+    (is (has text "lifecycle-after-stop=[bl_env_lifecycle: :stopping]") text)
     ; The tables outlive the application: a straggler reads the frozen epoch.
     (is (has text (str "exists-after-stop=" all-present)) text)
     (is (has text "reader-after-stop=:ok") text)
