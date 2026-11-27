@@ -59,6 +59,12 @@ it uses a running warm VM and never starts one, because that would be a VM per
 directory — while a project that shares its build's VM `start`s it, because that is
 one process however many projects use it.
 
+Inside a service unit (systemd sets `INVOCATION_ID`; a `work serve` service is one)
+a command that declares nothing runs cold in the unit, so its VM lives and dies
+with the service and under its memory limit. `--share-vm` (or `:vm "shared"`) still
+attaches to the shared VM. The retired `BL_DAEMON` knob is not needed for this and
+changes nothing.
+
 ### One VM per project, or one shared
 
 By default a project has its own warm VM. A project that has checked it can live
