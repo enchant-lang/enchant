@@ -33,12 +33,14 @@ The regression rule, applied per file:
 - any undefined var → fail, named, whatever the baseline says. A reference to
   a var that does not exist is never an accepted state.
 
-Undefined vars come from `system.undefined`: the source is loaded form by form
-in an isolated env fork, every global reference the compiler emits is
-collected, and after the last form each one is asked of the runtime's own
-resolver (`Env/fetch`, `Env/fetch_exact`). They are also counted among the
-diagnostics. A source that does not load reports `:undefined-coverage
-{:complete false}` and no findings rather than a guess.
+Undefined vars come from `system.undefined`: the source is compiled form by
+form in an owned worker and an isolated env fork, never run (only its header
+forms and macros are evaluated, into the fork). Every global reference the
+compiler emits is collected and, after the last form, resolved through the
+runtime's candidates in the runtime's order — the source's own definitions,
+refer, core, sugar; a qualified member through `Env/fetch_exact`. They are
+also counted among the diagnostics. A source that does not compile reports
+`:undefined-coverage {:complete false}` and no findings rather than a guess.
 
 Improvements never fail. `--update` records the current state as the new
 baseline. With no baseline at all, `bl check` prints the metrics and tells you
@@ -165,9 +167,9 @@ keeps the cost one analysis per file instead of one per function.
             ;; the compiler's compact facts are retained, never rule verdicts.
             smells (:smells (lint/lint-forms rules path src
                               (or @forms (lsp/retained-forms digest) (BeamLisp.Reader/read_string src))))]
-        ;; Undefined vars load the source in an isolated fork, so they are
-        ;; measured outside the retained compiler facts: a dependency that
-        ;; drops a name changes this answer without changing this source.
+        ;; Undefined vars are measured outside the retained compiler facts:
+        ;; a dependency that drops a name changes this answer without
+        ;; changing this source.
         (let [unbound (undefined/check-source src path)
               diagnostics (-> (:diagnostic-info core)
                               (into (:findings unbound))
