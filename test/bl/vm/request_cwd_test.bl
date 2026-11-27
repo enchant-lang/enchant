@@ -12,7 +12,8 @@
 ; applies to a static host call and RT to a host handle. Unbound (cold) nothing
 ; changes.
 
-(ns vm.request-cwd-test)
+(ns vm.request-cwd-test
+  (:require [clojure.io :refer [slurp spit]]))
 
 (defn- scratch [tag]
   (let [d (str (System/tmp_dir!) "/bl-request-cwd-" tag "-"
@@ -34,7 +35,7 @@
 (def LIB
   ;; the two shapes that failed: a read at LOAD (a top-level def) and a read at
   ;; REQUEST time in another process (a server's handler: here a spawned process)
-  (str "(ns rc-app)\n"
+  (str "(ns rc-app (:require [clojure.io :refer [slurp]]))\n"
        "(def css (File/read! \"style/app.css\"))\n"
        "(defn serve-once [] (let [p (promise)] (spawn (fn [] (deliver p (slurp \"data.txt\")))) (deref p 5000 :timeout)))\n"))
 
@@ -61,7 +62,7 @@
         go (fn [e dir tag]
              (spawn (fn []
                       (let [seen (doall (for [_ (range 40)]
-                                          (in-realm e dir "(do (require 'rc-app) [rc-app/css (rc-app/serve-once) (slurp \"data.txt\")])")))]
+                                          (in-realm e dir "(do (require 'rc-app) [rc-app/css (rc-app/serve-once) (File/read! \"data.txt\")])")))]
                         (erlang/send parent [:seen tag seen])))))]
     (go ra a "a")
     (go rb b "b")
