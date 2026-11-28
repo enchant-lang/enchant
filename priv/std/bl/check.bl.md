@@ -63,7 +63,7 @@ off or `BL_CHECK_PROGRESS=1` to enable it for JSON and add per-file timings.
 
 ```beam-lisp
 (ns bl.check
-  (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [deodorant] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance] [system.undefined :as undefined] [bl.test :as bt] [reload.ward :as ward] [reader-node :as rn]))
+  (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [deodorant] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance] [system.undefined :as undefined] [reload.ward :as ward] [reader-node :as rn]))
 ```
 
 ## Which sources a check reads
@@ -178,16 +178,17 @@ keeps the cost one analysis per file instead of one per function.
 (def ^:private core-builds (atom 0))
 (defn work-stats [] {:core-builds @core-builds})
 
-(def ^:private lint-engines ["bl.lint" "deodorant" "rewrite" "span-rewrite"])
-
-(defn- ready-lint! []
-  (when-not (every? (fn [namespace] (BeamLisp.Env/loaded_ns? namespace)) lint-engines)
-    (BeamLisp.Loader/with_loading_session
-      (fn []
-        (doseq [namespace lint-engines] (BeamLisp.Loader/ensure_loaded namespace))))))
+(def ^:private checker-engines
+  ["bl.lint" "deodorant" "rewrite" "span-rewrite"
+   "system.undefined" "system.shadowed" "data.cache-budget"])
 
 (defn- ready-checker! []
-  (ready-lint!)
+  ;; These are the checker's own lazy SDK dependencies. Initialize them before
+  ;; taking the revision used by every layer of this request.
+  (when-not (every? (fn [namespace] (BeamLisp.Env/loaded_ns? namespace)) checker-engines)
+    (BeamLisp.Loader/with_loading_session
+      (fn []
+        (doseq [namespace checker-engines] (BeamLisp.Loader/ensure_loaded namespace)))))
   (lsp/ready-document!)
   (cache/ready! :bl.check.metrics))
 
@@ -203,6 +204,12 @@ keeps the cost one analysis per file instead of one per function.
       (try
         (let [rules (vec (deodorant/all-rules))
               ns (u/ns-of src)
+              ;; Test files have the embedded test library in core. Prepare it
+              ;; before taking the definition revision so its first publication
+              ;; cannot invalidate this request's cached analysis.
+              test? (u/test-file? path)
+              _ (when test? (ward/prepare-test-library!))
+              test-names (if (= :error (BeamLisp.Env/fetch "core" "deftest")) #{} (ward/test-library-names))
               forms (atom nil)
               revision (provenance/definition-revision)
               _ (activity/evidence! revision ["lsp" "bl.lint" "deodorant" "system.arity.anf"])
@@ -231,12 +238,7 @@ keeps the cost one analysis per file instead of one per function.
           ;; Undefined vars are measured outside the retained compiler facts:
           ;; a dependency that drops a name changes this answer without
           ;; changing this source.
-          ;; A test file compiles with the test library in core, as `bl test`
-          ;; runs it; anywhere else that library's names are undefined.
-          (let [test? (bt/test-file? path)
-                _ (when test? (ward/prepare-test-library!))
-                test-names (if (= :error (BeamLisp.Env/fetch "core" "deftest")) #{} (ward/test-library-names))
-                unbound (undefined/check-source src path {:test? test? :test-names test-names})
+          (let [unbound (undefined/check-source src path {:test? test? :test-names test-names})
                 diagnostics (-> (:diagnostic-info core)
                                 (into (:findings unbound))
                                 (into (:shadowed-calls unbound))

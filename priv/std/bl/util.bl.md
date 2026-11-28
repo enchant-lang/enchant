@@ -136,6 +136,11 @@ the user meant.
   [p]
   (Path/relative_to p (BeamLisp/cwd)))
 
+(defn test-file?
+  "Whether `path` names a conventional Beam Lisp test source."
+  [path]
+  (and (string? path) (ends-with? path "_test.bl")))
+
 (defn source-file?
   "A file the loader loads: `.bl`, or a literate `.bl.md` / `.bl.org`."
   [p]
