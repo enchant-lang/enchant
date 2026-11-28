@@ -266,7 +266,7 @@
 
 (defn- realm-owner []
   (let [entry (BeamLisp.Env/lookup (tuple :realm_port_owner))]
-    (when (= :ok (elem entry 0)) (elem entry 1))))
+    (when (and (tuple? entry) (= :ok (elem entry 0))) (elem entry 1))))
 
 (defn- retain-realm-lease! [owner generation descriptor]
   (Agent/get_and_update owner
@@ -281,9 +281,12 @@
 (defn- release-realm-lease! [owner generation]
   (Agent/get_and_update owner
     (fn [held]
-      (when-let [descriptor (get held generation)]
-        (lease/release! descriptor))
-      (tuple :ok (dissoc held generation)))))
+      (if (map? held)
+        (do
+          (when-let [descriptor (get held generation)]
+            (lease/release! descriptor))
+          (tuple :ok (dissoc held generation)))
+        (tuple :ok held)))))
 
 (defn- take-port [dir name want root pid hosts owner realm-owner]
   (let [b (bindable want)]
