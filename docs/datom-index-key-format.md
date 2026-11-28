@@ -24,9 +24,13 @@ ever differed, retracted a field, carry non-schema facts, or are referenced by a
 ref value. Current runtimes evolve the entity that holds an ident and refuse a
 second holder, so they cannot write such duplicates.
 
-The strict offline slot reader and the typed writer share one payload table,
-`datom.value-codec/LANES` and `PAYLOAD-RECORDS` (files, embeddings and time
-intervals). A lane or record missing from the table refuses offline.
+The offline slot reader and typed writer share a table of payload encodings
+and built-in record fields for files, embeddings, and time intervals. Offline
+conversion also accepts ordinary application records as passive term values.
+It preserves their payload bytes and computes keys from their fields without
+loading the class. Application records in map keys or set members are refused
+because their order in a legacy index can depend on the class being loaded.
+Unknown payload encodings are refused.
 
 Index format, application `dataVersion`, payload encoding and durable
 `datom.identity/value-v1` identities are separate contracts. Index upgrades keep
