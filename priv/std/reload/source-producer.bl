@@ -47,7 +47,11 @@
      ;; Compiler lowering of .-field/.field. Read only the registered deftype
      ;; schema and tuple storage; explicit Source interop is checked earlier.
      (and (= :Elixir.BeamLisp.Record module) (= :deftype_field function) (= 2 arity))
-     (contains? #{[:erlang :raise 3] [:Elixir.Exception :normalize 3]} [module function arity])))
+     ;; Path lowering passes the resolved operand to the original, checked
+     ;; native call. The resolver itself only reads the bound cwd and joins
+     ;; path text. It grants no file or callback authority.
+     (contains? #{[:erlang :raise 3] [:Elixir.Exception :normalize 3]
+                  [:Elixir.BeamLisp :resolve_path 1]} [module function arity])))
 
 (defn- compiler-call? [node]
  ;; Fixed compiler mechanics. Explicit reflective Source spellings are rejected
