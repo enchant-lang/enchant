@@ -761,8 +761,8 @@
         (let [beams (Enum/map modules (fn [mod]
                       (let [bytes (File/read! (Path/join entry (beam_file mod)))
                             digest (crypto/hash :sha256 bytes)]
-                        (when-not (and (erlang/== (Map/get digests mod) digest)
-                                       (cached_bytes_match? mod bytes compiler_key source_key))
+                        (when (erlang/not (and (erlang/== (Map/get digests mod) digest)
+                                              (cached_bytes_match? mod bytes compiler_key source_key)))
                           (erlang/error :invalid_cached_beam))
                         (tup mod bytes))))]
           (Map/new (lst (tup :modules modules) (tup :beams beams) (tup :digests digests))))))
@@ -875,12 +875,12 @@
                   (Map/new (Enum/map beams
                     (fn [beam]
                       (let [mod (erlang/element 1 beam) bytes (erlang/element 2 beam)]
-                        (when-not (cached_bytes_match? mod bytes compiler source)
+                        (when (erlang/not (cached_bytes_match? mod bytes compiler source))
                           (erlang/error :invalid_cached_beam))
                         (File/write! (Path/join tmp (beam_file mod)) bytes)
                         (tup mod (crypto/hash :sha256 bytes))))))]
               (File/write! (Path/join tmp "manifest.term")
-                (erlang/term_to_binary {:version 2 :modules modules :digests digests})))
+                (erlang/term_to_binary (Map/new (lst (tup :version 2) (tup :modules modules) (tup :digests digests))))))
             (with_file_lock (Path/join (Path/join (Path/join (dir) ".entries") compiler) cache) false
               (fn []
                 (when (erlang/== nil (valid_keyed_entry final compiler source))
@@ -1254,7 +1254,7 @@
             (do
               (BeamLisp.Env/put_key key (Map/new (lst (tup :status :initializing))))
               (try
-                (prepare!)
+                (erlang/apply prepare! (lst))
                 (Enum/each
                   (Enum/filter modules (fn [mod] (erlang/function_exported mod :__bl_init__ 0)))
                   (fn [mod] (erlang/apply mod :__bl_init__ '())))
