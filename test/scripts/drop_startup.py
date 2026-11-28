@@ -53,13 +53,12 @@ with tempfile.TemporaryDirectory(prefix='bl-drop-startup-', dir=temporary_parent
         env = dict(os.environ)
         for key in ('BL_ROOT', 'BL_EBIN', 'BL_BIN', 'BEAM_LISP_EBIN',
                     'BL_CHECKOUT_COLD', 'BEAM_LISP_AOT_CACHE_DIR', 'DROP_STORE_ROOT',
-                    'BEAM_LISP_PATH', 'BL_USE'):
+                    'BEAM_LISP_PATH', 'BL_USE', 'BL_DAEMON', 'BL_WARM'):
             env.pop(key, None)
         for name in ('CACHE', 'DATA', 'STATE', 'CONFIG', 'RUNTIME'):
             path = directory / name.lower()
             path.mkdir(mode=0o700)
             env[f'XDG_{name}_HOME' if name != 'RUNTIME' else 'XDG_RUNTIME_DIR'] = str(path)
-        env['BL_DAEMON'] = 'off'
         env['DROP_STORE_ROOT'] = str(directory / 'data/drop')
         hello = directory / 'hello.bl'
         hello.write_text('(ns drop-startup.probe (:require [datom.vector]))\n(println (+ 40 2))\n')
@@ -113,8 +112,9 @@ BeamLisp.Launcher.start_app!(["run", Path.join(__DIR__, "hello.bl")], %{halt: ha
     _, output = run(command, directory, env)
     print(next(line for line in output.splitlines() if line.startswith('STARTUP-AOT ')), flush=True)
 
-    # The first default command must already run in the persistent VM. A
-    # background start plus a temporary cold command would discard that state.
+    # This gate tests the persistent VM contract. CI may run inside a service
+    # unit, whose undeclared transport is cold. Require the private warm VM
+    # and confirm the first request ran in the same live process as the second.
     (directory / 'env.bl').write_text('{:name "drop-startup-transport" :paths []}')
     owners = []
     default_times = []
@@ -122,7 +122,8 @@ BeamLisp.Launcher.start_app!(["run", Path.join(__DIR__, "hello.bl")], %{halt: ha
         for _ in range(2):
             start = time.monotonic()
             result = subprocess.run(
-                [str(artifact), 'eval', '(println (str "OWNER " (System/pid)))'],
+                [str(artifact), '--warm-required', '--own-vm',
+                 'eval', '(println (str "OWNER " (System/pid)))'],
                 cwd=directory, env=env, text=True, capture_output=True, timeout=180)
             if result.returncode:
                 # Keep the actual startup cause in CI output before the private
@@ -137,14 +138,14 @@ BeamLisp.Launcher.start_app!(["run", Path.join(__DIR__, "hello.bl")], %{halt: ha
             owners.append(owner)
             default_times.append(round(time.monotonic() - start, 3))
             os.kill(owner, 0)  # A temporary command VM would already have exited.
-        assert owners[0] == owners[1], 'default commands discarded the first VM'
-        print(json.dumps({'default_request_seconds': default_times,
+        assert owners[0] == owners[1], 'warm commands did not share a persistent VM'
+        print(json.dumps({'warm_request_seconds': default_times,
                           'first_request_reused_runtime': True}), flush=True)
     finally:
         # Limit cleanup to this fixture's exact private runtime directory,
         # including a daemon whose first request failed before returning a pid.
         try:
-            subprocess.run([str(artifact), 'realm', 'stop'], cwd=directory, env=env,
+            subprocess.run([str(artifact), '--own-vm', 'realm', 'stop'], cwd=directory, env=env,
                            capture_output=True, timeout=30)
         except subprocess.TimeoutExpired:
             for owner in set(owners):
