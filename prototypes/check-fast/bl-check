@@ -2,6 +2,7 @@
 """Standalone structural check experiment. See --help for its coverage."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
@@ -49,7 +50,8 @@ def code_cells(text, markdown):
         code = False
 
         if closing is not None:
-            if (stripped == closing) if markdown else lower.startswith(closing):
+            is_closer = stripped == closing if markdown else lower.startswith(closing)
+            if is_closer:
                 closing = None
             else:
                 code = is_source
@@ -70,27 +72,7 @@ def code_cells(text, markdown):
 
 def structural_error(text):
     stack = []
-    resume = 0
-    markers = MARKERS.finditer(text)
-    for marker in markers:
-        offset = marker.start()
-        if marker.lastgroup == "raw":
-            width = len(marker["pipes"])
-            for pipes in PIPE_RUN.finditer(text, marker.end()):
-                if pipes.end() - pipes.start() == width:
-                    resume = pipes.end()
-                    # Restart at the raw closer without interpreting its payload.
-                    break
-            else:
-                return offset, "unclosed raw string"
-            return scan_tail(text, resume, stack)
-        if error := check_marker(marker, stack):
-            return error
-
-    return unclosed(stack)
-
-
-def scan_tail(text, offset, stack):
+    offset = 0
     while marker := MARKERS.search(text, offset):
         offset = marker.end()
         if marker.lastgroup != "raw":
@@ -167,10 +149,12 @@ def main():
         parser.exit(2, "bl-check: no source files found\n")
 
     errors = 0
-    for path in paths:
-        if error := check(path):
-            print(f"{path}:{error}", file=sys.stderr)
-            errors += 1
+    # Overlap file reads. Keep diagnostics in path order.
+    with ThreadPoolExecutor(max_workers=min(32, len(paths))) as workers:
+        for path, error in zip(paths, workers.map(check, paths)):
+            if error:
+                print(f"{path}:{error}", file=sys.stderr)
+                errors += 1
 
     print(f"Scanned {len(paths)} sources · {errors} files with structural errors")
     return int(errors > 0)
