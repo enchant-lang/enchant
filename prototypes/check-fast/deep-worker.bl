@@ -9,22 +9,36 @@
       (when (:held result)
         (throw (ex-info "Prototype overlay unit is held" result))))))
 
+(defn- select-wire-keys [file ks]
+  (reduce (fn [out k] (assoc out k (get file (name k)))) {} ks))
+
+(defn- regression-facts [file]
+  (assoc (select-wire-keys file [:path :diagnostics :smells :unreadable :unavailable
+                                :pure-fns :terminates-fns :eligible-fns])
+         :undefined-vars (mapv (fn [d] (select-wire-keys d [:ns :var :line]))
+                               (get file "undefined-vars"))))
+
+(defn- compare-facts [base facts]
+  (if base (check/file-regressions (get (:files base) (:path facts)) facts) []))
+
 (defn- capture [base projection entry]
-  (let [path (get entry "path")
-        read-result (try (tuple :ok (BeamLisp.Loader/read_source (get entry "snapshot")))
-                         (catch error (tuple :error error)))
-        source (when (= :ok (elem read-result 0)) (elem read-result 1))
-        facts (if source (check/analyze-source path source)
-                (assoc ((BeamLisp.Env/fetch_exact! "bl.check" "unreadable-metrics") path nil)
-                       :analysis-error {:stage :read :message (pr-str (elem read-result 1))}))
-        report (projection {:files [facts]})
-        regressions (if base (check/file-regressions (get (:files base) path) facts) [])
-        ;; A positioned reader diagnostic follows from these bytes. Other engine
-        ;; failures may be transient and must run again on the next request.
-        cacheable (or (nil? (:analysis-error facts))
-                      (try (some? (:error (BeamLisp.Ns.Reader/read source {:diagnostics :collect})))
-                           (catch _ false)))]
-    {:file (first (:files report)) :regressions regressions :cacheable cacheable}))
+  (let [path (get entry "path")]
+    (if-let [file (get entry "retained")]
+      {:path path :regressions (compare-facts base (regression-facts file)) :cacheable true}
+      (let [read-result (try (tuple :ok (BeamLisp.Loader/read_source (get entry "snapshot")))
+                             (catch error (tuple :error error)))
+            source (when (= :ok (elem read-result 0)) (elem read-result 1))
+            facts (if source (check/analyze-source path source)
+                    (assoc ((BeamLisp.Env/fetch_exact! "bl.check" "unreadable-metrics") path nil)
+                           :analysis-error {:stage :read :message (pr-str (elem read-result 1))}))
+            report (projection {:files [facts]})
+            ;; A positioned reader diagnostic follows from these bytes. Other
+            ;; engine failures may be transient and must run again.
+            cacheable (or (nil? (:analysis-error facts))
+                          (try (some? (:error (BeamLisp.Ns.Reader/read source {:diagnostics :collect})))
+                               (catch _ false)))]
+        {:path path :file (first (:files report))
+         :regressions (compare-facts base facts) :cacheable cacheable}))))
 
 (defn- write-result [result]
   (println (str "CHECK-PROTOTYPE " (json/encode result))))
