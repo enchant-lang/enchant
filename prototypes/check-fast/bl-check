@@ -11,12 +11,12 @@ import sys
 SOURCE_SUFFIXES = (".bl", ".bl.md", ".bl.org", ".clj", ".cljc")
 EXCLUDED_DIRS = {"_build", "deps", "research"}
 CLOSERS = {"(": ")", "[": "]", "{": "}"}
-MARKERS = re.compile(
-    r';[^\n]*|(?<![^ \t\r\n,()\[\]{}";\x27`~@^])'
-    r'(?P<raw>#(?:d|time)?(?P<pipes>\|+))'
-    r'|(?P<quote>"(?:[^"\\]*+(?:\\[\s\S]|(?=")))*+"|")'
-    r'|[()\[\]{}]'
+MARKERS = (
+    r';[^\n]*|(?P<raw>#(?<![^ \t\r\n,()\[\]{}";\x27`~@^]#)(?:d|time)?(?P<pipes>\|+))'
+    r'|"(?:[^"\\]++|\\[\s\S])*+"|"|[()\[\]{}]'
 )
+BL_MARKERS = re.compile(MARKERS)
+CLJ_MARKERS = re.compile(r'\\[";()\[\]{}\\]|' + MARKERS)
 PIPE_RUN = re.compile(r"\|+")
 
 
@@ -70,10 +70,10 @@ def code_cells(text, markdown):
     return "".join(lines)
 
 
-def structural_error(text):
+def structural_error(text, markers):
     stack = []
     offset = 0
-    while marker := MARKERS.search(text, offset):
+    while marker := markers.search(text, offset):
         offset = marker.end()
         if marker.lastgroup != "raw":
             if error := check_marker(marker, stack):
@@ -125,7 +125,8 @@ def check(path):
     elif text.startswith("#!"):
         text = text[text.find("\n") :] if "\n" in text else ""
 
-    if finding := structural_error(text):
+    markers = CLJ_MARKERS if path.suffix in (".clj", ".cljc") else BL_MARKERS
+    if finding := structural_error(text, markers):
         offset, message = finding
         line = text.count("\n", 0, offset) + 1
         column = offset - text.rfind("\n", 0, offset)
