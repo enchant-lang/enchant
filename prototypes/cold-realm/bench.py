@@ -51,10 +51,10 @@ def counts(log, namespaces):
 
 def trial(sdk, project, args, root, prototype, timeout, namespaces, hold_publisher):
     root.mkdir(mode=0o700)
-    runtime = root / "runtime"
-    runtime.mkdir(mode=0o700)
+    # AF_UNIX paths are short even when the evidence directory is deeply nested.
+    runtime = tempfile.TemporaryDirectory(prefix="blr-", dir="/tmp")
     env = {
-        **os.environ, "XDG_RUNTIME_DIR": str(runtime), "XDG_STATE_HOME": str(root / "state"),
+        **os.environ, "XDG_RUNTIME_DIR": runtime.name, "XDG_STATE_HOME": str(root / "state"),
         "BEAM_LISP_AOT_CACHE_DIR": str(root / "aot"), "BL_REALM_UNIT_TIMES": "1",
     }
     for key in ("BL_COLD_REALM_PROTOTYPE", "BL_COLD_REALM_SPOOL", "BL_CHECKOUT_COLD"):
@@ -126,10 +126,13 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces, hold_publish
             except subprocess.TimeoutExpired:
                 worker.kill()
                 worker.wait()
-        subprocess.run(
-            [str(sdk / "bin/bl"), "--own-vm", "realm", "stop"], cwd=project, env=env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False,
-        )
+        try:
+            subprocess.run(
+                [str(sdk / "bin/bl"), "--own-vm", "realm", "stop"], cwd=project, env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False,
+            )
+        finally:
+            runtime.cleanup()
 
 
 def fixture(project):
