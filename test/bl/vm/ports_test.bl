@@ -150,9 +150,10 @@
    (let [vm (realm/spawn-vm spec)
          child (erlang/spawn_monitor
                   (fn [] (erlang/send parent [:claimed (realm/run vm #(ports/claim name 0 opts))])))
+         monitor (elem child 1)
          first (receive [:claimed claim] claim (after 5000 nil))]
     (try
-     (receive [:DOWN ref :process _ _] :when (= ref (elem child 1)) :ok (after 5000 :timeout))
+     (receive [:DOWN ref :process _ _] :when (= ref monitor) :ok (after 5000 :timeout))
      (is (:ok first))
      (is (= (:ok first) (ports/port-of name root)))
      (ports/release name opts)
