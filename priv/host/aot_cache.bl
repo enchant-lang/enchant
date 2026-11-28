@@ -753,17 +753,19 @@
   [compiler_key cache_key source_key]
   (try
     (let [entry (entry_dir compiler_key cache_key)
-          modules (valid_keyed_entry entry compiler_key source_key)]
-      (when modules
-        (let [manifest (safe_term (File/read! (Path/join entry "manifest.term")))
-              beams (Enum/map modules (fn [mod]
-                      (tup mod (File/read! (Path/join entry (beam_file mod))))))]
-          (when (Enum/all? beams (fn [beam]
-                  (and (erlang/== (Map/get (Map/get manifest :digests) (erlang/element 1 beam))
-                                  (crypto/hash :sha256 (erlang/element 2 beam)))
-                       (cached_bytes_match? (erlang/element 1 beam) (erlang/element 2 beam)
-                                            compiler_key source_key))))
-            (Map/new (lst (tup :modules modules) (tup :beams beams)))))))
+          manifest (safe_term (File/read! (Path/join entry "manifest.term")))
+          modules (Map/get manifest :modules)
+          digests (Map/get manifest :digests)]
+      (when (and (erlang/== 2 (Map/get manifest :version))
+                 (erlang/is_list modules) (erlang/is_map digests))
+        (let [beams (Enum/map modules (fn [mod]
+                      (let [bytes (File/read! (Path/join entry (beam_file mod)))
+                            digest (crypto/hash :sha256 bytes)]
+                        (when (erlang/not (and (erlang/== (Map/get digests mod) digest)
+                                              (cached_bytes_match? mod bytes compiler_key source_key)))
+                          (erlang/error :invalid_cached_beam))
+                        (tup mod bytes))))]
+          (Map/new (lst (tup :modules modules) (tup :beams beams) (tup :digests digests))))))
     (catch _ nil)))
 
 (defn prepare_fetch
@@ -854,6 +856,40 @@
      (maybe_cleanup_obsolete_generations key)
      :ok
      (catch _ :ok))))
+
+(defn store_binaries
+  "Validate and atomically publish a complete cache entry from compiler-owned
+   binaries. A successful receipt means this key has a valid entry."
+  [compiler cache source beams]
+  (try
+    (with_generation compiler
+      (fn []
+        (let [final (writable_entry_dir compiler cache)
+              tmp (temp_path final)
+              modules (Enum/map beams (fn [beam] (erlang/element 1 beam)))]
+          (when (or (erlang/== modules (lst)) (erlang/not (erlang/== modules (Enum/uniq modules))))
+            (erlang/error :invalid_cache_membership))
+          (try
+            (File/mkdir_p! tmp)
+            (let [digests
+                  (Map/new (Enum/map beams
+                    (fn [beam]
+                      (let [mod (erlang/element 1 beam) bytes (erlang/element 2 beam)]
+                        (when (erlang/not (cached_bytes_match? mod bytes compiler source))
+                          (erlang/error :invalid_cached_beam))
+                        (File/write! (Path/join tmp (beam_file mod)) bytes)
+                        (tup mod (crypto/hash :sha256 bytes))))))]
+              (File/write! (Path/join tmp "manifest.term")
+                (erlang/term_to_binary (Map/new (lst (tup :version 2) (tup :modules modules) (tup :digests digests))))))
+            (with_file_lock (Path/join (Path/join (Path/join (dir) ".entries") compiler) cache) false
+              (fn []
+                (when (erlang/== nil (valid_keyed_entry final compiler source))
+                  (File/rm_rf! final)
+                  (File/rename! tmp final))
+                :ok)
+              500)
+            (finally (File/rm_rf tmp))))))
+    (catch _ :miss)))
 
 (defn- valid_entry
   "The module list of a COMPLETE entry, or nil. A manifest is trusted only when
@@ -1188,7 +1224,21 @@
             (if (erlang/== :ok (erlang/element 1 read))
               (tup mod (crypto/hash :sha256 (erlang/element 2 read)))
               (tup mod (erlang/apply mod :module_info (lst :md5)))))))
-        identity (fn [] (Enum/map ordered (fn [mod]
+        prepare! (fn [] (Enum/each modules (fn [mod] (ensure_module_loaded mod compile_path))))]
+    (run_init_once modules ordered key fingerprint prepare!)))
+
+(defn run_published_unit
+  "Replay the already published verified bytes, using their captured digests."
+  [prepared]
+  (let [modules (Map/get prepared :modules)
+        ordered (Enum/sort modules)
+        digests (Map/get prepared :digests)
+        fingerprint (Enum/map ordered (fn [mod] (tup mod (Map/fetch! digests mod))))]
+    (run_init_once modules ordered (tup :aot_replay ordered) fingerprint (fn [] :ok))))
+
+(defn- run_init_once [modules ordered key fingerprint prepare!]
+  (BeamLisp.Loader/assert_initializer_execution_allowed! :aot-cache-replay)
+  (let [identity (fn [] (Enum/map ordered (fn [mod]
                          (tup mod (erlang/apply mod :module_info (lst :md5))))))]
     (BeamLisp.Env/with_namespace_lock (tup :aot_replay (tup (BeamLisp.Env/env_id) ordered))
       (fn []
@@ -1204,7 +1254,7 @@
             (do
               (BeamLisp.Env/put_key key (Map/new (lst (tup :status :initializing))))
               (try
-                (Enum/each modules (fn [mod] (ensure_module_loaded mod compile_path)))
+                (erlang/apply prepare! (lst))
                 (Enum/each
                   (Enum/filter modules (fn [mod] (erlang/function_exported mod :__bl_init__ 0)))
                   (fn [mod] (erlang/apply mod :__bl_init__ '())))

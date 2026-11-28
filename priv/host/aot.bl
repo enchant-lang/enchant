@@ -1249,6 +1249,24 @@
       (if (erlang/== expanded form) form
         (expand_replay_form expanded ns (erlang/- fuel 1))))))
 
+(defn- realm_replay_head [form]
+  (let [node (unmeta form)]
+    (when (and (reg2? node :list) (seq (elem node 1)))
+      (bare_name (first (elem node 1))))))
+
+(defn- realm_replay_eval [form env value]
+  (let [previous (Process/get :bl_realm_replay_value)]
+    (Process/delete :bl_realm_replay_value)
+    (try
+      (BeamLisp.Compiler/eval_form form
+        (if value (Map/put env :realm-replay-value (tuple (:ns env) (elem value 0))) env))
+      (let [node (Process/get :bl_realm_replay_value)]
+        (when (and value node)
+          (tuple (elem value 0) (elem value 1) node (elem value 3) :compiled-initializer)))
+      (finally
+        (if previous (Process/put :bl_realm_replay_value previous)
+          (Process/delete :bl_realm_replay_value))))))
+
 (defn- load_unit_in_snapshot
   "Run one compilation unit through the ordinary reader/compiler pipeline and
    return everything the emitters need: `{defined, value_defs, touched, ns_meta,
@@ -1291,16 +1309,26 @@
                         nsmeta (elem a 2)
                         ns (BeamLisp.Env/current_ns)
                         form (expand_replay_form form ns 128)
-                        vdefs2 (capture_value_def vdefs form ns)
                         nsmeta2 (capture_ns_decl nsmeta form)
-                        env (Map/put (BeamLisp.Compiler/new_env) :ns (BeamLisp.Env/current_ns))]
-                    ;; The private compile token enters only this actual
-                    ;; normal producer form, never ordinary Source graph plans.
-                    (BeamLisp.Compiler/eval_form form
-                      (Map/put (Map/put env :file attributed) :aot-normal-declaration-token
-                        (Map/get (Process/get :bl_definition_collector) :declaration-token)))
-                    (tuple vdefs2 (MapSet/put nss (or (ns_decl form) ns)) nsmeta2
-                      (and (elem a 3) (replay_form? form))))))]
+                        env (Map/put (BeamLisp.Compiler/new_env) :ns (BeamLisp.Env/current_ns))
+                        env (Map/put (Map/put env :file attributed) :aot-normal-declaration-token
+                              (Map/get (Process/get :bl_definition_collector) :declaration-token))]
+                    (if (erlang/== true (Keyword/get opts :capture-realm-replay false))
+                      (let [head (realm_replay_head form)
+                            value (when (= "def" head)
+                                    (first (Map/get (capture_value_def {} form ns) ns (list))))
+                            captured (realm_replay_eval form env value)
+                            existing (Map/get vdefs ns (list))
+                            distinct? (and captured
+                                           (not (Enum/any? existing (fn [v] (= (elem v 0) (elem captured 0))))))
+                            supported? (or (contains? #{"ns" "defn" "defn-"} head) distinct?)
+                            next (if distinct? (Map/put vdefs ns (erlang/++ existing (list captured))) vdefs)]
+                        (tuple next (MapSet/put nss (or (ns_decl form) ns)) nsmeta2
+                          (and (elem a 3) supported?)))
+                      (let [vdefs2 (capture_value_def vdefs form ns)]
+                        (BeamLisp.Compiler/eval_form form env)
+                        (tuple vdefs2 (MapSet/put nss (or (ns_decl form) ns)) nsmeta2
+                          (and (elem a 3) (replay_form? form))))))))]
       ; export every def the unit left behind its shim's forwarding handler
       ; (BUG-112): one shim rebuild per namespace for the whole unit
       (when (erlang/function_exported :Elixir.BeamLisp.Link :settle 0)
@@ -4793,7 +4821,9 @@
                   ;; An unnamed operation is already-compiled initializer ANF
                   ;; emitted only by the compile-only SDK declaration collector.
                   ;; It replays in source order without inventing a var binding.
-                  compiled (if (nil? name) init_form (compile_initializer init_form compiler_env))
+                  compiled (if (or (nil? name)
+                                   (and (= 5 (erlang/tuple_size e)) (= :compiled-initializer (elem e 4))))
+                             init_form (compile_initializer init_form compiler_env))
                   prepared (prepare_generated_modules compiled ns name unit_attrs generated)
                   init_node (elem prepared 0)]
               (tuple
@@ -5649,7 +5679,8 @@
           (let [parts (list (BeamLisp.Emit/module_for ns) realm closure (elem folded 0)
                             (realm_unit_caps target)
                             (realm_unit_timed ns :key-overlay (fn [] (realm_unit_overlay (elem folded 1))))
-                            (physical_sdk_path (BeamLisp.Tiers/priv_root)))]
+                            (physical_sdk_path (BeamLisp.Tiers/priv_root))
+                            (System/get_env "BL_COLD_REALM_PROTOTYPE"))]
             (when (System/get_env "BL_REALM_UNIT_TIMES")
               (IO/puts :stderr (erlang/iolist_to_binary
                 (list "bl-realm-unit " ns " key-parts "
@@ -5715,21 +5746,48 @@
   [ns content path key closure]
   (try (ets/insert :beam_lisp_vars (tuple (tuple :bl_realm_unit_cache_dir (BeamLisp.AOTCache/dir)) true))
     (catch _ nil))
-  (let [unit (realm_unit_collection (fn [] (load_unit content (list (tuple :file path)))))]
+  (let [prototype (= "1" (System/get_env "BL_COLD_REALM_PROTOTYPE"))
+        unit (realm_unit_collection (fn []
+               (load_unit content (list (tuple :file path) (tuple :capture-realm-replay prototype)))))]
     (try
-      (let [plans (realm_unit_timed ns :describe (fn [] (realm_unit_plans unit content)))]
-        (realm_unit_publish! ns key closure plans))
+      (when (or (not prototype)
+                (= true (Map/get (Map/get (elem unit 3) ns {}) :replay-complete)))
+        (let [plans (realm_unit_timed ns :describe (fn [] (realm_unit_plans unit content)))]
+          (realm_unit_publish! ns key closure plans)))
       (catch _ nil))
     :ok))
+
+(defn- realm_spool_dir []
+  ;; The process that launched the command owns this one private queue.
+  ;; Per-request overlays may choose an AOT cache, but cannot redirect it.
+  (erlang/apply :Elixir.System :get_env (list "BL_COLD_REALM_SPOOL")))
+
+(defn- realm_spool_path [directory key]
+  (Path/join directory (erlang/iolist_to_binary (list key ".job"))))
+
+(defn- realm_spool_submit! [directory ns compiler key closure plans]
+  (let [path (realm_spool_path directory key)
+        tmp (erlang/iolist_to_binary (list path "." (Integer/to_string (System/unique_integer (list :positive)))))
+        root (Path/expand (BeamLisp.AOTCache/dir))]
+    (try
+      (let [job (tuple :realm_publish_job ns compiler key closure plans root)]
+        (when (> (erlang/external_size job) 16777216) (erlang/error :realm_publish_job_too_large))
+        (File/write! tmp (erlang/term_to_binary job) (list :exclusive))
+        (File/rename! tmp path)
+        true)
+      (catch _ false)
+      (finally (File/rm tmp)))))
 
 (defn- realm_unit_publish!
   "Queue `plans` for storage under `key`. Never waits. The request's OS-env
    overlay travels with the job: the cache directory is the request's."
   [ns key closure plans]
-  (let [pid (realm_unit_publisher!)]
-    (when pid
-      (erlang/send pid (tuple :publish ns (BeamLisp.AOTCache/compiler_key) key closure plans
-                             (Process/get :bl-osenv-overlay))))
+  (let [compiler (BeamLisp.AOTCache/compiler_key)
+        spool (when (= "1" (System/get_env "BL_COLD_REALM_PROTOTYPE")) (realm_spool_dir))]
+    (when-not (and spool (realm_spool_submit! spool ns compiler key closure plans))
+      (when-let [pid (realm_unit_publisher!)]
+        (erlang/send pid (tuple :publish ns compiler key closure plans
+                               (Process/get :bl-osenv-overlay)))))
     :ok))
 
 (defn- realm_unit_publisher!
@@ -5773,33 +5831,72 @@
     _ (realm_unit_publisher_loop)))
 
 (defn- realm_unit_store!
-  "Lower `plans` and store them as one entry, as `compile_and_publish` stores
-   a compiled unit: the same modules, in the same order, under the same keys."
+  "Lower data plans and publish their binaries directly to cache staging."
   [ns compiler key closure plans overlay]
   (if (erlang/is_map overlay) (Process/put :bl-osenv-overlay overlay) (Process/delete :bl-osenv-overlay))
   (try
-    (when (and (erlang/== compiler (BeamLisp.AOTCache/compiler_key))
-               (erlang/not (File/exists? (Path/join (BeamLisp.AOTCache/entry_dir compiler key) "manifest.term"))))
-      (realm_unit_timed ns :publish (fn []
-        (let [out (Path/join (Path/join (BeamLisp.AOTCache/dir) "repair")
-                    (erlang/iolist_to_binary
-                      (list compiler "-" ns "-pub-" (os/getpid) "-"
-                            (Integer/to_string (System/unique_integer (list :positive))))))]
-          (File/mkdir_p! out)
-          (try
-            (let [beams (Enum/flat_map plans
-                          (fn [plan]
-                            (let [mod (Map/fetch! plan :module)]
-                              (Enum/sort_by (compile_artifact_plan plan)
-                                (fn [b] (if (erlang/== mod (elem b 0)) 0 1))))))
-                  modules (Enum/map beams (fn [b] (elem b 0)))]
-              (Enum/each beams (fn [b] (write_beam (elem b 0) (elem b 1) out)))
-              (when-not (erlang/== modules (list))
-                (BeamLisp.AOTCache/store compiler key out modules closure)))
-            (finally (File/rm_rf out)))))))
-    (catch _ nil)
-    (finally (Process/delete :bl-osenv-overlay)))
-  :ok)
+    (if (erlang/not (erlang/== compiler (BeamLisp.AOTCache/compiler_key))) :miss
+      (if (BeamLisp.AOTCache/prepare_fetch compiler key closure) :ok
+        (realm_unit_timed ns :publish (fn []
+          (let [beams (Enum/flat_map plans
+                        (fn [plan]
+                          (let [mod (Map/fetch! plan :module)]
+                            (Enum/sort_by (compile_artifact_plan plan)
+                              (fn [b] (if (erlang/== mod (elem b 0)) 0 1))))))]
+            (BeamLisp.AOTCache/store_binaries compiler key closure beams))))))
+    (catch _ :miss)
+    (finally (Process/delete :bl-osenv-overlay))))
+
+(defn- realm_spool_publish! [directory file]
+  (let [path (Path/join directory file)]
+    (try
+      (let [bytes (File/read! path)
+            job (erlang/binary_to_term bytes)]
+        (if (and (erlang/is_tuple job) (= 7 (erlang/tuple_size job))
+                 (= :realm_publish_job (elem job 0))
+                 (= file (Path/basename (realm_spool_path directory (elem job 3)))))
+          (realm_unit_store! (elem job 1) (elem job 2) (elem job 3) (elem job 4) (elem job 5)
+            {"BEAM_LISP_AOT_CACHE_DIR" (elem job 6)})
+          :miss))
+      (catch _ :miss)
+      (finally (File/rm path)))))
+
+(defn drain_realm_unit_spool
+  "Drain the invocation owner's private publication queue. The worker compiles
+   plans to bytes and exits when its producer closes the queue."
+  [directory]
+  (loop [stored 0 dropped 0]
+    (let [closed? (File/exists? (Path/join directory "closed"))
+          files (Enum/filter (File/ls! directory) (fn [file] (String/ends_with? file ".job")))]
+      (cond
+        (seq files)
+          (let [results (Task/async_stream files (fn [file] (realm_spool_publish! directory file))
+                         (list (tuple :ordered false) (tuple :max_concurrency 2) (tuple :timeout :infinity)))
+                ok (Enum/count results (fn [r] (= r (tuple :ok :ok))))]
+            (recur (+ stored ok) (+ dropped (- (Enum/count files) ok))))
+        closed? {:stored stored :dropped dropped}
+        :else (do (Process/sleep 20) (recur stored dropped))))))
+
+(defn- realm_spool_join [compiler key closure]
+  (when-let [directory (realm_spool_dir)]
+    (let [path (realm_spool_path directory key)]
+      (when (File/exists? path)
+        (let [deadline (+ (erlang/monotonic_time :millisecond) 10000)]
+          (loop []
+            (if (and (File/exists? path) (< (erlang/monotonic_time :millisecond) deadline))
+              (do (Process/sleep 10) (recur))
+              (BeamLisp.AOTCache/prepare_fetch compiler key closure))))))))
+
+(defn- restore_realm_unit! [ns prepared entry]
+  (let [beams (Enum/map (Map/fetch! prepared :beams)
+                (fn [beam]
+                  (tuple beam (Path/join entry
+                    (erlang/iolist_to_binary (list (Atom/to_string (elem beam 0)) ".beam"))))))
+        result (BeamLisp.Env/with_namespace_lock ns
+                 (fn [] (BeamLisp.Env/with_publication ns
+                   (fn [] (BeamLisp.Env/publish_binaries! beams)))))]
+    (when (erlang/== :retired result) (erlang/error :scope_retired))
+    (realm_unit_timed ns :init (fn [] (BeamLisp.AOTCache/run_published_unit prepared)))))
 
 (defn await_realm_unit_publications
   "Wait until every publication queued before this call is stored (or
@@ -5850,25 +5947,23 @@
               key (elem keyed 1)
               compiler (BeamLisp.AOTCache/compiler_key)
               entry (BeamLisp.AOTCache/entry_dir compiler key)
-              link_dir (Path/join (repair_link_dir ns) key)
-              hit (realm_unit_timed ns :fetch (fn [] (BeamLisp.AOTCache/fetch compiler key link_dir closure)))
-              ;; The compiler's own witness that the initializer replays
-              ;; every top-level form; without it the source is evaluated.
-              hit (if (and (erlang/not (erlang/== :miss hit))
-                           (erlang/not (realm_unit_timed ns :witness (fn []
-                             (try (BeamLisp.AOTCache/output_replay_complete? (elem hit 1) entry)
-                                  (catch _ false))))))
-                    :miss hit)]
+              prepared (realm_unit_timed ns :fetch
+                         (fn [] (or (BeamLisp.AOTCache/prepare_fetch compiler key closure)
+                                    (when (= "1" (System/get_env "BL_COLD_REALM_PROTOTYPE"))
+                                      (realm_spool_join compiler key closure)))))
+              hit (and prepared (realm_unit_timed ns :witness
+                                   (fn [] (try (BeamLisp.AOTCache/prepared_replay_complete? prepared)
+                                               (catch _ false)))))]
           (cond
-            (erlang/== :miss hit)
+            (not hit)
               (do (realm_unit_timed ns :evaluate (fn [] (realm_unit_evaluate! ns content path key closure)))
                   (BeamLisp.Env/mark_loaded ns)
                   :loaded)
             ;; Restored modules have stable names; a retired realm still
             ;; running them keeps this realm on the source path.
-            (erlang/not (realm_unit_code_free? ns realm (elem hit 1))) :no_module
+            (erlang/not (realm_unit_code_free? ns realm (Map/fetch! prepared :modules))) :no_module
             :else
-              (do (realm_unit_timed ns :restore (fn [] (load_cached_entry ns (elem hit 1) entry link_dir)))
+              (do (realm_unit_timed ns :restore (fn [] (restore_realm_unit! ns prepared entry)))
                   (BeamLisp.Env/mark_loaded ns)
                   :loaded)))))
     (realm_unit_timed ns :refuse-admission (fn [] :no_module)))))))

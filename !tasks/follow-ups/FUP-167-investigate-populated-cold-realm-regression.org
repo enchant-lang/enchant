@@ -1,0 +1,35 @@
+#+TITLE: Investigate the populated-cache cold realm regression
+#+STATE: ITEM
+#+CUSTOM_ID: FUP-167-investigate-populated-cold-realm-regression
+
+* Evidence
+
+The v2026.13 cold realm prototype cut Backdesk's empty-cache staff suite from
+268.349 s to 228.179 s and its first request in a fresh warm VM from 237.426 s
+to 127.302 s. Populated-cache cold took 120.603 s versus 105.150 s on the
+release path. All six runs passed 175 assertions. The candidate restored 222
+units and evaluated four after cache lookup. Its populated-cache trace
+recorded 13.5 s in dependency-key traversal and 31.2 s in replay
+initialization. Those counters can nest and are not an additive wall-time
+breakdown.
+
+See [[file:../../prototypes/cold-realm/README.md][the benchmark protocol and results]].
+
+* Investigation
+
+1. Repeat the three-way benchmark against one immutable SDK per variant. Keep
+   browser assets fixed. Separate VM startup and realm opening from source
+   resolution, key traversal, cache validation, BEAM publication, initializer
+   replay, and test execution. Attribute exclusive time as well as aggregate
+   per-unit timings.
+2. Measure reuse of dependency-closure facts across units under a validated
+   source snapshot. Check edits and provider changes, including changes in
+   search precedence, macro dependencies, shadows, and capability scopes.
+3. Identify repeated work during replay, especially initialization that already
+   delegates to namespace readiness or repopulates identical registry data.
+   Preserve initialization order and effects, per-environment state and
+   realm ownership. Keep replay coverage and provenance checks.
+4. Re-run the Backdesk staff suite and the focused realm and AOT regressions.
+   Compare populated-cache wall time with the release path and confirm the
+   empty-cache and first-warm gains. Keep publisher startup and the time from
+   cold exit to cache readiness visible in the report.
