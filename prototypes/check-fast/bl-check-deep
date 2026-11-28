@@ -13,17 +13,19 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import time_ns
 
 TOOL_DIR = Path(__file__).resolve().parent
 CHECKOUT = TOOL_DIR.parent.parent
 WORKER = TOOL_DIR / "deep-worker.bl"
 WIRE_PREFIX = "CHECK-PROTOTYPE "
+STAMP_SETTLE_NS = 2_000_000_000
+SOURCE_PATHS = runpy.run_path(str(TOOL_DIR / "bl-check"))["source_paths"]
 METRICS = ("fns", "pure", "terminates", "eligible", "diagnostics", "smells", "unreadable")
 
 
 def find_sources(targets):
-    source_paths = runpy.run_path(str(TOOL_DIR / "bl-check"))["source_paths"]
-    return sorted({path.absolute() for target in targets for path in source_paths(Path(target))})
+    return sorted({path.absolute() for target in targets for path in SOURCE_PATHS(Path(target))})
 
 
 def sdk_product():
@@ -37,26 +39,71 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
-def cache_key(profile, path, content):
-    return digest(json.dumps([profile, path, digest(content)]).encode())
+def cache_key(profile, path, content_digest):
+    return digest(json.dumps([profile, path, content_digest]).encode())
+
+
+def file_stamp(stat):
+    return str((stat.st_dev, stat.st_ino, stat.st_mode, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
 
 
 def read_input(path):
-    relative = os.path.relpath(path)
-    content = path.read_bytes()
-    return relative, content
+    began = time_ns()
+    with path.open("rb") as source:
+        before = os.fstat(source.fileno())
+        content = source.read()
+        after = os.fstat(source.fileno())
+    stamp = file_stamp(before)
+    settled = max(before.st_mtime_ns, before.st_ctime_ns) <= began - STAMP_SETTLE_NS
+    return content, digest(content), stamp if settled and stamp == file_stamp(after) else None
 
 
-def captured_inputs(paths, profile, db):
-    reports, misses = {}, {}
-    with ThreadPoolExecutor(max_workers=min(32, len(paths))) as workers:
-        for relative, content in workers.map(read_input, paths):
-            key = cache_key(profile, relative, content)
-            row = db.execute("SELECT report FROM reports WHERE key = ?", (key,)).fetchone()
-            if row is None:
-                misses[relative] = (key, content)
-            else:
-                reports[relative] = json.loads(row[0])
+def read_reports(db, keys):
+    keys = list(keys)
+    reports = {}
+    for index in range(0, len(keys), 500):
+        batch = keys[index:index + 500]
+        slots = ",".join("?" for _ in batch)
+        reports.update(db.execute(f"SELECT key, report FROM reports WHERE key IN ({slots})", batch))
+    return reports
+
+
+def captured_inputs(paths, profile, db, verify_bytes):
+    paths_by_name = {os.path.relpath(path): path for path in paths}
+    # Same settled-inode rule as the checkout digest cache. A timestamp that
+    # was racy at capture time is never admitted. --verify-bytes bypasses it.
+    recorded = {} if verify_bytes else {
+        path: (stamp, content_digest) for path, stamp, content_digest
+        in db.execute("SELECT path, stamp, digest FROM source_digests")
+    }
+    known = {}
+    for relative, path in paths_by_name.items():
+        row = recorded.get(relative)
+        if row and row[0] == file_stamp(path.stat()):
+            known[relative] = cache_key(profile, relative, row[1])
+
+    cached = read_reports(db, known.values())
+    reports = {path: json.loads(cached[key]) for path, key in known.items() if key in cached}
+    to_read = [path for path in paths_by_name if path not in reports]
+    if not to_read:
+        return reports, {}
+
+    with ThreadPoolExecutor(max_workers=min(32, len(to_read))) as workers:
+        captures = dict(zip(to_read, workers.map(read_input, (paths_by_name[path] for path in to_read))))
+    keys = {path: cache_key(profile, path, info[1]) for path, info in captures.items()}
+    cached = read_reports(db, keys.values())
+    updates, misses = [], {}
+    for path, (content, content_digest, stamp) in captures.items():
+        key = keys[path]
+        if stamp is not None:
+            updates.append((path, stamp, content_digest))
+        if key in cached:
+            reports[path] = json.loads(cached[key])
+        else:
+            misses[path] = (key, content)
+    if updates:
+        db.executemany("INSERT OR REPLACE INTO source_digests VALUES (?, ?, ?)", updates)
+        db.commit()
     return reports, misses
 
 
@@ -191,6 +238,7 @@ def main():
     parser.add_argument("paths", nargs="*", help="source files or directories (default: .)")
     parser.add_argument("--cached", action="store_true", help="show exact cached reports without starting a worker")
     parser.add_argument("--json", action="store_true", help="include detailed diagnostics, lint previews and proof facts")
+    parser.add_argument("--verify-bytes", action="store_true", help="rehash every input instead of using settled file stamps")
     parser.add_argument("--stream", action="store_true", help="accept JSON path arrays over stdin and reuse a worker")
     parser.add_argument("--jobs", type=int, choices=(1, 2), default=2, help="parallel SDK analysis slots")
     args = parser.parse_args()
@@ -206,13 +254,14 @@ def main():
         session = None
         with ExitStack() as stack, closing(sqlite3.connect(database, timeout=10)) as db:
             db.execute("CREATE TABLE IF NOT EXISTS reports (key TEXT PRIMARY KEY, report TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS source_digests (path TEXT PRIMARY KEY, stamp TEXT, digest TEXT)")
             for targets in requests(args):
                 paths = find_sources(targets)
                 if not paths:
                     raise ValueError("no source files found")
                 baseline = baseline_path.read_bytes() if baseline_path.is_file() else None
                 profile = [str(sdk), digest(worker), None if baseline is None else digest(baseline)]
-                files, pending = captured_inputs(paths, profile, db)
+                files, pending = captured_inputs(paths, profile, db, args.verify_bytes)
                 hits = len(files)
                 if pending and not args.cached:
                     if session is None:
