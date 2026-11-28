@@ -76,9 +76,9 @@ for arg in "$@"; do
   [ "$arg" = "--" ] && break
   case "$arg" in -*) ;; *) WORDS="$WORDS $arg" ;; esac
 done
-case "$WORDS" in
-  ' realm stop'|' realm stop '*) BL_SDK_REUSE_CURRENT=${BL_SDK_REUSE_CURRENT:-1}; export BL_SDK_REUSE_CURRENT ;;
-  ' realm start'|' realm start '*) ;; # The new persistent VM applies its overlay.
+case "${1-}:${2-}:$WORDS" in
+  *': realm stop'|*': realm stop '*) BL_SDK_REUSE_CURRENT=${BL_SDK_REUSE_CURRENT:-1}; export BL_SDK_REUSE_CURRENT ;;
+  realm:start:*) ;; # The native client's persistent child applies its overlay.
   *)
     # One-shot invocations have no realm request to apply the development
     # overlay. Prepare the matching SDK or fail before starting Elixir.

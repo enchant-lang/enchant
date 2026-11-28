@@ -279,11 +279,11 @@
                               (BeamLisp.Env/with_env realm (fn [] (BeamLisp.Env/delete_key key)))))]
               (try
                 (when realm
-                  (lease/transfer! descriptor owner)
                   (BeamLisp.Env/with_env realm (fn [] (BeamLisp.Env/put_key key descriptor))))
                 (let [written (write-claim dir (file-name name want root) claim)]
                   (if (= :ok written)
                     (do
+                      (when realm (lease/transfer! descriptor owner))
                       (when (and owner (nil? realm)) (erlang/put key descriptor))
                       (cond-> {:ok port} owner (assoc :generation generation)))
                     (do (abandon) written)))
