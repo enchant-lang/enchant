@@ -185,6 +185,20 @@ Dependency path discovery runs in the native loader. Project loading-policy
 validation is independent of application preparation; JSON support loads when
 JSON output is requested.
 
+To prepare cached realm units before starting a persistent VM, run from the
+project root with the same qualified SDK and artifact cache directory as the
+VM will use:
+
+```sh
+"$sdk/bin/bl" --cold run "$beam_lisp_checkout/scripts/prime-realm-cache.bl" -- path/to/entry.bl
+```
+
+The script loads the entry's declared requirements in a temporary realm and
+waits for the artifact publisher to drain its queue. Use it when those
+dependency initializers can run during preparation. A later VM verifies replay
+evidence before restoring each unit. Units without that evidence still load
+from source.
+
 ## Analysis reuse contracts
 
 LSP and `bl check` share one parsed and lowered document. Summaries, type and
