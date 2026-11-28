@@ -44,7 +44,9 @@ def find_sources(targets):
 
 
 def sdk_product(selection):
-    sdk = (Path(selection) if selection else CHECKOUT / ".bl/sdks/current-sdk").resolve()
+    prepared = CHECKOUT / ".bl/check-deep-optimized-sdk"
+    default = prepared if prepared.is_dir() else CHECKOUT / ".bl/sdks/current-sdk"
+    sdk = (Path(selection) if selection else default).resolve()
     if not sdk.is_relative_to("/nix/store") or not (sdk / "bin/bl-cold").is_file():
         raise ValueError("an already prepared checkout SDK is required")
     if not (sdk / "image/priv/lib/system/undefined.bl").is_file():
