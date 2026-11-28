@@ -506,15 +506,9 @@
       (erlang/iolist_to_binary
         (to-list [(tag-byte (if (= 1 encoding) TAG-LIST TAG-VECTOR)) (encode-seq encoding (to-list v)) (tag-byte 0)]))
 
-    ; A declared payload RECORD (datom.value-codec PAYLOAD-RECORDS: a file,
-    ; an embedding, a time interval) keys as the map of its fields, which is
-    ; what `map?` gives when its namespace is loaded. Decided from the raw
-    ; struct tag, so a process that never loaded datom.vector (the offline
-    ; converter) computes the same key as the runtime that wrote it, instead
-    ; of falling to the opaque-term branch below. Runtimes through db92b849
-    ; wrote these keys; a converter keying them opaquely refused them as
-    ; source-key mismatches and would have re-keyed them wrongly.
-    (some? (datom.value-codec/payload-record v))
+    ; Encode stored record fields like a map without loading their class.
+    ; The shared table still enforces the declared shapes of typed records.
+    (datom.value-codec/persisted-record? v)
       (let [fields (maps/remove :__struct__ v)
             ks (sorted-keys fields)]
         (erlang/iolist_to_binary

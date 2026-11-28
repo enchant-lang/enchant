@@ -1,0 +1,25 @@
+;; Prepare the required namespaces of one entry for the same project realm in
+;; a later VM. Run from the project root with its qualified SDK and --cold.
+(ns prime-realm-cache
+  (:require [vm.core :as vm] [vm.scope :as scope] [vm.spec :as spec]))
+
+(when (scope/current)
+  (throw (ex-info "Run prime-realm-cache in a cold VM" {})))
+(let [argv (BeamLisp/argv)
+      root (BeamLisp/cwd)
+      entry (when (= 1 (count argv)) (Path/expand (first argv) root))]
+  (when-not (and entry (File/regular? entry))
+    (throw (ex-info "Pass one project entry file to prime-realm-cache" {})))
+  (let [requires (distinct (second (BeamLisp.SourceGraph/header
+                                    (BeamLisp.Loader/read_source entry))))
+        realm (vm/spawn-vm (spec/read root))]
+    (try
+      (vm/run realm
+        (fn []
+          (doseq [name requires]
+            (BeamLisp.Loader/ensure_loaded name))))
+      (let [result (BeamLisp.AOT/await_realm_unit_publications 120000)]
+        (when (not= :ok result)
+          (throw (ex-info "Realm cache publication timed out" {:result result})))
+        (println {:required (count requires) :publication-queue :drained}))
+      (finally (vm/drain realm)))))

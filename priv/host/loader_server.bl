@@ -584,6 +584,7 @@
   [msg state]
   (let [info (Process/info (erlang/self) :registered_name)
         proc (cond
+               (erlang/== () info) (erlang/self)
                (and (erlang/is_tuple info)
                     (erlang/== 2 (erlang/tuple_size info))
                     (erlang/== () (erlang/element 2 info)))
@@ -619,33 +620,38 @@
    module, name, arity and type `:external`), where a hand-written closure would
    be a different, equally-callable fun that renders differently."
   [msg state]
-  (let [info (Process/info (erlang/self) :registered_name)
-        proc (cond
-               (and (erlang/is_tuple info)
-                    (erlang/== 2 (erlang/tuple_size info))
-                    (erlang/== () (erlang/element 2 info)))
-                 (erlang/self)
+  (if (and (erlang/is_tuple msg) (erlang/== 4 (erlang/tuple_size msg))
+           (erlang/== :"ETS-TRANSFER" (erlang/element 1 msg))
+           (erlang/== :bl_realm_sources_seen (erlang/element 2 msg)))
+    (tuple :noreply state)
+    (let [info (Process/info (erlang/self) :registered_name)
+          proc (cond
+                 (erlang/== () info) (erlang/self)
+                 (and (erlang/is_tuple info)
+                      (erlang/== 2 (erlang/tuple_size info))
+                      (erlang/== () (erlang/element 2 info)))
+                   (erlang/self)
 
-               (and (erlang/is_tuple info) (erlang/== 2 (erlang/tuple_size info)))
-                 (erlang/element 2 info)
+                 (and (erlang/is_tuple info) (erlang/== 2 (erlang/tuple_size info)))
+                   (erlang/element 2 info)
 
-               ; as in `handle_cast/2`: the live `case` has no catch-all, and
-               ; this is its shape, not a reachable path.
-               :else
-                 (erlang/error
-                   (Elixir.CaseClauseError/exception (list (tuple :term info)))))
-        report (maps/put :label (tuple :Elixir.GenServer :no_handle_info)
-                 (maps/put :report
-                   (maps/put :module (erlang/element 2 (erlang/fun_info (fn [] nil) :module))
-                     (maps/put :message msg
-                       (maps/put :name proc (maps/new))))
-                   (maps/new)))
-        metadata (maps/put :domain (list :otp :elixir)
-                   (maps/put :error_logger (maps/put :tag :error_msg (maps/new))
-                     (maps/put :report_cb (Elixir.Function/capture :Elixir.GenServer :format_report 1)
-                       (maps/new))))]
-    (erlang/apply :logger :error (list report metadata))
-    (tuple :noreply state)))
+                 ; as in `handle_cast/2`: the live `case` has no catch-all, and
+                 ; this is its shape, not a reachable path.
+                 :else
+                   (erlang/error
+                     (Elixir.CaseClauseError/exception (list (tuple :term info)))))
+          report (maps/put :label (tuple :Elixir.GenServer :no_handle_info)
+                   (maps/put :report
+                     (maps/put :module (erlang/element 2 (erlang/fun_info (fn [] nil) :module))
+                       (maps/put :message msg
+                         (maps/put :name proc (maps/new))))
+                     (maps/new)))
+          metadata (maps/put :domain (list :otp :elixir)
+                     (maps/put :error_logger (maps/put :tag :error_msg (maps/new))
+                       (maps/put :report_cb (Elixir.Function/capture :Elixir.GenServer :format_report 1)
+                         (maps/new))))]
+      (erlang/apply :logger :error (list report metadata))
+      (tuple :noreply state))))
 
 (defn terminate
   "The `terminate/2` default `use GenServer` generates."

@@ -42,39 +42,14 @@
                (refuse! :offline-unknown-index)))))
 
 (declare checked-slot-in)
-(defn- validation-view [value]
- ;; Walk RAW closed terms only, before protocol dispatch. Records declared in
- ;; the shared payload table (value-codec PAYLOAD-RECORDS: files, embeddings,
- ;; time intervals) are inert, application-independent data; validate their
- ;; fields as plain maps. The original value and serialized bytes are
- ;; returned unchanged; undeclared structs still refuse.
- (cond
-  (erlang/is_map value)
-   (let [plain (if (slot/payload-record value) (maps/remove :__struct__ value) value)]
-    (maps/from_list
-     (Enum/map (maps/to_list plain)
-      (fn [pair] (tuple (validation-view (elem pair 0)) (validation-view (elem pair 1)))))))
-  (erlang/is_tuple value)
-   (erlang/list_to_tuple (Enum/map (erlang/tuple_to_list value) validation-view))
-  (erlang/is_list value) (Enum/map value validation-view)
-  :else value))
 (defn- checked-etf [raw]
- ;; Reject runtime handles/functions, compression and structural over-budget
- ;; data BEFORE decoding or recursively preparing the validation-only view.
+ ;; Prove the byte grammar before decoding and validate the raw record fields
+ ;; and collection storage without calling application protocols.
  (BeamLisp.CompilerData/check_closed_etf! raw
   {:max-nodes 262144 :max-depth 128 :max-bytes 16777216})
- (let [value (BeamLisp.Env/decode_data_term! raw)]
-  (let [limits {:max-nodes 131072 :max-depth 64 :max-bytes 16777216}]
-   (try (BeamLisp.CompilerData/check_first_order! value limits)
-    (catch error
-     (if (= :foreign-struct (:reason (ex-data error)))
-      (BeamLisp.CompilerData/check_first_order! (validation-view value) limits)
-      (throw error)))))
-  ;; Default ETF map serialization is not stable across VM atom allocation
-  ;; orders. Admission is the bounded, closed byte grammar above plus the raw
-  ;; first-order check, never equality with a freshly serialized map. Keep the
-  ;; original payload bytes: no normalization or application callbacks occur.
-  value))
+ (BeamLisp.CompilerData/check_persisted_data! (BeamLisp.Env/decode_data_term! raw)
+  {:max-nodes 131072 :max-depth 64 :max-bytes 16777216}
+  slot/PAYLOAD-RECORDS))
 
 (defn- checked-slot-in [raw depth]
  ;; Lanes come from the shared payload table (value-codec LANES), the same

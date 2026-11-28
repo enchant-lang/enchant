@@ -413,6 +413,9 @@
                          (to-list (maps/keys (maps/remove :__struct__ v)))))
         entry))))
 
+(defn persisted-record? [v]
+  (BeamLisp.Record/persisted_record? v PAYLOAD-RECORDS))
+
 (defn typed-record-admitted?
   "Writer side: a record-shaped value for typed attribute `t` must be a
    declared record of that type. Plain maps keep their structural check."
