@@ -21,6 +21,12 @@ WORKER = TOOL_DIR / "deep-worker.bl"
 WIRE_PREFIX = "CHECK-PROTOTYPE "
 STAMP_SETTLE_NS = 2_000_000_000
 SOURCE_PATHS = runpy.run_path(str(TOOL_DIR / "bl-check"))["source_paths"]
+OVERLAY_UNITS = {
+    "system.summary": "lib/system/summary.bl",
+    "system.analyze": "lib/system/analyze.bl",
+    "system.typecheck": "lib/system/typecheck.bl",
+    "bl.check": "std/bl/check.bl.md",
+}
 METRICS = ("fns", "pure", "terminates", "eligible", "diagnostics", "smells", "unreadable")
 
 
@@ -108,8 +114,9 @@ def captured_inputs(paths, profile, db, verify_bytes):
 
 
 @contextmanager
-def worker_session(sdk, worker):
-    with TemporaryDirectory(prefix="bl-check-deep-") as folder:
+def worker_session(sdk, worker, overlay):
+    with ExitStack() as stack:
+        folder = stack.enter_context(TemporaryDirectory(prefix="bl-check-deep-"))
         scratch = Path(folder)
         (scratch / "worker.bl").write_bytes(worker)
         (scratch / "snapshots").mkdir()
@@ -122,8 +129,21 @@ def worker_session(sdk, worker):
             "LANG": "C.UTF-8",
             "ERL_FLAGS": "+S 4:4",
         }
+        command = [sdk / "bin/bl-cold", "run", "worker.bl"]
+        if overlay:
+            overlay_folder = stack.enter_context(TemporaryDirectory(prefix="check-overlay-", dir=CHECKOUT / ".bl"))
+            priv = Path(overlay_folder) / "priv"
+            manifest = []
+            for namespace, (relative, content) in overlay.items():
+                path = priv / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+                manifest.append({"namespace": namespace, "file": str(path), "priv": str(priv)})
+            (scratch / "overlay.json").write_text(json.dumps(manifest), encoding="utf-8")
+            command.extend(["--", "overlay.json"])
+            command_env["BL_CHECKOUT_ROOT"] = str(CHECKOUT)
         with subprocess.Popen(
-            [sdk / "bin/bl-cold", "run", "worker.bl"],
+            command,
             cwd=scratch,
             env=command_env,
             stdin=subprocess.PIPE,
@@ -151,16 +171,28 @@ def refresh(session, baseline, misses, db, jobs):
         baseline_path.unlink(missing_ok=True)
     else:
         baseline_path.write_bytes(baseline)
-    manifest = []
-    for index, (path, (_, content)) in enumerate(misses.items()):
-        # Keep the loader's real shebang and literate extraction behavior.
-        suffix = "".join(Path(path).suffixes)
-        snapshot = scratch / "snapshots" / f"{index}{suffix}"
-        snapshot.write_bytes(content)
-        manifest.append({"path": path, "snapshot": str(snapshot)})
-    process.stdin.write(json.dumps({"sources": manifest, "jobs": jobs}) + "\n")
-    process.stdin.flush()
+    identity = None if baseline is None else digest(baseline)
+    collected = {}
+    entries = list(misses)
+    for offset in range(0, len(entries), 64):
+        batch = entries[offset:offset + 64]
+        manifest = []
+        for index, path in enumerate(batch):
+            # Keep the loader's original shebang and literate extraction.
+            suffix = "".join(Path(path).suffixes)
+            snapshot = scratch / "snapshots" / f"{index}{suffix}"
+            snapshot.write_bytes(misses[path][1])
+            manifest.append({"path": path, "snapshot": str(snapshot)})
+        process.stdin.write(json.dumps({"sources": manifest, "jobs": jobs, "baseline": identity}) + "\n")
+        process.stdin.flush()
+        collected.update(collect_batch(process, batch, misses, db))
+        if len(misses) > 64:
+            print(f"{len(collected)}/{len(misses)} reports prepared", file=sys.stderr)
+    return collected
 
+
+def collect_batch(process, batch, misses, db):
+    expected = set(batch)
     reports = {}
     for line in process.stdout:
         if not line.startswith(WIRE_PREFIX):
@@ -172,19 +204,16 @@ def refresh(session, baseline, misses, db, jobs):
         result = json.loads(payload)
         file = result["file"]
         path = file["path"]
-        if path not in misses or path in reports:
+        if path not in expected or path in reports:
             raise ValueError(f"unexpected diagnostic result for {path}")
         reports[path] = result
         if result.get("cacheable"):
             key, _ = misses[path]
             db.execute("INSERT OR REPLACE INTO reports VALUES (?, ?)", (key, payload))
-        if len(reports) % 32 == 0:
-            db.commit()
-            print(f"{len(reports)}/{len(misses)} reports prepared", file=sys.stderr)
     else:
-        raise ValueError(f"diagnostic worker exited after {len(reports)}/{len(misses)} files")
-    if reports.keys() != misses.keys():
-        raise ValueError(f"diagnostic worker returned {len(reports)}/{len(misses)} files")
+        raise ValueError(f"diagnostic worker exited after {len(reports)}/{len(expected)} files")
+    if reports.keys() != expected:
+        raise ValueError(f"diagnostic worker returned {len(reports)}/{len(expected)} files")
     db.commit()
     return reports
 
@@ -237,6 +266,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="*", help="source files or directories (default: .)")
     parser.add_argument("--sdk", help="use this prepared immutable checkout SDK selection")
+    parser.add_argument("--overlay", action="store_true", help="install this prototype branch’s analysis changes in the private worker")
     parser.add_argument("--cached", action="store_true", help="show exact cached reports without starting a worker")
     parser.add_argument("--json", action="store_true", help="include detailed diagnostics, lint previews and proof facts")
     parser.add_argument("--verify-bytes", action="store_true", help="rehash every input instead of using settled file stamps")
@@ -248,6 +278,8 @@ def main():
     try:
         sdk = sdk_product(args.sdk)
         worker = WORKER.read_bytes()
+        overlay = {ns: (rel, (CHECKOUT / "priv" / rel).read_bytes()) for ns, rel in OVERLAY_UNITS.items()} if args.overlay else {}
+        engine_id = [str(sdk), digest(worker), {ns: digest(content) for ns, (_, content) in overlay.items()}]
         baseline_path = Path(".bl-check.edn")
         database = Path(".bl/check-deep-prototype.sqlite3")
         database.parent.mkdir(exist_ok=True)
@@ -261,12 +293,12 @@ def main():
                 if not paths:
                     raise ValueError("no source files found")
                 baseline = baseline_path.read_bytes() if baseline_path.is_file() else None
-                profile = [str(sdk), digest(worker), None if baseline is None else digest(baseline)]
+                profile = [*engine_id, None if baseline is None else digest(baseline)]
                 files, pending = captured_inputs(paths, profile, db, args.verify_bytes)
                 hits = len(files)
                 if pending and not args.cached:
                     if session is None:
-                        session = stack.enter_context(worker_session(sdk, worker))
+                        session = stack.enter_context(worker_session(sdk, worker, overlay))
                     files.update(refresh(session, baseline, pending, db, args.jobs))
                     pending = {}
                 result = report(files, pending, hits, baseline)

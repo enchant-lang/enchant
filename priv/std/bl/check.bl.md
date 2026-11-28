@@ -174,6 +174,14 @@ keeps the cost one analysis per file instead of one per function.
 (def ^:private core-builds (atom 0))
 (defn work-stats [] {:core-builds @core-builds})
 
+(def ^:private lint-engines ["bl.lint" "deodorant" "rewrite" "span-rewrite"])
+
+(defn- ready-lint! []
+  (when-not (every? (fn [namespace] (BeamLisp.Env/loaded_ns? namespace)) lint-engines)
+    (BeamLisp.Loader/with_loading_session
+      (fn []
+        (doseq [namespace lint-engines] (BeamLisp.Loader/ensure_loaded namespace))))))
+
 (defn- analyze-source*
   "The metrics for one source text: diagnostics, smells, and the per-function
    facts. `:unreadable true` when the compiler cannot parse the text; the
@@ -181,10 +189,7 @@ keeps the cost one analysis per file instead of one per function.
   [path src]
   (let [digest (sha256 src)]
     (try
-      (let [_ (BeamLisp.Loader/with_loading_session
-                (fn []
-                  (doseq [namespace ["bl.lint" "deodorant" "rewrite" "span-rewrite"]]
-                    (BeamLisp.Loader/ensure_loaded namespace))))
+      (let [_ (ready-lint!)
             _ (lsp/ready-document!)
             _ (cache/ready! :bl.check.metrics)
             rules (vec (deodorant/all-rules))

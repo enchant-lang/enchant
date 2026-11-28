@@ -295,22 +295,17 @@
     (and (BeamLisp.Ns.Rt/vector? k) (= :flow (first k))) (get flow (second k) #{})
     :else #{}))
 
-(defn- merge-summaries
-  "The summary of a multi-clause fn: the UNION over its clauses. Footprints
-   join (each resource keeps its strongest mode; a clause that is opaque makes
-   the whole fn opaque), returns and calls union, and the fn terminates only
-   when EVERY clause does. Fails closed: one clause's opacity survives."
-  [ss]
-  {:footprint  (reduce (fn [m s] (fp/join-fp m (:footprint s))) {} ss)
-   :terminates (reduce (fn [a s] (and a (:terminates s))) true ss)
-   :returns    (reduce (fn [ts s] (into ts (:returns s))) #{} ss)
-   :calls      (reduce (fn [cs s] (into cs (:calls s))) #{} ss)})
-
 (defn- summarize-defn
-  "`summary/summarize` closed over EVERY clause of entry `d`, then merged."
-  [known fp-resolve d]
-  (merge-summaries (map (fn [cl] (summary/summarize known fp-resolve (:body cl)))
-                        (clauses-of d))))
+  "Merge the worklist-dependent facts over every clause in one eager fold."
+  [known fp-resolve definition structure]
+  (reduce
+    (fn [result clause]
+      (let [body (:body clause)]
+        (assoc result
+          :footprint (fp/join-fp (:footprint result) (fp/fp-anf ir/empty-aliases fp-resolve body))
+          :returns (into (:returns result) (summary/returns-tag known body)))))
+    (assoc (select-keys structure [:calls :terminates]) :footprint {} :returns #{})
+    (clauses-of definition)))
 
 (defn- binding-names
   "Every name ANY top-level form of `src` binds with a def-like head — `defn`,
@@ -480,18 +475,35 @@
     (reduce (fn [acc ch] (into acc (global-dependencies ch)))
             (if (= :global (:op n)) #{(ir/global-key n)} #{}) (ir/child-nodes n))))
 
+(defn- definition-structure [definition termination?]
+  (reduce
+    (fn [facts clause]
+      (let [body (:body clause)]
+        {:globals (into (:globals facts) (global-dependencies body))
+         :calls (into (:calls facts) (summary/calls-in body))
+         :terminates (and (:terminates facts)
+                          (or (not termination?) (summary/structural-termination? body)))}))
+    {:globals #{} :calls #{} :terminates true} (clauses-of definition)))
+
+(defn- program-structure [defns active]
+  (reduce (fn [facts [name definition]]
+            (assoc facts name (definition-structure definition (contains? active name))))
+          {} defns))
+
+(defn- graph-from [defns flow structure]
+  (reduce (fn [graph [name facts]]
+            (assoc graph name
+              (reduce (fn [edges key] (into edges (resolve-calls defns flow key)))
+                      (:globals facts) (:calls facts))))
+          {} structure))
+
 (defn dependency-graph
   "Dependency edges include globals used as VALUES inside closures, not merely
    calls. Flow edges are resolved against the current prepared program. Missing
    global definitions remain named edges so deletion/reintroduction invalidates."
   [program]
-  (let [defns (:bodies program) flow (:flow program)]
-    (into {} (map (fn [[name d]]
-                   [name (reduce (fn [acc cl]
-                                   (into (into acc (global-dependencies (:body cl)))
-                                         (reduce (fn [edges k] (into edges (resolve-calls defns flow k)))
-                                                 #{} (summary/calls-in (:body cl)))))
-                                 #{} (clauses-of d))]) defns))))
+  (let [defns (:bodies program)]
+    (graph-from defns (:flow program) (program-structure defns #{}))))
 
 (defn analyze-prepared
   "Prepared whole-program worklist. Dependency-first evaluation avoids whole
@@ -500,8 +512,10 @@
    exhaustion fails closed, including the complete-coverage receipt."
   [program previous dirty]
   (let [defns (:bodies program) flow (:flow program) names (vec (keys defns))
-        graph (dependency-graph program) core (core-pure-resolver (:shadowed program))
+        core (core-pure-resolver (:shadowed program))
         active (set (filter (fn [name] (or (contains? dirty name) (nil? (get previous name)))) names))
+        structure (program-structure defns active)
+        graph (graph-from defns flow structure)
         clean (into {} (keep (fn [name] (when-not (contains? active name) [name (get previous name)])) names))
         locals (atom clean)
         returns (atom (into {} (map (fn [[name s]] [name (:returns s)]) clean)))
@@ -514,7 +528,7 @@
                           (contains? values callee) (:footprint (get values callee))
                           (contains? defns callee) {}
                           :else (core callee)))
-                  s (summarize-defn @returns resolve (get defns name))]
+                  s (summarize-defn @returns resolve (get defns name) (get structure name))]
               (swap! locals assoc name s)
               (swap! returns assoc name (:returns s))
               (select-keys s [:returns :footprint]))))
