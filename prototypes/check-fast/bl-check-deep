@@ -52,6 +52,15 @@ def sdk_product(selection):
     return sdk
 
 
+def overlay_sources(sdk):
+    changed = {}
+    for namespace, relative in OVERLAY_UNITS.items():
+        source = (CHECKOUT / "priv" / relative).read_bytes()
+        if source != (sdk / "image" / "priv" / relative).read_bytes():
+            changed[namespace] = relative, source
+    return changed
+
+
 def compact_json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
@@ -330,7 +339,7 @@ def main():
     try:
         sdk = sdk_product(args.sdk)
         worker = WORKER.read_bytes()
-        overlay = {ns: (rel, (CHECKOUT / "priv" / rel).read_bytes()) for ns, rel in OVERLAY_UNITS.items()} if args.overlay else {}
+        overlay = overlay_sources(sdk) if args.overlay else {}
         engine_id = [str(sdk), digest(worker), {ns: digest(content) for ns, (_, content) in overlay.items()}]
         baseline_path = Path(".bl-check.edn")
         database = args.cache

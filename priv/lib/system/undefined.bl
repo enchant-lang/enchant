@@ -137,9 +137,12 @@
   (lower/eval-anf (erlang/binary_to_atom (str "Elixir.BeamLisp.Eval.M" (System/unique_integer (list :positive))))
                   node))
 
-(defn- form-references [node form env]
-  (mapv #(assoc % :form form)
-        (references node {:line (or (form-line form) 0) :col 0 :file (:file env)})))
+(defn- form-facts [node form env definitions-only?]
+  (let [origin {:line (or (form-line form) 0) :col 0 :file (:file env)}
+        initial (if definitions-only? {:defined #{}} {:defined #{} :references []})
+        facts (walk node origin initial)]
+    (if definitions-only? facts
+      (update facts :references (fn [refs] (mapv #(assoc % :form form) refs))))))
 
 (defn- form-local-calls [node form env]
   (mapv #(assoc % :ns (:ns env) :form form :file (:file env)
@@ -180,8 +183,6 @@
     (cond-> (dissoc r :form)
       at (assoc :line (first at) :col (second at)))))
 
-(declare definitions-in)
-
 (defn eval-form
   "Compile `form` in `env` once, evaluate it exactly as `Compiler/eval_form`
    does, and return `[value collected]`: `{:references [...] :defined #{}}`.
@@ -191,8 +192,8 @@
    (a `defprotocol` inside a `deftest`)."
   [form env]
   (let [node (c/compile form env)
-        collected {:references (form-references node form env) :defined (definitions-in node #{})
-                   :local-calls (form-local-calls node form env)}]
+        collected (assoc (form-facts node form env false)
+                         :local-calls (form-local-calls node form env))]
     [(evaluate! node) collected]))
 
 (defn collect
@@ -561,8 +562,7 @@
       (or (contains? header-heads head) (and (= "defmacro" head) (not (:js? state))))
       (evaluate! (if (:js? state) (c/compile form base) node)))
     (let [definitions-only? (:definitions-only? state)
-          origin {:line (or (form-line form) 0) :col 0 :file (:file env)}
-          facts (walk node origin (if definitions-only? {:defined #{}} {:defined #{} :references []}))
+          facts (form-facts node form env definitions-only?)
           compiled (-> state
                        (update :partial-forms (fnil + 0) (if (nil? node) 1 0))
                        (update :requires into (if (contains? header-heads head) (symbol-names form) #{}))
@@ -573,7 +573,7 @@
       (if definitions-only? compiled
         (-> compiled
             (update :references into missing)
-            (update :references into (mapv #(assoc % :form form) (:references facts)))
+            (update :references into (:references facts))
             (update :local-calls into (form-local-calls node form env)))))))
 
 (defn compile-forms
@@ -597,7 +597,7 @@
   [ns]
   (let [path (try (BeamLisp.Loader/source_path ns) (catch _ nil))
         src (when path (try (BeamLisp.Loader/read_source path) (catch _ nil)))
-        k (tuple :system.undefined/provider ns (when src (sha256-hex src)))
+        k (tuple :system.undefined/provider path ns (when src (sha256-hex src)))
         hit (Process/get k :none)]
     (cond
       (nil? src) #{}
