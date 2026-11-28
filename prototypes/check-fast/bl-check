@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Standalone structural check experiment. See --help for its coverage."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import re
+import sys
+
+SOURCE_SUFFIXES = (".bl", ".bl.md", ".bl.org", ".clj", ".cljc")
+EXCLUDED_DIRS = {"_build", "deps", "research"}
+CLOSERS = {"(": ")", "[": "]", "{": "}"}
+MARKERS = (
+    r';[^\n]*|(?P<raw>#(?<![^ \t\r\n,()\[\]{}";\x27`~@^]#)(?:d|time)?(?P<pipes>\|+))'
+    r'|"(?:[^"\\]++|\\[\s\S])*+"|"|[()\[\]{}]'
+)
+BL_MARKERS = re.compile(MARKERS)
+CLJ_MARKERS = re.compile(r'\\[";()\[\]{}\\]|' + MARKERS)
+PIPE_RUN = re.compile(r"\|+")
+
+
+def source_paths(path):
+    if path.is_file():
+        if path.name.endswith(SOURCE_SUFFIXES):
+            yield path
+        return
+
+    with os.scandir(path) as entries:
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                if entry.name not in EXCLUDED_DIRS and not (
+                    entry.name == "fixtures" and path.name == "test"
+                ):
+                    yield from source_paths(Path(entry.path))
+            elif entry.name.endswith(SOURCE_SUFFIXES) and entry.is_file():
+                yield Path(entry.path)
+
+
+def code_cells(text, markdown):
+    """Extract BL cells while keeping original document line numbers."""
+    closing = None
+    is_source = False
+    lines = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        lower = stripped.lower()
+        code = False
+
+        if closing is not None:
+            is_closer = stripped == closing if markdown else lower.startswith(closing)
+            if is_closer:
+                closing = None
+            else:
+                code = is_source
+        elif markdown:
+            if stripped.startswith("```"):
+                closing = "```"
+                is_source = stripped.startswith("```beam-lisp")
+        elif lower.startswith("#+begin_"):
+            closing = lower.split()[0].replace("#+begin_", "#+end_", 1)
+            is_source = stripped.startswith("#+begin_src beam-lisp")
+        elif lower.startswith("#+begin:"):
+            closing = "#+end:"
+            is_source = False
+
+        lines.append(line if code else "\n" if line.endswith("\n") else "")
+    return "".join(lines)
+
+
+def structural_error(text, markers):
+    stack = []
+    offset = 0
+    while marker := markers.search(text, offset):
+        offset = marker.end()
+        if marker.lastgroup != "raw":
+            if error := check_marker(marker, stack):
+                return error
+            continue
+
+        width = len(marker["pipes"])
+        for pipes in PIPE_RUN.finditer(text, offset):
+            if pipes.end() - pipes.start() == width:
+                offset = pipes.end()
+                break
+        else:
+            return marker.start(), "unclosed raw string"
+
+    return unclosed(stack)
+
+
+def check_marker(marker, stack):
+    token = marker[0]
+    offset = marker.start()
+    if token == '"':
+        return offset, "unclosed string"
+    if token in CLOSERS:
+        stack.append((token, offset))
+    elif token in (")", "]", "}"):
+        if not stack:
+            return offset, f"unexpected {token}"
+        opener, _ = stack.pop()
+        if token != CLOSERS[opener]:
+            return offset, f"expected {CLOSERS[opener]}, found {token}"
+    return None
+
+
+def unclosed(stack):
+    if stack:
+        opener, offset = stack[-1]
+        return offset, f"unclosed {opener}, expected {CLOSERS[opener]}"
+    return None
+
+
+def check(path):
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        return str(error)
+
+    if path.name.endswith((".bl.md", ".bl.org")):
+        text = code_cells(text, path.name.endswith(".md"))
+    elif text.startswith("#!"):
+        text = text[text.find("\n") :] if "\n" in text else ""
+
+    markers = CLJ_MARKERS if path.suffix in (".clj", ".cljc") else BL_MARKERS
+    if finding := structural_error(text, markers):
+        offset, message = finding
+        line = text.count("\n", 0, offset) + 1
+        column = offset - text.rfind("\n", 0, offset)
+        return f"{line}:{column}: {message}"
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Prototype check for UTF-8, balanced delimiters, and closed strings. "
+        "Uses an independent structural scan, with no compiler or proof analysis."
+    )
+    parser.add_argument("paths", nargs="*", help="source files or directories (default: .)")
+    args = parser.parse_args()
+
+    try:
+        paths = sorted({path for target in args.paths or ["."] for path in source_paths(Path(target))})
+    except OSError as error:
+        parser.exit(2, f"bl-check: {error}\n")
+    if not paths:
+        parser.exit(2, "bl-check: no source files found\n")
+
+    errors = 0
+    # Overlap file reads. Keep diagnostics in path order.
+    with ThreadPoolExecutor(max_workers=min(32, len(paths))) as workers:
+        for path, error in zip(paths, workers.map(check, paths)):
+            if error:
+                print(f"{path}:{error}", file=sys.stderr)
+                errors += 1
+
+    print(f"Scanned {len(paths)} sources · {errors} files with structural errors")
+    return int(errors > 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

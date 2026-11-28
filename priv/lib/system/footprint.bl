@@ -323,7 +323,8 @@
    (if (nil? n) {}
      ; the numeric-tower scaffold (system.ir/arith-bif) is its BIF: pure
      (let [n (ir/arith-bif n)
-           o (:op n)]
+           o (:op n)
+           site (ir/call-site n)]
        (cond
          (= o :js) (join-fp {opaque-world :W} (fp-all aliases resolve (:args n)))
          (contains? #{:lit :var :global :enil} o) {}
@@ -332,7 +333,7 @@
          ; RT.invoke → :apply cannot drop the callee or its effect. The
          ; compiled loop/recur/knot :apply control forms read nil here and
          ; fall to the :apply branch below.
-         (ir/call-site n) (fp-call aliases resolve (ir/call-site n))
+         site (fp-call aliases resolve site)
          (= o :apply)
            (cond
              ; a compiled loop scaffold: the self-application is CONTROL, not an
