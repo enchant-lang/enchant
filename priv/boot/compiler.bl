@@ -690,6 +690,12 @@
           (cond
             (= :private kind) (compile-error env (str "var " target "/" sym " is not public"))
             (contains? #{:public :value :macro} kind) :ok
+            ;; The source does not declare `sym`. Analysis (compilation under
+            ;; Loader/without_initialization) runs no code, so it cannot show the
+            ;; name private: compile on, and the caller reports it unresolved.
+            (and (= true (Process/get :bl_loader_initialization_blocked))
+                 (not (BeamLisp.Env/loaded_ns? target)))
+              :ok
             :else (do (BeamLisp.Loader/load_provider target)
                       (reject-private! env target sym))))))))
 
