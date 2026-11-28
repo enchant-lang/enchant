@@ -2461,8 +2461,10 @@
       ;; could show a macro that another macro generates. Analysis (compilation
       ;; under `without_initialization`) never runs code: an undeclared member of
       ;; a provider that is not already loaded is not a macro, and the caller
-      ;; reports it as unresolved instead of loading the whole provider.
+      ;; reports it as unresolved instead of loading the whole provider. SDK
+      ;; declaration staging still refuses to compile an unverified provider.
       (and (erlang/== true (Process/get :bl_loader_initialization_blocked))
+           (erlang/== nil (Process/get :bl_sdk_constructor_context))
            (erlang/not (BeamLisp.Env/loaded_ns? provider)))
         false
 

@@ -131,8 +131,9 @@
   ;; the task namespace refers the prompt's read-only names, so the same text
   ;; reruns there unchanged
   (with-keeper (scripted [])
-    (fn [_root]
+    (fn [root]
+      (File/cp! "optional/browser-port/test/recording_test.bl" (str root "/recording_test.bl"))
       (let [t (r/task "Hold a smell check." {:id "k3"})]
         (r/await t 5000)
-        (r/keep! t "sleeps" "(mapv :line (smells \"optional/browser-port/test/recording_test.bl\"))")
+        (r/keep! t "sleeps" "(mapv :line (smells \"recording_test.bl\"))")
         (is (= "[19 33 60 96]" (:value (first (r/rerun t "sleeps")))))))))

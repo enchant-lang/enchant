@@ -65,6 +65,7 @@
    [:datom :transact!] :W [:datom :listen!] :W [:datom :db] :R [:datom :q] :R
    [:erlang :send] :S [:erlang :spawn] :X
    [rt :println] :W [:Elixir.File :read] :R [:Elixir.File :write] :W
+   [:Elixir.BeamLisp :resolve_path] :R
    [:Elixir.BeamLisp.Ns.Vm.Observation :query] :R [:vm.observation :query] :R
    [:Elixir.BeamLisp.Ns.Vm.Observation :snapshot] :W [:vm.observation :snapshot] :W})
 
@@ -76,7 +77,10 @@
   #{[datom :q] [:datom :q] [datom :transact!] [:datom :transact!]})
 
 ; io ops act on the ambient :io resource, not on an argument.
-(def io-ops #{[rt :println] [:Elixir.File :read] [:Elixir.File :write]})
+;; The compiler inserts resolve_path for these calls. It reads the command's
+;; working directory, which belongs to the same ambient I/O context.
+(def io-ops #{[rt :println] [:Elixir.File :read] [:Elixir.File :write]
+             [:Elixir.BeamLisp :resolve_path]})
 
 ; A var invoked dynamically (RT.invoke of a :global) is opaque UNLESS it is a
 ; known io-by-name primitive.
