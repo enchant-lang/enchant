@@ -28,6 +28,31 @@
   (let [status (r/step! job)]
    (if (= :copied (:phase status)) status (recur (dec remaining))))))
 
+(defrecord StoredReading [sample])
+
+(deftest application-records-convert-without-loading-a-class
+ (let [definition {:db/ident :fixture/key :db/valueType :db.type/term
+                   :db/cardinality :db.cardinality/one}
+       record (->StoredReading {:nested [5 6]})
+       tag (maps/get :__struct__ record)
+       absent (String/to_atom "Elixir.BeamLisp.Record.UnloadedFixture.StoredReading")
+       data (maps/put :__struct__ absent record)
+       fact [42 :fixture/key data l/FIRST-TX true]
+       loaded-fact [42 :fixture/key record l/FIRST-TX true]
+       source (seed definition [fact]) target (fj/open-fresh)]
+  (try
+   (is (not= tag absent))
+   (is (not (code/is_loaded absent)))
+   (is (= (l/key-for 1 :eavt loaded-fact) (l/key-for 1 :eavt fact)))
+   (is (= :copied (:phase (drain (r/begin! source target bound)))))
+   (doseq [idx [:eavt :aevt]]
+    (let [raw (fj/raw-get target (l/key-for 2 idx fact))]
+     (is (= (fj/raw-get source (l/key-for 1 :eavt fact))
+            raw))
+     (is (= absent (maps/get :__struct__ (get (l/checked-datom raw l/FIRST-TX) 2))))))
+   (is (not (code/is_loaded absent)))
+   (finally (s/close source) (s/close target)))))
+
 (deftest conversion-retains-raw-payloads-counters-and-authoritative-metadata
  (let [fact [42 :fixture/key (list 1 [2]) l/FIRST-TX true]
        source (seed definition [fact]) target (fj/open-fresh)

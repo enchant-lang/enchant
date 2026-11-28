@@ -245,7 +245,10 @@
       (alive? claim) {:held claim}
       :else :free)))
 
-(defn- take-port [dir name want root pid hosts owner]
+(defn- realm-lease-key [generation]
+  (tuple :vm-port-lease generation))
+
+(defn- take-port [dir name want root pid hosts owner realm]
   (let [b (bindable want)]
     (cond
       (contains? b :ok)
@@ -264,15 +267,29 @@
                      :root root
                      :pid pid
                      :claimed_at (erlang/system_time :second)}
-              claim (if owner (assoc claim :owner owner :generation generation :lease-path lease-path) claim)]
+              claim (cond-> claim
+                      owner (assoc :owner owner :generation generation :lease-path lease-path)
+                      realm (assoc :realm-owned true))]
           (if (and owner (not (:ok held))) held
-            (let [w (write-claim dir (file-name name want root) claim)]
-              (if (= :ok w)
-                (if owner
-                  (do (erlang/put (tuple :vm-port-lease generation) (:ok held))
-                      {:ok port :generation generation})
-                  {:ok port})
-                (do (when (:ok held) (lease/release! (:ok held))) w)))))
+            (let [descriptor (:ok held)
+                  key (realm-lease-key generation)
+                  abandon (fn []
+                            (when descriptor (lease/release! descriptor))
+                            (when realm
+                              (BeamLisp.Env/with_env realm (fn [] (BeamLisp.Env/delete_key key)))))]
+              (try
+                (when realm
+                  (lease/transfer! descriptor owner)
+                  (BeamLisp.Env/with_env realm (fn [] (BeamLisp.Env/put_key key descriptor))))
+                (let [written (write-claim dir (file-name name want root) claim)]
+                  (if (= :ok written)
+                    (do
+                      (when (and owner (nil? realm)) (erlang/put key descriptor))
+                      (cond-> {:ok port} owner (assoc :generation generation)))
+                    (do (abandon) written)))
+                (catch error
+                  (abandon)
+                  (throw error))))))
       (= :eaddrinuse (:error b))
         {:error (tuple :port_busy want (holder want))}
       :else {:error (:error b)})))
@@ -284,14 +301,17 @@
    {:port_busy port claim} (the wanted number is in use). Re-claiming a name
    this process already holds keeps its port — idempotent. :service true binds
    the claim to this BEAM process via an OS descriptor lease and returns
-   :generation; pass that generation to release. Hostnames are exclusive across
+   :generation; pass that generation to release. The default claim inside a
+   realm follows the realm's lifetime. Hostnames are exclusive across
    participating OS processes. The bind probe is not a socket reservation."
   ([name want] (claim name want {}))
   ([name want opts]
    (let [root (or (get opts :root) (BeamLisp/cwd))
          pid (normalize-pid (get opts :pid))
          hosts (normalize-hosts (get opts :hosts))
-         owner (when (:service opts) (erlang/self))
+         realm (when-not (:service opts) (BeamLisp.Loader/realm_loader_env))
+         owner (cond (:service opts) (erlang/self)
+                     realm (BeamLisp.Loader.Server/lane realm))
          d (ports-dir)]
      (if (contains? d :ok)
        (let [dir (:ok d)]
@@ -308,7 +328,7 @@
               (and (contains? h :ok) (or (= want 0) (= (:ok h) want))) h
               (contains? h :ok) {:error (tuple :release_before_move name)}
               (contains? h :held) {:error (tuple :taken (:held h))}
-              :else (take-port dir name want root pid hosts owner))))))
+              :else (take-port dir name want root pid hosts owner realm))))))
        d))))
 
 (defn release
@@ -318,6 +338,8 @@
   ([name] (release name {}))
   ([name opts]
    (let [root (or (get opts :root) (BeamLisp/cwd))
+         realm (BeamLisp.Loader/realm_loader_env)
+         realm-owner (when realm (maps/get realm (BeamLisp.Loader.Server/lanes) nil))
          d (ports-dir)]
      (when (contains? d :ok)
        (let [dir (:ok d)]
@@ -326,9 +348,20 @@
           (doseq [key (list (file-name name 0 root) (file-name name 1 root))]
            (let [claim (read-claim (str dir "/" key))]
             (when (and claim (= (:root claim) root)
-                       (or (nil? (:generation claim))
-                           (= (:generation claim) (:generation opts))))
+                       (if (:realm-owned claim)
+                         (and realm-owner (= realm-owner (:owner claim))
+                              (or (nil? (:generation opts))
+                                  (= (:generation claim) (:generation opts))))
+                         (or (nil? (:generation claim))
+                             (= (:generation claim) (:generation opts)))))
              (File/rm (str dir "/" key))
-             (when-let [held (erlang/erase (tuple :vm-port-lease (:generation claim)))]
+             (let [key (realm-lease-key (:generation claim))
+                   held (if (:realm-owned claim)
+                          (BeamLisp.Env/with_env realm
+                            (fn []
+                              (let [entry (BeamLisp.Env/lookup key)]
+                                (BeamLisp.Env/delete_key key)
+                                (when (= :ok (elem entry 0)) (elem entry 1)))))
+                          (erlang/erase key))]
               (when (map? held) (lease/release! held))))))))))
      :ok)))

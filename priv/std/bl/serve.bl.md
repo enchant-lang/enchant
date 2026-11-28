@@ -57,10 +57,10 @@ file; what a developer opens is `http://web.<project>.test`.
          r (vm.ports/claim
              n want
              {:root root :hosts (u/to-list (vm.names/hosts root n))})]
-     (if (= :ok (erlang/element 1 r))
-       (erlang/element 2 r)
+     (if-let [port (:ok r)]
+       port
        (throw (ex-info (str "bl.serve: cannot serve \"" n "\": "
-                            (pr-str (erlang/element 2 r)))
+                            (pr-str (:error r)))
                        {}))))))
 
 (defn- name-str [n] (if (keyword? n) (name n) (str n)))

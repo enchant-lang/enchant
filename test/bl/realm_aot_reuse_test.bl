@@ -1,20 +1,22 @@
 (ns realm-aot-reuse-test)
-(defn count-compiles [action]
+(defn count-compiles
+ "Evaluations of a unit (`compile_source` or `load_unit`) by any process while
+  `action` runs. Realm loads run in the realm's lane, not the VM loader."
+ [action]
  (let [parent (erlang/self)
        drain (fn drain [n]
                (receive [:trace _ _ _] (drain (inc n))
                         :finish (erlang/send parent [:compiled n])
                         _ (drain n)))
        tracer (erlang/spawn (fn [] (drain 0)))
-       pid (Process/whereis :Elixir.BeamLisp.Loader.Server)
-       pattern (tuple :Elixir.BeamLisp.AOT :compile_source 2)]
-  (erlang/trace_pattern pattern true (list :local))
-  (erlang/trace pid true (list :call (tuple :tracer tracer)))
+       patterns [(tuple :Elixir.BeamLisp.AOT :compile_source 2) (tuple :Elixir.BeamLisp.AOT :load_unit 2)]]
+  (doseq [p patterns] (erlang/trace_pattern p true (list :local)))
+  (erlang/trace :all true (list :call (tuple :tracer tracer)))
   (try (action)
     (finally
-      (erlang/trace pid false (list :call))
-      (erlang/trace_pattern pattern false (list :local))
-      (erlang/trace_delivered pid)
+      (erlang/trace :all false (list :call))
+      (doseq [p patterns] (erlang/trace_pattern p false (list :local)))
+      (erlang/trace_delivered :all)
       (receive [:trace_delivered _ _] nil (after 5000 (throw :trace-timeout)))
       (erlang/send tracer :finish)))
   (receive [:compiled n] n (after 5000 -1))))
@@ -31,7 +33,7 @@
        file (Path/join root "realm/cached/fixture.bl")
        key (str "Cache" (erlang/unique_integer (list :positive)))
        previous (System/get_env "REALM_AOT_TEST_VALUE")
-       run (fn [value]
+       run (fn [value restored?]
              (let [e (BeamLisp.Env/fork :global)]
                (try
                  (System/put_env "REALM_AOT_TEST_VALUE" value)
@@ -43,11 +45,16 @@
                        (fn [] (BeamLisp.Loader/ensure_loaded ns)))
                      (is (= value (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! ns "answer") (list))))
                      (is (some? (BeamLisp.Emit/realm_of ns)))
-                     (is (erlang/function_exported (BeamLisp.Emit/module_for ns) :__bl_init__ 0))))
+                     ;; The first realm evaluates; its artifact is published
+                     ;; off the request path and the next realm restores it.
+                     (when restored?
+                       (is (erlang/function_exported (BeamLisp.Emit/module_for ns) :__bl_init__ 0)))))
                  (finally (BeamLisp.Env/destroy e)))))]
    (File/mkdir_p! (Path/dirname file))
    (File/write! file "(ns realm.cached.fixture) (def setting (System/get_env \"REALM_AOT_TEST_VALUE\")) (defn answer [] setting)")
-   (try (run "first") (is (= 0 (count-compiles (fn [] (run "second")))))
+   (try (run "first" false)
+     (is (= :ok (BeamLisp.AOT/await_realm_unit_publications 120000)))
+     (is (= 0 (count-compiles (fn [] (run "second" true)))))
      (is (not (BeamLisp.Env/loaded_ns? ns)))
      (finally
        (if previous (System/put_env "REALM_AOT_TEST_VALUE" previous) (System/delete_env "REALM_AOT_TEST_VALUE"))
@@ -87,6 +94,7 @@
   (File/write! file "(ns realm.literal.fixture) (def setting (System/get_env \"REALM_LITERAL_SETTING\")) (defmacro make [] '(defn answer [] setting)) (make)")
   (try
    (run "first")
+   (is (= :ok (BeamLisp.AOT/await_realm_unit_publications 120000)))
    (is (= 0 (count-compiles (fn [] (run "second")))))
    (is (not (BeamLisp.Env/loaded_ns? ns)))
    (finally

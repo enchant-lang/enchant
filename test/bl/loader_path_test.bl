@@ -156,29 +156,18 @@
           (finally (File/rm! cwd-file) (File/rm_rf! far-dir)))))))
 
 (deftest a-configured-path-shadows-priv
-  ; An application must be able to replace a library priv/ ships. Asserted with
-  ; a UNIQUE ns planted in priv/lib for the duration, never by overriding a real
-  ; shipped library: namespaces load once per VM and the registry is global, so
-  ; shadowing a real lib would hand the stub to every sibling suite that
-  ; requires it.
   (clean-env
     (fn []
-      (let [ns (uniq-ns "lptest_privoverride")
-            ; A shipped library lives in a TIER (`priv/lib`), which is what the
-            ; loader searches; a flat `priv/` file is not on any path.
-            priv-file (Path/join (priv-lib-dir) (str ns ".bl"))
+      (let [ns "loader.path.fallback-fixture"
+            priv-file (Path/join (priv-lib-dir) "loader/path/fallback-fixture.bl")
             far-dir (tmp-dir "blpath_override")]
-        (File/write! priv-file (str "(ns " ns ")\n(defn source [] :priv)\n"))
-        (write-ns! far-dir ns "(defn source [] :configured)")
-
         (try
-          (BeamLisp.Env/add_search_path far-dir)
-          (is (= :ok (BeamLisp.Loader/ensure_loaded ns)))
-          (is (= :configured (BeamLisp/eval (str "(" ns "/source)")))
-              "a configured path overrides the shipped library")
-          (finally
-            (File/rm! priv-file)
-            (File/rm_rf! far-dir)))))))
+          (is (File/regular? priv-file))
+          (let [override (write-ns! far-dir ns "(defn source [] :configured)")]
+            (BeamLisp.Env/add_search_path far-dir)
+            (is (= override (BeamLisp.Loader/source_path ns))
+                "a configured path resolves before the immutable SDK tier"))
+          (finally (File/rm_rf! far-dir)))))))
 
 (deftest priv-still-serves-a-ns-no-configured-path-claims
   ; The other half of the precedence claim: adding a search path must not

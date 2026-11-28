@@ -26,9 +26,9 @@ fi
 mkdir -p "$OUT"
 
 EBIN=${BEAM_LISP_EBIN:-$ROOT/build}
-[ -d "$EBIN" ] || { echo "regenerate-seed: no build image at $EBIN; run ./bin/bl once first" >&2; exit 66; }
+[ -d "$EBIN" ] || { echo "regenerate-seed: no producer build image at $EBIN; see docs/bootstrap-regeneration.org (scripts/floor-at stages a committed revision)" >&2; exit 66; }
 IMAGE=$ROOT/.bl/lib/beam_lisp-0.1.0
-[ -e "$IMAGE/ebin" ] || { echo "regenerate-seed: no image links under $IMAGE; run ./bin/bl once first" >&2; exit 66; }
+[ -e "$IMAGE/ebin" ] || { echo "regenerate-seed: no staged producer image under $IMAGE; see docs/bootstrap-regeneration.org" >&2; exit 66; }
 
 # Library code path, computed exactly as bin/bl computes it.
 PA=""

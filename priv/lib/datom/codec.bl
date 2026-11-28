@@ -539,6 +539,15 @@
         (erlang/iolist_to_binary
           (to-list [(tag-byte TAG-SET) (encode-count (count ms)) (encode-seq encoding ms)])))
 
+    ; Legacy indexes encode defrecord fields like a map. The offline reader
+    ; must reproduce that encoding even when the class is absent from its VM.
+    (BeamLisp.Record/persisted_record? v)
+      (let [fields (sort (maps/keys (maps/remove :__struct__ v)))]
+        (erlang/iolist_to_binary
+          (to-list [(tag-byte TAG-MAP) (encode-count (count fields))
+                    (encode-seq encoding fields)
+                    (encode-seq encoding (mapv (fn [field] (maps/get field v)) fields))])))
+
     ; A MAP sorts by size, then keys, then values — Erlang's rule. Keys
     ; are sorted before encoding so that two equal maps built in
     ; different insertion orders encode IDENTICALLY, which is what makes

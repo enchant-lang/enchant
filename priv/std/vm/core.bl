@@ -66,6 +66,7 @@
     (BeamLisp.Loader/source_manifest_begin (:root spec))
     (env/with-env e
       (fn []
+        (BeamLisp.Env/put_key (tuple :realm_env) (BeamLisp.Env/env_id))
         (BeamLisp.Env/put_key (tuple key-row) (:key spec))
         (BeamLisp.Env/put_key (tuple decl-row) (:decl spec))
         (BeamLisp.Env/put_key (tuple paths-row) (or (:uses-paths spec) {})))))))
@@ -216,7 +217,13 @@
   [vm]
   (BeamLisp.Loader/ensure_loaded "reload.generation")
   (let [retire (BeamLisp.Env/sdk_callable! "reload.generation" "retire-contextual-children!" 1)
-        r (owner/halt (:id vm))]
+        r (owner/halt (:id vm))
+        env-id (env/with-env (:env vm) (fn [] (BeamLisp.Env/env_id)))]
+    ;; the realm's own loader (its lane) ends with it: its requesters are halted,
+    ;; and the state its loads made (an ETS table a namespace created) is the
+    ;; realm's, so it goes before the realm's modules are retired
+    (when (erlang/function_exported :Elixir.BeamLisp.Loader.Server :stop_lane 1)
+      (BeamLisp.Loader.Server/stop_lane env-id))
     (env/destroy (:env vm))
     (let [children (retire (:env vm))]
      (assoc r :status (:status children) :pending (:pending children)
