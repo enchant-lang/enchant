@@ -57,15 +57,31 @@ and avoid the development overlay's installation cost.
 
 ## Measurements on the release branch
 
-The same 16 files took 18.624 s in the reference worker and 8.174 s with the
-prototype engine, after both workers had started. The inputs included the
-ANF compiler, LSP, literate code, test sources, and undefined, shadowed,
-missing-provider, and reader-error cases. File details, counts and verdicts
-matched after normalizing temporary search-directory names in errors.
+The matching 16-file reports took 14.216 s in the release SDK and 5.134 s in
+the prepared candidate after both workers had started. The sample includes
+ANF, LSP, literate code, test sources, undefined and shadowed calls, an
+unavailable namespace, and a reader error. Both SDKs replayed all 16 reports
+from the already running workers in under 10 ms.
 
-Resolving the cache for the checkout's 2,944 source paths took 0.20–0.21 s
-with settled stamps and 0.59–0.66 s when rehashing warm filesystem bytes.
-Both modes returned 10 prepared reports and listed 2,934 pending paths.
-That is an inventory and lookup measurement. A separate three-file check
-reused all three diagnostic reports and recomputed only their verdicts after
-a baseline update in 17 ms with the worker running.
+| Prepared candidate on this checkout | Wall time | Coverage |
+|---|---:|---|
+| Empty report cache | 716.596 s | All 2,944 sources reported |
+| Normal repeat | 4.043 s | All 2,944 reported, 2,938 reused, six rechecked |
+| Cache only, settled stamps | 0.670 s | 2,938 reports, six pending |
+| Cache only, forced byte verification | 11.190 s | Identical 2,938 reports, six pending |
+
+The first run includes SDK worker launch, filesystem scans and report output.
+The full first and repeat runs returned 2,027 regressions against the same
+baseline. The six reports skipped by cache-only replay contain compiler
+failures. In a separate three-file fixture, a baseline change reused all
+diagnostic facts and recomputed only their verdicts in 17 ms on a ready worker.
+
+The full run's local database is available for repeat checks.
+
+```sh
+prototypes/check-fast/bl-check-deep --cache .bl/check-deep-optimized-full.sqlite3
+```
+
+The prepared SDK passed six focused test suites. The worklist suite has the
+same long-source-chain footprint assertion failure on the release SDK and
+the candidate.
