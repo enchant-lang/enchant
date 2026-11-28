@@ -11,10 +11,11 @@ import threading
 import time
 
 
-WORKER = (
-    '(println (pr-str (BeamLisp.AOT/drain_realm_unit_spool '
-    '(System/get_env "BL_COLD_REALM_SPOOL"))))'
-)
+WORKER = """
+(let [spool (System/get_env "BL_COLD_REALM_SPOOL")]
+  (File/write! (Path/join spool "ready") "")
+  (println (pr-str (BeamLisp.AOT/drain_realm_unit_spool spool))))
+"""
 
 
 def command(sdk, project, env, log, args, timeout):
@@ -65,7 +66,7 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces):
         if prototype:
             spool.mkdir(mode=0o700)
             env.update(BL_COLD_REALM_PROTOTYPE="1", BL_COLD_REALM_SPOOL=str(spool))
-            start = time.monotonic()
+            worker_start = time.monotonic()
             worker_env = {key: value for key, value in env.items() if key != "BL_COLD_REALM_PROTOTYPE"}
             with (root / "publisher.log").open("w") as output:
                 worker = subprocess.Popen(
@@ -80,6 +81,13 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces):
 
             observer = threading.Thread(target=observe_publication, daemon=True)
             observer.start()
+            deadline = worker_start + timeout
+            while not (spool / "ready").is_file():
+                if finished or time.monotonic() > deadline:
+                    raise RuntimeError(f"publisher failed to start, see {root / 'publisher.log'}")
+                time.sleep(0.02)
+            metrics["publisher_start_seconds"] = round(time.monotonic() - worker_start, 3)
+        start = time.monotonic()
         metrics["cold_empty"] = command(
             sdk, project, env, root / "cold-empty.log", ["--cold", *args], timeout,
         )
@@ -178,18 +186,23 @@ def main():
     for label, sdk in (("baseline", options.baseline_sdk), ("prototype", options.sdk)):
         if not sdk:
             continue
-        results[label] = trial(sdk.resolve(), project, args, root / label, label == "prototype",
-                               options.timeout, namespaces)
-        if not options.project:
-            verify_fixture(root, label)
-            if label == "prototype":
-                phases = results[label]["phases"]
-                assert phases["cold-empty"]["evaluate"][0] == 2, phases
-                assert phases["cold-populated"]["restore"][0] == 2, phases
-                assert phases["warm-first"]["restore"][0] == 2, phases
+        try:
+            results[label] = trial(sdk.resolve(), project, args, root / label, label == "prototype",
+                                   options.timeout, namespaces)
+            if not options.project:
+                verify_fixture(root, label)
+                if label == "prototype":
+                    phases = results[label]["phases"]
+                    assert phases["cold-empty"]["evaluate"][0] == 2, phases
+                    assert phases["cold-populated"]["restore"][0] == 2, phases
+                    assert phases["warm-first"]["restore"][0] == 2, phases
+        except (AssertionError, RuntimeError, subprocess.TimeoutExpired) as error:
+            results.setdefault(label, {})["error"] = str(error)
     report = json.dumps(results, indent=2) + "\n"
     (root / "results.json").write_text(report)
     print(report, end="")
+    if any("error" in result for result in results.values()):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
