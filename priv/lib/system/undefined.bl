@@ -635,8 +635,7 @@
                           (:defined (compile-forms forms path envs {:replay-headers? true :definitions-only? true}))))
                       (catch _ #{})
                       (finally
-                        (BeamLisp.Env/destroy scope)
-                        (BeamLisp.Env/in_ns previous)))]
+                        (BeamLisp.Env/destroy scope)))]
         (Process/put k defined)
         defined))))
 
@@ -673,8 +672,7 @@
 (defn- check-in-fork [src path options]
   (let [forms (BeamLisp.Reader/read_string src path)
         envs (to-list (BeamLisp.Env/chain))
-        scope (BeamLisp.Env/fork)
-        previous (BeamLisp.Env/current_ns)]
+        scope (BeamLisp.Env/fork)]
     (try
       (BeamLisp.Env/with_env scope
         (fn []
@@ -694,8 +692,7 @@
               {:complete false :references (count refs) :findings []
                :reason (select-keys state [:error :line])}))))
       (finally
-        (BeamLisp.Env/destroy scope)
-        (BeamLisp.Env/in_ns previous)))))
+        (BeamLisp.Env/destroy scope)))))
 
 (defn check-source
   "Undefined-var findings for source text `src` (from `path`, or nil):
