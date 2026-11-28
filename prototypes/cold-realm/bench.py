@@ -127,19 +127,23 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces):
 def fixture(project):
     (project / "env.bl").write_text('{:name "cold-realm-probe" :paths ["."] :warm "start"}')
     (project / "cold_perf").mkdir()
+    (project / "cold_perf/macros.bl").write_text(
+        '(ns cold-perf.macros)\n'
+        '(defmacro answer [] (do (println "MACRO_EXPANDED") 41))\n'
+    )
     (project / "cold_perf/callee.bl").write_text(
-        '(ns cold-perf.callee)\n'
-        '(def value (do (println "CALLEE_INIT") 41))\n'
+        '(ns cold-perf.callee (:require [cold-perf.macros :as m]))\n'
+        '(def value (do (println "CALLEE_INIT") (m/answer)))\n'
         '(defn answer [] value)\n'
     )
     (project / "cold_perf/caller.bl").write_text(
         '(ns cold-perf.caller (:require [cold-perf.callee :as callee]))\n'
+        '(defn deferred? [] (not (BeamLisp.Env/loaded_ns? "cold-perf.callee")))\n'
         '(defn answer [] (+ 1 (callee/answer)))\n'
     )
-    # Hyphens are tried literally by the resolver as well as munged.
     (project / "entry.bl").write_text(
         '(ns cold-realm-entry (:require [cold-perf.caller :as caller]))\n'
-        '(println (str "DEFERRED " (not (BeamLisp.Env/loaded_ns? "cold-perf.callee"))))\n'
+        '(println (str "DEFERRED " (caller/deferred?)))\n'
         '(println (str "ANSWER " (caller/answer)))\n'
         '(println (str "REALM " (some? (BeamLisp.Loader/realm_context))))\n'
     )
@@ -153,6 +157,10 @@ def verify_fixture(root, variant):
         assert "DEFERRED true" in output, (variant, label, output[-12:])
         assert "ANSWER 42" in output, (variant, label, output[-12:])
         assert output.count("CALLEE_INIT") == 1, (variant, label, output[-12:])
+        if variant == "prototype":
+            assert output.count("MACRO_EXPANDED") == (1 if label == "cold-empty" else 0), (
+                variant, label, output[-12:],
+            )
 
 
 def main():
