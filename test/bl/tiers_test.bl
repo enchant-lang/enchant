@@ -369,10 +369,10 @@
     "IO.puts(\"loaded_from_tmp=\" <> to_string(:code.which(mod)))\n"
     "IO.puts(\"env_absent=\" <> to_string(:code.which(:\"Elixir.BeamLisp.Env\") == :non_existing))\n"
     "IO.puts(\"rt_before=\" <> to_string(:code.is_loaded(:\"Elixir.BeamLisp.Ns.Rt\")))\n"
+    "IO.puts(\"app_absent=\" <> to_string(:code.priv_dir(:beam_lisp) == {:error, :bad_name}))\n"
     "priv = mod.priv_root()\n"
-    "IO.puts(\"priv_root=\" <> priv)\n"
+    "IO.puts(\"priv_fallback=\" <> to_string(priv == Path.join(File.cwd!(), \"priv\")))\n"
     "IO.puts(\"priv_is_dir=\" <> to_string(File.dir?(priv)))\n"
-    "IO.puts(\"priv_parent=\" <> to_string(Path.dirname(priv)))\n"
     "boot = mod.boot_namespaces()\n"
     "IO.puts(\"boot_count=\" <> to_string(length(boot)))\n"
     "IO.puts(\"boot_core=\" <> to_string(\"core\" in boot))\n"
@@ -428,21 +428,22 @@
         r (System/cmd "elixir"
                       (to-list ["-pa" out "-e" (preboot-script)])
                       (to-list [(tuple :cd (tree-root))
-                                (tuple :env (list (tuple "ERL_LIBS" nil)))
+                                (tuple :env (list (tuple "ERL_LIBS" nil) (tuple "ERL_FLAGS" nil)
+                                                  (tuple "ERL_AFLAGS" nil) (tuple "ERL_ZFLAGS" nil)))
                                 (tuple :stderr_to_stdout true)]))
-        text (elem r 0)
-        priv (Path/join (tree-root) "priv")]
+        text (elem r 0)]
     (is (= 0 (elem r 1)) (str "the child VM exited " (elem r 1) ":\n" text))
     (testing "nothing but Elixir/OTP and the candidate beam"
       (is (includes? text "env_absent=true")
           "BeamLisp.Env is not on the child's code path at all")
+      (is (includes? text "app_absent=true") "the child has no application priv directory")
       (is (includes? text "rt_before=false") "BeamLisp.Ns.Rt is not loaded up front")
       (is (includes? text (str "loaded_from_tmp=" out "/Elixir.BeamLisp.Tiers.beam"))
           "the child loaded the CANDIDATE beam, not a repo ebin"))
     (testing "the preboot answers are the tree's"
-      (is (includes? text (str "priv_root=" priv)) "priv_root falls back to the checkout")
+      ;; File.cwd! reports the real directory after chdir through an SDK symlink.
+      (is (includes? text "priv_fallback=true") text)
       (is (includes? text "priv_is_dir=true"))
-      (is (includes? text (str "priv_parent=" (tree-root))))
       (is (includes? text (str "boot_count=" BOOT-FILES)) "the boot tier's namespaces are the files under priv/boot/ less data-readers")
       (is (includes? text "boot_core=true"))
       (is (includes? text "boot_reader_node=true"))
