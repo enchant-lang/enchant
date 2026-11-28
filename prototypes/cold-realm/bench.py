@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -48,7 +49,7 @@ def counts(log, namespaces):
     return phases
 
 
-def trial(sdk, project, args, root, prototype, timeout, namespaces):
+def trial(sdk, project, args, root, prototype, timeout, namespaces, hold_publisher):
     root.mkdir(mode=0o700)
     runtime = root / "runtime"
     runtime.mkdir(mode=0o700)
@@ -87,6 +88,8 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces):
                     raise RuntimeError(f"publisher failed to start, see {root / 'publisher.log'}")
                 time.sleep(0.02)
             metrics["publisher_start_seconds"] = round(time.monotonic() - worker_start, 3)
+            if hold_publisher:
+                worker.send_signal(signal.SIGSTOP)
         start = time.monotonic()
         metrics["cold_empty"] = command(
             sdk, project, env, root / "cold-empty.log", ["--cold", *args], timeout,
@@ -94,6 +97,9 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces):
         if worker:
             cold_finished = time.monotonic()
             (spool / "closed").touch()
+            if hold_publisher:
+                assert list(spool.glob("*.job")), "cold exit produced no queued plans"
+                worker.send_signal(signal.SIGCONT)
         metrics["warm_first"] = command(
             sdk, project, env, root / "warm-first.log", ["--warm", "--own-vm", *args], timeout,
         )
@@ -112,6 +118,8 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces):
         return metrics
     finally:
         if worker and worker.poll() is None:
+            if hold_publisher:
+                worker.send_signal(signal.SIGCONT)
             worker.terminate()
             try:
                 worker.wait(timeout=5)
@@ -170,6 +178,8 @@ def main():
     parser.add_argument("--project", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--timeout", type=int, default=400)
+    parser.add_argument("--hold-publisher", action="store_true",
+                        help="suspend the publisher until the cold command has exited")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     root = options.output or Path(tempfile.mkdtemp(prefix="bl-cold-realm-bench-"))
@@ -196,7 +206,7 @@ def main():
             continue
         try:
             results[label] = trial(sdk.resolve(), project, args, root / label, label == "prototype",
-                                   options.timeout, namespaces)
+                                   options.timeout, namespaces, options.hold_publisher)
             if not options.project:
                 verify_fixture(root, label)
                 if label == "prototype":
