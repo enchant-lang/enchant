@@ -1,0 +1,45 @@
+# Check performance prototype
+
+This branch starts at `next/v2026.13`. Its reference includes undefined-var,
+shadowed-call and unavailable-namespace diagnostics, and the release's
+analysis-only provider resolution. The prototype runs in a private process
+using the prepared SDK's providers and rules. Project-specific search paths,
+runtime providers and mutable house rules belong to the normal project CLI.
+
+Select the immutable release SDK when the checkout's current selection is
+from an earlier branch. The reference uses that SDK as built. The overlay
+installs this branch's changed compiler-library units once in the private
+worker. It never rebuilds or changes the selected SDK.
+
+```sh
+sdk=$(readlink -f .claude/worktrees/next-v2026.13/.bl/sdks/current-sdk)
+prototypes/check-fast/bl-check-deep --sdk "$sdk" --json priv/boot/anf.bl
+prototypes/check-fast/bl-check-deep --sdk "$sdk" --overlay --json priv/boot/anf.bl
+prototypes/check-fast/bl-check-deep --sdk "$sdk" --overlay --cached --json priv/boot/anf.bl
+printf '%s\n' '["priv/boot/anf.bl"]' '["priv/lib/lsp.bl"]' |
+  prototypes/check-fast/bl-check-deep --sdk "$sdk" --overlay --stream
+```
+
+With no paths, a command scans the repository. The SQLite cache defaults to
+`.bl/check-deep-prototype.sqlite3` in the caller's directory. Use `--cache` to
+isolate a benchmark. Use `--verify-bytes` to rehash every source. `--cached`
+returns available reports and lists files that still need analysis or
+baseline comparison.
+
+| Cost | What the prototype does |
+|---|---|
+| Repeated work during a proof fixpoint | Collect structural call and termination facts once per function. Keep complete summaries in the existing worklist and wake dependents only when return or footprint facts change. |
+| Allocation during IR traversal | Use eager stacks for call and type-diagnostic walks, an integer counter for return-type fuel, a single clause fold, and one unpack of each invocation's argument chain per visit. |
+| Repeated provider and declaration work | Give one check a declaration snapshot. Read contributor declaration tables once for the source resolver. Collect references and definitions together and skip reference and shadowed-call reporting in provider scans that need only exported definitions. |
+| Setup and report preparation per file | Cross the lint loader only when an engine needs initialization. Compute named proof lists and source identities once where the same consumer previously rebuilt them. |
+| Startup and batch overhead | Reuse one worker for successive requests, use the SDK's two bounded analysis slots, and send files in batches with one database commit per batch. Reuse the decoded baseline until its bytes change. |
+| Reading and querying unchanged files | Match settled filesystem stamps before opening source files. Read and hash other files in parallel, fetch matching reports with batched queries, and write compact JSON. |
+| Baseline updates | Retain diagnostic facts independently of verdicts. Apply the SDK's existing regression rule to retained facts when the baseline changes. |
+| Failed analysis | Preserve positioned reader failures for matching source bytes. Retry other analyzer failures so a partial run stays visible. |
+
+The next larger engine change is to share contextual compiler output between
+the proof and undefined-var passes. They currently lower related source in
+different environments. A shared lowering pass needs evidence that it
+preserves declaration and macro scope, source locations, diagnostics, and
+proof issuance. Exact-SDK builds can compile the prototype changes in advance
+and avoid the development overlay's installation cost.
