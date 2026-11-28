@@ -217,10 +217,13 @@
     (t :read_source_parts 2)
     (t :restore_precompiled_entry 3)
     (t :run_init_modules 2)
+    (t :run_init_once 5)
+    (t :run_published_unit 1)
     (t :safe_term 1)
     (t :self_mod 0)
     (t :store 4)
     (t :store 5)
+    (t :store_binaries 4)
     (t :temp_path 1)
     (t :toolchain_key_pt 0)
     (t :toolchain_source_contents 0)
@@ -241,7 +244,8 @@
     (t :"enabled?" 0) (t :enabled_off_env 0) (t :fetch 3) (t :key_for_ns 1)
     (t :key_for_source 1) (t :key_for_source 2) (t :key_for_tier 1)
     (t :reset_cleanup_throttle 0) (t :reset_compiler_key 0) (t :reset_keys 0)
-    (t :run_init_modules 2) (t :store 4)))
+    (t :run_init_modules 2) (t :run_published_unit 1)
+    (t :store 4) (t :store_binaries 4)))
 
 (deftest the-pinned-aot-cache-exports-exactly-the-pinned-abi
   (let [m (ensure-probe!)
