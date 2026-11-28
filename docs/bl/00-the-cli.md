@@ -987,6 +987,8 @@ Every variable `bl` reads, once. A preference belongs in `env.bl`, `~/.config/bl
 | `BEAM_LISP_MODEL_DIR` | override | where the embedding model's weights live |
 | `BEAM_LISP_Z3` / `BEAM_LISP_Z3_FORCE` | workaround | z3 provisioning (to be fixed, then deleted) |
 | `BL_CHECK_PROGRESS` | diagnostic | `0`: silence progress. `1`: show progress even with `--json` and add per-file timings on stderr. |
+| `BL_COLD_REALM_PROTOTYPE` | experimental | `1` runs `--cold run`, `--cold eval`, and `--cold test` inside their project realm in the fresh VM. |
+| `BL_COLD_REALM_SPOOL` | internal | Private job directory passed by the cold-realm benchmark to the producer and publisher. |
 | `BL_MODULE_BUDGET` | override | the VM's module-table ceilings, `request=N,realm=N,reserve=N` (each a count or `N%` of the table): what one command's loads, one realm's modules and the platform's reserved room may take; defaults 25 %, 40 %, 10 %. A realm's env.bl `:module-budget {:request … :realm …}` wins. Past one, the load is refused with `{:kind :module_budget_exceeded …}` instead of the VM dying at the table's end |
 | `BL_REALM_UNIT_RESTORE` | override | `0`, `off` or `false`: a realm compiles every top-level unit from source instead of restoring its keyed compiled form |
 | `BL_REALM_UNIT_TIMES` | diagnostic | one stderr line per realm unit restore or compile, with its wall time |
