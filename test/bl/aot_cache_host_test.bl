@@ -784,13 +784,16 @@
             _ (BeamLisp.AOT/compile_host_file (probe-source)
                 (list (t :module PROBE) (t :output_dir dir) (t :load? false)))
             _ (File/cp! (tiers-beam-path) (Path/join dir "Elixir.BeamLisp.Tiers.beam"))
+            ;; Tiers resolves paths through the pinned preboot host.
+            _ (File/cp! (erlang/list_to_binary (code/which :Elixir.BeamLisp))
+                        (Path/join dir "Elixir.BeamLisp.beam"))
             r (System/cmd "elixir" (to-list ["-pa" dir "-e" (preboot-script)])
                 (to-list [(tuple :cd (root)) (tuple :stderr_to_stdout true)]))
             text (elem r 0)
             ck (BeamLisp.AOTCache/current_compiler_key)
             bk (BeamLisp.AOTCache/current_build_key)]
         (is (= 0 (elem r 1)) (str "the child VM exited " (elem r 1) ":\n" text))
-        (testing "nothing but Elixir/OTP, the pinned Tiers and the candidate beam"
+        (testing "only Elixir/OTP, the pinned hosts and the candidate beam"
           (is (includes? text (str "loaded_from=" dir "/Elixir.BeamLisp.AotCacheProbe.beam"))
               "the child loaded the CANDIDATE beam, not a repo ebin")
           (is (includes? text "rt_before=false"))
