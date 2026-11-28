@@ -1,18 +1,28 @@
 (ns auth.namespace-examples-test
  (:require [bl.env :as project] [auth.imports :as imports]))
 (deftest all-five-example-sets-execute-with-native-project-imports
- (let [root (str (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd)) "/examples/namespace-world")]
-  (BeamLisp/with_cwd root
-   (fn []
-    (let [p (project/project root)]
-     (doseq [path (:paths p)] (BeamLisp.Env/add_search_path path))
-     (imports/activate! p)
-     (try
-      (doseq [file ["01-require/functions.bl" "01-require/allowlist.bl"
-                   "02-identity/tasks.bl" "02-identity/adapters.bl"
-                   "03-effects/admission.bl" "03-effects/proof.bl"
-                   "04-interfaces/artifact.bl" "04-interfaces/mismatch.bl"
-                   "05-lifetime/retirement.bl" "05-lifetime/failures.bl"]]
-       (is (do (BeamLisp/run_file (str root "/" file)) true)))
-      (finally (imports/close!))))))))
+ (let [source (Path/join (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
+                         "examples/namespace-world")
+       scratch (Path/join (System/tmp_dir!)
+                 (str "bl-namespace-examples-" (System/pid) "-" (erlang/unique_integer (list :positive))))
+       root (Path/join scratch "namespace-world")]
+  (File/mkdir_p! scratch)
+  (try
+   ;; Project loads record their source inventory under the project root.
+   (File/cp_r! source root)
+   (BeamLisp/with_cwd root
+    (fn []
+     (let [p (project/project root)]
+      (doseq [path (:paths p)] (BeamLisp.Env/add_search_path path))
+      (imports/activate! p)
+      (try
+       (doseq [file ["01-require/functions.bl" "01-require/allowlist.bl"
+                    "02-identity/tasks.bl" "02-identity/adapters.bl"
+                    "03-effects/admission.bl" "03-effects/proof.bl"
+                    "04-interfaces/artifact.bl" "04-interfaces/mismatch.bl"
+                    "05-lifetime/retirement.bl" "05-lifetime/failures.bl"]]
+        (is (do (BeamLisp/run_file (Path/join root file)) true)))
+       (finally (imports/close!))))))
+   (finally (File/rm_rf! scratch)))))
+
 (run-tests)
