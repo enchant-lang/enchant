@@ -28,18 +28,21 @@
 
 (deftest loading-sessions-use-the-owning-realm-loader
  (let [root (str (System/tmp_dir!) "/loading-session-" (erlang/unique_integer (list :positive)))
-       a (realm/spawn-vm {:id "loading-a" :key "loading-a" :root root})
-       b (realm/spawn-vm {:id "loading-b" :key "loading-b" :root root})
        session (fn [vm]
                  (realm/run vm
                    #(BeamLisp.Loader/with_loading_session
                       (fn [] (erlang/self)))))]
-  (try
-   (let [first (session a) other (session b)
-         global (BeamLisp.Loader/with_loading_session (fn [] (erlang/self)))]
-    (is (= first (session a)))
-    (is (not= first other))
-    (is (not= first global))
-    (realm/drain a)
-    (is (= other (session b))))
-   (finally (realm/drain a) (realm/drain b) (File/rm_rf! root)))))
+  (File/mkdir_p! root)
+  (let [b (realm/spawn-vm {:id "loading-b" :key "loading-b" :root root})]
+   (try
+    (let [other (session b)
+          a (realm/spawn-vm {:id "loading-a" :key "loading-a" :root root})]
+     (try
+      (let [first (session a)
+            global (BeamLisp.Loader/with_loading_session (fn [] (erlang/self)))]
+       (is (= first (session a)))
+       (is (not= first other))
+       (is (not= first global)))
+      (finally (realm/drain a)))
+     (is (= other (session b))))
+    (finally (realm/drain b) (File/rm_rf! root))))))

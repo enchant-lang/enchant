@@ -38,12 +38,12 @@
        absent (String/to_atom "Elixir.BeamLisp.Record.UnloadedFixture.StoredReading")
        data (maps/put :__struct__ absent record)
        fact [42 :fixture/key data l/FIRST-TX true]
-       loaded-fact [42 :fixture/key record l/FIRST-TX true]
+       legacy-fact [42 :fixture/key {:sample {:nested [5 6]}} l/FIRST-TX true]
        source (seed definition [fact]) target (fj/open-fresh)]
   (try
    (is (not= tag absent))
    (is (not (code/is_loaded absent)))
-   (is (= (l/key-for 1 :eavt loaded-fact) (l/key-for 1 :eavt fact)))
+   (is (= (l/key-for 1 :eavt legacy-fact) (l/key-for 1 :eavt fact)))
    (is (= :copied (:phase (drain (r/begin! source target bound)))))
    (doseq [idx [:eavt :aevt]]
     (let [raw (fj/raw-get target (l/key-for 2 idx fact))]
