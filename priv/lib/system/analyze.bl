@@ -240,6 +240,7 @@
     :else #{}))
 
 (defn- flow-step [defns flow fname node]
+  (let [site (ir/call-site node)]
   (cond
     (not (ir/node? node)) flow
     (= :let (:op node))
@@ -252,12 +253,11 @@
     ; propagate actuals to the callee's params IDENTICALLY; a rewrite that
     ; changes the shape cannot drop the edge. The callee expression is walked
     ; too (a computed callee may itself be a call).
-    (ir/call-site node)
-      (let [cs (ir/call-site node)
-            callee (:callee cs)
+    site
+      (let [callee (:callee site)
             ; a computed argument list (:rest) binds no param positionally:
             ; only its literal heads do, and every clause stays a candidate
-            actuals (if (contains? cs :rest) (:heads cs) (:args cs))
+            actuals (if (contains? site :rest) (:heads site) (:args site))
             f1 (reduce (fn [fl a] (flow-step defns fl fname a)) flow (cons callee actuals))
             targets (atom-fns defns f1 callee)]
         (reduce (fn [fl g]
@@ -267,9 +267,9 @@
                                         (let [av (atom-fns defns ff2 a)]
                                           (if (empty? av) ff2 (assoc ff2 p (into (get ff2 p #{}) av)))))
                                       ff (map (fn [p a] [p a]) (:params cl) actuals)))
-                            fl (if (contains? cs :rest) (clauses-of gdef) (clauses-for-argc gdef (count actuals))))))
+                            fl (if (contains? site :rest) (clauses-of gdef) (clauses-for-argc gdef (count actuals))))))
                 f1 (into [] targets)))
-    :else (reduce (fn [fl ch] (flow-step defns fl fname ch)) flow (ir/child-nodes node))))
+    :else (reduce (fn [fl ch] (flow-step defns fl fname ch)) flow (ir/child-nodes node)))))
 
 (defn- flow-facts [defns limit]
   (loop [flow {} n 0]
@@ -297,13 +297,13 @@
 
 (defn- summarize-defn
   "Merge the worklist-dependent facts over every clause in one eager fold."
-  [known fp-resolve definition structure]
+  [return-tag fp-resolve definition structure]
   (reduce
     (fn [result clause]
       (let [body (:body clause)]
         (assoc result
           :footprint (fp/join-fp (:footprint result) (fp/fp-anf ir/empty-aliases fp-resolve body))
-          :returns (into (:returns result) (summary/returns-tag known body)))))
+          :returns (into (:returns result) (summary/returns-with return-tag body)))))
     (assoc (select-keys structure [:calls :terminates]) :footprint {} :returns #{})
     (clauses-of definition)))
 
@@ -505,6 +505,10 @@
   (let [defns (:bodies program)]
     (graph-from defns (:flow program) (program-structure defns #{}))))
 
+(defn- same-flow-summary? [left right]
+  (and (= (:returns left) (:returns right))
+       (= (:footprint left) (:footprint right))))
+
 (defn analyze-prepared
   "Prepared whole-program worklist. Dependency-first evaluation avoids whole
    file rounds. Previous raw summaries are trusted only outside dirty. The
@@ -517,10 +521,8 @@
         structure (program-structure defns active)
         graph (graph-from defns flow structure)
         clean (into {} (keep (fn [name] (when-not (contains? active name) [name (get previous name)])) names))
-        locals (atom clean)
-        returns (atom (into {} (map (fn [[name s]] [name (:returns s)]) clean)))
-        initial (into {} (map (fn [[name s]] [name (select-keys s [:returns :footprint])]) clean))
-        result (worklist/settle graph initial active (* 14 (max 1 (count active))) 14
+        result (worklist/settle graph clean active (* 14 (max 1 (count active))) 14
+          same-flow-summary?
           (fn [name values]
             (activity/mark! :evaluated (str name))
             (let [resolve (fn [callee]
@@ -528,13 +530,11 @@
                           (contains? values callee) (:footprint (get values callee))
                           (contains? defns callee) {}
                           :else (core callee)))
-                  s (summarize-defn @returns resolve (get defns name) (get structure name))]
-              (swap! locals assoc name s)
-              (swap! returns assoc name (:returns s))
-              (select-keys s [:returns :footprint]))))
+                  return-tag (fn [callee] (get (get values callee) :returns summary/all-tags))]
+              (summarize-defn return-tag resolve (get defns name) (get structure name)))))
         converged (:converged? result)
-        locals (if converged @locals
-                 (into {} (map (fn [n] [n (assoc (get @locals n) :footprint {fp/opaque-world :W})]) names)))
+        locals (if converged (:values result)
+                 (into {} (map (fn [n] [n (assoc (get (:values result) n) :footprint {fp/opaque-world :W})]) names)))
         fps (into {} (map (fn [[name s]] [name (:footprint s)]) locals))
         final-resolve (fn [callee] (cond (= callee fp/apply-value) applied
                                       (contains? fps callee) (get fps callee)
