@@ -29,7 +29,7 @@
           (= :value (:kind binding)) (list 'def (symbol (:name binding)) (list 'quote (:value binding)))
           :else (BeamLisp.CompilerData/sdk_function_declaration binding))))
        source (str "; generated SDK forwarding Source, provider digest " identity "\n"
-                   (pr-str (list 'ns (:sdk selection))) "\n" (Enum/join (Enum/map definitions pr-str) "\n"))]
+                   (pr-str (list 'ns (:sdk selection))) "\n" (Enum/join (Enum/map definitions (fn [definition] (pr-str definition))) "\n"))]
   {:selection selection :bindings bindings
    :source {:namespace (:sdk selection) :revision (:revision selection)
             :file (str "sdk-forwarding:" (:sdk selection) ":" identity)
