@@ -2,19 +2,45 @@
 (ns check-prototype.worker
   (:require [bl.check :as check] [bl.json :as json]))
 
-(defn- report-batch [manifest]
-  (let [base (check/read-baseline ".bl-check.edn")
-        projection (BeamLisp.Env/fetch_exact! "bl.check" "json-report")]
+(defn- capture [base projection entry]
+  (let [path (get entry "path")
+        source (BeamLisp.Loader/read_source (get entry "snapshot"))
+        facts (check/analyze-source path source)
+        report (projection {:files [facts]})
+        regressions (if base (check/file-regressions (get (:files base) path) facts) [])
+        ;; A positioned reader diagnostic follows from these bytes. Other engine
+        ;; failures may be transient and must run again on the next request.
+        cacheable (or (nil? (:analysis-error facts))
+                      (try (some? (:error (BeamLisp.Ns.Reader/read source {:diagnostics :collect})))
+                           (catch _ false)))]
+    {:file (first (:files report)) :regressions regressions :cacheable cacheable}))
+
+(defn- write-result [result]
+  (println (str "CHECK-PROTOTYPE " (json/encode result))))
+
+(defn- report-batch [request]
+  (let [manifest (get request "sources")
+        jobs (get request "jobs")
+        base (check/read-baseline ".bl-check.edn")
+        projection (BeamLisp.Env/fetch_exact! "bl.check" "json-report")
+        compute (fn [entry] (capture base projection entry))]
     (when (and (File/exists? ".bl-check.edn") (nil? base))
       (throw (ex-info "Could not read the captured baseline" {})))
-    (doseq [entry manifest]
-      (let [path (get entry "path")
-            source (BeamLisp.Loader/read_source (get entry "snapshot"))
-            facts (check/analyze-source path source)
-            report (projection {:files [facts]})
-            regressions (if base (check/file-regressions (get (:files base) path) facts) [])]
-        (println (str "CHECK-PROTOTYPE "
-                      (json/encode {:file (first (:files report)) :regressions regressions})))))
+    ;; Finish lazy provider initialization in the request process before
+    ;; offering subsequent documents to the shared analysis slots.
+    (write-result (compute (first manifest)))
+    (if (= jobs 1)
+      (doseq [entry (rest manifest)] (write-result (compute entry)))
+      (let [environment (BeamLisp.Env/env_id)
+            stream (Task/async_stream (rest manifest)
+                     (fn [entry] (BeamLisp.Env/with_env environment (fn [] (compute entry))))
+                     (list (tuple :max_concurrency jobs) (tuple :timeout :infinity)
+                           (tuple :ordered false)))]
+        (Enum/each stream
+          (fn [result]
+            (if (= :ok (elem result 0))
+              (write-result (elem result 1))
+              (throw (ex-info "A diagnostic task failed" {:reason (elem result 1)})))))))
     (println "CHECK-PROTOTYPE DONE")))
 
 (loop []
