@@ -35,7 +35,7 @@ baseline comparison.
 | Startup and batch overhead | Reuse one worker for successive requests, use the SDK's two bounded analysis slots, and send files in batches with one database commit per batch. Reuse the decoded baseline until its bytes change. |
 | Reading and querying unchanged files | Match settled filesystem stamps before opening source files. Read and hash other files in parallel, fetch matching reports with batched queries, and write compact JSON. |
 | Baseline updates | Retain diagnostic facts independently of verdicts. Apply the SDK's existing regression rule to retained facts when the baseline changes. |
-| Failed analysis | Preserve positioned reader failures for matching source bytes. Retry other analyzer failures so a partial run stays visible. |
+| Failed analysis | Retain positioned reader errors and unavailable namespaces with the same source and immutable SDK provider context. Retry other analyzer failures. |
 
 The next larger engine change is to share contextual compiler output between
 the proof and undefined-var passes. They currently lower related source in
