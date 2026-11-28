@@ -1,5 +1,5 @@
-; maybe_load_macro under without_initialization never loads a provider to
-; learn whether an undeclared member is a macro: analysis runs no code.
+; In diagnostic compilation, an undeclared member stays unresolved without
+; initializing its provider. Strict declaration staging needs checked evidence.
 ; Run: bin/bl --cold test test/bl/loader_probe_no_load_test.bl
 (ns loader-probe-no-load-test)
 
@@ -22,12 +22,17 @@
       (fn []
         (is (false? (BeamLisp.Env/loaded_ns? ns)))
         (is (false? (BeamLisp.Loader/without_initialization
-                      (fn [] (BeamLisp.Loader/maybe_load_macro ns "missing"))))
+                      (fn [] (BeamLisp.Loader/maybe_load_macro ns "missing")) :diagnostics))
             "undeclared member answers not-a-macro")
         (is (false? (BeamLisp.Env/loaded_ns? ns)) "the provider was not loaded")
         (is (false? (BeamLisp.Loader/without_initialization
-                      (fn [] (BeamLisp.Loader/maybe_load_macro ns "declared"))))
+                      (fn [] (BeamLisp.Loader/maybe_load_macro ns "declared")) :diagnostics))
             "a declared function is not a macro either")
+        (is (= (tuple :sdk_declaration_stage_load_refused ns)
+               (try (BeamLisp.Loader/without_initialization
+                      (fn [] (BeamLisp.Loader/maybe_load_macro ns "missing")))
+                    (catch error (BeamLisp.ExInfo/ex_original error))))
+            "strict staging refuses to resolve an undeclared member")
         (is (false? (BeamLisp.Env/loaded_ns? ns)))))))
 
 (deftest outside-analysis-the-probe-still-loads-to-find-generated-macros
