@@ -43,3 +43,18 @@ different environments. A shared lowering pass needs evidence that it
 preserves declaration and macro scope, source locations, diagnostics, and
 proof issuance. Exact-SDK builds can compile the prototype changes in advance
 and avoid the development overlay's installation cost.
+
+## Measurements on the release branch
+
+The same 16 files took 18.624 s in the reference worker and 8.174 s with the
+prototype engine, after both workers had started. The inputs included the
+ANF compiler, LSP, literate code, test sources, and undefined, shadowed,
+missing-provider, and reader-error cases. File details, counts and verdicts
+matched after normalizing temporary search-directory names in errors.
+
+Resolving the cache for the checkout's 2,944 source paths took 0.20–0.21 s
+with settled stamps and 0.59–0.66 s when rehashing warm filesystem bytes.
+Both modes returned 10 prepared reports and listed 2,934 pending paths.
+That is an inventory and lookup measurement. A separate three-file check
+reused all three diagnostic reports and recomputed only their verdicts after
+a baseline update in 17 ms with the worker running.
