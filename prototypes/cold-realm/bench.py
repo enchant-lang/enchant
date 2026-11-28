@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Compare fresh VM requests and retain logs for publication and restoration."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+
+WORKER = (
+    '(println (pr-str (BeamLisp.AOT/drain_realm_unit_spool '
+    '(System/get_env "BL_COLD_REALM_SPOOL"))))'
+)
+
+
+def command(sdk, project, env, log, args, timeout):
+    start = time.monotonic()
+    with log.open("w") as output:
+        result = subprocess.run(
+            [str(sdk / "bin/bl"), *args], cwd=project, env=env,
+            stdout=output, stderr=subprocess.STDOUT, timeout=timeout,
+        )
+    seconds = round(time.monotonic() - start, 3)
+    print(f"{log.stem} {seconds:.3f}s (exit {result.returncode})", flush=True)
+    if result.returncode:
+        raise RuntimeError(f"{log.stem} failed, see {log}")
+    return seconds
+
+
+def counts(log, namespaces):
+    phases = {}
+    for line in log.read_text(errors="replace").splitlines():
+        fields = line.split()
+        if fields[:1] != ["bl-realm-unit"] or len(fields) != 4:
+            continue
+        _, namespace, phase, duration = fields
+        if namespaces and namespace not in namespaces:
+            continue
+        if not duration.endswith("us"):
+            continue
+        count, total = phases.get(phase, (0, 0))
+        phases[phase] = count + 1, total + int(duration[:-2])
+    return phases
+
+
+def trial(sdk, project, args, root, prototype, timeout, namespaces):
+    root.mkdir(mode=0o700)
+    runtime = root / "runtime"
+    runtime.mkdir(mode=0o700)
+    env = {
+        **os.environ, "XDG_RUNTIME_DIR": str(runtime), "XDG_STATE_HOME": str(root / "state"),
+        "BEAM_LISP_AOT_CACHE_DIR": str(root / "aot"), "BL_REALM_UNIT_TIMES": "1",
+    }
+    for key in ("BL_COLD_REALM_PROTOTYPE", "BL_COLD_REALM_SPOOL", "BL_CHECKOUT_COLD"):
+        env.pop(key, None)
+    metrics = {}
+    spool = root / "jobs"
+    worker = None
+    try:
+        if prototype:
+            spool.mkdir(mode=0o700)
+            env.update(BL_COLD_REALM_PROTOTYPE="1", BL_COLD_REALM_SPOOL=str(spool))
+            start = time.monotonic()
+            with (root / "publisher.log").open("w") as output:
+                worker = subprocess.Popen(
+                    [str(sdk / "bin/bl-cold"), "--cold", "eval", WORKER],
+                    cwd=project, env=env, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+                )
+        metrics["cold_empty"] = command(
+            sdk, project, env, root / "cold-empty.log", ["--cold", *args], timeout,
+        )
+        if worker:
+            (spool / "closed").touch()
+        metrics["warm_first"] = command(
+            sdk, project, env, root / "warm-first.log", ["--warm", "--own-vm", *args], timeout,
+        )
+        if worker:
+            worker.wait(timeout=timeout)
+            if worker.returncode:
+                raise RuntimeError(f"publisher failed, see {root / 'publisher.log'}")
+            metrics["publisher"] = (root / "publisher.log").read_text().splitlines()[-1]
+            metrics["publisher_done_observed_seconds"] = round(time.monotonic() - start, 3)
+        metrics["cold_populated"] = command(
+            sdk, project, env, root / "cold-populated.log", ["--cold", *args], timeout,
+        )
+        metrics["phases"] = {log.stem: counts(log, namespaces) for log in root.glob("*.log")}
+        return metrics
+    finally:
+        if worker and worker.poll() is None:
+            worker.terminate()
+            try:
+                worker.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait()
+        subprocess.run(
+            [str(sdk / "bin/bl"), "--own-vm", "realm", "stop"], cwd=project, env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False,
+        )
+
+
+def fixture(project):
+    (project / "env.bl").write_text('{:name "cold-realm-probe" :paths ["."] :warm "start"}')
+    (project / "cold_perf").mkdir()
+    (project / "cold_perf/callee.bl").write_text(
+        '(ns cold-perf.callee)\n'
+        '(def value (do (println "CALLEE_INIT") 41))\n'
+        '(defn answer [] value)\n'
+    )
+    (project / "cold_perf/caller.bl").write_text(
+        '(ns cold-perf.caller (:require [cold-perf.callee :as callee]))\n'
+        '(defn answer [] (+ 1 (callee/answer)))\n'
+    )
+    # Hyphens are tried literally by the resolver as well as munged.
+    (project / "entry.bl").write_text(
+        '(ns cold-realm-entry (:require [cold-perf.caller :as caller]))\n'
+        '(println (str "DEFERRED " (not (BeamLisp.Env/loaded_ns? "cold-perf.callee"))))\n'
+        '(println (str "ANSWER " (caller/answer)))\n'
+        '(println (str "REALM " (some? (BeamLisp.Loader/realm_context))))\n'
+    )
+
+
+def verify_fixture(root, variant):
+    for label in ("cold-empty", "warm-first", "cold-populated"):
+        output = (root / variant / f"{label}.log").read_text().splitlines()
+        expected_realm = variant == "prototype" or label == "warm-first"
+        assert f"REALM {str(expected_realm).lower()}" in output, (variant, label, output[-12:])
+        assert "DEFERRED true" in output, (variant, label, output[-12:])
+        assert "ANSWER 42" in output, (variant, label, output[-12:])
+        assert output.count("CALLEE_INIT") == 1, (variant, label, output[-12:])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sdk", type=Path, required=True)
+    parser.add_argument("--baseline-sdk", type=Path)
+    parser.add_argument("--project", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--timeout", type=int, default=400)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    options = parser.parse_args()
+    root = options.output or Path(tempfile.mkdtemp(prefix="bl-cold-realm-bench-"))
+    root = root.resolve()
+    root.mkdir(mode=0o700, exist_ok=True)
+    print(f"Logs in {root}", flush=True)
+    args = options.command
+    if args[:1] == ["--"]:
+        args = args[1:]
+    if options.project:
+        project = options.project.resolve()
+        if not args:
+            parser.error("--project requires a command after --")
+        namespaces = None
+    else:
+        project = root / "fixture"
+        project.mkdir()
+        fixture(project)
+        args = ["-p", ".", "run", "entry.bl"]
+        namespaces = {"cold-perf.caller", "cold-perf.callee"}
+    results = {}
+    for label, sdk in (("baseline", options.baseline_sdk), ("prototype", options.sdk)):
+        if not sdk:
+            continue
+        results[label] = trial(sdk.resolve(), project, args, root / label, label == "prototype",
+                               options.timeout, namespaces)
+        if not options.project:
+            verify_fixture(root, label)
+    report = json.dumps(results, indent=2) + "\n"
+    (root / "results.json").write_text(report)
+    print(report, end="")
+
+
+if __name__ == "__main__":
+    main()
