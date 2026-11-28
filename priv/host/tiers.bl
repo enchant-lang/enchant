@@ -38,7 +38,8 @@
 ;
 ;   * `Enum`, `Path`, `File`, `System`, `:code` and `:persistent_term` are host
 ;     modules: Elixir/OTP, on the path in any `elixir` VM, and the same modules
-;     the Elixir twin called. `Enum` invokes the BL closures below as plain
+;     the Elixir twin called. Raw path operations keep this host independent
+;     of command-local cwd. `Enum` invokes the BL closures below as plain
 ;     funs, exactly as it invoked the Elixir captures it replaces.
 ;
 ; `test/bl/tiers_test.bl` proves this twice: it compiles this source at a PROBE
@@ -115,7 +116,7 @@
   ([root]
    (Enum/filter
      (Enum/map (library_names) (fn [t] (Path/join root t)))
-     (fn [d] (File/dir? d)))))
+     (fn [d] (erlang/apply :Elixir.File :dir? (lists/duplicate 1 d))))))
 
 (defn boot_dir
   "The `boot/` directory: the CODEGEN tier the compiler key hashes."
@@ -145,7 +146,7 @@
   (let [key '(:beam_lisp.tiers.namespaces :boot)
         cached (persistent_term/get key nil)]
     (if (erlang/== nil cached)
-      (let [names (Enum/map (Path/wildcard (Path/join (boot_dir) "*.bl"))
+      (let [names (Enum/map (erlang/apply :Elixir.Path :wildcard (lists/duplicate 1 (Path/join (boot_dir) "*.bl")))
                             (fn [p] (Path/basename p ".bl")))]
         (persistent_term/put key names)
         (Enum/reject names (fn [n] (erlang/== n "data-readers"))))
@@ -158,7 +159,7 @@
   (let [key '(:beam_lisp.tiers.namespaces :build)
         cached (persistent_term/get key nil)]
     (if (erlang/== nil cached)
-      (let [names (Enum/map (Path/wildcard (Path/join (build_dir) "*.bl"))
+      (let [names (Enum/map (erlang/apply :Elixir.Path :wildcard (lists/duplicate 1 (Path/join (build_dir) "*.bl")))
                             (fn [p] (Path/basename p ".bl")))]
         (persistent_term/put key names)
         names)
@@ -199,13 +200,13 @@
   ([path] (boot_source? path (priv_root)))
   ([path root]
    (let [dir (boot_dir root)
-         st (File/stat dir)]
+         st (erlang/apply :Elixir.File :stat (lists/duplicate 1 dir))]
      (if (and (erlang/is_tuple st) (erlang/== :ok (erlang/element 1 st)))
        (let [s (erlang/element 2 st)
              md (erlang/map_get :major_device s)
              ino (erlang/map_get :inode s)]
-         (loop [p (Path/dirname (Path/expand path))]
-           (let [ps (File/stat p)]
+         (loop [p (Path/dirname (erlang/apply :Elixir.Path :expand (lists/duplicate 1 path)))]
+           (let [ps (erlang/apply :Elixir.File :stat (lists/duplicate 1 p))]
              (if (and (erlang/is_tuple ps)
                       (erlang/== :ok (erlang/element 1 ps))
                       (erlang/== md (erlang/map_get :major_device (erlang/element 2 ps)))
@@ -220,13 +221,13 @@
   ([path] (build_source? path (priv_root)))
   ([path root]
    (let [dir (build_dir root)
-         st (File/stat dir)]
+         st (erlang/apply :Elixir.File :stat (lists/duplicate 1 dir))]
      (if (and (erlang/is_tuple st) (erlang/== :ok (erlang/element 1 st)))
        (let [s (erlang/element 2 st)
              md (erlang/map_get :major_device s)
              ino (erlang/map_get :inode s)]
-         (loop [p (Path/dirname (Path/expand path))]
-           (let [ps (File/stat p)]
+         (loop [p (Path/dirname (erlang/apply :Elixir.Path :expand (lists/duplicate 1 path)))]
+           (let [ps (erlang/apply :Elixir.File :stat (lists/duplicate 1 p))]
              (if (and (erlang/is_tuple ps)
                       (erlang/== :ok (erlang/element 1 ps))
                       (erlang/== md (erlang/map_get :major_device (erlang/element 2 ps)))
@@ -261,7 +262,9 @@
          (Enum/flat_map (dirs root)
            (fn [d]
              (Enum/flat_map exts
-               (fn [ext] (Path/wildcard (Path/join d (erlang/list_to_binary (erlang/++ '(42 42 47 42) (erlang/binary_to_list ext))))))))))))))
+               (fn [ext] (erlang/apply :Elixir.Path :wildcard
+                 (lists/duplicate 1 (Path/join d
+                   (erlang/list_to_binary (erlang/++ '(42 42 47 42) (erlang/binary_to_list ext)))))))))))))))
 
 (defn priv_root
   "beam-lisp's `priv/` directory. Prefers the code path (works in releases),
@@ -277,7 +280,7 @@
    `undefined var: build-plan/key-for`."
   []
   (let [d (code/priv_dir :beam_lisp)]
-    (if (and (erlang/is_list d) (File/dir? (erlang/list_to_binary d)))
+    (if (and (erlang/is_list d) (erlang/apply :Elixir.File :dir? (lists/duplicate 1 (erlang/list_to_binary d))))
       (erlang/list_to_binary d)
       (let [tree (Path/join (System/cwd) "priv")]
-        (if (File/dir? tree) (Path/expand tree) (Path/expand "priv"))))))
+        (if (erlang/apply :Elixir.File :dir? (lists/duplicate 1 tree)) (erlang/apply :Elixir.Path :expand (lists/duplicate 1 tree)) (erlang/apply :Elixir.Path :expand '("priv")))))))
