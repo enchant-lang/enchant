@@ -36,7 +36,7 @@ that mutates globals wants the default instead.
    with the test library (`deftest`, `is`, `testing`…) in core; `bl check`
    allows those names in exactly these files."
   [path]
-  (and (string? path) (ends-with? path "_test.bl")))
+  (u/test-file? path))
 
 (defn files
   "A command's path arguments → the source files to run, in sorted order. A

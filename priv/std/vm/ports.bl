@@ -256,12 +256,21 @@
   "Release the realm's descriptors before the realm can reopen."
   [owner]
   (when (and owner (Process/alive? owner))
-    (Agent/get_and_update owner
-      (fn [held]
-        (when (map? held)
-          (doseq [descriptor (vals held)] (lease/release! descriptor)))
-        (tuple :ok :closed)))
-    (Agent/stop owner))
+    (try
+      (Agent/get_and_update owner
+        (fn [held]
+          (when (map? held)
+            (doseq [descriptor (vals held)] (lease/release! descriptor)))
+          (tuple :ok :closed)))
+      (Agent/stop owner)
+      (catch error
+        ;; A concurrent drain can finish the same close before either call.
+        (let [kind __EXCEPTION_KIND__
+              reason (if (= :error kind) error (elem error 1))
+              cause (if (and (tuple? reason) (= 2 (erlang/tuple_size reason)))
+                      (elem reason 0) reason)]
+          (when-not (and (= :exit kind) (contains? #{:noproc :normal} cause))
+            (erlang/raise kind reason __STACKTRACE__))))))
   :ok)
 
 (defn- realm-owner []
