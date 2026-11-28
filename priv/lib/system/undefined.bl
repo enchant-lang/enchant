@@ -241,7 +241,9 @@
 (defn- implicit? [name context]
   (and (or (contains? runner-names name) (exact? "core" name) (exact? "sugar" name))
        (not (test-only? "core" name context))
-       (let [provider (contributor-of name)]
+       (let [provider (if-let [declarations (:contributor-declarations context)]
+                        (some (fn [[provider names]] (when (get names name) provider)) declarations)
+                        (contributor-of name))]
          (or (nil? provider) (:clj? context) (contains? (:requires context) provider)))))
 
 (defn resolver
@@ -619,7 +621,11 @@
   [state]
   (resolver {:defined? (fn [ns name] (contains? (:defined state) [ns name]))
              :own (:own state) :requires (:requires state) :clj? (:clj? state)
-             :test? (:test? state) :test-names (:test-names state)}))
+             :test? (:test? state) :test-names (:test-names state)
+             :contributor-declarations
+             (mapv (fn [provider]
+                     [provider (try (BeamLisp.Loader/source_decls provider) (catch _ nil))])
+                   core-contributors)}))
 
 ; ── one source, isolated ─────────────────────────────────────────────────
 
@@ -651,13 +657,14 @@
           (let [state (merge (compile-forms forms path envs) (select-keys options [:test? :test-names]))
                 refs (:references state)]
             (if (:complete state)
-              (cond-> {:complete true :references (count refs)
-                       :findings (unresolved refs (source-resolver state))
-                       :shadowed-calls (shadowed-findings (:local-calls state) (source-resolver state))}
-                ;; measurement only: what the rule would add if parameters counted
-                (:measure-params? options)
-                (assoc :param-calls (shadowed-findings (:local-calls state) (source-resolver state)
-                                                       #(= :param (:class %)))))
+              (let [resolve (source-resolver state)]
+                (cond-> {:complete true :references (count refs)
+                         :findings (unresolved refs resolve)
+                         :shadowed-calls (shadowed-findings (:local-calls state) resolve)}
+                  ;; measurement only: what the rule would add if parameters counted
+                  (:measure-params? options)
+                  (assoc :param-calls (shadowed-findings (:local-calls state) resolve
+                                                         #(= :param (:class %))))))
               {:complete false :references (count refs) :findings []
                :reason (select-keys state [:error :line])}))))
       (finally
@@ -676,7 +683,7 @@
   ([src] (check-source src nil {}))
   ([src path] (check-source src path {}))
   ([src path options]
-   (try (check-in-fork src path options)
+   (try (BeamLisp.Loader/with_declaration_snapshot (fn [] (check-in-fork src path options)))
      (catch e (uncovered (ex-message e))))))
 
 (defn loaded-findings
