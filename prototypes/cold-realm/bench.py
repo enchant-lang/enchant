@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import time
 
 
@@ -59,6 +60,7 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces):
     metrics = {}
     spool = root / "jobs"
     worker = None
+    finished = []
     try:
         if prototype:
             spool.mkdir(mode=0o700)
@@ -70,20 +72,30 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces):
                     cwd=project, env=env, stdin=subprocess.DEVNULL,
                     stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
                 )
+
+            def observe_publication():
+                worker.wait()
+                finished.append(time.monotonic())
+
+            observer = threading.Thread(target=observe_publication, daemon=True)
+            observer.start()
         metrics["cold_empty"] = command(
             sdk, project, env, root / "cold-empty.log", ["--cold", *args], timeout,
         )
         if worker:
+            cold_finished = time.monotonic()
             (spool / "closed").touch()
         metrics["warm_first"] = command(
             sdk, project, env, root / "warm-first.log", ["--warm", "--own-vm", *args], timeout,
         )
         if worker:
-            worker.wait(timeout=timeout)
-            if worker.returncode:
+            observer.join(timeout=timeout)
+            if not finished or worker.returncode:
                 raise RuntimeError(f"publisher failed, see {root / 'publisher.log'}")
-            metrics["publisher"] = (root / "publisher.log").read_text().splitlines()[-1]
-            metrics["publisher_done_observed_seconds"] = round(time.monotonic() - start, 3)
+            lines = (root / "publisher.log").read_text().splitlines()
+            metrics["publisher"] = next(line for line in lines if ":stored" in line and ":dropped" in line)
+            metrics["cache_ready_seconds"] = round(finished[0] - start, 3)
+            metrics["publication_after_cold_exit"] = round(finished[0] - cold_finished, 3)
         metrics["cold_populated"] = command(
             sdk, project, env, root / "cold-populated.log", ["--cold", *args], timeout,
         )
@@ -169,6 +181,11 @@ def main():
                                options.timeout, namespaces)
         if not options.project:
             verify_fixture(root, label)
+            if label == "prototype":
+                phases = results[label]["phases"]
+                assert phases["cold-empty"]["evaluate"][0] == 2, phases
+                assert phases["cold-populated"]["restore"][0] == 2, phases
+                assert phases["warm-first"]["restore"][0] == 2, phases
     report = json.dumps(results, indent=2) + "\n"
     (root / "results.json").write_text(report)
     print(report, end="")
