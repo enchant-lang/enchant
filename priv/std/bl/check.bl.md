@@ -174,12 +174,29 @@ keeps the cost one analysis per file instead of one per function.
 (def ^:private core-builds (atom 0))
 (defn work-stats [] {:core-builds @core-builds})
 
+(defn- ready-checker!
+  "Load the checker's own engines and caches (idempotent): what the header
+   reading of `unavailable-requires` and the analysis both use."
+  []
+  (BeamLisp.Loader/with_loading_session
+    (fn []
+      (doseq [namespace ["bl.lint" "deodorant" "rewrite" "span-rewrite"]]
+        (BeamLisp.Loader/ensure_loaded namespace))))
+  (lsp/ready-document!)
+  (cache/ready! :bl.check.metrics))
+
 (defn- analyze-source*
   "The metrics for one source text: diagnostics, smells, and the per-function
    facts. `:unreadable true` when the compiler cannot parse the text; the
    counts are then zero and the file is a failure on its own."
   [path src]
-  (let [digest (sha256 src)]
+  (let [digest (sha256 src)
+        ;; A require no source path of this check provides (a namespace only
+        ;; a build generates) makes the file unavailable, whatever an analysis
+        ;; would do: it cannot see that dependency, so it does not try.
+        missing (do (ready-checker!) (unavailable-requires src))]
+   (if (seq missing)
+    (unavailable-metrics path digest missing (str "not on this check's path: " (join ", " missing)))
     (try
       (let [_ (BeamLisp.Loader/with_loading_session
                 (fn []
@@ -195,7 +212,9 @@ keeps the cost one analysis per file instead of one per function.
             core (flight/value :bl.check.metrics digest revision
               (fn []
                 (swap! core-builds inc)
-                (let [document (lsp/check-document src ns {:ambient? false})
+                (let [;; Analysis compiles; it never runs project code
+                      ;; (system.undefined/without-running).
+                      document (undefined/without-running (fn [] (lsp/check-document src ns {:ambient? false})))
                       bundle (:analysis document)
                       _ (reset! forms (:forms bundle))
                       fns (mapv fn-facts (lsp/function-summaries* bundle))
@@ -229,11 +248,8 @@ keeps the cost one analysis per file instead of one per function.
                  :undefined-coverage (select-keys unbound [:complete :references :reason])
                  :diagnostic-info diagnostics :diagnostics (count diagnostics))))
       (catch error
-        (let [missing (unavailable-requires src)]
-          (if (and (seq missing) (String/contains? (pr-str error) "namespace not found"))
-            (unavailable-metrics path digest missing error)
-            (assoc (unreadable-metrics path digest)
-                   :analysis-error {:stage :analysis :message (pr-str error)})))))))
+        (assoc (unreadable-metrics path digest)
+               :analysis-error {:stage :analysis :message (pr-str error)}))))))
 
 (defn analyze-source
   "Diagnostics, always-current house rules and function facts for one source."

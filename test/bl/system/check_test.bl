@@ -193,6 +193,24 @@
         (println "check-load-probe: atoms grew by" (- (erlang/system_info :atom_count) atoms)))
       (finally (File/rm_rf! dir)))))
 
+(deftest checking-a-call-to-an-undeclared-member-loads-nothing
+  ;; `(p0/missing x)` names a member p0 does not declare. Analysis must report
+  ;; it without initializing p0 to ask whether a macro generates it.
+  (let [dir (tmp-dir)]
+    (try
+      (let [warm (write-project! dir "warmer" 3)
+            cold (write-project! dir "undeclared" 40 true)
+            check (fn [path src] (BeamLisp.Loader/with_ambient_dirs (list dir) (fn [] (check/analyze-source path src))))
+            _ (check "warmer.bl" warm)
+            loaded (fn [] (set (map (fn [entry] (elem entry 0)) (code/all_loaded))))
+            before (loaded)
+            a (check "undeclared.bl" cold)
+            added (vec (sort (map str (filter (fn [m] (not (checker-own? m))) (remove before (loaded))))))]
+        (is (= ["missing"] (mapv :var (:undefined-vars a))) (pr-str (select-keys a [:undefined-vars :undefined-coverage :analysis-error])))
+        (is (= [] added) (str "modules loaded by an undeclared member: " (pr-str added)))
+        (is (not (BeamLisp.Env/loaded_ns? "probe.undeclared.p0")) "the provider of the missing member was not initialized"))
+      (finally (File/rm_rf! dir)))))
+
 (deftest an-undefined-var-fails-whatever-the-baseline-says
   (let [a (check/analyze-source "probe.bl" undefined-src)
         accepted (select-keys a [:diagnostics :smells :unreadable :pure-fns :terminates-fns :eligible-fns])
