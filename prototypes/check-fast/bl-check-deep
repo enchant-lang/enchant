@@ -28,8 +28,8 @@ def find_sources(targets):
     return sorted({path.absolute() for target in targets for path in SOURCE_PATHS(Path(target))})
 
 
-def sdk_product():
-    sdk = (CHECKOUT / ".bl/sdks/current-sdk").resolve()
+def sdk_product(selection):
+    sdk = (Path(selection) if selection else CHECKOUT / ".bl/sdks/current-sdk").resolve()
     if not sdk.is_relative_to("/nix/store") or not (sdk / "bin/bl-cold").is_file():
         raise ValueError("an already prepared checkout SDK is required")
     return sdk
@@ -236,6 +236,7 @@ def requests(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="*", help="source files or directories (default: .)")
+    parser.add_argument("--sdk", help="use this prepared immutable checkout SDK selection")
     parser.add_argument("--cached", action="store_true", help="show exact cached reports without starting a worker")
     parser.add_argument("--json", action="store_true", help="include detailed diagnostics, lint previews and proof facts")
     parser.add_argument("--verify-bytes", action="store_true", help="rehash every input instead of using settled file stamps")
@@ -245,7 +246,7 @@ def main():
     if args.stream and args.paths:
         parser.error("--stream reads paths from stdin")
     try:
-        sdk = sdk_product()
+        sdk = sdk_product(args.sdk)
         worker = WORKER.read_bytes()
         baseline_path = Path(".bl-check.edn")
         database = Path(".bl/check-deep-prototype.sqlite3")
