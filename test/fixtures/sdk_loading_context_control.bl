@@ -12,15 +12,15 @@
  ;; on its original native module, including Source/AOT verification and the
  ;; real Loader.Server context handoff. No live module or binding is replaced.
  (let [source (File/read! (Path/join root "priv/host/loader.bl"))
-       start "(defn- ensure_loaded_in"
+       start "(defn- ensure_loaded_into\n"
        parts (String/split source start)
        _ (assert (= 2 (count parts)))
-       body (first (String/split (second parts) "\n(defn- restore-pdict"))
+       body (first (String/split (second parts) "\n(defn- with_loader_target"))
        predicate "(and (or (Process/get :bl_generation) (Process/get :bl_application_identity))\n           (BeamLisp.AOT/sdk_library_unit? ns))"
        _ (assert (= 2 (count (String/split body predicate))))
        changed (if mutated? (String/replace body predicate "false") body)
        forwards
-        "(defn assert_initialization_allowed! [x] (BeamLisp.Loader/assert_initialization_allowed! x))\n(defn source_path [x] (BeamLisp.Loader/source_path x))\n(defn extra_dirs [] (BeamLisp.Loader/extra_dirs))\n(defn realm_facts [] (BeamLisp.Loader/realm_facts))\n(defn optional_timing [] (BeamLisp.Loader/optional_timing))\n(defn with_declaration_snapshot [f] (BeamLisp.Loader/with_declaration_snapshot f))\n(defn ensure_loaded_locked [x] (BeamLisp.Loader/ensure_loaded_locked x))\n(defn restore-pdict [k v] (BeamLisp.Loader/restore-pdict k v))\n"
+       "(defn assert_initialization_allowed! [x] (BeamLisp.Loader/assert_initialization_allowed! x))\n(defn source_path [x] (BeamLisp.Loader/source_path x))\n(defn extra_dirs [] (BeamLisp.Loader/extra_dirs))\n(defn realm_facts [] (BeamLisp.Loader/realm_facts))\n(defn optional_timing [] (BeamLisp.Loader/optional_timing))\n(defn with_declaration_snapshot [f] (BeamLisp.Loader/with_declaration_snapshot f))\n(defn ensure_loaded_locked [x] (BeamLisp.Loader/ensure_loaded_locked x))\n(defn restore-pdict [k v] (BeamLisp.Loader/restore-pdict k v))\n(defn path_runtime [ns realm] (BeamLisp.Loader/path_runtime ns realm))\n(defn runtime_shadow_message [ns realm] (BeamLisp.Loader/runtime_shadow_message ns realm))\n(defn loaded_for? [ns env realm] (BeamLisp.Loader/loaded_for? ns env realm))\n(defn note_platform_use! [ns env realm] (BeamLisp.Loader/note_platform_use! ns env realm))\n(defn with_loader_target [key f] (BeamLisp.Loader/with_loader_target key f))\n"
        path (Path/join scratch "loader-control.bl")]
   (File/write! path (str "(ns fixture.sdk-loading-context-redirect-native)\n" forwards start changed))
   (println :sdk-loading-control-source
@@ -98,7 +98,8 @@
                 [outcome routes] (observed-load
                                   #(if (= mode "original")
                                      (BeamLisp.Loader/ensure_loaded TARGET)
-                                     (erlang/apply PROBE :ensure_loaded_in (list TARGET nil))))]
+                                     (erlang/apply PROBE :ensure_loaded_into
+                                       (list TARGET nil (BeamLisp.Env/env_id) (BeamLisp.Loader/realm_facts)))))]
            {:outcome outcome :routes routes :caller-restored (= before (caller))})))
         retirement (g/retire! graph)
         retired? (contains? #{:retired :already-retired} (:status retirement))

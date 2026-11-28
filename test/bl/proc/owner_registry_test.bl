@@ -53,10 +53,11 @@
 (deftest registry-is-supervised-and-tables-survive-collector-incarnations
  (let [app "registry-recovery" a (start-owner app) b (start-owner app)
        before (owners/page app nil 1) collector (Process/whereis owners/NAME)
-       env (Process/whereis :Elixir.BeamLisp.Env)]
+       keeper (Process/whereis :"Elixir.BeamLisp.Env.TableKeeper")]
   (try
-   (is (= env (ets/info owners/INDEX :owner)))
-   (is (= env (ets/info owners/META :owner)))
+   (is (erlang/is_pid keeper))
+   (is (= keeper (ets/info owners/INDEX :owner)))
+   (is (= keeper (ets/info owners/META :owner)))
    (is (= :more (:status before)))
    (Process/exit collector :kill)
    (loop [left 100]
@@ -66,6 +67,8 @@
    (let [after (await-total app 2)]
     (is (= :valid (:status after)))
     (is (= 2 (count (:participants after))))
+    (is (= keeper (ets/info owners/INDEX :owner)))
+    (is (= keeper (ets/info owners/META :owner)))
     (is (not= collector (Process/whereis owners/NAME)))
     (is (not= (get-in before [:receipt :epoch]) (get-in after [:receipt :epoch])))
     (is (= :stale (:status (owners/page app (:cursor before) 1))))
