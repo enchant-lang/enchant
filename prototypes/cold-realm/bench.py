@@ -101,7 +101,7 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces, hold_publish
                 assert list(spool.glob("*.job")), "cold exit produced no queued plans"
                 worker.send_signal(signal.SIGCONT)
         metrics["warm_first"] = command(
-            sdk, project, env, root / "warm-first.log", ["--warm", "--own-vm", *args], timeout,
+            sdk, project, env, root / "warm-first.log", ["--warm-required", "--own-vm", *args], timeout,
         )
         if worker:
             observer.join(timeout=timeout)
