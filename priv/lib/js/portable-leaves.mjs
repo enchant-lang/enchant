@@ -131,6 +131,9 @@ export function portableLeaves(lateModule) {
   "Elixir.BeamLisp.Loader/source_path/1": () => null,
   // A page has no realms: every namespace is global, so no call is realm-local.
   "Elixir.BeamLisp.Loader/ns_home/1": () => kw("global"),
+  // These queries require the BEAM loader's source and realm environment.
+  "Elixir.BeamLisp.Loader/namespace_context/1": beamOnly("Elixir.BeamLisp.Loader/namespace_context/1"),
+  "Elixir.BeamLisp.AOT/local_cacheable_source?/1": beamOnly("Elixir.BeamLisp.AOT/local_cacheable_source?/1"),
   // A page has no process environment: every variable is unset.
   "Elixir.System/get_env/1": () => null,
   "Elixir.System/get_env/2": (_k, d) => d,
