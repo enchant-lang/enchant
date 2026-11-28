@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Experiment in reusing full SDK check reports for byte-identical inputs."""
+
+import argparse
+from contextlib import closing
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import runpy
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+TOOL_DIR = Path(__file__).resolve().parent
+CHECKOUT = TOOL_DIR.parent.parent
+WORKER = TOOL_DIR / "deep-worker.bl"
+WIRE_PREFIX = "CHECK-PROTOTYPE "
+METRICS = ("fns", "pure", "terminates", "eligible", "diagnostics", "smells", "unreadable")
+
+
+def find_sources(targets):
+    source_paths = runpy.run_path(str(TOOL_DIR / "bl-check"))["source_paths"]
+    return sorted({path.absolute() for target in targets for path in source_paths(Path(target))})
+
+
+def sdk_product():
+    sdk = (CHECKOUT / ".bl/sdks/current-sdk").resolve()
+    if not sdk.is_relative_to("/nix/store") or not (sdk / "bin/bl-cold").is_file():
+        raise ValueError("an already prepared checkout SDK is required")
+    return sdk
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def cache_key(profile, path, content):
+    return digest(json.dumps([profile, path, digest(content)]).encode())
+
+
+def captured_inputs(paths, profile, db):
+    reports, misses = {}, {}
+    for path in paths:
+        relative = os.path.relpath(path)
+        content = path.read_bytes()
+        key = cache_key(profile, relative, content)
+        row = db.execute("SELECT report FROM reports WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            misses[relative] = (key, content)
+        else:
+            reports[relative] = json.loads(row[0])
+    return reports, misses
+
+
+def refresh(sdk, worker, baseline, misses, db):
+    print(f"Running original diagnostic engines for {len(misses)} files", file=sys.stderr)
+    with TemporaryDirectory(prefix="bl-check-deep-") as folder:
+        scratch = Path(folder)
+        (scratch / "worker.bl").write_bytes(worker)
+        snapshots = scratch / "snapshots"
+        snapshots.mkdir()
+        (scratch / "home").mkdir()
+        if baseline is not None:
+            (scratch / ".bl-check.edn").write_bytes(baseline)
+        manifest = []
+        for index, (path, (_, content)) in enumerate(misses.items()):
+            # Keep the loader's real shebang and literate extraction behavior.
+            suffix = "".join(Path(path).suffixes)
+            snapshot = snapshots / f"{index}{suffix}"
+            snapshot.write_bytes(content)
+            manifest.append({"path": path, "snapshot": str(snapshot)})
+        (scratch / "sources.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        # Only SDK-owned providers and rule defaults are in scope for this experiment.
+        command_env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(scratch / "home"),
+            "LANG": "C.UTF-8",
+            "ERL_FLAGS": "+S 4:4",
+        }
+        reports = {}
+        with subprocess.Popen(
+            [sdk / "bin/bl-cold", "run", "worker.bl"],
+            cwd=scratch,
+            env=command_env,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        ) as worker_process:
+            try:
+                for line in worker_process.stdout:
+                    if not line.startswith(WIRE_PREFIX):
+                        print(line, end="", file=sys.stderr)
+                        continue
+                    result = json.loads(line[len(WIRE_PREFIX):])
+                    file = result["file"]
+                    path = file["path"]
+                    if path not in misses or path in reports:
+                        raise ValueError(f"unexpected diagnostic result for {path}")
+                    reports[path] = result
+                    if not file.get("analysis-error"):
+                        key, _ = misses[path]
+                        db.execute("INSERT OR REPLACE INTO reports VALUES (?, ?)", (key, line[len(WIRE_PREFIX):]))
+                        db.commit()
+                status = worker_process.wait()
+            finally:
+                if worker_process.poll() is None:
+                    worker_process.terminate()
+        if status != 0 or reports.keys() != misses.keys():
+            raise ValueError(f"diagnostic worker exited {status} after {len(reports)}/{len(misses)} files")
+    return reports
+
+
+def report(files, pending, hits, baseline):
+    facts = [row["file"] for _, row in sorted(files.items())]
+    regressions = [message for _, row in sorted(files.items()) for message in row["regressions"]]
+    return {
+        "files": facts,
+        "regressions": regressions,
+        "metrics": {"files": len(facts), **{field: sum(file[field] for file in facts) for field in METRICS}},
+        "cache_hits": hits,
+        "pending": sorted(pending),
+        "ok": None if pending or baseline is None else not regressions,
+    }
+
+
+def show(result):
+    for file in result["files"]:
+        path = file["path"]
+        for diagnostic in file.get("diagnostic-info", []):
+            print(f"{path}:{diagnostic.get('line', 0)}: {diagnostic.get('msg', diagnostic)}")
+        for smell in file.get("smell-info", []):
+            print(f"{path}:{smell['line']}: {smell['name']}")
+        if error := file.get("analysis-error"):
+            print(f"{path}: {error['message']}")
+    for regression in result["regressions"]:
+        print(regression)
+    metrics = result["metrics"]
+    print(
+        f"{metrics['files']} checked, {result['cache_hits']} reused, "
+        f"{len(result['pending'])} pending · {metrics['diagnostics']} diagnostics · {metrics['smells']} smells"
+    )
+    if result["ok"] is None and not result["pending"]:
+        print("No baseline found. This is a diagnostic report.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paths", nargs="*", help="source files or directories (default: .)")
+    parser.add_argument("--cached", action="store_true", help="show exact cached reports without starting a worker")
+    parser.add_argument("--json", action="store_true", help="include detailed diagnostics, lint previews and proof facts")
+    args = parser.parse_args()
+    try:
+        paths = find_sources(args.paths or ["."])
+        if not paths:
+            parser.error("no source files found")
+        sdk = sdk_product()
+        worker = WORKER.read_bytes()
+        baseline_path = Path(".bl-check.edn")
+        baseline = baseline_path.read_bytes() if baseline_path.is_file() else None
+        profile = [str(sdk), digest(worker), None if baseline is None else digest(baseline)]
+        database = Path(".bl/check-deep-prototype.sqlite3")
+        database.parent.mkdir(exist_ok=True)
+        with closing(sqlite3.connect(database, timeout=10)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS reports (key TEXT PRIMARY KEY, report TEXT NOT NULL)")
+            files, pending = captured_inputs(paths, profile, db)
+            hits = len(files)
+            if pending and not args.cached:
+                files.update(refresh(sdk, worker, baseline, pending, db))
+                pending = {}
+        result = report(files, pending, hits, baseline)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            show(result)
+        if pending:
+            return 2
+        return int(bool(result["regressions"] or result["metrics"]["unreadable"]))
+    except (OSError, ValueError, sqlite3.Error) as error:
+        parser.exit(2, f"bl-check-deep: {error}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
