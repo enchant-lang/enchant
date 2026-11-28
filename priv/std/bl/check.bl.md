@@ -182,63 +182,67 @@ keeps the cost one analysis per file instead of one per function.
       (fn []
         (doseq [namespace lint-engines] (BeamLisp.Loader/ensure_loaded namespace))))))
 
+(defn- ready-checker! []
+  (ready-lint!)
+  (lsp/ready-document!)
+  (cache/ready! :bl.check.metrics))
+
 (defn- analyze-source*
   "The metrics for one source text: diagnostics, smells, and the per-function
    facts. `:unreadable true` when the compiler cannot parse the text; the
    counts are then zero and the file is a failure on its own."
   [path src digest]
-  (try
-    (let [_ (ready-lint!)
-          _ (lsp/ready-document!)
-          _ (cache/ready! :bl.check.metrics)
-          rules (vec (deodorant/all-rules))
-          ns (u/ns-of src)
-          forms (atom nil)
-          revision (provenance/definition-revision)
-          _ (activity/evidence! revision ["lsp" "bl.lint" "deodorant" "system.arity.anf"])
-          core (flight/value :bl.check.metrics digest revision
-            (fn []
-              (swap! core-builds inc)
-              (let [document (lsp/check-document src ns {:ambient? false})
-                    bundle (:analysis document)
-                    _ (reset! forms (:forms bundle))
-                    fns (mapv fn-facts (lsp/function-summaries* bundle))
-                    names-with (fn [key] (mapv :name (filterv #(get % key) fns)))
-                    pure (names-with :pure)
-                    terminates (names-with :terminates)
-                    eligible (names-with :eligible)]
-                {:unreadable false :diagnostics (count (:diagnostics document))
-                 :diagnostic-info (vec (:diagnostics document)) :fns (count fns)
-                 :pure (count pure) :terminates (count terminates)
-                 :eligible (count eligible)
-                 :pure-fns pure :terminates-fns terminates
-                 :eligible-fns eligible :fn-info fns})))
-          ;; House rules may hold mutable guards. They ALWAYS execute; only
-          ;; the compiler's compact facts are retained, never rule verdicts.
-          smells (:smells (lint/lint-forms rules path src
-                            (or @forms (lsp/retained-forms digest) (BeamLisp.Reader/read_string src))))]
-      ;; Undefined vars are measured outside the retained compiler facts:
-      ;; a dependency that drops a name changes this answer without
-      ;; changing this source.
-      ;; A test file compiles with the test library in core, as `bl test`
-      ;; runs it; anywhere else that library's names are undefined.
-      (let [test? (bt/test-file? path)
-            _ (when test? (ward/prepare-test-library!))
-            test-names (if (= :error (BeamLisp.Env/fetch "core" "deftest")) #{} (ward/test-library-names))
-            unbound (undefined/check-source src path {:test? test? :test-names test-names})
-            diagnostics (-> (:diagnostic-info core)
-                            (into (:findings unbound))
-                            (into (:shadowed-calls unbound))
-                            (into (typed/ambient-warnings)))]
-        (assoc core :path path :sha digest :smells (count smells) :smell-info (vec smells)
-               :undefined-vars (:findings unbound)
-               :shadowed-calls (vec (:shadowed-calls unbound))
-               :undefined-coverage (select-keys unbound [:complete :references :reason])
-               :diagnostic-info diagnostics :diagnostics (count diagnostics))))
-    (catch error
-      (let [missing (unavailable-requires src)]
-        (if (and (seq missing) (String/contains? (pr-str error) "namespace not found"))
-          (unavailable-metrics path digest missing error)
+  (ready-checker!)
+  (let [missing (unavailable-requires src)]
+    (if (seq missing)
+      (unavailable-metrics path digest missing (str "not on this check's path: " (join ", " missing)))
+      (try
+        (let [rules (vec (deodorant/all-rules))
+              ns (u/ns-of src)
+              forms (atom nil)
+              revision (provenance/definition-revision)
+              _ (activity/evidence! revision ["lsp" "bl.lint" "deodorant" "system.arity.anf"])
+              core (flight/value :bl.check.metrics digest revision
+                (fn []
+                  (swap! core-builds inc)
+                  (let [document (undefined/without-running
+                                   (fn [] (lsp/check-document src ns {:ambient? false})))
+                        bundle (:analysis document)
+                        _ (reset! forms (:forms bundle))
+                        fns (mapv fn-facts (lsp/function-summaries* bundle))
+                        names-with (fn [key] (mapv :name (filterv #(get % key) fns)))
+                        pure (names-with :pure)
+                        terminates (names-with :terminates)
+                        eligible (names-with :eligible)]
+                    {:unreadable false :diagnostics (count (:diagnostics document))
+                     :diagnostic-info (vec (:diagnostics document)) :fns (count fns)
+                     :pure (count pure) :terminates (count terminates)
+                     :eligible (count eligible)
+                     :pure-fns pure :terminates-fns terminates
+                     :eligible-fns eligible :fn-info fns})))
+              ;; House rules may hold mutable guards. They ALWAYS execute; only
+              ;; the compiler's compact facts are retained, never rule verdicts.
+              smells (:smells (lint/lint-forms rules path src
+                                (or @forms (lsp/retained-forms digest) (BeamLisp.Reader/read_string src))))]
+          ;; Undefined vars are measured outside the retained compiler facts:
+          ;; a dependency that drops a name changes this answer without
+          ;; changing this source.
+          ;; A test file compiles with the test library in core, as `bl test`
+          ;; runs it; anywhere else that library's names are undefined.
+          (let [test? (bt/test-file? path)
+                _ (when test? (ward/prepare-test-library!))
+                test-names (if (= :error (BeamLisp.Env/fetch "core" "deftest")) #{} (ward/test-library-names))
+                unbound (undefined/check-source src path {:test? test? :test-names test-names})
+                diagnostics (-> (:diagnostic-info core)
+                                (into (:findings unbound))
+                                (into (:shadowed-calls unbound))
+                                (into (typed/ambient-warnings)))]
+            (assoc core :path path :sha digest :smells (count smells) :smell-info (vec smells)
+                   :undefined-vars (:findings unbound)
+                   :shadowed-calls (vec (:shadowed-calls unbound))
+                   :undefined-coverage (select-keys unbound [:complete :references :reason])
+                   :diagnostic-info diagnostics :diagnostics (count diagnostics))))
+        (catch error
           (assoc (unreadable-metrics path digest)
                  :analysis-error {:stage :analysis :message (pr-str error)}))))))
 
