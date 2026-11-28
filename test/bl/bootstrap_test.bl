@@ -493,13 +493,16 @@
                  (erlang/unique_integer (list :positive)))
         _ (BeamLisp.AOT/compile_host_file (bootstrap-source)
             (list (t :module LIVE) (t :output_dir out) (t :load? false)))
+        ;; The seed carries this preboot host for path resolution.
+        _ (File/cp! (erlang/list_to_binary (code/which :Elixir.BeamLisp))
+                    (Path/join out "Elixir.BeamLisp.beam"))
         r (System/cmd "elixir"
                       (to-list (list "-pa" out "-e" (preboot-script)))
                       (to-list (list (tuple :cd (BeamLisp/cwd))
                                      (tuple :stderr_to_stdout true))))
         text (elem r 0)]
     (is (= 0 (elem r 1)) (str "the child VM exited " (elem r 1) ":\n" text))
-    (testing "nothing but Elixir/OTP and the candidate beam"
+    (testing "only Elixir/OTP, the path host and the candidate beam"
       (is (includes? text "env_absent=true")
           "BeamLisp.Env is not on the child's code path at all")
       (is (includes? text "rt_before=false") "BeamLisp.Ns.Rt is not loaded up front")
