@@ -36,7 +36,7 @@
             ;; provider context. Reader failures follow from the source bytes.
             ;; Other engine or I/O failures may be transient.
             cacheable (or (nil? (:analysis-error facts))
-                          (seq (:unavailable facts))
+                          (boolean (seq (:unavailable facts)))
                           (try (some? (:error (BeamLisp.Ns.Reader/read source {:diagnostics :collect})))
                                (catch _ false)))]
         {:path path :file (first (:files report))
