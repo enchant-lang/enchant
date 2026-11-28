@@ -241,35 +241,35 @@
 
 (defn- flow-step [defns flow fname node]
   (let [site (ir/call-site node)]
-  (cond
-    (not (ir/node? node)) flow
-    (= :let (:op node))
-      (let [f1 (flow-step defns flow fname (:init node))
-            fv (atom-fns defns f1 (:init node))
-            f2 (if (empty? fv) f1 (assoc f1 (:name node) (into (get f1 (:name node) #{}) fv)))]
-        (flow-step defns f2 fname (:body node)))
-    ; a call — read ONE way via system.ir/call-site, so the callable ABI
-    ; (RT.invoke of a cons-packed chain) and a native :apply (args unpacked)
-    ; propagate actuals to the callee's params IDENTICALLY; a rewrite that
-    ; changes the shape cannot drop the edge. The callee expression is walked
-    ; too (a computed callee may itself be a call).
-    site
-      (let [callee (:callee site)
-            ; a computed argument list (:rest) binds no param positionally:
-            ; only its literal heads do, and every clause stays a candidate
-            actuals (if (contains? site :rest) (:heads site) (:args site))
-            f1 (reduce (fn [fl a] (flow-step defns fl fname a)) flow (cons callee actuals))
-            targets (atom-fns defns f1 callee)]
-        (reduce (fn [fl g]
-                  (let [gdef (get defns g)]
-                    (reduce (fn [ff cl]
-                              (reduce (fn [ff2 [p a]]
-                                        (let [av (atom-fns defns ff2 a)]
-                                          (if (empty? av) ff2 (assoc ff2 p (into (get ff2 p #{}) av)))))
-                                      ff (map (fn [p a] [p a]) (:params cl) actuals)))
-                            fl (if (contains? site :rest) (clauses-of gdef) (clauses-for-argc gdef (count actuals))))))
-                f1 (into [] targets)))
-    :else (reduce (fn [fl ch] (flow-step defns fl fname ch)) flow (ir/child-nodes node)))))
+    (cond
+      (not (ir/node? node)) flow
+      (= :let (:op node))
+        (let [f1 (flow-step defns flow fname (:init node))
+              fv (atom-fns defns f1 (:init node))
+              f2 (if (empty? fv) f1 (assoc f1 (:name node) (into (get f1 (:name node) #{}) fv)))]
+          (flow-step defns f2 fname (:body node)))
+      ; a call — read ONE way via system.ir/call-site, so the callable ABI
+      ; (RT.invoke of a cons-packed chain) and a native :apply (args unpacked)
+      ; propagate actuals to the callee's params IDENTICALLY; a rewrite that
+      ; changes the shape cannot drop the edge. The callee expression is walked
+      ; too (a computed callee may itself be a call).
+      site
+        (let [callee (:callee site)
+              ; a computed argument list (:rest) binds no param positionally:
+              ; only its literal heads do, and every clause stays a candidate
+              actuals (if (contains? site :rest) (:heads site) (:args site))
+              f1 (reduce (fn [fl a] (flow-step defns fl fname a)) flow (cons callee actuals))
+              targets (atom-fns defns f1 callee)]
+          (reduce (fn [fl g]
+                    (let [gdef (get defns g)]
+                      (reduce (fn [ff cl]
+                                (reduce (fn [ff2 [p a]]
+                                          (let [av (atom-fns defns ff2 a)]
+                                            (if (empty? av) ff2 (assoc ff2 p (into (get ff2 p #{}) av)))))
+                                        ff (map (fn [p a] [p a]) (:params cl) actuals)))
+                              fl (if (contains? site :rest) (clauses-of gdef) (clauses-for-argc gdef (count actuals))))))
+                  f1 (into [] targets)))
+      :else (reduce (fn [fl ch] (flow-step defns fl fname ch)) flow (ir/child-nodes node)))))
 
 (defn- flow-facts [defns limit]
   (loop [flow {} n 0]

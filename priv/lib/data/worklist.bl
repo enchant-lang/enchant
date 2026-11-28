@@ -38,7 +38,8 @@
            over? (>= (get visits node 0) per-node-ceiling)
            value (when-not over? (evaluate node values))
            previous (get values node ::missing)
-           changed (and (not over?) (or (= previous ::missing) (not (same? value previous))))
+           changed (and (not over?)
+                        (if (= previous ::missing) (not= value previous) (not (same? value previous))))
            next (if changed
                   (reduce (fn [[q pending] caller]
                     (if (or (not (contains? active caller)) (contains? pending caller)) [q pending]
