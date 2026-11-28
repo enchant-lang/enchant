@@ -57,6 +57,10 @@ Improvements never fail. `--update` records the current state as the new
 baseline. With no baseline at all, `bl check` prints the metrics and tells you
 to create one; that first run is a measurement, not a verdict.
 
+Human-mode checks report progress on stderr every five seconds during long
+runs. `--json` is quiet by default. Set `BL_CHECK_PROGRESS=0` to turn progress
+off or `BL_CHECK_PROGRESS=1` to enable it for JSON and add per-file timings.
+
 ```beam-lisp
 (ns bl.check
   (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [deodorant] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance] [system.undefined :as undefined] [bl.test :as bt] [reload.ward :as ward] [reader-node :as rn]))
@@ -246,28 +250,39 @@ keeps the cost one analysis per file instead of one per function.
           (assoc (unreadable-metrics path digest)
                  :analysis-error {:stage :analysis :message (pr-str error)}))))))
 
+(defn- analyze-input [path src digest]
+  (activity/with-operation :check {:subject path :path path :source digest}
+    (fn []
+      (BeamLisp.Loader/with_declaration_snapshot
+        (fn []
+          (let [result (analyze-source* path src digest)]
+            (when (:unreadable result) (activity/mark! :failed))
+            result))))))
+
 (defn analyze-source
   "Diagnostics, always-current house rules and function facts for one source."
   [path src]
-  (let [digest (sha256 src)]
-    (activity/with-operation :check {:subject path :path path :source digest}
-      (fn []
-        (BeamLisp.Loader/with_declaration_snapshot
-          (fn []
-            (let [result (analyze-source* path src digest)]
-              (when (:unreadable result) (activity/mark! :failed))
-              result)))))))
+  (analyze-input path src (sha256 src)))
+
+(defn- read-input [p]
+  (try
+    (let [source (BeamLisp.Loader/read_source p)]
+      {:source source :digest (sha256 source)})
+    (catch error {:read-error (pr-str error)})))
 
 (defn- source-metrics
   "Read one path and measure it. A file that cannot be read at all is a metric,
    never a crash: the gate must survive the one bad file among a thousand."
-  [p]
+  [p captured]
   (let [progress? (= "1" (System/get_env "BL_CHECK_PROGRESS"))
         started (System/monotonic_time :millisecond)
         path (u/rel-path p)]
     (when progress? (u/io-err (str "bl check: analyzing " path)))
     (let [result (try
-                   (analyze-source path (BeamLisp.Loader/read_source p))
+                   (let [{:keys [source digest read-error]} (or captured (read-input p))]
+                     (if read-error
+                       (assoc (unreadable-metrics path nil) :analysis-error {:stage :read :message read-error})
+                       (analyze-input path source digest)))
                    (catch error
                      (assoc (unreadable-metrics path nil)
                             :analysis-error {:stage :read :message (pr-str error)})))]
@@ -279,11 +294,13 @@ keeps the cost one analysis per file instead of one per function.
 (defn- sum-by [k files]
   (reduce + 0 (map (fn [f] (get f k)) files)))
 
-(defn analyze-paths
-  "Analyze every path: `{:files [...] :metrics {...}}`. The metrics are the
-   aggregate a baseline records."
-  [paths]
-  (let [files (into [] (map source-metrics paths))]
+(defn- analyze-path-inputs [entries progress]
+  (let [files (mapv (fn [[p captured]]
+                      (when progress (swap! progress assoc :path (u/rel-path p)))
+                      (let [facts (source-metrics p captured)]
+                        (when progress (swap! progress update :done inc))
+                        facts))
+                    entries)]
     {:files files
      :metrics {:files (count files)
                :fns (sum-by :fns files)
@@ -294,6 +311,11 @@ keeps the cost one analysis per file instead of one per function.
                :smells (sum-by :smells files)
                :unreadable (count (filter (fn [f] (:unreadable f)) files))
                :unavailable (count (filter (fn [f] (seq (:unavailable f))) files))}}))
+
+(defn analyze-paths
+  "Analyze every path. The report contains file results and aggregate metrics."
+  [paths]
+  (analyze-path-inputs (map (fn [p] [p nil]) paths) nil))
 ```
 
 ## The baseline on disk
@@ -418,22 +440,24 @@ baseline has never seen it. Selecting by content is also more accurate than a
 gate wants.
 
 ```beam-lisp
-(defn- content-sha
-  "The sha256 of a source's loadable content, or nil when the file cannot be
-   read at all — a nil never matches a recorded sha, so the file counts as
-   changed and the analysis reports it as unreadable."
-  [p]
-  (try (sha256 (BeamLisp.Loader/read_source p)) (catch _ nil)))
+(defn- changed-inputs [base paths progress]
+  (let [known (:files base)]
+    (into []
+          (keep (fn [p]
+                  (let [path (u/rel-path p)
+                        _ (when progress (swap! progress assoc :path path))
+                        input (read-input p)
+                        digest (:digest input)]
+                    (when progress (swap! progress update :done inc))
+                    (when (or (nil? digest) (not= (:sha (get known path)) digest))
+                      [p input]))))
+          paths)))
 
 (defn changed-paths
   "The paths whose content differs from the baseline's recorded sha, or that the
    baseline does not know. The selector `bl check --changed` uses."
   [base paths]
-  (let [known (:files base)]
-    (into [] (filter (fn [p]
-                       (let [e (get known (u/rel-path p))]
-                         (or (nil? e) (not= (:sha e) (content-sha p)))))
-                     paths))))
+  (mapv first (changed-inputs base paths nil)))
 ```
 
 ## The hook
@@ -520,10 +544,66 @@ code carries the verdict.
 (defn- emit-report [st report human]
   (u/emit st (if (:json st) (json-report report) report) human))
 
-(defn run
-  "`bl check [PATH…] [--changed] [--update] [--fix] [--json] [--install-hook]`.
-   Exit 0 when nothing regressed, 1 when something did, 2 on a usage error."
-  [args st]
+(defn- render-progress [{:keys [label total done path]} started]
+  (let [seconds (quot (- (System/monotonic_time :millisecond) started) 1000)]
+    (str "bl check: " label
+         (when (and total (pos? total))
+           (let [filled (quot (* done 20) total)]
+             (str " [" (apply str (repeat filled "#"))
+                  (apply str (repeat (- 20 filled) "-")) "] " done "/" total)))
+         " · " seconds "s elapsed"
+         (when path (str " · " path)))))
+
+(defn- progress-loop [owner state started]
+  (let [ref (Process/monitor owner)]
+    (loop []
+      (receive
+        [:stop] nil
+        [:DOWN seen :process _pid _reason] :when (= seen ref) nil
+        (after 5000
+          (u/io-err (render-progress @state started))
+          (recur))))))
+
+(defn- with-progress [st f]
+  (let [setting (System/get_env "BL_CHECK_PROGRESS")]
+    (if (or (= setting "0") (and (:json st) (not= setting "1")))
+      (f nil)
+      (let [state (atom {:label "Finding sources"})
+            started (System/monotonic_time :millisecond)
+            owner (erlang/self)
+            worker (erlang/spawn_monitor (fn [] (progress-loop owner state started)))
+            pid (elem worker 0)
+            ref (elem worker 1)]
+        (try
+          (u/io-err "bl check: finding sources. The first deep check can take a while as the compiler analyzes the selected files.")
+          (f state)
+          (finally
+            (erlang/send pid (tuple :stop))
+            (receive [:DOWN seen :process _pid _reason] :when (= seen ref) nil)))))))
+
+(defn- set-phase! [progress label total]
+  (when progress
+    (reset! progress {:label label :total total :done 0})))
+
+(defn- measure [paths base st progress]
+  (let [changed? (and (:changed st) (not (:update st)) (some? base))
+        entries (if changed?
+                  (do (set-phase! progress "Comparing sources with the baseline" (count paths))
+                      (changed-inputs base paths progress))
+                  (mapv (fn [p] [p nil]) paths))
+        total (count entries)]
+    (set-phase! progress "Analyzing sources" total)
+    (when (and progress (pos? total))
+      (u/io-err (str "bl check: analyzing " (u/plural total "source file")
+                     (when changed? " changed since the baseline") ".")))
+    (let [started (System/monotonic_time :millisecond)
+          report (activity/with-cli (fn [] (analyze-path-inputs entries progress)))]
+      (when (and progress (>= (- (System/monotonic_time :millisecond) started) 5000))
+        (u/io-err (render-progress (assoc @progress :label "Analysis complete" :path nil) started)))
+      (set-phase! progress "Preparing the report" nil)
+      report)))
+
+(defn- run-check [args st progress]
   (u/register-paths st)
   ;; Publishing the output encoder after analysis would invalidate the first
   ;; document's definition context and waste its freshly computed result.
@@ -541,16 +621,13 @@ code carries the verdict.
           ;; measure what remains. A file the fixer cannot read is reported and
           ;; the check continues.
           (when (:fix st)
+            (set-phase! progress "Fixing safe lint findings" nil)
             (let [fixed (fix/fix-paths (lint/tier-rules "safe") paths)]
               (u/each (fn [f] (u/io-err (str "bl check --fix: " (:path f) ": " (:error f))))
                       (:failed fixed))))
           (let [baseline-path (u/resolve baseline-name)
                 base (read-baseline baseline-path)
-                selected (cond
-                           (:update st) paths
-                           (:changed st) (if (nil? base) paths (changed-paths base paths))
-                           :else paths)
-                report (activity/with-cli #(analyze-paths selected))]
+                report (measure paths base st progress)]
             (cond
               (:update st)
               (do (write-baseline! baseline-path report)
@@ -570,3 +647,11 @@ code carries the verdict.
                     ok (empty? regs)]
                 (emit-report st (assoc report :ok ok :regressions regs) render)
                 (if ok 0 1)))))))))
+
+(defn run
+  "`bl check [PATH…] [--changed] [--update] [--fix] [--json] [--install-hook]`.
+   Exit 0 when nothing regressed, 1 when something did, 2 on a usage error."
+  [args st]
+  (if (:install-hook st)
+    (run-check args st nil)
+    (with-progress st (fn [progress] (run-check args st progress)))))
