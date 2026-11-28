@@ -5543,14 +5543,25 @@
         stamped (when (and (erlang/is_tuple stamp) (erlang/== :ok (elem stamp 0))
                            (erlang/is_tuple (elem stamp 1)) (erlang/== :v2 (elem (elem stamp 1) 0)))
                   (elem stamp 1))
-        envs (lists/usort (Enum/map rows (fn [r] (elem r 0))))]
+        sorted (lists/sort rows)
+        envs (lists/usort (Enum/map rows (fn [r] (elem r 0))))
+        ;; The digest is a table scan; a namespace's rows (each env's
+        ;; generation) name one state of it, so one scan serves every unit
+        ;; keyed against that state.
+        current (fn []
+                  (let [memo (tuple :bl_realm_unit_defs dep sorted)
+                        hit (ets/lookup :beam_lisp_vars memo)]
+                    (if (erlang/== (list) hit)
+                      (let [d (realm_unit_definitions envs dep)]
+                        (ets/insert :beam_lisp_vars (tuple memo d)) d)
+                      (elem (erlang/hd hit) 1))))]
     (cond
-      (and stamped (erlang/== (lists/sort rows) (elem stamped 1))) true
+      (and stamped (erlang/== sorted (elem stamped 1))) true
       (erlang/== nil stamped)
-        (or (erlang/== nil (realm_unit_definitions envs dep))
+        (or (erlang/== nil (current))
             (do (realm_unit_timed ns :refuse-unstamped (fn [] false))
                 (realm_unit_timed dep :unstamped-dep (fn [] false))))
-      (erlang/== (elem stamped 2) (realm_unit_definitions envs dep)) true
+      (erlang/== (elem stamped 2) (current)) true
       :else
         (do (realm_unit_timed ns :refuse-drift (fn [] false))
             (realm_unit_timed dep :drifted-dep (fn [] false))))))
@@ -5821,10 +5832,17 @@
            (Enum/empty? (maps/get :shadow (or (maps/get :decl realm nil) (maps/new)) (list))))
     (let [context (BeamLisp.Env/namespace_generations
                     (list "core" "sugar" "rt" "compiler" "lower" "lower-core" "anf"))
-          ;; Own compiler overrides decline.
+          ;; Own compiler overrides decline. An override is a definition table
+          ;; the realm holds for a compiler namespace; its generation counter
+          ;; alone also moves for loader bookkeeping that names it (a realm
+          ;; that resolved `core` to the VM's copy records `{:realm_tier
+          ;; "core"}`), which defines nothing.
           context (and context
                        (Enum/all? context (fn [row]
-                         (or (erlang/== :global (elem row 0)) (erlang/== 0 (elem row 2))))))
+                         (or (erlang/== :global (elem row 0)) (erlang/== 0 (elem row 2))
+                             (and (erlang/is_binary (elem row 1))
+                                  (erlang/not (ets/member :beam_lisp_vars
+                                                (tuple (elem row 0) :ns_defs (elem row 1)))))))))
           keyed (if context (realm_unit_timed ns :key (fn [] (realm_unit_key ns target realm content)))
                   (realm_unit_timed ns :refuse-context (fn [] nil)))]
       (if (erlang/== nil keyed) :no_module
