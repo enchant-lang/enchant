@@ -165,13 +165,15 @@
         {:summaries summaries :bodies bodies :known known :forms (:forms program)
          :context (when (= context (memo-context)) context)}))))
 
+(defn- analyzed-document [src digest]
+  (activity/with-operation :editor
+    {:subject "Document" :source digest :document-slot (first (Process/get :lsp/document-memo))}
+    (fn [] (analyzed* src digest))))
+
 (defn analyzed
   "One exact-source program shared by diagnostics and projections; records actual work when enabled."
   [src]
-  (let [digest (sha256-hex src)]
-    (activity/with-operation :editor
-      {:subject "Document" :source digest :document-slot (first (Process/get :lsp/document-memo))}
-      (fn [] (analyzed* src digest)))))
+  (analyzed-document src (sha256-hex src)))
 
 (defn retained-forms [digest]
   (when-let [revision (memo-context)]
@@ -743,8 +745,8 @@
    checker, the inter-procedural checker, and (extensible) any other engine.
    Returns a list of {:msg :line :col :end-col ...} ready to render as squiggles.
    Env-scoped so ward forks isolate (BUG-041)."
-  [src ns a ambient?]
-  (let [k (tuple (env/id) ns (sha256-hex src))]
+  [src digest ns a ambient?]
+  (let [k (tuple (env/id) ns digest)]
     ; Ambient engine warnings (recorded between checks, e.g. a positionless
     ; diagnostic) are SESSION state, not source state: merged after the memo,
     ; never cached — and per-process, so a suite file sees only its own.
@@ -774,8 +776,9 @@
   ([src ns] (check-document src ns {:ambient? true}))
   ([src ns options]
   (ready-document!)
-  (let [a (analyzed src)]
-    {:analysis a :diagnostics (diagnostics-from-bundle src ns a (:ambient? options true))})))
+  (let [digest (sha256-hex src)
+        a (analyzed-document src digest)]
+    {:analysis a :diagnostics (diagnostics-from-bundle src digest ns a (:ambient? options true))})))
 
 (defn diagnostics [src ns] (:diagnostics (check-document src ns)))
 

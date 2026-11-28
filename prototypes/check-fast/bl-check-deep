@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Experiment in reusing full SDK check reports for byte-identical inputs."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import runpy
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import time_ns
+
+TOOL_DIR = Path(__file__).resolve().parent
+CHECKOUT = TOOL_DIR.parent.parent
+WORKER = TOOL_DIR / "deep-worker.bl"
+WIRE_PREFIX = "CHECK-PROTOTYPE "
+STAMP_SETTLE_NS = 2_000_000_000
+SOURCE_PATHS = runpy.run_path(str(TOOL_DIR / "bl-check"))["source_paths"]
+OVERLAY_UNITS = {
+    "data.worklist": "lib/data/worklist.bl",
+    "system.ir": "lib/system/ir.bl",
+    "system.footprint": "lib/system/footprint.bl",
+    "system.summary": "lib/system/summary.bl",
+    "system.analyze": "lib/system/analyze.bl",
+    "system.typecheck": "lib/system/typecheck.bl",
+    "system.undefined": "lib/system/undefined.bl",
+    "lsp": "lib/lsp.bl",
+    "bl.check": "std/bl/check.bl.md",
+}
+VERDICT_FIELDS = (
+    "path", "diagnostics", "smells", "unreadable", "unavailable",
+    "pure-fns", "terminates-fns", "eligible-fns",
+)
+METRICS = ("fns", "pure", "terminates", "eligible", "diagnostics", "smells", "unreadable")
+
+
+def find_sources(targets):
+    return sorted({path.absolute() for target in targets for path in SOURCE_PATHS(Path(target))})
+
+
+def sdk_product(selection):
+    prepared = CHECKOUT / ".bl/check-deep-optimized-sdk"
+    default = prepared if prepared.is_dir() else CHECKOUT / ".bl/sdks/current-sdk"
+    sdk = (Path(selection) if selection else default).resolve()
+    if not sdk.is_relative_to("/nix/store") or not (sdk / "bin/bl-cold").is_file():
+        raise ValueError("an already prepared checkout SDK is required")
+    if not (sdk / "image/priv/lib/system/undefined.bl").is_file():
+        raise ValueError("this SDK predates the release branch’s check changes; select its prepared SDK with --sdk")
+    return sdk
+
+
+def overlay_sources(sdk):
+    changed = {}
+    for namespace, relative in OVERLAY_UNITS.items():
+        source = (CHECKOUT / "priv" / relative).read_bytes()
+        if source != (sdk / "image" / "priv" / relative).read_bytes():
+            changed[namespace] = relative, source
+    return changed
+
+
+def compact_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def cache_key(profile, path, content_digest):
+    return digest(json.dumps([profile, path, content_digest]).encode())
+
+
+def file_stamp(stat):
+    return str((stat.st_dev, stat.st_ino, stat.st_mode, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+
+
+def read_input(path):
+    began = time_ns()
+    with path.open("rb") as source:
+        before = os.fstat(source.fileno())
+        content = source.read()
+        after = os.fstat(source.fileno())
+    stamp = file_stamp(before)
+    settled = max(before.st_mtime_ns, before.st_ctime_ns) <= began - STAMP_SETTLE_NS
+    return content, digest(content), stamp if settled and stamp == file_stamp(after) else None
+
+
+def read_reports(db, keys, baseline):
+    keys = list(keys)
+    reports = {}
+    for index in range(0, len(keys), 500):
+        batch = keys[index:index + 500]
+        slots = ",".join("?" for _ in batch)
+        rows = db.execute(f"""
+            SELECT f.key, f.file, v.regressions
+            FROM file_facts AS f
+            LEFT JOIN file_verdicts AS v ON v.key = f.key AND v.baseline = ?
+            WHERE f.key IN ({slots})
+        """, [baseline, *batch])
+        reports.update({key: (file, verdict) for key, file, verdict in rows})
+    return reports
+
+
+def captured_inputs(paths, profile, baseline, db, verify_bytes, cached_only):
+    paths_by_name = {os.path.relpath(path): path for path in paths}
+    # Same settled-inode rule as the checkout digest cache. A timestamp that
+    # was racy at capture time is never admitted. --verify-bytes bypasses it.
+    recorded = {} if verify_bytes else {
+        path: (stamp, content_digest) for path, stamp, content_digest
+        in db.execute("SELECT path, stamp, digest FROM source_digests")
+    }
+    known = {}
+    for relative, path in paths_by_name.items():
+        row = recorded.get(relative)
+        if row and row[0] == file_stamp(path.stat()):
+            known[relative] = cache_key(profile, relative, row[1])
+
+    cache = read_reports(db, known.values(), baseline)
+    to_read = [
+        path for path in paths_by_name
+        if path not in known or (not cached_only and known[path] not in cache)
+    ]
+    captures = {}
+    if to_read:
+        with ThreadPoolExecutor(max_workers=min(32, len(to_read))) as workers:
+            captures = dict(zip(to_read, workers.map(read_input, (paths_by_name[path] for path in to_read))))
+    keys = {path: cache_key(profile, path, info[1]) for path, info in captures.items()}
+    cache.update(read_reports(db, (key for key in keys.values() if key not in cache), baseline))
+    known.update(keys)
+    updates = [(path, stamp, content_digest)
+               for path, (_, content_digest, stamp) in captures.items() if stamp is not None]
+    if updates:
+        db.executemany("INSERT OR REPLACE INTO source_digests VALUES (?, ?, ?)", updates)
+        db.commit()
+
+    reports, misses = {}, {}
+    for path, key in known.items():
+        row = cache.get(key)
+        if row:
+            file, verdict = row
+            reports[path] = {
+                "file": json.loads(file),
+                "regressions": json.loads(verdict) if verdict is not None else ([] if baseline is None else None),
+            }
+        else:
+            misses[path] = (key, captures[path][0] if path in captures else None)
+    return reports, misses, known
+
+
+@contextmanager
+def worker_session(sdk, worker, overlay):
+    with ExitStack() as stack:
+        folder = stack.enter_context(TemporaryDirectory(prefix="bl-check-deep-"))
+        scratch = Path(folder)
+        (scratch / "worker.bl").write_bytes(worker)
+        (scratch / "snapshots").mkdir()
+        (scratch / "home").mkdir()
+
+        # Only SDK-owned providers and rule defaults are in scope for this experiment.
+        command_env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(scratch / "home"),
+            "LANG": "C.UTF-8",
+            "ERL_FLAGS": "+S 4:4",
+        }
+        command = [sdk / "bin/bl-cold", "run", "worker.bl"]
+        if overlay:
+            overlay_folder = stack.enter_context(TemporaryDirectory(prefix="check-overlay-", dir=CHECKOUT / ".bl"))
+            priv = Path(overlay_folder) / "priv"
+            manifest = []
+            for namespace, (relative, content) in overlay.items():
+                path = priv / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+                manifest.append({"namespace": namespace, "file": str(path), "priv": str(priv)})
+            (scratch / "overlay.json").write_text(json.dumps(manifest), encoding="utf-8")
+            command.extend(["--", "overlay.json"])
+            command_env["BL_CHECKOUT_ROOT"] = str(CHECKOUT)
+        with subprocess.Popen(
+            command,
+            cwd=scratch,
+            env=command_env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        ) as process:
+            try:
+                yield scratch, process
+            except BaseException:
+                if process.poll() is None:
+                    process.terminate()
+                raise
+            else:
+                process.stdin.close()
+                if process.wait() != 0:
+                    raise ValueError(f"diagnostic worker exited {process.returncode}")
+
+
+def regression_input(file):
+    return {
+        **{field: file[field] for field in VERDICT_FIELDS if field in file},
+        "undefined-vars": [
+            {field: finding[field] for field in ("ns", "var", "line")}
+            for finding in file.get("undefined-vars", [])
+        ],
+    }
+
+
+def refresh(session, baseline_bytes, baseline, db, jobs, files, misses, keys):
+    comparisons = [path for path, row in files.items() if row["regressions"] is None]
+    print(f"Analyze {len(misses)} files · compare {len(comparisons)} retained reports", file=sys.stderr)
+    scratch, process = session
+    baseline_path = scratch / ".bl-check.edn"
+    if baseline_bytes is None:
+        baseline_path.unlink(missing_ok=True)
+    else:
+        baseline_path.write_bytes(baseline_bytes)
+    entries = sorted([*misses, *comparisons])
+    for offset in range(0, len(entries), 64):
+        batch = entries[offset:offset + 64]
+        manifest = []
+        for index, path in enumerate(batch):
+            if path in files:
+                manifest.append({"path": path, "retained": regression_input(files[path]["file"])})
+            else:
+                # Keep the loader's original shebang and literate extraction.
+                suffix = next(s for s in (".bl.md", ".bl.org", ".bl", ".cljc", ".clj") if path.endswith(s))
+                snapshot = scratch / "snapshots" / f"{index}{suffix}"
+                snapshot.write_bytes(misses[path][1])
+                manifest.append({"path": path, "snapshot": str(snapshot)})
+        process.stdin.write(compact_json({"sources": manifest, "jobs": jobs, "baseline": baseline}) + "\n")
+        process.stdin.flush()
+        collect_batch(process, batch, files, keys, baseline, db)
+        if len(entries) > 64:
+            print(f"{offset + len(batch)}/{len(entries)} reports prepared", file=sys.stderr)
+    return len(comparisons)
+
+
+def collect_batch(process, batch, files, keys, baseline, db):
+    remaining = set(batch)
+    for line in process.stdout:
+        if not line.startswith(WIRE_PREFIX):
+            print(line, end="", file=sys.stderr)
+            continue
+        payload = line[len(WIRE_PREFIX):]
+        if payload == "DONE\n":
+            break
+        result = json.loads(payload)
+        path = result["path"]
+        if path not in remaining:
+            raise ValueError(f"unexpected diagnostic result for {path}")
+        remaining.remove(path)
+        key = keys[path]
+        file = result.get("file")
+        if file is None:
+            file = files[path]["file"]
+        elif result["cacheable"]:
+            db.execute("INSERT OR REPLACE INTO file_facts VALUES (?, ?)", (key, compact_json(file)))
+        regressions = result["regressions"]
+        if result["cacheable"] and baseline is not None:
+            db.execute("INSERT OR REPLACE INTO file_verdicts VALUES (?, ?, ?)",
+                       (key, baseline, compact_json(regressions)))
+        files[path] = {"file": file, "regressions": regressions}
+    else:
+        raise ValueError("diagnostic worker exited before completing its batch")
+    if remaining:
+        raise ValueError(f"diagnostic worker omitted {len(remaining)} reports")
+    db.commit()
+
+
+def report(files, pending, hits, baseline, compared):
+    rows = [row for _, row in sorted(files.items())]
+    facts = [row["file"] for row in rows]
+    regressions = [message for row in rows for message in (row["regressions"] or [])]
+    baseline_pending = [row["file"]["path"] for row in rows if row["regressions"] is None]
+    return {
+        "files": facts,
+        "regressions": regressions,
+        "metrics": {"files": len(facts), **{field: sum(file[field] for file in facts) for field in METRICS}},
+        "cache_hits": hits,
+        "compared_cached_facts": compared,
+        "pending": sorted(pending),
+        "baseline_pending": baseline_pending,
+        "ok": None if pending or baseline_pending or baseline is None else not regressions,
+    }
+
+
+def show(result):
+    for file in result["files"]:
+        path = file["path"]
+        for diagnostic in file.get("diagnostic-info", []):
+            print(f"{path}:{diagnostic.get('line', 0)}: {diagnostic.get('msg', diagnostic)}")
+        for smell in file.get("smell-info", []):
+            print(f"{path}:{smell['line']}: {smell['name']}")
+        if error := file.get("analysis-error"):
+            print(f"{path}: {error['message']}")
+    for regression in result["regressions"]:
+        print(regression)
+    metrics = result["metrics"]
+    print(
+        f"{metrics['files']} checked, {result['cache_hits']} reused, "
+        f"{len(result['pending'])} pending · {metrics['diagnostics']} diagnostics · {metrics['smells']} smells"
+    )
+    if result["baseline_pending"]:
+        print(f'{len(result["baseline_pending"])} reports await comparison to this baseline')
+    elif result["ok"] is None and not result["pending"]:
+        print("No baseline found. This is a diagnostic report.")
+
+
+def requests(args):
+    if not args.stream:
+        yield args.paths or ["."]
+        return
+    for line in sys.stdin:
+        paths = json.loads(line)
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+            raise ValueError("each stream request must be a JSON array of paths")
+        yield paths or ["."]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paths", nargs="*", help="source files or directories (default: .)")
+    parser.add_argument("--sdk", help="use this prepared immutable checkout SDK selection")
+    parser.add_argument("--overlay", action="store_true", help="install this prototype branch’s analysis changes in the private worker")
+    parser.add_argument("--cache", type=Path, default=Path(".bl/check-deep-prototype.sqlite3"), help="report database path")
+    parser.add_argument("--cached", action="store_true", help="show exact cached reports without starting a worker")
+    parser.add_argument("--json", action="store_true", help="include detailed diagnostics, lint previews and proof facts")
+    parser.add_argument("--verify-bytes", action="store_true", help="rehash every input instead of using settled file stamps")
+    parser.add_argument("--stream", action="store_true", help="accept JSON path arrays over stdin and reuse a worker")
+    parser.add_argument("--jobs", type=int, choices=(1, 2), default=2, help="parallel SDK analysis slots")
+    args = parser.parse_args()
+    if args.stream and args.paths:
+        parser.error("--stream reads paths from stdin")
+    try:
+        sdk = sdk_product(args.sdk)
+        worker = WORKER.read_bytes()
+        overlay = overlay_sources(sdk) if args.overlay else {}
+        engine_id = [str(sdk), digest(worker), {ns: digest(content) for ns, (_, content) in overlay.items()}]
+        baseline_path = Path(".bl-check.edn")
+        database = args.cache
+        database.parent.mkdir(parents=True, exist_ok=True)
+        status = 0
+        session = None
+        with ExitStack() as stack, closing(sqlite3.connect(database, timeout=10)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS file_facts (key TEXT PRIMARY KEY, file TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS file_verdicts
+                       (key TEXT, baseline TEXT, regressions TEXT NOT NULL, PRIMARY KEY (key, baseline))""")
+            db.execute("CREATE TABLE IF NOT EXISTS source_digests (path TEXT PRIMARY KEY, stamp TEXT, digest TEXT)")
+            for targets in requests(args):
+                paths = find_sources(targets)
+                if not paths:
+                    raise ValueError("no source files found")
+                baseline_bytes = baseline_path.read_bytes() if baseline_path.is_file() else None
+                baseline = None if baseline_bytes is None else digest(baseline_bytes)
+                files, pending, keys = captured_inputs(paths, engine_id, baseline, db, args.verify_bytes, args.cached)
+                hits = len(files)
+                compared = 0
+                if not args.cached and (pending or any(row["regressions"] is None for row in files.values())):
+                    if session is None:
+                        session = stack.enter_context(worker_session(sdk, worker, overlay))
+                    compared = refresh(session, baseline_bytes, baseline, db, args.jobs, files, pending, keys)
+                    pending = {}
+                result = report(files, pending, hits, baseline, compared)
+                if args.json or args.stream:
+                    print(compact_json(result), flush=True)
+                else:
+                    show(result)
+                if pending or result["baseline_pending"]:
+                    status = 2
+                elif result["regressions"] or result["metrics"]["unreadable"]:
+                    status = max(status, 1)
+        return status
+    except (OSError, ValueError, sqlite3.Error) as error:
+        parser.exit(2, f"bl-check-deep: {error}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

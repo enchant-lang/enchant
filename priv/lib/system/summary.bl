@@ -50,24 +50,21 @@
 
 (declare calls-in)
 
-(defn- calls-all [nodes]
-  (reduce (fn [s n] (into s (calls-in n))) #{} nodes))
-
 (defn calls-in
-  "The set of callee keys invoked anywhere under `n`: a user call yields its
-   name, a host op yields [mod fun], a higher-order call yields [:flow v].
-   Read through system.ir/call-site, so a call is the SAME call whether the
-   compiler emitted the callable ABI (RT.invoke of a cons-packed chain) or a
-   direct-call rewrite emitted a native :apply (args already unpacked) — the
-   callee and argument nodes are read identically in both. The compiled
-   loop/recur/scaffold :apply control forms are not calls and are skipped."
-  [n]
-  (if-not (ir/node? n) #{}
-    (let [cs (ir/call-site n)]
-      (if (nil? cs)
-        (calls-all (ir/child-nodes n))
-        (let [k (callee-key cs)]
-          (into (if (nil? k) #{} #{k}) (calls-all (cons (:callee cs) (:args cs)))))))))
+  "Callee keys in executable order over the canonical invocation shape.
+   A native-list stack avoids generating a set for every intermediate node."
+  [root]
+  (loop [pending (list root) calls #{}]
+    (if (erlang/== pending ()) calls
+      (let [node (erlang/hd pending) remaining (erlang/tl pending)]
+        (if-not (ir/node? node)
+          (recur remaining calls)
+          (if-let [cs (ir/call-site node)]
+            (let [key (callee-key cs)
+                  children (BeamLisp.CompilerData/eager_to_list (:args cs))]
+              (recur (cons (:callee cs) (lists/append children remaining))
+                     (if (nil? key) calls (conj calls key))))
+            (recur (lists/append (ir/child-nodes node) remaining) calls)))))))
 
 ; ── return tagset over ANF ────────────────────────────────────────────────
 ;
@@ -107,13 +104,19 @@
    :returns}. Public entry for consumers (system.typecheck) that need a single
    node's inferred return type. Sound: unresolved shapes yield the full tagset."
   [known n]
-  (returns known n))
+  (returns (fn [name] (get known name all-tags)) n))
 
-(defn- returns [known n]
- (let [budget (atom 100000)]
+(defn returns-with
+  "Infer the node's return type using the caller's by-name tag lookup."
+  [lookup node]
+  (returns lookup node))
+
+(defn- returns [lookup n]
+ (let [budget (atomics/new 1 (list))
+       _ (atomics/put budget 1 100000)]
   (letfn [(join [a b] (into a b))
           (walk [n locals loops]
-           (if (or (neg? (swap! budget dec)) (not (ir/node? n))) all-tags
+           (if (or (erlang/< (atomics/sub_get budget 1 1) 0) (not (ir/node? n))) all-tags
             (cond
              (= :lit (:op n)) (let [tag (lit-tag (:val n))] (if tag #{tag} all-tags))
              (= :var (:op n)) (get locals (:name n) all-tags)
@@ -156,9 +159,9 @@
               (if-let [edge (get loops (:name (:fn (:fn n))))]
                (do (swap! edge #(mapv join % (mapv (fn [arg] (walk arg locals loops)) (ir/recur-vals n)))) #{})
                all-tags)
-             (contains? #{:invoke :apply} (get (ir/call-site n) :mode))
+             (or (= :invoke (:op n)) (= :apply (:op n)))
               (let [callee (:callee (ir/call-site n))]
-               (if (= :global (:op callee)) (get known (ir/global-key callee) all-tags) all-tags))
+               (if (= :global (:op callee)) (lookup (ir/global-key callee)) all-tags))
              (contains? #{:arith :remote} (:op n))
               (let [target (if (= :arith (:op n)) [:erlang (:bif n)] [(:mod n) (:fun n)])
                     args (mapv #(walk % locals loops) (:args n))]
@@ -169,9 +172,14 @@
                 :else (get host-return target all-tags)))
              :else all-tags)))]
    (let [result (walk n {} {})]
-    (if (neg? @budget) all-tags result)))))
+    (if (erlang/< (atomics/get budget 1) 0) all-tags result)))))
 
 ; ── the summary of one function ───────────────────────────────────────────
+
+(defn structural-termination?
+  "A body-only termination result. It is independent of the summary worklist."
+  [body]
+  (terminates? body))
 
 (defn summarize
   "Summarize function body `anf-body`. `known` {fn-name → :returns} flows callee
@@ -182,7 +190,7 @@
   ([known fp-resolve anf-body]
    {:footprint  (fp/fp-anf ir/empty-aliases fp-resolve anf-body)
     :terminates (terminates? anf-body)
-    :returns    (returns known anf-body)
+    :returns    (returns-tag known anf-body)
     :calls      (calls-in anf-body)}))
 
 (defn- terminates? [n]

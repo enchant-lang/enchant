@@ -1,0 +1,83 @@
+;; Reuse the SDK's original diagnostic engines and regression rules.
+(ns check-prototype.worker
+  (:require [bl.check :as check] [bl.json :as json]))
+
+(when-let [manifest (first (BeamLisp/argv))]
+  (doseq [entry (json/decode (File/read! manifest))]
+    (let [result (BeamLisp.Env/install_dev_sdk_unit!
+                   (get entry "namespace") (get entry "file") (get entry "priv"))]
+      (when (:held result)
+        (throw (ex-info "Prototype overlay unit is held" result))))))
+
+(defn- select-wire-keys [file ks]
+  (reduce (fn [out k] (assoc out k (get file (name k)))) {} ks))
+
+(defn- regression-facts [file]
+  (assoc (select-wire-keys file [:path :diagnostics :smells :unreadable :unavailable
+                                :pure-fns :terminates-fns :eligible-fns])
+         :undefined-vars (mapv (fn [d] (select-wire-keys d [:ns :var :line]))
+                               (get file "undefined-vars"))))
+
+(defn- compare-facts [base facts]
+  (if base (check/file-regressions (get (:files base) (:path facts)) facts) []))
+
+(defn- capture [base projection entry]
+  (let [path (get entry "path")]
+    (if-let [file (get entry "retained")]
+      {:path path :regressions (compare-facts base (regression-facts file)) :cacheable true}
+      (let [read-result (try (tuple :ok (BeamLisp.Loader/read_source (get entry "snapshot")))
+                             (catch error (tuple :error error)))
+            source (when (= :ok (elem read-result 0)) (elem read-result 1))
+            facts (if source (check/analyze-source path source)
+                    (assoc ((BeamLisp.Env/fetch_exact! "bl.check" "unreadable-metrics") path nil)
+                           :analysis-error {:stage :read :message (pr-str (elem read-result 1))}))
+            report (projection {:files [facts]})
+            ;; Missing namespaces remain unavailable in this immutable SDK-only
+            ;; provider context. Reader failures follow from the source bytes.
+            ;; Other engine or I/O failures may be transient.
+            cacheable (or (nil? (:analysis-error facts))
+                          (boolean (seq (:unavailable facts)))
+                          (try (some? (:error (BeamLisp.Ns.Reader/read source {:diagnostics :collect})))
+                               (catch _ false)))]
+        {:path path :file (first (:files report))
+         :regressions (compare-facts base facts) :cacheable cacheable}))))
+
+(defn- write-result [result]
+  (println (str "CHECK-PROTOTYPE " (json/encode result))))
+
+(defn- report-batch [request base]
+  (let [manifest (get request "sources")
+        jobs (get request "jobs")
+        projection (BeamLisp.Env/fetch_exact! "bl.check" "json-report")
+        compute (fn [entry] (capture base projection entry))]
+    ;; Finish lazy provider initialization in the request process before
+    ;; offering subsequent documents to the shared analysis slots.
+    (write-result (compute (first manifest)))
+    (if (= jobs 1)
+      (doseq [entry (rest manifest)] (write-result (compute entry)))
+      (let [environment (BeamLisp.Env/env_id)
+            stream (Task/async_stream (rest manifest)
+                     (fn [entry] (BeamLisp.Env/with_env environment (fn [] (compute entry))))
+                     (list (tuple :max_concurrency jobs) (tuple :timeout :infinity)
+                           (tuple :ordered false)))]
+        (Enum/each stream
+          (fn [result]
+            (if (= :ok (elem result 0))
+              (write-result (elem result 1))
+              (throw (ex-info "A diagnostic task failed" {:reason (elem result 1)})))))))
+    (println "CHECK-PROTOTYPE DONE")))
+
+(defn- read-baseline! []
+  (let [base (check/read-baseline ".bl-check.edn")]
+    (when (and (File/exists? ".bl-check.edn") (nil? base))
+      (throw (ex-info "Could not read the captured baseline" {})))
+    base))
+
+(loop [previous-id nil previous-base nil]
+  (let [line (IO/read :stdio :line)]
+    (when-not (= :eof line)
+      (let [request (json/decode line)
+            id (get request "baseline")
+            base (if (= id previous-id) previous-base (read-baseline!))]
+        (report-batch request base)
+        (recur id base)))))

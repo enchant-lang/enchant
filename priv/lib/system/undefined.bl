@@ -67,27 +67,50 @@
                   :else []))))
 
 (defn- clause-children [clause]
-  (filter some? (list (:guard clause) (:body clause))))
+  (lists/filter (fn [child] (some? child)) (list (:guard clause) (:body clause))))
 
 (defn- anf-children
   "Executable children, including the clauses a literal carries as data."
   [node]
   (let [op (:op node)]
     (cond
-      (= :lit op) (mapcat clause-children (embedded-clauses (:val node) []))
+      (= :lit op) (BeamLisp.CompilerData/eager_mapcat clause-children (embedded-clauses (:val node) []))
       (= :defn-clause op) (clause-children node)
       :else (ir/child-nodes node))))
 
-(defn- walk [node pos acc]
-  (if-not (ir/node? node) acc
+(def ^:private definers
+  {:Elixir.BeamLisp.Env #{:intern :define_per_env}
+   :Elixir.BeamLisp.Link #{:defvar}
+   :Elixir.BeamLisp.Multi #{:define_multi :define_protocol}})
+
+(defn- lit-string [node] (when (and (= :lit (:op node)) (string? (:val node))) (:val node)))
+
+(defn- record-definition [names node]
+  (let [[namespace-arg name-arg methods-arg] (to-list (:args node))
+        ns (lit-string namespace-arg)
+        name (lit-string name-arg)
+        methods (when (and ns (= :define_protocol (:fun node)) (= :lit (:op methods-arg))
+                           (or (erlang/is_list (:val methods-arg)) (vector? (:val methods-arg))))
+                  (filter string? (to-list (:val methods-arg))))]
+    (cond-> names
+      (and ns name) (conj [ns name])
+      (seq methods) (into (map (fn [method] [ns method]) methods)))))
+
+(defn- walk [node pos facts]
+  (if-not (ir/node? node) facts
     (let [pos (position (:ann node) pos)
           op (:op node)
-          acc (if (= :global op)
-                (conj acc (assoc pos :ns (:ns node) :name (:name node)
-                                     :exact (= :exact (:lookup node))))
-                acc)
-          children (anf-children node)]
-      (reduce (fn [a child] (walk child pos a)) acc children))))
+          facts (cond
+                  (and (= :global op) (some? (:references facts)))
+                  (update facts :references conj
+                    (assoc pos :ns (:ns node) :name (:name node) :exact (= :exact (:lookup node))))
+
+                  (and (= :remote op) (some? (:defined facts))
+                       (contains? (get definers (:mod node) #{}) (:fun node)))
+                  (assoc facts :defined (record-definition (:defined facts) node))
+
+                  :else facts)]
+      (reduce (fn [collected child] (walk child pos collected)) facts (anf-children node)))))
 
 (defn references
   "Every global var reference compiled ANF `node` makes, in source order:
@@ -95,7 +118,7 @@
    (`alias/name`, resolved with `fetch_exact`); otherwise the name resolves in
    `:ns` through its own definitions, refers and core, as `fetch` does."
   ([node] (references node {:line 0 :col 0 :file nil}))
-  ([node pos] (walk node pos [])))
+  ([node pos] (:references (walk node pos {:references []}))))
 
 ;; ── a file that is loaded anyway: evaluate and collect ───────────────────
 
@@ -114,9 +137,12 @@
   (lower/eval-anf (erlang/binary_to_atom (str "Elixir.BeamLisp.Eval.M" (System/unique_integer (list :positive))))
                   node))
 
-(defn- form-references [node form env]
-  (mapv #(assoc % :form form)
-        (references node {:line (or (form-line form) 0) :col 0 :file (:file env)})))
+(defn- form-facts [node form env definitions-only?]
+  (let [origin {:line (or (form-line form) 0) :col 0 :file (:file env)}
+        initial (if definitions-only? {:defined #{}} {:defined #{} :references []})
+        facts (walk node origin initial)]
+    (if definitions-only? facts
+      (update facts :references (fn [refs] (mapv #(assoc % :form form) refs))))))
 
 (defn- form-local-calls [node form env]
   (mapv #(assoc % :ns (:ns env) :form form :file (:file env)
@@ -157,8 +183,6 @@
     (cond-> (dissoc r :form)
       at (assoc :line (first at) :col (second at)))))
 
-(declare definitions-in)
-
 (defn eval-form
   "Compile `form` in `env` once, evaluate it exactly as `Compiler/eval_form`
    does, and return `[value collected]`: `{:references [...] :defined #{}}`.
@@ -168,8 +192,8 @@
    (a `defprotocol` inside a `deftest`)."
   [form env]
   (let [node (c/compile form env)
-        collected {:references (form-references node form env) :defined (definitions-in node #{})
-                   :local-calls (form-local-calls node form env)}]
+        collected (assoc (form-facts node form env false)
+                         :local-calls (form-local-calls node form env))]
     [(evaluate! node) collected]))
 
 (defn collect
@@ -241,7 +265,9 @@
 (defn- implicit? [name context]
   (and (or (contains? runner-names name) (exact? "core" name) (exact? "sugar" name))
        (not (test-only? "core" name context))
-       (let [provider (contributor-of name)]
+       (let [provider (if-let [declarations (:contributor-declarations context)]
+                        (some (fn [[provider names]] (when (get names name) provider)) declarations)
+                        (contributor-of name))]
          (or (nil? provider) (:clj? context) (contains? (:requires context) provider)))))
 
 (defn resolver
@@ -390,26 +416,6 @@
         answer))))
 
 (def ^:private header-heads #{"ns" "in-ns" "require" "alias" "refer" "import" "use" "refer-clojure"})
-(def ^:private definers
-  {:Elixir.BeamLisp.Env #{:intern :define_per_env}
-   :Elixir.BeamLisp.Link #{:defvar}
-   :Elixir.BeamLisp.Multi #{:define_multi :define_protocol}})
-
-(defn- lit-string [node] (when (and (= :lit (:op node)) (string? (:val node))) (:val node)))
-
-(defn- definitions-in [node acc]
-  (if-not (ir/node? node) acc
-    (let [acc (if (and (= :remote (:op node)) (contains? (get definers (:mod node) #{}) (:fun node)))
-                (let [[a b c] (to-list (:args node)) ns (when a (lit-string a)) name (when b (lit-string b))
-                      ;; define_protocol's third argument lists its method names
-                      methods (when (and ns (= :define_protocol (:fun node)) c (= :lit (:op c)) (or (erlang/is_list (:val c)) (vector? (:val c))))
-                                (filter string? (to-list (:val c))))]
-                  (cond-> acc
-                    (and ns name) (conj [ns name])
-                    (seq methods) (into (map (fn [m] [ns m]) methods))))
-                acc)]
-      (reduce (fn [a child] (definitions-in child a)) acc (anf-children node)))))
-
 (defn- head-of [form]
   (let [f (typed/node-form form)]
     (when (= :list (typed/node-tag f))
@@ -573,16 +579,20 @@
       (nil? node) nil
       (or (contains? header-heads head) (and (= "defmacro" head) (not (:js? state))))
       (evaluate! (if (:js? state) (c/compile form base) node)))
-    (-> state
-        (update :references into missing)
-        (update :partial-forms (fnil + 0) (if (nil? node) 1 0))
-        (update :requires into (if (contains? header-heads head) (symbol-names form) #{}))
-        (update :references into (form-references node form env))
-        (update :local-calls into (form-local-calls node form env))
-        (update :defined into (definitions-in node #{}))
-        (update :defined into (protocol-methods form ns))
-        (update :own conj ns)
-        (update :own conj (BeamLisp.Env/current_ns)))))
+    (let [definitions-only? (:definitions-only? state)
+          facts (form-facts node form env definitions-only?)
+          compiled (-> state
+                       (update :partial-forms (fnil + 0) (if (nil? node) 1 0))
+                       (update :requires into (if (contains? header-heads head) (symbol-names form) #{}))
+                       (update :defined into (:defined facts))
+                       (update :defined into (protocol-methods form ns))
+                       (update :own conj ns)
+                       (update :own conj (BeamLisp.Env/current_ns)))]
+      (if definitions-only? compiled
+        (-> compiled
+            (update :references into missing)
+            (update :references into (:references facts))
+            (update :local-calls into (form-local-calls node form env)))))))
 
 (defn compile-forms
   "Compile reader `forms` in the CURRENT env without loading them.
@@ -605,7 +615,7 @@
   [ns]
   (let [path (try (BeamLisp.Loader/source_path ns) (catch _ nil))
         src (when path (try (BeamLisp.Loader/read_source path) (catch _ nil)))
-        k (tuple :system.undefined/provider ns (when src (erlang/phash2 src)))
+        k (tuple :system.undefined/provider path ns (when src (sha256-hex src)))
         hit (Process/get k :none)]
     (cond
       (nil? src) #{}
@@ -622,7 +632,7 @@
                           (BeamLisp.Env/in_ns "user")
                           ;; the provider's own header is replayed, never run: running
                           ;; an `ns` form of a resolvable namespace may load it
-                          (:defined (compile-forms forms path envs {:replay-headers? true}))))
+                          (:defined (compile-forms forms path envs {:replay-headers? true :definitions-only? true}))))
                       (catch _ #{})
                       (finally
                         (BeamLisp.Env/destroy scope)
@@ -637,7 +647,11 @@
   [state]
   (resolver {:defined? (fn [ns name] (contains? (:defined state) [ns name]))
              :own (:own state) :requires (:requires state) :clj? (:clj? state)
-             :test? (:test? state) :test-names (:test-names state)}))
+             :test? (:test? state) :test-names (:test-names state)
+             :contributor-declarations
+             (mapv (fn [provider]
+                     [provider (try (BeamLisp.Loader/source_decls provider) (catch _ nil))])
+                   core-contributors)}))
 
 ; ── one source, isolated ─────────────────────────────────────────────────
 
@@ -669,13 +683,14 @@
           (let [state (merge (compile-forms forms path envs) (select-keys options [:test? :test-names]))
                 refs (:references state)]
             (if (:complete state)
-              (cond-> {:complete true :references (count refs)
-                       :findings (unresolved refs (source-resolver state))
-                       :shadowed-calls (shadowed-findings (:local-calls state) (source-resolver state))}
-                ;; measurement only: what the rule would add if parameters counted
-                (:measure-params? options)
-                (assoc :param-calls (shadowed-findings (:local-calls state) (source-resolver state)
-                                                       #(= :param (:class %)))))
+              (let [resolve (source-resolver state)]
+                (cond-> {:complete true :references (count refs)
+                         :findings (unresolved refs resolve)
+                         :shadowed-calls (shadowed-findings (:local-calls state) resolve)}
+                  ;; measurement only: what the rule would add if parameters counted
+                  (:measure-params? options)
+                  (assoc :param-calls (shadowed-findings (:local-calls state) resolve
+                                                         #(= :param (:class %))))))
               {:complete false :references (count refs) :findings []
                :reason (select-keys state [:error :line])}))))
       (finally
@@ -694,7 +709,7 @@
   ([src] (check-source src nil {}))
   ([src path] (check-source src path {}))
   ([src path options]
-   (try (check-in-fork src path options)
+   (try (BeamLisp.Loader/with_declaration_snapshot (fn [] (check-in-fork src path options)))
      (catch e (uncovered (ex-message e))))))
 
 (defn loaded-findings
