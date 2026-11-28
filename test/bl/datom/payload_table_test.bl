@@ -48,13 +48,17 @@
    (let [raw (erlang/term_to_binary [42 :fixture/value v l/FIRST-TX true])]
     (is (= (slot/decode-slot raw) (l/checked-slot raw)))))))
 
-(deftest undeclared-lanes-and-records-refuse-offline
+(deftest offline-slots-admit-passive-record-values-and-refuse-unsupported-encodings
  (is (= :offline-invalid-slot
         (try (l/checked-slot (erlang/list_to_binary (list 7 1 2 3))) nil
          (catch error (:kind (ex-data error))))))
- (is (= :offline-invalid-slot
-        (try (l/checked-slot (slot/encode-slot [42 :fixture/value (->Impostor 1 "abcd") l/FIRST-TX true])) nil
-         (catch error (:kind (ex-data error)))))))
+ (let [value (->Impostor 1 "abcd")
+       row [42 :fixture/value value l/FIRST-TX true]
+       ordered [42 :fixture/value (maps/put value :member {}) l/FIRST-TX true]]
+  (is (= row (l/checked-slot (slot/encode-slot row))))
+  (is (= :offline-invalid-slot
+         (try (l/checked-slot (slot/encode-slot ordered)) nil
+          (catch error (:kind (ex-data error))))))))
 
 (deftest a-store-written-by-the-runtime-reads-back-offline
  (let [c (d/connect-with (fj/open (s/fresh-path ".payload-table"))
