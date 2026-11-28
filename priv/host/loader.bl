@@ -1075,7 +1075,7 @@
           (erlang/== true (Process/get :bl_artifact_compile))
           (erlang/== :undefined (ets/whereis :beam_lisp_vars))
           (row_present? (tuple :realm_local ns))
-          (row_present? (tuple :realm_tier ns)))
+          (row_present? (tuple :realm_tier_use (tuple ns))))
     :ok
     (let [realm (realm_facts)]
       (if (or (erlang/== nil realm) (loaded_for? ns (BeamLisp.Env/env_id) realm))
@@ -1096,7 +1096,7 @@
               ;; In the declaring env, beside the definitions it is about to
               ;; hold — where `do_load` records a loaded namespace too.
               (if (erlang/== home :tier)
-                (BeamLisp.Env/put_key (tuple :realm_tier ns) true)
+                (BeamLisp.Env/put_key (tuple :realm_tier_use (tuple ns)) true)
                 (BeamLisp.Env/put_key (tuple :realm_local ns) (segment_for ns home realm)))
               :ok)))))))
 
@@ -1475,8 +1475,10 @@
     (BeamLisp.Env/loaded_ns? ns)))
 
 (defn- note_platform_use!
-  "A keyed realm that resolved `ns` to the VM's copy records it once (`{:realm_tier
-   ns}`), so a directory joining its path later cannot shadow it for half the realm."
+  "A keyed realm that resolved `ns` to the VM's copy records it once
+   (`{:realm_tier_use {ns}}`), so a directory joining its path later cannot shadow
+   it for half the realm. The key names no namespace directly: bookkeeping is not
+   a definition and must not move `ns`'s definition generation."
   [ns env realm]
   (when (and (erlang/is_map realm)
              (erlang/not (erlang/== nil (maps/get :key realm nil)))
@@ -1485,9 +1487,9 @@
              (erlang/not (erlang/== true (Process/get :bl_artifact_compile)))
              (erlang/not (erlang/== :undefined (ets/whereis :beam_lisp_vars)))
              (erlang/not (realm_shadows? ns realm))
-             (erlang/not (row_present? (tuple :realm_tier ns)))
+             (erlang/not (row_present? (tuple :realm_tier_use (tuple ns))))
              (erlang/not (row_present? (tuple :realm_local ns))))
-    (BeamLisp.Env/put_key (tuple :realm_tier ns) true))
+    (BeamLisp.Env/put_key (tuple :realm_tier_use (tuple ns)) true))
   :ok)
 
 (defn- shadow_too_late_message
@@ -1547,7 +1549,7 @@
           (Enum/each lib
             (fn [t]
               (let [ns (erlang/element 1 t)]
-                (when (and (row_present? (tuple :realm_tier ns))
+                (when (and (row_present? (tuple :realm_tier_use (tuple ns)))
                            (erlang/not (row_present? (tuple :realm_local ns))))
                   (erlang/error (Elixir.RuntimeError/exception
                                   (shadow_too_late_message ns (erlang/element 2 t) dir)))))))
