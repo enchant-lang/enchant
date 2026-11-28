@@ -505,6 +505,24 @@
                (= :sdk_declaration_stage_load_refused (elem o 0)))
       (elem o 1))))
 
+(defn without-running
+  "Run the analysis `f` with initialization refused, so it loads no provider
+   code. A refusal means a form uses a provider's declared macro or value,
+   which expansion genuinely needs (an undeclared member never refuses: the
+   loader answers \"not a macro\" for it); that provider loads and `f` runs
+   again. Bounded: a provider refused twice is an error, not a loop."
+  [f]
+  (loop [loaded #{}]
+    (let [r (try [:ok (BeamLisp.Loader/without_initialization f)]
+              (catch e (if-let [p (refused-provider e)] [:refused p] (throw e))))]
+      (if (= :ok (first r))
+        (second r)
+        (let [p (second r)]
+          (when (or (contains? loaded p) (js-namespace? p))
+            (throw (ex-info (str "analysis needs " p " initialized") {:provider p})))
+          (BeamLisp.Loader/load_provider p)
+          (recur (conj loaded p)))))))
+
 (defn- calls-into
   "The members of `provider` the reader `form` calls, by alias, by full name
    or through a refer, in namespace `ns`."
