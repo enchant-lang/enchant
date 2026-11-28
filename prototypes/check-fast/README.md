@@ -22,8 +22,8 @@ printf '%s\n' '["priv/boot/anf.bl"]' '["priv/lib/lsp.bl"]' |
 ```
 
 The separately prepared candidate for this checkout is rooted at
-`.bl/check-deep-optimized-sdk`. Select it without `--overlay` to measure normal
-startup. The benchmark checks every field, apart from temporary search-root
+`.bl/check-deep-optimized-sdk` and is the default when present. Run without
+`--overlay` to measure normal startup. The benchmark checks every field, apart from temporary search-root
 names in missing-provider messages.
 
 ```sh
