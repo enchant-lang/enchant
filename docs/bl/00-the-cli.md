@@ -239,6 +239,10 @@ ok
 sources whose content moved since the baseline was written; `--fix` applies the
 safe rewrites first; `--install-hook` writes `.git/hooks/pre-commit`.
 
+The first deep check can take a while. Human-mode checks show the phase, file
+count and elapsed time on stderr during longer runs. JSON output stays on
+stdout.
+
 Exit `0` when nothing regressed (and when no baseline exists — the first run is
 a measurement, not a verdict), `1` on a regression — or when `--install-hook`
 finds a foreign pre-commit hook it refuses to overwrite — `2` on a usage error.
@@ -982,7 +986,7 @@ Every variable `bl` reads, once. A preference belongs in `env.bl`, `~/.config/bl
 | `BEAM_LISP_DEV` / `BEAM_LISP_RELOAD` / `BEAM_LISP_IMAGE` | declaration | what a tree says about itself to the reloader and the image builder |
 | `BEAM_LISP_MODEL_DIR` | override | where the embedding model's weights live |
 | `BEAM_LISP_Z3` / `BEAM_LISP_Z3_FORCE` | workaround | z3 provisioning (to be fixed, then deleted) |
-| `BL_CHECK_PROGRESS` | diagnostic | `1`: `bl check` names each source on stderr as it analyzes it |
+| `BL_CHECK_PROGRESS` | diagnostic | `0`: silence progress. `1`: show progress even with `--json` and add per-file timings on stderr. |
 | `BL_MODULE_BUDGET` | override | the VM's module-table ceilings, `request=N,realm=N,reserve=N` (each a count or `N%` of the table): what one command's loads, one realm's modules and the platform's reserved room may take; defaults 25 %, 40 %, 10 %. A realm's env.bl `:module-budget {:request … :realm …}` wins. Past one, the load is refused with `{:kind :module_budget_exceeded …}` instead of the VM dying at the table's end |
 | `BL_REALM_UNIT_RESTORE` | override | `0`, `off` or `false`: a realm compiles every top-level unit from source instead of restoring its keyed compiled form |
 | `BL_REALM_UNIT_TIMES` | diagnostic | one stderr line per realm unit restore or compile, with its wall time |
