@@ -54,10 +54,11 @@
    (finally (s/close source) (s/close target)))))
 
 (deftest persisted-records-preserve-payload-rules-and-ordering-refusals
- (let [embedding {:__struct__ :Elixir.BeamLisp.Record.Datom.Vector.DVec :dim 1 :body "data"}
-       tag :Elixir.BeamLisp.Record.UnloadedFixture.OrderedKey
-       record {:__struct__ tag :sample 42}
-       invalid [(maps/put :unexpected 2 embedding) (maps/put record :value {}) #{record}]]
+ (let [embedding (maps/put :__struct__ :Elixir.BeamLisp.Record.Datom.Vector.DVec
+                           {:dim 1 :body "data"})
+       record (maps/put :__struct__ :Elixir.BeamLisp.Record.UnloadedFixture.OrderedKey
+                        {:sample 42})
+       invalid [(maps/put :unexpected 2 embedding) (maps/put record :value {}) (set [record])]]
   (is (= embedding (l/checked-slot (erlang/term_to_binary embedding))))
   (doseq [value invalid]
    (is (= :offline-invalid-slot (kind #(l/checked-slot (erlang/term_to_binary value))))))))
