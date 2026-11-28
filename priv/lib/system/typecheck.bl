@@ -38,40 +38,29 @@
   (and (not (empty? got))
        (empty? (filter (fn [t] (contains? need t)) (into [] got)))))
 
-(defn- check-node
-  "Warnings for host-op type violations under `n`, given `known` return tags.
-   Each warning is a DIAGNOSTIC (diag.bl) carrying the ARG node's :ann
-   {:line :col :end-line :end-col :file} — so it points at the offending
-   argument. `:kind :type-mismatch`, the same kind the single-function checker
-   uses for a disjoint argument, because a consumer dispatches on the kind and
-   not on which pass found it."
-  [known n]
-  (cond
-    (not (ir/node? n)) (list)
-    (= :remote (:op n))
-      (let [k [(:mod n) (:fun n)]
-            need (get arg-constraint k)
-            here (if (nil? need)
-                   (list)
-                   (reduce (fn [acc arg]
-                             (let [got (summary/returns-tag known arg)]
-                               (if (disjoint? need got)
-                                 (let [w (errors/node->warning :type-mismatch arg
-                                           (str "type error: " (:fun n) " expects "
-                                                (pr-str (into [] need)) ", got "
-                                                (pr-str (into [] got))))]
-                                   (if (nil? w) acc (cons w acc)))
-                                 acc)))
-                           (list) (:args n)))]
-        (concat here (mapcat (fn [c] (check-node known c)) (ir/child-nodes n))))
-    :else (mapcat (fn [c] (check-node known c)) (ir/child-nodes n))))
+(defn- call-warnings [known node]
+  (when-let [required (and (= :remote (:op node))
+                           (get arg-constraint [(:mod node) (:fun node)]))]
+    (reduce (fn [warnings arg]
+              (let [inferred (summary/returns-tag known arg)]
+                (if (disjoint? required inferred)
+                  (let [warning (errors/node->warning :type-mismatch arg
+                                  (str "type error: " (:fun node) " expects "
+                                       (pr-str (into [] required)) ", got "
+                                       (pr-str (into [] inferred))))]
+                    (if (nil? warning) warnings (cons warning warnings)))
+                  warnings)))
+            () (:args node))))
 
-(defn- bodies-of
-  "Every body of a fn-bodies entry `d` — ALL clauses of a multi-arity fn, or the
-   one body a legacy single-body map carries. A later arity is inspected, never
-   dropped; first-body maps stay accepted."
-  [d]
-  (map :body (ir/program-clauses d)))
+(defn- check-bodies [known roots]
+  (loop [pending roots warnings ()]
+    (if (erlang/== pending ()) (lists/reverse warnings)
+      (let [node (erlang/hd pending) remaining (erlang/tl pending)]
+        (if (ir/node? node)
+          (let [here (call-warnings known node)]
+            (recur (lists/append (ir/child-nodes node) remaining)
+                   (if (seq here) (lists/reverse here warnings) warnings)))
+          (recur remaining warnings))))))
 
 (defn check-source*
   "Inter-procedural type warnings over tables the caller already computed:
@@ -83,8 +72,11 @@
    analyzing a second time; `check-source` is this over a fresh analysis — the
    two must stay in step, which the lsp suite asserts."
   [known bodies]
-  (mapcat (fn [[name d]] (mapcat (fn [b] (check-node known b)) (bodies-of d)))
-          (into [] bodies)))
+  (let [roots (BeamLisp.CompilerData/eager_mapcat
+                (fn [entry]
+                  (BeamLisp.CompilerData/eager_map :body (ir/program-clauses (second entry))))
+                bodies)]
+    (check-bodies known roots)))
 
 (defn check-source
   "Inter-procedural type warnings for `src`. Uses whole-program summaries so a

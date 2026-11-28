@@ -2,10 +2,21 @@
 (ns check-prototype.worker
   (:require [bl.check :as check] [bl.json :as json]))
 
+(when-let [manifest (first (BeamLisp/argv))]
+  (doseq [entry (json/decode (File/read! manifest))]
+    (let [result (BeamLisp.Env/install_dev_sdk_unit!
+                   (get entry "namespace") (get entry "file") (get entry "priv"))]
+      (when (:held result)
+        (throw (ex-info "Prototype overlay unit is held" result))))))
+
 (defn- capture [base projection entry]
   (let [path (get entry "path")
-        source (BeamLisp.Loader/read_source (get entry "snapshot"))
-        facts (check/analyze-source path source)
+        read-result (try (tuple :ok (BeamLisp.Loader/read_source (get entry "snapshot")))
+                         (catch error (tuple :error error)))
+        source (when (= :ok (elem read-result 0)) (elem read-result 1))
+        facts (if source (check/analyze-source path source)
+                (assoc ((BeamLisp.Env/fetch_exact! "bl.check" "unreadable-metrics") path nil)
+                       :analysis-error {:stage :read :message (pr-str (elem read-result 1))}))
         report (projection {:files [facts]})
         regressions (if base (check/file-regressions (get (:files base) path) facts) [])
         ;; A positioned reader diagnostic follows from these bytes. Other engine
@@ -18,14 +29,11 @@
 (defn- write-result [result]
   (println (str "CHECK-PROTOTYPE " (json/encode result))))
 
-(defn- report-batch [request]
+(defn- report-batch [request base]
   (let [manifest (get request "sources")
         jobs (get request "jobs")
-        base (check/read-baseline ".bl-check.edn")
         projection (BeamLisp.Env/fetch_exact! "bl.check" "json-report")
         compute (fn [entry] (capture base projection entry))]
-    (when (and (File/exists? ".bl-check.edn") (nil? base))
-      (throw (ex-info "Could not read the captured baseline" {})))
     ;; Finish lazy provider initialization in the request process before
     ;; offering subsequent documents to the shared analysis slots.
     (write-result (compute (first manifest)))
@@ -43,8 +51,17 @@
               (throw (ex-info "A diagnostic task failed" {:reason (elem result 1)})))))))
     (println "CHECK-PROTOTYPE DONE")))
 
-(loop []
-  (let [request (IO/read :stdio :line)]
-    (when-not (= :eof request)
-      (report-batch (json/decode request))
-      (recur))))
+(defn- read-baseline! []
+  (let [base (check/read-baseline ".bl-check.edn")]
+    (when (and (File/exists? ".bl-check.edn") (nil? base))
+      (throw (ex-info "Could not read the captured baseline" {})))
+    base))
+
+(loop [previous-id nil previous-base nil]
+  (let [line (IO/read :stdio :line)]
+    (when-not (= :eof line)
+      (let [request (json/decode line)
+            id (get request "baseline")
+            base (if (= id previous-id) previous-base (read-baseline!))]
+        (report-batch request base)
+        (recur id base)))))
