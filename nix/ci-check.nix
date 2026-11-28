@@ -47,7 +47,7 @@ let
   bounded = import ./bounded-build.nix { inherit pkgs memoryMiB cpuCount; diskMiB = 24576; commandManager = true; };
 in bounded (pkgs.runCommand "beam-lisp-ci-check" {
   __structuredAttrs = true;
-  nativeBuildInputs = [ pkgs.python3 pkgs.git pkgs.ripgrep pkgs.util-linux pkgs.nodejs ] ++ fixtureTools;
+  nativeBuildInputs = [ pkgs.python3 pkgs.git pkgs.ripgrep pkgs.util-linux pkgs.procps pkgs.nodejs ] ++ fixtureTools;
   outputChecks.out.allowedReferences = [];
 } ''
   cp -a --no-preserve=ownership ${input}/. /build/project
