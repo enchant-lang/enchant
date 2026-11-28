@@ -1,5 +1,5 @@
 (ns vm.realm-lifecycle-test
-  (:require [bl.realm-lifecycle :as lifecycle]))
+  (:require [bl.realm-lifecycle :as lifecycle] [vm.core :as realm]))
 
 (deftest lifecycle-options-preserve-explicit-idle-and-dashboard-policy
   (is (= 28800 lifecycle/DEFAULT-IDLE-SECONDS))
@@ -25,3 +25,24 @@
           (is (= root (lifecycle/root-of {})))
           (is (= nested (lifecycle/root-of {:root nested})))))
       (finally (File/rm_rf! root)))))
+
+(deftest loading-sessions-use-the-owning-realm-loader
+ (let [root (str (System/tmp_dir!) "/loading-session-" (erlang/unique_integer (list :positive)))
+       session (fn [vm]
+                 (realm/run vm
+                   #(BeamLisp.Loader/with_loading_session
+                      (fn [] (erlang/self)))))]
+  (File/mkdir_p! root)
+  (let [b (realm/spawn-vm {:id "loading-b" :key "loading-b" :root root})]
+   (try
+    (let [other (session b)
+          a (realm/spawn-vm {:id "loading-a" :key "loading-a" :root root})]
+     (try
+      (let [first (session a)
+            global (BeamLisp.Loader/with_loading_session (fn [] (erlang/self)))]
+       (is (= first (session a)))
+       (is (not= first other))
+       (is (not= first global)))
+      (finally (realm/drain a)))
+     (is (= other (session b))))
+    (finally (realm/drain b) (File/rm_rf! root))))))

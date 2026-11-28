@@ -31,7 +31,7 @@
 
 (ns vm.core
   (:require [vm.owner :as owner] [vm.scope :as scope] [vm.osenv :as osenv] [env]
-            [vm.spec :as vspec] [bl.source-imports :as source-imports]))
+            [vm.spec :as vspec] [bl.source-imports :as source-imports] [vm.ports :as ports]))
 
 ;; The one grant a project VM must NEVER carry: node-wide halt. A command that
 ;; wants to end its sandbox calls `vm.scope/halt`, which is substrate, not a
@@ -102,6 +102,7 @@
         (BeamLisp.Loader/source_manifest_begin (:root spec)))
       (env/with-env e
         (fn []
+          (BeamLisp.Env/put_key (tuple :realm_env) (BeamLisp.Env/env_id))
           (BeamLisp.Env/put_key (tuple key-row) key)
           (BeamLisp.Env/put_key (tuple decl-row) decl)
           (BeamLisp.Env/put_key (tuple paths-row) uses-paths)
@@ -119,8 +120,12 @@
   (let [base (or (:base spec) :global)
         caps (vm-caps spec)
         realm (realm-env spec)
-        e (:env realm)]
+        e (:env realm)
+        port-owner (try (ports/open-realm!)
+                     (catch error (env/destroy e) (throw error)))]
     (try
+     (env/with-env e
+       (fn [] (BeamLisp.Env/put_key (tuple :realm_port_owner) port-owner)))
      (when (seq (:source-imports spec))
       (env/with-env e
        #(source-imports/activate! {:root (:root spec) :paths (:source-paths spec)
@@ -144,11 +149,14 @@
      :schedules (:schedules spec)
      :base base
      :env e
+     :port-owner port-owner
      :caps caps
      :status :ready
      :source-generation (:source-generation spec)
      :born-ms (System/monotonic_time :millisecond)}
-     (catch error (env/destroy e) (throw error)))))
+     (catch error
+       (try (ports/close-realm! port-owner) (finally (env/destroy e)))
+       (throw error)))))
 
 (defn serve
   "Start a long-lived side-app as a MEMBER of `vm` under `role`, running its
@@ -255,6 +263,7 @@
   (let [retire (BeamLisp.Env/sdk_callable! "reload.generation" "retire-contextual-children!" 1)
         r (owner/halt (:id vm))
         env-id (env/with-env (:env vm) (fn [] (BeamLisp.Env/env_id)))]
+    (ports/close-realm! (:port-owner vm))
     ;; the realm's own loader (its lane) ends with it: its requesters are halted,
     ;; and the state its loads made (an ETS table a namespace created) is the
     ;; realm's, so it goes before the realm's modules are retired

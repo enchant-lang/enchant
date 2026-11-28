@@ -66,7 +66,10 @@ systemd user runtime, automatic VMs have a 4 GiB memory limit and 512 MiB swap
 limit. Keep test daemons in private runtime directories and stop them in cleanup;
 `test/scripts/checkout_transport.py` exercises that lifecycle.
 
-`./bin/bl --cold ...` starts a fresh VM using the selected SDK. Dependency
+`./bin/bl --cold ...` starts a fresh VM using an SDK built for the checkout's
+current engine inputs. If preparation fails, the command exits before
+starting BEAM. Persistent VM startup can still select a compatible SDK and
+compile changed library sources through the development overlay. Dependency
 provisioning and compiler-floor maintenance run cold. Managed build and
 self-build commands reuse the command VM while their producers run through Nix
 on the build station. The `:warm` setting in `env.bl` or the user configuration
@@ -89,19 +92,14 @@ the inspected source snapshot and records unresolved analysis effects. It runs
 in a private directory under a memory and time cap. Source analysis uses the
 existing compiler; release qualification checks the newly produced compiler.
 
-`priv/bootstrap/seed/manifest.term` authenticates the compiler floor by content.
-A compiler change requires regenerating and qualifying that floor. Batch boot
-and host edits before regeneration:
-
-```sh
-BL_BOOTSTRAP_INSTALL=1 scripts/regenerate-seed
-./bin/bl --cold seed --check
-```
-
-The regenerator uses a bare, capped VM because an application VM already holds
-SDK custody. If the current image cannot load changed compiler sources, use a
-coherent older source image through `BL_REGEN_ROOT`. The regeneration workflow
-and recovery contract are in [bootstrap regeneration](../bootstrap-regeneration.org).
+`priv/bootstrap/seed/manifest.term` authenticates the committed bootstrap
+seed by content. SDK preparation uses a compatible previous qualified
+compiler or the committed seed to get started, then compiles the current
+boot and host sources and qualifies the resulting floor. A normal source
+change needs a qualified SDK for the new tree. Refresh the committed seed
+when advancing the bootstrap baseline, or when the committed seed can no
+longer build the changed sources. The preparation and recovery paths are
+documented in [bootstrap regeneration](../bootstrap-regeneration.org).
 
 A Nix release recipe reuses the qualified floor and runs the existing SDK
 producer. Public `self-build` publishes the selected SDK's verified portable
@@ -186,6 +184,20 @@ environment variable just to translate the application's production spelling.
 Dependency path discovery runs in the native loader. Project loading-policy
 validation is independent of application preparation; JSON support loads when
 JSON output is requested.
+
+To prepare cached realm units before starting a persistent VM, run from the
+project root with the same qualified SDK and artifact cache directory as the
+VM will use:
+
+```sh
+"$sdk/bin/bl" --cold run "$beam_lisp_checkout/scripts/prime-realm-cache.bl" -- path/to/entry.bl
+```
+
+The script loads the entry's declared requirements in a temporary realm and
+waits for the artifact publisher to drain its queue. Use it when those
+dependency initializers can run during preparation. A later VM verifies replay
+evidence before restoring each unit. Units without that evidence still load
+from source.
 
 ## Analysis reuse contracts
 

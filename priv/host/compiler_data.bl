@@ -283,12 +283,14 @@
                (raw_dense! context items budget (inc depth))))))
 
 (defn- raw_plain_map! [context v budget depth]
- (loop [iterator (maps/iterator v) remaining budget]
-              (let [entry (maps/next iterator)]
-               (if (erlang/== :none entry) remaining
-                (let [after-key (raw_walk! context (erlang/element 1 entry) remaining (inc depth))
-                      after-value (raw_walk! context (erlang/element 2 entry) after-key (inc depth))]
-                 (recur (erlang/element 3 entry) after-value))))))
+ (let [key-context (if (erlang/element 6 context)
+                    (erlang/setelement 7 context true) context)]
+  (loop [iterator (maps/iterator v) remaining budget]
+   (let [entry (maps/next iterator)]
+    (if (erlang/== :none entry) remaining
+     (let [after-key (raw_walk! key-context (erlang/element 1 entry) remaining (inc depth))
+           after-value (raw_walk! context (erlang/element 2 entry) after-key (inc depth))]
+      (recur (erlang/element 3 entry) after-value)))))))
 
 (defn- raw_set_data! [context v budget depth]
  ;; `:reps` (optional) is the set's stored-representative table, a plain map
@@ -300,6 +302,7 @@
                          (erlang/== false (erlang/is_map_key :__struct__ (erlang/map_get :reps v))))))
               (first_order_refuse! :set-fields))
 (let [members (erlang/map_get :members v)
+      context (if (erlang/element 6 context) (erlang/setelement 7 context true) context)
       budget (if (erlang/is_map_key :reps v) (raw_walk! context (erlang/map_get :reps v) budget (inc depth)) budget)]
               (when-not (and (erlang/is_map members) (erlang/=:= 2 (erlang/map_size members))
                              (erlang/is_map_key :__struct__ members)
@@ -396,6 +399,15 @@
                   (cond (erlang/== :Elixir.BeamLisp.Vector tag) (raw_vector_data! context v budget depth)
                         (erlang/== :Elixir.BeamLisp.Set tag) (raw_set_data! context v budget depth)
                         (erlang/== :Elixir.BeamLisp.Decimal tag) (raw_decimal_data! context v budget depth)
+                        (and (erlang/element 6 context)
+                             (BeamLisp.Record/persisted_record? v (erlang/element 6 context)))
+                         (do
+                           ;; The old codec sorted application records using the
+                           ;; live class. The offline converter has no class.
+                           (when (and (erlang/element 7 context)
+                                      (not (erlang/is_map_key tag (erlang/element 6 context))))
+                             (first_order_refuse! :ordered-application-record))
+                           (raw_plain_map! context v budget depth))
                         (and constructor-proof
                              (erlang/is_map_key :exceptions constructor-proof)
                              (erlang/is_map_key v (erlang/map_get :exceptions constructor-proof)))
@@ -411,6 +423,8 @@
   Validate opaque/forged structs and vector storage before protocol dispatch."
  ([value options constructor-proof] (raw_data_remaining! value options constructor-proof false))
  ([value options constructor-proof native-tuples?]
+  (raw_data_remaining! value options constructor-proof native-tuples? nil))
+ ([value options constructor-proof native-tuples? payload-records]
   (when-not (and (erlang/is_map options) (not (erlang/is_map_key :__struct__ options)))
    (first_order_refuse! :invalid-limits))
   (let [max-nodes (get options :max-nodes 16384) max-bytes (get options :max-bytes 1048576)
@@ -418,7 +432,8 @@
    (when-not (and (int? max-nodes) (and (erlang/=< 1 max-nodes) (erlang/=< max-nodes 1000000))
                   (int? max-bytes) (and (erlang/=< 1 max-bytes) (erlang/=< max-bytes 67108864))
                   (int? max-depth) (and (erlang/=< 1 max-depth) (erlang/=< max-depth 128))) (first_order_refuse! :invalid-limits))
-   (raw_walk! (tuple max-nodes max-bytes max-depth constructor-proof native-tuples?) value (tuple max-nodes max-bytes) 0))))
+   (raw_walk! (tuple max-nodes max-bytes max-depth constructor-proof native-tuples? payload-records false)
+     value (tuple max-nodes max-bytes) 0))))
 
 (defn- first_order_remaining!
  ([value] (first_order_remaining! value {}))
@@ -429,6 +444,13 @@
   No namespace loading, protocol dispatch or opaque callback invocation."
  ([value] (check_first_order! value {}))
  ([value options] (first_order_remaining! value options) value))
+
+(defn check_persisted_data!
+ "Validate stored first-order data, including passive BL record fields."
+ [value options payload-records]
+ (when-not (erlang/is_map payload-records) (first_order_refuse! :invalid-record-table))
+ (raw_data_remaining! value options nil false payload-records)
+ value)
 
 (defn check_compiler_data!
  "Bounded closed compiler terms, including native tuple literals. Same raw

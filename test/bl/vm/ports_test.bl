@@ -7,7 +7,7 @@
 ; Elixir reads, and vice versa) — the golden covenant the migration keeps.
 
 (ns vm.ports-test
-  (:require [vm.ports :as ports] [vm.paths :as paths]))
+  (:require [vm.ports :as ports] [vm.paths :as paths] [vm.core :as realm]))
 
 (def ROOT (BeamLisp/cwd))
 
@@ -139,5 +139,40 @@
     (is (= port (:ok claim)) "closed connections in TIME_WAIT do not block a restart")
     (ports/release name {:root root :generation (:generation claim)}))
    (finally (gen_tcp/close accepted) (gen_tcp/close client) (gen_tcp/close listener)))))
+
+(deftest a-claim-follows-the-realm-through-request-exit-and-reopen
+ (let [root (str (System/tmp_dir!) "/port-realm-" (erlang/unique_integer (list :positive)))
+       name (Path/basename root) opts {:root root}
+       spec {:id name :key name :root root}
+       parent (erlang/self)]
+  (File/mkdir_p! root)
+  (try
+   (let [vm (realm/spawn-vm spec)
+         env-id (realm/run vm (fn [] (BeamLisp.Env/env_id)))
+         loader (realm/run vm #(BeamLisp.Loader/with_loading_session (fn [] (erlang/self))))
+         child (erlang/spawn_monitor
+                  (fn [] (erlang/send parent [:claimed (realm/run vm #(ports/claim name 0 opts))])))
+         monitor (elem child 1)
+         first (receive [:claimed claim] claim (after 5000 nil))]
+    (try
+     (receive [:DOWN ref :process _ _] :when (= ref monitor) :ok (after 5000 :timeout))
+     (is (:ok first))
+     (is (= (:ok first) (ports/port-of name root)))
+     (BeamLisp.Loader.Server/stop_lane env-id)
+     (is (not= loader (realm/run vm #(BeamLisp.Loader/with_loading_session (fn [] (erlang/self))))))
+     (is (= (:ok first) (ports/port-of name root)))
+     (ports/release name opts)
+     (is (= first (realm/run vm #(ports/claim name 0 opts))))
+     (finally (realm/drain vm)))
+    (is (nil? (ports/port-of name root)))
+    (let [vm (realm/spawn-vm spec)]
+     (try
+      (let [claim (realm/run vm #(ports/claim name 0 opts))]
+       (is (:ok claim))
+       (is (not= (:generation first) (:generation claim)))
+       (realm/run vm #(ports/release name opts))
+       (is (nil? (ports/port-of name root))))
+      (finally (realm/drain vm)))))
+   (finally (File/rm_rf! root)))))
 
 (run-tests)
