@@ -301,14 +301,15 @@
   (let [caller (BeamLisp.Env/env_id)
         dirs (or (Process/get :bl_fixed_dirs) (Process/get :bl_search_dirs)
                  (erlang/++ (or (Process/get :bl_ambient_dirs) (list (File/cwd!))) (extra_dirs)))]
-    (BeamLisp.Loader.Server/run
+    (with_loader_target (realm_loader_env)
+      (fn [] (BeamLisp.Loader.Server/run
       (fn []
         (BeamLisp.Env/with_env caller
           (fn []
             (with_ambient_dirs dirs
               (fn []
                 (with_declaration_snapshot
-                  (fn [] (BeamLisp.AOT/with_source_snapshot fun)))))))))))
+                  (fn [] (BeamLisp.AOT/with_source_snapshot fun)))))))))))))
 
 (defn- optional_timing
   "Never invoke optional language code without an enabled sink. A registered
@@ -376,7 +377,12 @@
                             (restore-pdict :bl_loader_timing_ns previous-ns)
                             (restore-pdict :bl_loader_timing_active previous))))
                       (f)))
-            run-loader (fn [] (BeamLisp.Loader.Server/run
+            ;; A keyed realm's loads run in the realm's own loader (its lane), so
+            ;; one realm's long load does not queue another realm's; the lane
+            ;; hands anything that is not the realm's own to the VM's loader
+            ;; (`ensure_loaded_locked`). Everything else keeps the VM's loader.
+            lane-key (realm_loader_env)
+            run-loader (fn [] (with_loader_target lane-key (fn [] (BeamLisp.Loader.Server/run
           (fn []
             (let [prev (Process/get :bl_search_dirs)
                   prev_fixed (Process/get :bl_fixed_dirs)
@@ -398,8 +404,55 @@
                   (restore-pdict :bl_load_env prev_env)
                   (restore-pdict :bl_load_realm prev_realm)
                   (restore-pdict :bl_search_dirs prev)
-                  (restore-pdict :bl_fixed_dirs prev_fixed)))))))]
+                  (restore-pdict :bl_fixed_dirs prev_fixed)))))))))]
         (timed :loader-wait run-loader)))))
+
+(defn- with_loader_target
+  "Run `f` with `:bl_loader_target` bound to `key` (a realm env id: that realm's
+   lane serves the load) or unbound (the VM's loader), restoring it after."
+  [key f]
+  (let [prev (Process/get :bl_loader_target)]
+    (if (nil? key) (Process/delete :bl_loader_target) (Process/put :bl_loader_target key))
+    (try (f) (finally (restore-pdict :bl_loader_target prev)))))
+
+(defn- lane_local?
+  "Whether `ns` is the realm's own code — its file's home is `:realm` or
+   `:shadow` — as the lane resolves it. Only that runs in a realm's lane; a tier,
+   `:shared` or source-less namespace is loaded once for the VM, by the VM's
+   loader."
+  [ns]
+  (let [realm (Process/get :bl_load_realm)
+        path (when realm (source_path ns))]
+    (and (erlang/not (nil? path))
+         (list-member? (list :realm :shadow) (facts_home ns path realm)))))
+
+(defn- hop_to_vm_loader
+  "From a realm lane: load `ns` in the VM's loader, with the lane's load context
+   (target env, realm, search dirs). The lane waits; the VM's loader never waits
+   for a lane, so the edge cannot close a cycle."
+  [ns]
+  (let [env (Process/get :bl_load_env) realm (Process/get :bl_load_realm)
+        dirs (Process/get :bl_search_dirs) fixed (Process/get :bl_fixed_dirs)]
+    (with_loader_target nil
+      (fn []
+        (BeamLisp.Loader.Server/run
+          (fn []
+            (let [prev (Process/get :bl_search_dirs) prev_fixed (Process/get :bl_fixed_dirs)
+                  prev_env (Process/get :bl_load_env) prev_realm (Process/get :bl_load_realm)]
+              (Process/put :bl_load_env env)
+              (Process/put :bl_load_realm realm)
+              (if (nil? dirs) (Process/delete :bl_search_dirs) (Process/put :bl_search_dirs dirs))
+              (if (nil? fixed) (Process/delete :bl_fixed_dirs) (Process/put :bl_fixed_dirs fixed))
+              (try
+                (let [run (fn [] (with_declaration_snapshot (fn [] (ensure_loaded_locked ns))))]
+                  (if (erlang/function_exported :Elixir.BeamLisp.AOT :with_source_snapshot 1)
+                    (BeamLisp.AOT/with_source_snapshot run)
+                    (run)))
+                (finally
+                  (restore-pdict :bl_load_env prev_env)
+                  (restore-pdict :bl_load_realm prev_realm)
+                  (restore-pdict :bl_search_dirs prev)
+                  (restore-pdict :bl_fixed_dirs prev_fixed))))))))))
 
 (defn- restore-pdict
   "Put `prev` back under `key`, or delete the key when there was none."
@@ -410,10 +463,17 @@
   "The in-server half of `ensure_loaded/1`: the `:bl_loading` cycle guard, then
    AOT-or-source. The guard is deleted on every exit path."
   [ns]
-  (if (or (erlang/== ns "core")
-          (BeamLisp.Env/loaded_ns? ns)
-          (MapSet/member? (Process/get :bl_loading (MapSet/new)) ns))
+  (cond
+    (or (erlang/== ns "core")
+        (BeamLisp.Env/loaded_ns? ns)
+        (MapSet/member? (Process/get :bl_loading (MapSet/new)) ns))
     :ok
+
+    ;; a realm's lane loads only the realm's own namespaces
+    (and (Process/get :bl_loader_lane) (erlang/not (lane_local? ns)))
+    (hop_to_vm_loader ns)
+
+    :else
     (do
       (Process/put :bl_loading (MapSet/put (Process/get :bl_loading (MapSet/new)) ns))
 
@@ -470,13 +530,25 @@
       (if (ok-result? r)
         (let [path (erlang/element 2 r)
               content (erlang/element 3 r)]
+          ;; One load per (realm, file): a realm's own file is locked in that
+          ;; realm only (two realms compile it into two module sets, so neither
+          ;; waits for the other); everything else per file, VM-wide. The
+          ;; requester is the logical loader (a lane whose job the VM's loader
+          ;; is serving), so a lock the lane holds is re-entrant for that job.
           (erlang/apply :global :trans
-            (list (tuple (tuple :bl_load path) (erlang/self))
+            (list (tuple (load_lock_resource path) (or (Process/get :bl_loader_requester) (erlang/self)))
                   (fn []
                     (if (BeamLisp.Env/loaded_ns? ns)
                       :ok
                       (do_load ns path content))))))
         (do_load_miss ns r)))))
+
+(defn- load_lock_resource
+  [path]
+  (let [realm (Process/get :bl_load_realm)]
+    (if (and (erlang/is_map realm) (erlang/not (nil? (maps/get :key realm nil))))
+      (tuple :bl_load (Process/get :bl_load_env) path)
+      (tuple :bl_load path))))
 
 (defn- clojure_prelude!
   "A `.clj`/`.cljc` source is written against clojure.core, not the prelude:
@@ -619,12 +691,15 @@
 (defn- sources_table
   []
   (when (erlang/== :undefined (ets/whereis :bl_realm_sources_seen))
+    ;; VM-wide: a realm lane has the VM's loader make it (a lane ends with its realm)
+    (if (Process/get :bl_loader_lane)
+      (BeamLisp.Loader.Server/run (fn [] (sources_table)))
     (try
       (let [heir (erlang/whereis :Elixir.BeamLisp.Loader.Server)
             opts (list :named_table :public :set)]
         (ets/new :bl_realm_sources_seen
                  (if (erlang/is_pid heir) (cons (tuple :heir heir nil) opts) opts)))
-      (catch _ nil))))
+      (catch _ nil)))))
 
 (defn- sources_header_ready
   "Make sure `manifest` starts with this root's header, and, the first time in
@@ -783,6 +858,11 @@
     (if (and (erlang/is_tuple r) (erlang/== :ok (erlang/element 1 r)))
       (erlang/element 2 r)
       nil)))
+
+(defn realm_loader_env
+  "The owning realm's environment, including from a child environment."
+  []
+  (env_row (tuple :realm_env)))
 
 (defn- tier_ids
   "{device, inode} of every tier dir, memoised per physical image root.

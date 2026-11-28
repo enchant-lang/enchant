@@ -396,6 +396,8 @@
                   (cond (erlang/== :Elixir.BeamLisp.Vector tag) (raw_vector_data! context v budget depth)
                         (erlang/== :Elixir.BeamLisp.Set tag) (raw_set_data! context v budget depth)
                         (erlang/== :Elixir.BeamLisp.Decimal tag) (raw_decimal_data! context v budget depth)
+                        (and (erlang/element 6 context) (BeamLisp.Record/persisted_record? v))
+                         (raw_plain_map! context v budget depth)
                         (and constructor-proof
                              (erlang/is_map_key :exceptions constructor-proof)
                              (erlang/is_map_key v (erlang/map_get :exceptions constructor-proof)))
@@ -411,6 +413,8 @@
   Validate opaque/forged structs and vector storage before protocol dispatch."
  ([value options constructor-proof] (raw_data_remaining! value options constructor-proof false))
  ([value options constructor-proof native-tuples?]
+  (raw_data_remaining! value options constructor-proof native-tuples? false))
+ ([value options constructor-proof native-tuples? persisted-records?]
   (when-not (and (erlang/is_map options) (not (erlang/is_map_key :__struct__ options)))
    (first_order_refuse! :invalid-limits))
   (let [max-nodes (get options :max-nodes 16384) max-bytes (get options :max-bytes 1048576)
@@ -418,7 +422,8 @@
    (when-not (and (int? max-nodes) (and (erlang/=< 1 max-nodes) (erlang/=< max-nodes 1000000))
                   (int? max-bytes) (and (erlang/=< 1 max-bytes) (erlang/=< max-bytes 67108864))
                   (int? max-depth) (and (erlang/=< 1 max-depth) (erlang/=< max-depth 128))) (first_order_refuse! :invalid-limits))
-   (raw_walk! (tuple max-nodes max-bytes max-depth constructor-proof native-tuples?) value (tuple max-nodes max-bytes) 0))))
+   (raw_walk! (tuple max-nodes max-bytes max-depth constructor-proof native-tuples? persisted-records?)
+     value (tuple max-nodes max-bytes) 0))))
 
 (defn- first_order_remaining!
  ([value] (first_order_remaining! value {}))
@@ -429,6 +434,12 @@
   No namespace loading, protocol dispatch or opaque callback invocation."
  ([value] (check_first_order! value {}))
  ([value options] (first_order_remaining! value options) value))
+
+(defn check_persisted_data!
+ "Validate stored first-order data, including passive BL record fields."
+ [value options]
+ (raw_data_remaining! value options nil false true)
+ value)
 
 (defn check_compiler_data!
  "Bounded closed compiler terms, including native tuple literals. Same raw

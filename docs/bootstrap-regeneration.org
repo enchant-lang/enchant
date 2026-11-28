@@ -1,9 +1,24 @@
 #+title: Rebuilding the native floor and a source SDK
 
-* What a floor is
-The floor (=priv/bootstrap/seed/=) is the previous generation of the compiler:
-the boot tier, =multi= and the pinned host beams. A fresh checkout starts from
-it.
+* Which compiler generation is used
+A compiler floor contains the boot tier, =multi= and the pinned host beams.
+The committed seed (=priv/bootstrap/seed/=) is the bootstrap input of last
+resort. Nix uses a compatible retained qualified compiler for the first
+generation when its startup probe passes. Otherwise it boots the committed
+seed. It compiles the current boot and host sources and qualifies the generated
+floor through the P/B/C reproduction steps. SDKs and release drops carry that
+generated floor.
+
+Ordinary boot and host changes need a newly qualified compiler product. Source
+drift in the committed seed is expected as long as that seed can still
+bootstrap the current sources. Refresh it when intentionally advancing the
+bootstrap baseline or when the old seed cannot build the current sources
+(for example, a change depends on compiler functionality absent from the seed).
+Use the recovery procedure below to bridge an incompatible change.
+
+=bl seed --check= checks source parity for the seed it is pointed at. It
+answers whether that particular floor matches the source tree. The Nix
+compiler generation checks the produced floor before it can enter the SDK.
 
 A floor contains complete compiler-produced units, including their membership
 and source provenance. Source paths are relative to the tree
@@ -32,6 +47,9 @@ BL_BOOTSTRAP_INSTALL=1 scripts/regenerate-seed   # ... and installs it
 core and a memory cap. It does not go through =bin/bl=, because the launcher
 takes an SDK lease that a regenerating VM must not hold. =bl run
 scripts/regenerate-seed.bl= stops in its first second and says so.
+Use an already staged producer image with =build/= and
+=.bl/lib/beam_lisp-0.1.0/ebin=. For an unstaged checkout, =scripts/floor-at=
+stages the committed revision before running the regenerator.
 
 The run prints one ={:phase name :ms n}= line per step and a table at the end:
 - =:fresh-hosts= compiles and loads the compiler hosts from the current sources;

@@ -189,6 +189,16 @@
     (record_module? (erlang/map_get :__struct__ v))
     false))
 
+(defn persisted_record?
+  "Identify the raw storage shape of an ordinary BL record without loading
+   its class or consulting the runtime registry. This grants no class identity."
+  [value]
+  (when (erlang/is_map value)
+    (let [tag (maps/get :__struct__ value nil)]
+      (and (erlang/is_atom tag)
+           (String/starts_with? (erlang/atom_to_binary tag :utf8) "Elixir.BeamLisp.Record.")
+           (Enum/all? (maps/keys value) (fn [key] (erlang/is_atom key)))))))
+
 (defn record_module?
   "True for a record's module atom."
   [mod]

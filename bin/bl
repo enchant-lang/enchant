@@ -78,6 +78,12 @@ for arg in "$@"; do
 done
 case "$WORDS" in
   ' realm stop'|' realm stop '*) BL_SDK_REUSE_CURRENT=${BL_SDK_REUSE_CURRENT:-1}; export BL_SDK_REUSE_CURRENT ;;
+  ' realm start'|' realm start '*) ;; # The new persistent VM applies its overlay.
+  *)
+    # One-shot invocations have no realm request to apply the development
+    # overlay. Prepare the matching SDK or fail before starting Elixir.
+    export BL_CHECKOUT_DEV_OVERLAY=0 BL_SDK_REUSE_CURRENT=0
+    ;;
 esac
 SELECTION=$("$ROOT/scripts/prepare-checkout-sdk" --selection)
 SDK=${SELECTION% *}
