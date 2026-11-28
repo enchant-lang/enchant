@@ -104,9 +104,14 @@
    :returns}. Public entry for consumers (system.typecheck) that need a single
    node's inferred return type. Sound: unresolved shapes yield the full tagset."
   [known n]
-  (returns known n))
+  (returns (fn [name] (get known name all-tags)) n))
 
-(defn- returns [known n]
+(defn returns-with
+  "Infer the node's return type using the caller's by-name tag lookup."
+  [lookup node]
+  (returns lookup node))
+
+(defn- returns [lookup n]
  (let [budget (atomics/new 1 (list))
        _ (atomics/put budget 1 100000)]
   (letfn [(join [a b] (into a b))
@@ -156,7 +161,7 @@
                all-tags)
              (or (= :invoke (:op n)) (= :apply (:op n)))
               (let [callee (:callee (ir/call-site n))]
-               (if (= :global (:op callee)) (get known (ir/global-key callee) all-tags) all-tags))
+               (if (= :global (:op callee)) (lookup (ir/global-key callee)) all-tags))
              (contains? #{:arith :remote} (:op n))
               (let [target (if (= :arith (:op n)) [:erlang (:bif n)] [(:mod n) (:fun n)])
                     args (mapv #(walk % locals loops) (:args n))]
@@ -185,7 +190,7 @@
   ([known fp-resolve anf-body]
    {:footprint  (fp/fp-anf ir/empty-aliases fp-resolve anf-body)
     :terminates (terminates? anf-body)
-    :returns    (returns known anf-body)
+    :returns    (returns-tag known anf-body)
     :calls      (calls-in anf-body)}))
 
 (defn- terminates? [n]

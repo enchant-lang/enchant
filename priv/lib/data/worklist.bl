@@ -19,10 +19,14 @@
 (defn settle
  "Evaluate active nodes after their dependencies. Only changed values wake
   dependents; duplicate pending work coalesces. A fixed evaluation ceiling
-  bounds cycles. An unfinished queue is explicit nonconvergence, never proof."
+  bounds cycles. An unfinished queue is explicit nonconvergence, never proof.
+  An optional same? compares the facts observed by dependents; the full
+  evaluation result is still retained in :values."
  ([graph initial active ceiling evaluate]
   (settle graph initial active ceiling ceiling evaluate))
  ([graph initial active ceiling per-node-ceiling evaluate]
+  (settle graph initial active ceiling per-node-ceiling = evaluate))
+ ([graph initial active ceiling per-node-ceiling same? evaluate]
  (let [p (plan graph) active (set active)
        order (filterv active (:order p))]
   (loop [q (queue/from_list (to-list order)) queued (set order) values initial visits {} n 0]
@@ -32,7 +36,9 @@
     :else
      (let [[entry tail] (queue/out q) node (elem entry 1) queued (disj queued node)
            over? (>= (get visits node 0) per-node-ceiling)
-           value (when-not over? (evaluate node values)) changed (not= value (get values node ::missing))
+           value (when-not over? (evaluate node values))
+           previous (get values node ::missing)
+           changed (and (not over?) (or (= previous ::missing) (not (same? value previous))))
            next (if changed
                   (reduce (fn [[q pending] caller]
                     (if (or (not (contains? active caller)) (contains? pending caller)) [q pending]

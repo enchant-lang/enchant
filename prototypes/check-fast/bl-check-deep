@@ -22,6 +22,9 @@ WIRE_PREFIX = "CHECK-PROTOTYPE "
 STAMP_SETTLE_NS = 2_000_000_000
 SOURCE_PATHS = runpy.run_path(str(TOOL_DIR / "bl-check"))["source_paths"]
 OVERLAY_UNITS = {
+    "data.worklist": "lib/data/worklist.bl",
+    "system.ir": "lib/system/ir.bl",
+    "system.footprint": "lib/system/footprint.bl",
     "system.summary": "lib/system/summary.bl",
     "system.analyze": "lib/system/analyze.bl",
     "system.typecheck": "lib/system/typecheck.bl",
@@ -44,6 +47,10 @@ def sdk_product(selection):
     if not sdk.is_relative_to("/nix/store") or not (sdk / "bin/bl-cold").is_file():
         raise ValueError("an already prepared checkout SDK is required")
     return sdk
+
+
+def compact_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def digest(data):
@@ -213,7 +220,7 @@ def refresh(session, baseline_bytes, baseline, db, jobs, files, misses, keys):
                 snapshot = scratch / "snapshots" / f"{index}{suffix}"
                 snapshot.write_bytes(misses[path][1])
                 manifest.append({"path": path, "snapshot": str(snapshot)})
-        process.stdin.write(json.dumps({"sources": manifest, "jobs": jobs, "baseline": baseline}) + "\n")
+        process.stdin.write(compact_json({"sources": manifest, "jobs": jobs, "baseline": baseline}) + "\n")
         process.stdin.flush()
         collect_batch(process, batch, files, keys, baseline, db)
         if len(entries) > 64:
@@ -240,11 +247,11 @@ def collect_batch(process, batch, files, keys, baseline, db):
         if file is None:
             file = files[path]["file"]
         elif result["cacheable"]:
-            db.execute("INSERT OR REPLACE INTO file_facts VALUES (?, ?)", (key, json.dumps(file)))
+            db.execute("INSERT OR REPLACE INTO file_facts VALUES (?, ?)", (key, compact_json(file)))
         regressions = result["regressions"]
         if result["cacheable"] and baseline is not None:
             db.execute("INSERT OR REPLACE INTO file_verdicts VALUES (?, ?, ?)",
-                       (key, baseline, json.dumps(regressions)))
+                       (key, baseline, compact_json(regressions)))
         files[path] = {"file": file, "regressions": regressions}
     else:
         raise ValueError("diagnostic worker exited before completing its batch")
@@ -347,7 +354,7 @@ def main():
                     pending = {}
                 result = report(files, pending, hits, baseline, compared)
                 if args.json or args.stream:
-                    print(json.dumps(result, ensure_ascii=False), flush=True)
+                    print(compact_json(result), flush=True)
                 else:
                     show(result)
                 if pending or result["baseline_pending"]:
