@@ -428,6 +428,7 @@
         r (System/cmd "elixir"
                       (to-list ["-pa" out "-e" (preboot-script)])
                       (to-list [(tuple :cd (tree-root))
+                                (tuple :env (list (tuple "ERL_LIBS" nil)))
                                 (tuple :stderr_to_stdout true)]))
         text (elem r 0)
         priv (Path/join (tree-root) "priv")]

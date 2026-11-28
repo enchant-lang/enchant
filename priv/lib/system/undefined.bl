@@ -519,7 +519,7 @@
    again. Bounded: a provider refused twice is an error, not a loop."
   [f]
   (loop [loaded #{}]
-    (let [r (try [:ok (BeamLisp.Loader/without_initialization f)]
+    (let [r (try [:ok (BeamLisp.Loader/without_initialization f :diagnostics)]
               (catch e (if-let [p (refused-provider e)] [:refused p] (throw e))))]
       (if (= :ok (first r))
         (second r)
@@ -549,7 +549,7 @@
    that do not exist when compiling it would have initialized a provider."
   [form env]
   (loop [tries 0]
-    (let [r (try [:ok (BeamLisp.Loader/without_initialization (fn [] (c/compile form env)))]
+    (let [r (try [:ok (BeamLisp.Loader/without_initialization (fn [] (c/compile form env)) :diagnostics)]
               (catch e (if-let [p (refused-provider e)] [:refused p] (throw e))))]
       (if (= :ok (first r)) [(second r) []]
         (let [p (second r)
@@ -564,6 +564,31 @@
                                 :file (:file env) :form form})
                        members)]))))))
 
+(defn- apply-namespace-header!
+  "Apply the compiler's namespace setup in this analysis scope. Its closed
+   block of literal calls needs no temporary BEAM module or code publication."
+  [node]
+  (let [binding (:name node) init (:init node) body (:body node)
+        allowed #{[:Elixir.BeamLisp.Env :declare_ns 1] [:Elixir.BeamLisp.Env :in_ns 1]
+                  [:Elixir.BeamLisp.Env :put_key 2] [:Elixir.BeamLisp.Env :add_alias 3]
+                  [:Elixir.BeamLisp.Env :add_refer 3] [:Elixir.BeamLisp.Env :add_refer_all 2]
+                  [:Elixir.BeamLisp.Env :add_import 3] [:Elixir.BeamLisp.Env :add_core_excludes 2]
+                  [:Elixir.BeamLisp.Loader :declare_require 3] [:Elixir.BeamLisp.Loader :ensure_loaded 1]
+                  [:Elixir.String :to_atom 1]}]
+    (when (and (= :let (:op node)) (= :lit (:op init)) (string? (:val init))
+               (= :do (:op body)) (seq (:stmts body)))
+      (let [calls (mapv (fn [{:keys [op mod fun args]}]
+                          (when (and (= :remote op) (contains? allowed [mod fun (count args)])
+                                     (every? (fn [arg] (or (= :lit (:op arg))
+                                                           (and (= :var (:op arg)) (= binding (:name arg)))))
+                                             args))
+                            [mod fun (to-list (map (fn [arg] (if (= :lit (:op arg)) (:val arg) (:val init))) args))]))
+                        (:stmts body))]
+        (when (every? some? calls)
+          (assert-native-evaluation!)
+          (doseq [[module function args] calls] (erlang/apply module function args))
+          true)))))
+
 (defn- step [state form path]
   (let [ns (BeamLisp.Env/current_ns)
         state (shadow! state ns)
@@ -577,6 +602,7 @@
       (and (= "ns" head) (or (:js? state) (:replay-headers? state) (some js-namespace? (header-requires form))))
       (replay-header! form)
       (nil? node) nil
+      (and (= "ns" head) (apply-namespace-header! node)) nil
       (or (contains? header-heads head) (and (= "defmacro" head) (not (:js? state))))
       (evaluate! (if (:js? state) (c/compile form base) node)))
     (let [definitions-only? (:definitions-only? state)
@@ -625,7 +651,6 @@
             forms (BeamLisp.Reader/read_string src path)
             envs (to-list (BeamLisp.Env/chain))
             scope (BeamLisp.Env/fork)
-            previous (BeamLisp.Env/current_ns)
             defined (try
                       (BeamLisp.Env/with_env scope
                         (fn []
