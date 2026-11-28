@@ -1,8 +1,9 @@
 # Check performance prototype
 
-This branch starts at `next/v2026.13`. Its reference includes undefined-var,
-shadowed-call and unavailable-namespace diagnostics, and the release's
-analysis-only provider resolution. The prototype runs in a private process
+This branch combines `next/v2026.13` and `next/check-no-load`. Its reference
+includes undefined-var, shadowed-call and unavailable-namespace diagnostics.
+The check inspects required namespaces before analysis and refuses implicit
+provider initialization during macro probing. The prototype runs in a private process
 using the prepared SDK's providers and rules. Project-specific search paths,
 runtime providers and mutable house rules belong to the normal project CLI.
 
@@ -12,7 +13,7 @@ installs this branch's changed compiler-library units once in the private
 worker. It never rebuilds or changes the selected SDK.
 
 ```sh
-sdk=$(readlink -f .claude/worktrees/next-v2026.13/.bl/sdks/current-sdk)
+sdk=$(readlink -f .claude/worktrees/check-no-load/.bl/sdks/current-sdk)
 prototypes/check-fast/bl-check-deep --sdk "$sdk" --json priv/boot/anf.bl
 prototypes/check-fast/bl-check-deep --sdk "$sdk" --overlay --json priv/boot/anf.bl
 prototypes/check-fast/bl-check-deep --sdk "$sdk" --overlay --cached --json priv/boot/anf.bl
