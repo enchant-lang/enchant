@@ -429,7 +429,10 @@
    process exit code, so the CLI's own failures stay the CLI's."
   [argv seams]
   (call1 (seam seams :ensure_loaded) "bl.cli")
-  (let [run (call2 (seam seams :fetch) "bl.cli" "run-argv")]
+  (let [getenv (seam seams :get_env)
+        run (call2 (seam seams :fetch) "bl.cli"
+              (if (erlang/== "1" (call1 getenv "BL_COLD_REALM_PROTOTYPE"))
+                "run-cold-realm" "run-argv"))]
     (call1 (seam seams :halt) (call2 (seam seams :invoke) run (lst argv)))))
 
 (defn start_app!

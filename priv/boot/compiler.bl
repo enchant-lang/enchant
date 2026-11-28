@@ -4175,7 +4175,10 @@
   (let [header (value-header args)
         name (:name header) doc (:doc header) init (:value-form header)
         _ (warn-special-name! "def" name env)
-        init-node (compile-node init (notail env))
+        capture (:realm-replay-value env)
+        init-node (compile-node init (notail (dissoc env :realm-replay-value)))
+        _ (when (= capture (tuple (:ns env) name))
+            (Process/put :bl_realm_replay_value init-node))
         author (:author header)
         meta (var-meta-map doc false author)]
     (if (per-env-attr? author)
@@ -4536,25 +4539,12 @@
 ;; account for (a definition another macro produced, a sourceless provider)
 ;; stays the fetched global, as before.
 
-(defn- provider-source
-  "The source text the deferred `provider` will initialize from, or nil: the
-   first of the search dirs its `:require` was declared under (its ORIGINAL
-   context, as `Loader/ensure_deferred` loads it) that holds it. Never loads."
-  [provider dirs]
-  (try
-    (reduce (fn [found dir]
-              (if (erlang/is_binary found) found
-                (BeamLisp.Loader/with_search_dir dir (fn [] (BeamLisp.Loader/source_content provider)))))
-            nil dirs)
-    (catch _ nil)))
-
 (defn- scan-declared-links
   "`{name → link triple}` for every top-level `defn`/`defn-` that `content`
    declares inside `(ns provider)`: the triple `prelink-info` computes, which is
    the one `Link.defvar` installs when the provider initializes."
-  [provider content]
+  [provider content mod]
   (let [forms (try (BeamLisp.Ns.Reader/read_all content) (catch _ nil))
-        mod (BeamLisp.Link/module_for provider)
         env (new-env provider)
         head-of (fn [items]
                   (when (and (not (empty? items)) (= :symbol (rn/node-tag (rn/node-form (first items)))))
@@ -4582,31 +4572,39 @@
           [nil {}] forms)))))
 
 (defn- declared-links
-  "`scan-declared-links` of `provider`'s current source, memoized per process by
-   the exact bytes (never by name or mtime alone), or nil without a source."
+  "Read a deferred provider's declared link interface in its original search
+   context. In the prototype only a lexically admitted, claimed realm provider
+   uses its realm shim. Unresolved, unclaimed, shared, and shadowed providers
+   retain their existing dispatch."
   [provider dirs]
-  (let [content (provider-source provider dirs)]
-    (when (erlang/is_binary content)
-      (let [k (tuple :"$bl_declared_links" provider)
-            digest (erlang/md5 content)
-            hit (Process/get k nil)]
-        (if (and (erlang/is_tuple hit) (= digest (erlang/element 1 hit)))
-          (erlang/element 2 hit)
-          (let [links (try (scan-declared-links provider content) (catch _ {}))]
-            (Process/put k (tuple digest links))
-            links))))))
-
-(defn- realm-local-provider?
-  "Whether `provider`, found under any of `dirs`, will load into a realm's own
-   module (`R<key>` or `S<hash>`): `BeamLisp.Loader/ns_home` answers :realm, :shadow
-   or :shared for the calling env's realm. Outside a realm it is never true."
-  [provider dirs]
-  (reduce (fn [found dir]
-            (or found
-                (contains? #{:realm :shadow :shared}
-                  (BeamLisp.Loader/with_search_dir dir
-                    (fn [] (BeamLisp.Loader/ns_home provider))))))
-          false dirs))
+  (reduce
+    (fn [found dir]
+      (or found
+          (BeamLisp.Loader/with_search_dir dir
+            (fn []
+              (when-let [content (BeamLisp.Loader/source_content provider)]
+                (let [mod (BeamLisp.Link/module_for provider)
+                      k (tuple :"$bl_declared_links" provider mod)
+                      digest (erlang/md5 content)
+                      hit (Process/get k nil)]
+                  (if (and (erlang/is_tuple hit) (= digest (erlang/element 1 hit)))
+                    (erlang/element 2 hit)
+                    (let [links
+                          (try
+                            (let [{:keys [home segment]} (BeamLisp.Loader/namespace_context provider)
+                                  claimed (BeamLisp.Env/lookup (tuple :realm_local provider))]
+                              (cond
+                                (contains? #{:tier :global} home) (scan-declared-links provider content mod)
+                                (and (= "1" (BeamLisp.Env/os_get_env "BL_COLD_REALM_PROTOTYPE"))
+                                     (= :realm home) (some? segment)
+                                     (= claimed (tuple :ok segment))
+                                     (BeamLisp.AOT/local_cacheable_source? content))
+                                (scan-declared-links provider content mod)
+                                :else {}))
+                            (catch _ {}))]
+                      (Process/put k (tuple digest links))
+                      links))))))))
+    nil dirs))
 
 (defn- declared-link
   "The link triple a call to `provider/member` must bake when the provider's
@@ -4632,12 +4630,6 @@
              (not (BeamLisp.Env/loaded_ns? provider)))
     (let [dirs (BeamLisp.Env/deferred_dirs provider)]
       (when (and (erlang/is_list dirs)
-                 ;; A provider that will load into a realm's own module has no
-                 ;; name yet: `Link/module_for` answers for a namespace the realm
-                 ;; has not recorded, i.e. the PLATFORM's name, and the baked direct
-                 ;; call would target a module that never exists ("module …Rn-lib
-                 ;; is not available"). Such a call stays a fetched global.
-                 (not (realm-local-provider? provider dirs))
                  (= :error (BeamLisp.Env/lookup (tuple provider member))))
         (let [links (declared-links provider dirs)]
           (when (erlang/is_map links) (get links member)))))))

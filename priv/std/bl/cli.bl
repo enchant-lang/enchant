@@ -1451,6 +1451,17 @@
     (if (= :undefined root) (erlang/erase u/PROJECT-ROOT-KEY) (erlang/put u/PROJECT-ROOT-KEY root))
     (if (= :undefined overlay) (erlang/erase osenv/PDICT-KEY) (erlang/put osenv/PDICT-KEY overlay))))))
 
+(defn run-cold-realm
+  "Prototype entry for a standalone VM. Project command semantics are those
+   of the normal daemon request; this VM still belongs to one invocation."
+  [argv]
+  (let [st (command-state (to-list argv))]
+    (if (and (:cold st) (contains? #{"run" "eval" "test"} (:cmd st))
+             (not (or (:help st) (:version st) (:error st) (:unknown st))))
+      (do (BeamLisp.Loader/ensure_loaded "bl.daemon")
+          ((BeamLisp.Env/fetch! "bl.daemon" "handle-in-vm") argv (BeamLisp/cwd) (erlang/apply :Elixir.System :get_env (list))))
+      (run-argv argv))))
+
 (defn main [argv]
   ;; Compatibility entry for callers whose runtime is already started. Packaged
   ;; eval enters the pinned HOST directly: a namespace shim can auto-boot Env
