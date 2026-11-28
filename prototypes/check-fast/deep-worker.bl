@@ -2,16 +2,23 @@
 (ns check-prototype.worker
   (:require [bl.check :as check] [bl.json :as json]))
 
-(let [manifest (json/decode (File/read! "sources.json"))
-      base (check/read-baseline ".bl-check.edn")
-      projection (BeamLisp.Env/fetch_exact! "bl.check" "json-report")]
-  (when (and (File/exists? ".bl-check.edn") (nil? base))
-    (throw (ex-info "Could not read the captured baseline" {})))
-  (doseq [entry manifest]
-    (let [path (get entry "path")
-          source (BeamLisp.Loader/read_source (get entry "snapshot"))
-          facts (check/analyze-source path source)
-          report (projection {:files [facts]})
-          regressions (if base (check/file-regressions (get (:files base) path) facts) [])]
-      (println (str "CHECK-PROTOTYPE "
-                    (json/encode {:file (first (:files report)) :regressions regressions}))))))
+(defn- report-batch [manifest]
+  (let [base (check/read-baseline ".bl-check.edn")
+        projection (BeamLisp.Env/fetch_exact! "bl.check" "json-report")]
+    (when (and (File/exists? ".bl-check.edn") (nil? base))
+      (throw (ex-info "Could not read the captured baseline" {})))
+    (doseq [entry manifest]
+      (let [path (get entry "path")
+            source (BeamLisp.Loader/read_source (get entry "snapshot"))
+            facts (check/analyze-source path source)
+            report (projection {:files [facts]})
+            regressions (if base (check/file-regressions (get (:files base) path) facts) [])]
+        (println (str "CHECK-PROTOTYPE "
+                      (json/encode {:file (first (:files report)) :regressions regressions})))))
+    (println "CHECK-PROTOTYPE DONE")))
+
+(loop []
+  (let [request (IO/read :stdio :line)]
+    (when-not (= :eof request)
+      (report-batch (json/decode request))
+      (recur))))
