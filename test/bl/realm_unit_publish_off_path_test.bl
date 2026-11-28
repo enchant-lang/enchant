@@ -141,9 +141,9 @@
 
 ;; A three-layer project, loaded as a run loads it: only the top is asked for,
 ;; each layer loads while the one above it evaluates. The lower layers name a
-;; tier library, as real projects do; naming it records loader bookkeeping
-;; for it in the realm (`{:realm_tier ns}`), which bumps its definition
-;; generation there but defines nothing. Every layer's key is a function of
+;; tier library, as real projects do; the loader records that use in the realm
+;; (`{:realm_tier_use {ns}}`), which defines nothing and leaves the library's
+;; definition generation alone. Every layer's key is a function of
 ;; the sources of its closure, so all three publish from the first realm and
 ;; the next realm restores the whole tree.
 (def ^:private layers
