@@ -23,7 +23,7 @@
          (if (= :ok (first read))
           (let [form (second read) text (nth read 2)]
            (recur (nth read 3)
-            (if (String/starts_with? text "(defn- ensure_loaded_in")
+            (if (String/starts_with? text "(defn- ensure_loaded_into\n")
              (conj found {:text text :span (select-keys (BeamLisp.FormMeta/meta form) [:offset :end-offset])}) found)))
           (do (assert (= 1 (count found))) (first found)))))
        body (:text selected) anchor "(BeamLisp.AOT/sdk_library_unit? ns)"
@@ -31,7 +31,7 @@
        _ (assert (= 2 (count (String/split body anchor))))
        changed (if mutated? (String/replace body anchor historical) body)
        forwards
-       "(defn assert_initialization_allowed! [x] (BeamLisp.Loader/assert_initialization_allowed! x))\n(defn source_path [x] (BeamLisp.Loader/source_path x))\n(defn extra_dirs [] (BeamLisp.Loader/extra_dirs))\n(defn realm_facts [] (BeamLisp.Loader/realm_facts))\n(defn optional_timing [] (BeamLisp.Loader/optional_timing))\n(defn with_declaration_snapshot [f] (BeamLisp.Loader/with_declaration_snapshot f))\n(defn ensure_loaded_locked [x] (BeamLisp.Loader/ensure_loaded_locked x))\n(defn restore-pdict [k v] (BeamLisp.Loader/restore-pdict k v))\n"
+       "(defn assert_initialization_allowed! [x] (BeamLisp.Loader/assert_initialization_allowed! x))\n(defn source_path [x] (BeamLisp.Loader/source_path x))\n(defn extra_dirs [] (BeamLisp.Loader/extra_dirs))\n(defn realm_facts [] (BeamLisp.Loader/realm_facts))\n(defn optional_timing [] (BeamLisp.Loader/optional_timing))\n(defn with_declaration_snapshot [f] (BeamLisp.Loader/with_declaration_snapshot f))\n(defn ensure_loaded_locked [x] (BeamLisp.Loader/ensure_loaded_locked x))\n(defn restore-pdict [k v] (BeamLisp.Loader/restore-pdict k v))\n(defn path_runtime [ns realm] (BeamLisp.Loader/path_runtime ns realm))\n(defn runtime_shadow_message [ns realm] (BeamLisp.Loader/runtime_shadow_message ns realm))\n(defn loaded_for? [ns env realm] (BeamLisp.Loader/loaded_for? ns env realm))\n(defn note_platform_use! [ns env realm] (BeamLisp.Loader/note_platform_use! ns env realm))\n(defn with_loader_target [key f] (BeamLisp.Loader/with_loader_target key f))\n"
        scratch (Path/join (System/tmp_dir!) (str "sdk-sealed-loader-control-" (erlang/unique_integer (list :positive))))]
   (File/mkdir_p! scratch)
   (try
@@ -171,7 +171,8 @@
            (let [before (context)
                  [outcome counts] (observed-load
                                    #(if (= "original" mode) (BeamLisp.Loader/ensure_loaded TARGET)
-                                      (erlang/apply PROBE :ensure_loaded_in (list TARGET nil))))]
+                                      (erlang/apply PROBE :ensure_loaded_into
+                                        (list TARGET nil (BeamLisp.Env/env_id) (BeamLisp.Loader/realm_facts)))))]
             {:outcome outcome :counts counts :caller-restored (= before (context))})))
          _ (println :sealed-sdk-loading-attempt result)
          retirement (g/retire! graph)
