@@ -1,0 +1,25 @@
+#!/bin/sh
+# Run the reader from the checkout's already prepared SDK.
+set -eu
+checkout=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
+sdk=$(readlink -f "$checkout/.bl/sdks/current-sdk")
+case "$sdk" in
+  /nix/store/*) ;;
+  *) echo "bl-check: an already prepared checkout SDK is required" >&2; exit 2 ;;
+esac
+platform=$(sed -n 's/.*"platform": *"\([^"]*\)".*/\1/p' "$sdk/artifact.json")
+case "$platform" in
+  /nix/store/*) ;;
+  *) echo "bl-check: SDK artifact does not name an immutable platform" >&2; exit 2 ;;
+esac
+if [ ! -x "$platform/bin/elixir" ] || [ ! -f "$sdk/image/ebin/Elixir.BeamLisp.Ns.Reader.beam" ]; then
+  echo "bl-check: the prepared SDK or its platform is incomplete" >&2
+  exit 2
+fi
+
+export PATH="$platform/bin:$PATH"
+export BL_ROOT="$sdk/image"
+export BL_EBIN="$sdk/image/ebin"
+export BL_SDK_PRODUCT="$sdk"
+export BEAM_LISP_DEV=0
+exec "$platform/bin/elixir" --erl "+S 8:8" -pa "$BL_EBIN" "$checkout/prototypes/check-fast/check.exs" "$@"
