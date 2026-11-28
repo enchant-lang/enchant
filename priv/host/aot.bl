@@ -5497,33 +5497,79 @@
 
 (defn- realm_unit_stamp_key [ns] (tuple :bl_realm_unit_stamp (tuple ns)))
 
+(defn- realm_unit_definitions
+  "A digest of the definitions the envs `envs` hold for `ns`: its `{ns name}`
+   rows, names and values. Loader bookkeeping that names `ns` (`{:realm_tier
+   ns}`, `{:realm_local ns}`, `{:realm_source ns}`, a deferred require's alias
+   or refer) also bumps `ns`'s definition generation, but it is not a
+   definition and is not in this digest. nil when `ns` has none."
+  [envs ns]
+  (let [rows (lists/sort
+               (Enum/flat_map envs
+                 (fn [e]
+                   (ets/select :beam_lisp_vars
+                     (list (tuple (tuple (tuple e ns :"$1") :"$2")
+                                  (list (tuple :is_binary :"$1"))
+                                  (list (tuple (tuple :"$1" :"$2")))))))))]
+    (when (erlang/not (erlang/== (list) rows))
+      (crypto/hash :sha256 (erlang/term_to_binary rows)))))
+
 (defn note_realm_unit_loaded!
   "After the loader loaded realm-local `ns` from its source (compiled or
-   restored), record the env's definition rows for it. A later restore of a
-   dependent requires them unchanged: definitions this realm made in `ns` any
-   other way (a REPL, a later extension) make the dependent compile fresh.
-   The stamp key names no namespace, so writing it publishes nothing."
+   restored), record the env's definition rows for it, and a digest of the
+   definitions themselves. A later restore of a dependent requires them
+   unchanged: definitions this realm made in `ns` any other way (a REPL, a
+   later extension) make the dependent compile fresh. The stamp key names no
+   namespace, so writing it publishes nothing."
   [ns]
   (try
     (let [rows (realm_unit_rows (list ns))]
-      (when rows (BeamLisp.Env/put_key (realm_unit_stamp_key ns) (lists/sort rows))))
+      (when rows
+        (BeamLisp.Env/put_key (realm_unit_stamp_key ns)
+          (tuple :v2 (lists/sort rows)
+                 (realm_unit_definitions (lists/usort (Enum/map rows (fn [r] (elem r 0)))) ns)))))
     (catch _ nil))
   :ok)
 
+(defn- realm_unit_dep_live?
+  "Whether loaded namespace `dep`, whose rows in this env chain are `rows`,
+   holds only definitions its own source load made. Its generation counters
+   matching its stamp say so cheaply. Counters also move for bookkeeping that
+   is not a definition, so a mismatch, or no stamp at all (a tier library
+   the realm only named), compares the definitions themselves: none, or the
+   ones the load stamped."
+  [ns dep rows]
+  (let [stamp (BeamLisp.Env/lookup (realm_unit_stamp_key dep))
+        stamped (when (and (erlang/is_tuple stamp) (erlang/== :ok (elem stamp 0))
+                           (erlang/is_tuple (elem stamp 1)) (erlang/== :v2 (elem (elem stamp 1) 0)))
+                  (elem stamp 1))
+        envs (lists/usort (Enum/map rows (fn [r] (elem r 0))))]
+    (cond
+      (and stamped (erlang/== (lists/sort rows) (elem stamped 1))) true
+      (erlang/== nil stamped)
+        (or (erlang/== nil (realm_unit_definitions envs dep))
+            (do (realm_unit_timed ns :refuse-unstamped (fn [] false))
+                (realm_unit_timed dep :unstamped-dep (fn [] false))))
+      (erlang/== (elem stamped 2) (realm_unit_definitions envs dep)) true
+      :else
+        (do (realm_unit_timed ns :refuse-drift (fn [] false))
+            (realm_unit_timed dep :drifted-dep (fn [] false))))))
+
 (defn- realm_unit_live_ok?
-  "Every LOADED namespace in `names` this realm defined carries its load
-   stamp. One not loaded yet (a deferred require has bookkeeping rows) is
-   loaded from its source by whichever path needs it, fresh compile or
-   restore alike."
-  [names]
+  "Every LOADED namespace in `names` holds only the definitions its own source
+   load made in this realm (`realm_unit_dep_live?`). One not loaded yet (a
+   deferred require has bookkeeping rows) is loaded from its source by
+   whichever path needs it, fresh compile or restore alike. With
+   BL_REALM_UNIT_TIMES, a refusal is counted under `ns` and the dependency it
+   names (`:refuse-busy`, `:refuse-unstamped`/`:unstamped-dep`,
+   `:refuse-drift`/`:drifted-dep`)."
+  [ns names]
   (let [rows (realm_unit_rows names)]
-    (and (erlang/not (erlang/== nil rows))
-         (Enum/all? (Enum/filter (maps/to_list (Enum/group_by rows (fn [r] (elem r 1))))
-                      (fn [pair] (BeamLisp.Env/loaded_ns? (elem pair 0))))
-           (fn [pair]
-             (let [stamp (BeamLisp.Env/lookup (realm_unit_stamp_key (elem pair 0)))]
-               (and (erlang/is_tuple stamp) (erlang/== :ok (elem stamp 0))
-                    (erlang/== (lists/sort (elem pair 1)) (elem stamp 1)))))))))
+    (if (erlang/== nil rows)
+      (do (realm_unit_timed ns :refuse-busy (fn [] false)) false)
+      (Enum/all? (Enum/filter (maps/to_list (Enum/group_by rows (fn [r] (elem r 1))))
+                   (fn [pair] (BeamLisp.Env/loaded_ns? (elem pair 0))))
+        (fn [pair] (realm_unit_dep_live? ns (elem pair 0) (elem pair 1)))))))
 
 (defn- realm_unit_overlay
   "U15 digests of library members compiled from the checkout, or (list)."
@@ -5546,18 +5592,21 @@
     (if (erlang/== :all caps) :all (lists/sort (MapSet/to_list caps)))))
 
 (defn- realm_unit_timed
-  "`(f)`; with BL_REALM_UNIT_TIMES set, also one stderr line of its wall time."
+  "`(f)`, its count and wall time summed in the VM under `{:bl_realm_unit_time
+   ns phase}` (one counter update: a reader that cannot see a process's
+   environment or stderr can still ask what ran). With BL_REALM_UNIT_TIMES set
+   in the calling process's view, also one stderr line."
   [ns phase f]
-  (if (erlang/== nil (System/get_env "BL_REALM_UNIT_TIMES")) (f)
-    (let [t0 (erlang/monotonic_time :microsecond) value (f)
-          us (erlang/- (erlang/monotonic_time :microsecond) t0)
-          row (tuple :bl_realm_unit_time ns phase)]
-      ;; Also summed in the VM, for a reader that cannot see its stderr.
-      (ets/update_counter :beam_lisp_vars row (list (tuple 2 1) (tuple 3 us)) (tuple row 0 0))
+  (let [t0 (erlang/monotonic_time :microsecond) value (f)
+        us (erlang/- (erlang/monotonic_time :microsecond) t0)
+        row (tuple :bl_realm_unit_time ns phase)]
+    (try (ets/update_counter :beam_lisp_vars row (list (tuple 2 1) (tuple 3 us)) (tuple row 0 0))
+      (catch _ nil))
+    (when (System/get_env "BL_REALM_UNIT_TIMES")
       (IO/puts :stderr (erlang/iolist_to_binary
         (list "bl-realm-unit " ns " " (erlang/atom_to_binary phase :utf8) " "
-              (Integer/to_string us) "us")))
-      value)))
+              (Integer/to_string us) "us"))))
+    value))
 
 (defn- realm_unit_code_free?
   "Whether this unit's modules can take new bytes now. Restored and AOT-built
@@ -5585,7 +5634,7 @@
             closure (when (erlang/not (erlang/== (list) nodes)) (BeamLisp.BuildPlan/key_from_nodes ns nodes))
             folded (when closure (realm_unit_timed ns :key-full (fn []
                      (realm_unit_full_lines ns content context))))]
-        (when (and folded (realm_unit_timed ns :key-live (fn [] (realm_unit_live_ok? (lists/delete ns (elem folded 1))))))
+        (when (and folded (realm_unit_timed ns :key-live (fn [] (realm_unit_live_ok? ns (lists/delete ns (elem folded 1))))))
           (let [parts (list (BeamLisp.Emit/module_for ns) realm closure (elem folded 0)
                             (realm_unit_caps target)
                             (realm_unit_timed ns :key-overlay (fn [] (realm_unit_overlay (elem folded 1))))
@@ -5653,6 +5702,8 @@
    attributes them); describing and queueing are best-effort: a unit that
    cannot be published is evaluated again by the next realm, never wrong."
   [ns content path key closure]
+  (try (ets/insert :beam_lisp_vars (tuple (tuple :bl_realm_unit_cache_dir (BeamLisp.AOTCache/dir)) true))
+    (catch _ nil))
   (let [unit (realm_unit_collection (fn [] (load_unit content (list (tuple :file path)))))]
     (try
       (let [plans (realm_unit_timed ns :describe (fn [] (realm_unit_plans unit content)))]
@@ -5774,7 +5825,8 @@
           context (and context
                        (Enum/all? context (fn [row]
                          (or (erlang/== :global (elem row 0)) (erlang/== 0 (elem row 2))))))
-          keyed (when context (realm_unit_timed ns :key (fn [] (realm_unit_key ns target realm content))))]
+          keyed (if context (realm_unit_timed ns :key (fn [] (realm_unit_key ns target realm content)))
+                  (realm_unit_timed ns :refuse-context (fn [] nil)))]
       (if (erlang/== nil keyed) :no_module
         (let [closure (elem keyed 0)
               key (elem keyed 1)
@@ -5801,7 +5853,7 @@
               (do (realm_unit_timed ns :restore (fn [] (load_cached_entry ns (elem hit 1) entry link_dir)))
                   (BeamLisp.Env/mark_loaded ns)
                   :loaded)))))
-    :no_module)))))
+    (realm_unit_timed ns :refuse-admission (fn [] :no_module)))))))
 
 (defn- repair_or_no_module
   "The gate's repair gatekeeper: try to repair a library artifact, else answer
