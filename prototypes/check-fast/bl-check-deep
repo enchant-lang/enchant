@@ -46,6 +46,8 @@ def sdk_product(selection):
     sdk = (Path(selection) if selection else CHECKOUT / ".bl/sdks/current-sdk").resolve()
     if not sdk.is_relative_to("/nix/store") or not (sdk / "bin/bl-cold").is_file():
         raise ValueError("an already prepared checkout SDK is required")
+    if not (sdk / "image/priv/lib/system/undefined.bl").is_file():
+        raise ValueError("this SDK predates the release branch’s check changes; select its prepared SDK with --sdk")
     return sdk
 
 
@@ -315,6 +317,7 @@ def main():
     parser.add_argument("paths", nargs="*", help="source files or directories (default: .)")
     parser.add_argument("--sdk", help="use this prepared immutable checkout SDK selection")
     parser.add_argument("--overlay", action="store_true", help="install this prototype branch’s analysis changes in the private worker")
+    parser.add_argument("--cache", type=Path, default=Path(".bl/check-deep-prototype.sqlite3"), help="report database path")
     parser.add_argument("--cached", action="store_true", help="show exact cached reports without starting a worker")
     parser.add_argument("--json", action="store_true", help="include detailed diagnostics, lint previews and proof facts")
     parser.add_argument("--verify-bytes", action="store_true", help="rehash every input instead of using settled file stamps")
@@ -329,8 +332,8 @@ def main():
         overlay = {ns: (rel, (CHECKOUT / "priv" / rel).read_bytes()) for ns, rel in OVERLAY_UNITS.items()} if args.overlay else {}
         engine_id = [str(sdk), digest(worker), {ns: digest(content) for ns, (_, content) in overlay.items()}]
         baseline_path = Path(".bl-check.edn")
-        database = Path(".bl/check-deep-prototype.sqlite3")
-        database.parent.mkdir(exist_ok=True)
+        database = args.cache
+        database.parent.mkdir(parents=True, exist_ok=True)
         status = 0
         session = None
         with ExitStack() as stack, closing(sqlite3.connect(database, timeout=10)) as db:
