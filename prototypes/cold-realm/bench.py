@@ -66,10 +66,11 @@ def trial(sdk, project, args, root, prototype, timeout, namespaces):
             spool.mkdir(mode=0o700)
             env.update(BL_COLD_REALM_PROTOTYPE="1", BL_COLD_REALM_SPOOL=str(spool))
             start = time.monotonic()
+            worker_env = {key: value for key, value in env.items() if key != "BL_COLD_REALM_PROTOTYPE"}
             with (root / "publisher.log").open("w") as output:
                 worker = subprocess.Popen(
                     [str(sdk / "bin/bl-cold"), "--cold", "eval", WORKER],
-                    cwd=project, env=env, stdin=subprocess.DEVNULL,
+                    cwd=spool, env=worker_env, stdin=subprocess.DEVNULL,
                     stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
                 )
 
