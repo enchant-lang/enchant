@@ -1,0 +1,25 @@
+(ns auth.host-session-test
+ (:require [auth] [auth.host-session :as sessions]))
+
+(defn- claims []
+ {:subject "staff" :application "example" :audience "example/tenant"
+  :kind :person :expires-at (+ (System/system_time :millisecond) 60000)})
+
+(deftest independently-configured-hosts-verify-sessions-under-the-same-seed
+ (let [seed (crypto/strong_rand_bytes 32)
+       no-fallback (fn [] (throw (ex-info "Configured host must use its installed seed" {})))]
+  (sessions/configure! :host-session-test/first seed)
+  (sessions/configure! :host-session-test/second seed)
+  (let [token (sessions/mint :host-session-test/first no-fallback (claims))]
+   (is (= (auth/public seed) (sessions/public-key :host-session-test/second no-fallback)))
+   (is (= "staff" (:subject (sessions/verify :host-session-test/second no-fallback token "example/tenant" nil))))
+   (is (nil? (sessions/verify :host-session-test/second no-fallback token "example/another" nil)))
+   (is (nil? (sessions/verify :host-session-test/second no-fallback token "example/tenant"
+                              (auth/revocation-oracle (fn [_] true))))))))
+
+(deftest standalone-host-selects-its-seed-once
+ (let [seed (crypto/strong_rand_bytes 32) lookups (atom 0)
+       supplied (fn [] (swap! lookups inc) seed)]
+  (is (= (auth/public seed) (sessions/public-key :host-session-test/standalone supplied)))
+  (is (= (auth/public seed) (sessions/public-key :host-session-test/standalone supplied)))
+  (is (= 1 @lookups))))
