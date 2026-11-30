@@ -82,3 +82,29 @@
      (when-not (generation/runtime-value? after)
       (throw (ex-info "State cannot retain executable values" {:kind :invalid-runtime-state :resource key})))
      (if (compare-and-set! cell before after) (elem outcome 0) (recur)))))))
+
+(defn- local-key [key]
+ (when-not (keyword? key)
+  (throw (ex-info "Execution-local keys must be keywords" {:kind :invalid-local-key})))
+ (if-let [graph (generation/selected-graph-id)]
+  (tuple :reload.state/local :generation graph key)
+  (tuple :reload.state/local :environment (env/current) key)))
+
+(defn local
+ "Read a dynamic binding in the current process and selected generation.
+  Development bindings are local to their environment."
+ ([key] (local key nil))
+ ([key default]
+  (let [entry (erlang/get (local-key key))]
+   (if (= :undefined entry) default (elem entry 0)))))
+
+(defn with-local
+ "Bind a value only while a synchronous action runs in this process. Restore
+  the previous value on every exit. A nested generation cannot read the
+  caller's binding, and the value is never inherited by a new process."
+ [key value action]
+ (let [address (local-key key)
+       prior (erlang/put address (tuple value))]
+  (try (action)
+   (finally
+    (if (= :undefined prior) (erlang/erase address) (erlang/put address prior))))))
