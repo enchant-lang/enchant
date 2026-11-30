@@ -67,9 +67,17 @@
   (if-let [principal (authenticate request)]
    (identity/with-verified principal #(handler request))
    (refuse request))))
+(def ^:private machine-addresses-cache (atom nil))
+(def ^:private machine-addresses-ttl-ms 30000)
 (defn- machine-addresses [_settings]
- (let [[out code] (System/cmd "timeout" (list "2s" "tailscale" "status" "--json"))]
-  (when (= 0 code) (set (get-in (json/decode out) ["Self" "TailscaleIPs"])))))
+ (let [now (System/monotonic_time :millisecond)
+       cached @machine-addresses-cache]
+  (if (and cached (< (- now (:at cached)) machine-addresses-ttl-ms))
+   (:ips cached)
+   (let [[out code] (System/cmd "timeout" (list "2s" "tailscale" "status" "--json"))
+         ips (when (= 0 code) (set (get-in (json/decode out) ["Self" "TailscaleIPs"])))]
+    (when (seq ips) (reset! machine-addresses-cache {:at now :ips ips}))
+    ips))))
 (defn configured
  "Station host integration. Mesh claims become a canonical station account
   before the app's provider-neutral account-to-principal mapping is consulted.
