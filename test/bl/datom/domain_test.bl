@@ -1,0 +1,274 @@
+; domain_test.bl — one declaration: the schema, checked intents, lifecycles.
+;
+; Run: bl test test/bl/datom/domain_test.bl
+
+(ns datom.domain.test
+  (:require [datom] [datom.domain :as d]))
+
+(def person {:id {:type :string :key true} :name {:type :string :means :name}})
+
+(d/defdomain work
+  {:entities
+   {:person person
+    :task {:id       {:type :string :key true :prefix "t" :order 0}
+           :title    {:type :string :means :name :length [1 120] :order 1}
+           :owner    {:ref :person :means :person :order 2}
+           :priority {:type :long :means :measure :range [0 100] :default 50 :order 3}
+           :done     {:type :boolean :means :state :lifecycle :progress :order 4}}}
+   :lifecycles {:progress {:states [:open :done] :terminal [:done]
+                           :moves {:finish [:open :done] :reopen [:done :open]}}}
+   :intents {:add        {:params {:title :task/title} :creates :task}
+             :assign     {:params {:id :task/id :who :person/id} :writes [:task/owner]}
+             :prioritise {:params {:id :task/id :value :task/priority} :writes [:task/priority]}
+             :finish     {:params {:id :task/id} :moves [:progress :finish]}
+             :reopen     {:params {:id :task/id} :moves [:progress :reopen] :rank 1}
+             :set-state  {:params {:id :task/id :value :task/done} :moves-to :progress}}})
+
+(defn- fresh []
+  (d/seed! work (d/connect! work)
+    [{:person/id "ada" :person/name "Ada Lovelace"}
+     {:person/id "grace" :person/name "Grace Hopper"}
+     {:task/id "t1" :task/title "Write it once" :task/owner "ada" :task/priority 40 :task/done false}]))
+
+(defn- run! [c op payload]
+  (let [r (d/perform work c op payload "you")]
+    (if (contains? r :refused) r (do (datom/transact! c r) :ok))))
+
+(deftest a-declaration-is-read-into-meanings
+  (is (= [:task/id :task/title :task/owner :task/priority :task/done] (mapv :ident (d/attrs work :task))))
+  (is (= :key (:means (d/key-attr work :task))))
+  (is (= :task/title (:ident (d/name-attr work :task))))
+  (is (= :person (:ref (d/attr work :task/owner))))
+  (is (= "Priority" (:label (d/attr work :task/priority))))
+  (is (= {:one "Task" :many "Tasks"} (d/label work :task))))
+
+(deftest a-declaration-that-does-not-hold-is-refused
+  (is (thrown? (d/domain :bad {:entities {:task {:id {:type :string :key true} :owner {:ref :team}}}})))
+  (is (thrown? (d/domain :bad {:entities {:task {:id {:type :string :key true}}}
+                                :intents {:x {:params {:id :task/nope}}}})))
+  (is (thrown? (d/domain :bad {:entities {:task {:title {:type :string}}}}))))
+
+(deftest the-schema-comes-from-the-domain
+  (let [s (d/schema work)
+        by (reduce (fn [m a] (assoc m (:db/ident a) a)) {} s)]
+    (is (= :db.unique/identity (:db/unique (get by :task/id))))
+    (is (= :db.type/long (:db/valueType (get by :task/priority))))
+    ;; a reference is a datom ref; screens and intents name it by key
+    (is (= :db.type/ref (:db/valueType (get by :task/owner))))
+    (is (= "ada" (:task/owner (d/entity work (datom/db (fresh)) :task "t1"))))))
+
+(deftest who-may-write-what
+  (is (= :assign (:op (d/writer work :task/owner))))
+  (is (= :prioritise (:op (d/writer work :task/priority))))
+  (is (= :moves (:how (d/writer work :task/done))))
+  (is (nil? (d/writer work :task/title)))
+  (is (= :add (d/creator work :task))))
+
+(deftest a-lifecycle-reads-a-yes-or-no
+  (let [a (d/attr work :task/done)]
+    (is (= :open (d/state-of work a false)))
+    (is (= :done (d/state-of work a true)))
+    (is (d/terminal? work a :done))
+    (is (= [[:finish :finish :open :done]] (d/moves-from work a :open)))
+    (is (= [[:reopen :reopen :done :open]] (d/moves-from work a :done)))))
+
+(deftest intents-are-checked-against-the-attributes-they-name
+  (let [c (fresh)]
+    ;; text from a range input becomes the stored number
+    (is (= :ok (run! c :prioritise {:id "t1" :value "70"})))
+    (is (= 70 (:task/priority (d/entity work (datom/db c) :task "t1"))))
+    (is (= {:refused "Priority must be between 0 and 100."} (run! c :prioritise {:id "t1" :value 140})))
+    (is (= {:refused "Priority must be a whole number."} (run! c :prioritise {:id "t1" :value "high"})))
+    (is (= {:refused "No Person called zed."} (run! c :assign {:id "t1" :who "zed"})))
+    (is (= {:refused "No Task called t9."} (run! c :finish {:id "t9"})))
+    (is (= {:refused "Title is missing."} (run! c :add {:title "   "})))))
+
+(deftest moves-follow-the-lifecycle
+  (let [c (fresh)]
+    (is (= :ok (run! c :finish {:id "t1"})))
+    (is (= true (:task/done (d/entity work (datom/db c) :task "t1"))))
+    (is (= {:refused "It is Done, not Open."} (run! c :finish {:id "t1"})))
+    (is (= :ok (run! c :reopen {:id "t1"})))))
+
+(deftest creating-fills-the-rest-from-the-declaration
+  (let [c (fresh)]
+    (is (= :ok (run! c :add {:title "  Derive the row  "})))
+    (let [t (d/entity work (datom/db c) :task "t2")]
+      (is (= "Derive the row" (:task/title t)))
+      (is (= 50 (:task/priority t)))
+      (is (= false (:task/done t))))))
+
+(deftest a-wire-type-is-an-attribute
+  (is (= {:type :long :range [1 99]} (d/from-wire [:int 1 99])))
+  (is (= {:type :string :length [1 32]} (d/from-wire [:text 1 32])))
+  (is (= {:type :boolean} (d/from-wire :bool)))
+  (is (= [:produce :bakery] (:choices (d/from-wire [:one-of :produce :bakery])))))
+
+(deftest the-domain-lives-in-the-store
+  (let [db (datom/db (fresh))
+        again (d/read-domain db :again)]
+    ;; rebuilt from datoms alone, it decides the same things
+    (is (= (mapv :ident (d/attrs work :task)) (mapv :ident (d/attrs again :task))))
+    (is (= (mapv :means (d/attrs work :task)) (mapv :means (d/attrs again :task))))
+    (is (= :assign (:op (d/writer again :task/owner))))
+    (is (= [[:finish :finish :open :done]] (d/moves-from again (d/attr again :task/done) :open)))
+    ;; and the store can be asked what means what
+    (is (= [:person/name :task/title] (d/meaning-of db :name)))
+    (is (= [:task/owner] (d/meaning-of db :person)))))
+
+(deftest every-change-says-which-intent-and-for-whom
+  (let [c (fresh)]
+    (run! c :prioritise {:id "t1" :value 70})
+    (run! c :assign {:id "t1" :who "grace"})
+    (let [h (d/history work (datom/db c) :task "t1")
+          newest (first h)]
+      (is (= 3 (count h)))
+      (is (= :assign (:intent newest)))
+      (is (= "you" (:by newest)))
+      (is (= "Grace Hopper" (:value (first (:changes newest)))))
+      (is (= "Ada Lovelace" (:was (first (:changes newest)))))
+      (is (= "70" (:value (first (:changes (nth h 1))))))
+      (is (int? (:at newest))))))
+
+(deftest the-last-change-can-be-undone
+  (let [c (fresh)
+        get-t (fn [] (d/entity work (datom/db c) :task "t1"))]
+    (run! c :prioritise {:id "t1" :value 70})
+    (is (= "“Write it once”: Priority is now 70" (:says (d/last-change work c "you"))))
+    (run! c :undo {})
+    (is (= 40 (:task/priority (get-t))))
+    (run! c :finish {:id "t1"})
+    (run! c :undo {})
+    (is (= false (:task/done (get-t))))
+    (run! c :add {:title "Gone soon"})
+    (is (some? (d/entity work (datom/db c) :task "t2")))
+    (run! c :undo {})
+    (is (nil? (d/entity work (datom/db c) :task "t2")))
+    (is (= {:refused "Nothing to undo."} (run! c :undo {})))))
+
+(deftest the-trail-is-read-from-the-log-and-any-change-can-be-taken-back
+  (let [c (fresh)
+        get-t (fn [] (d/entity work (datom/db c) :task "t1"))]
+    (run! c :prioritise {:id "t1" :value 70})
+    (run! c :assign {:id "t1" :who "grace"})
+    (let [tr (d/trail work (datom/db c) "you")]
+      (is (= ["“Write it once”: Owner is now Grace Hopper" "“Write it once”: Priority is now 70"] (mapv :says tr)))
+      (is (= [false false] (mapv :undone tr)))
+      ;; the older one, not the last: nothing since touched the priority
+      (is (= :ok (run! c :undo {:t (str (:t (nth tr 1)))})))
+      (is (= 40 (:task/priority (get-t))))
+      (is (= "grace" (:task/owner (get-t))) "the later change stays")
+      (is (= [false true] (mapv :undone (d/trail work (datom/db c) "you"))))
+      (is (= {:refused "That change is already undone."} (run! c :undo {:t (:t (nth tr 1))}))))
+    (is (= [] (d/trail work (datom/db c) "grace")) "a trail is one person's")))
+
+(deftest a-change-touched-again-since-is-not-taken-back-under-it
+  (let [c (fresh)]
+    (run! c :prioritise {:id "t1" :value 70})
+    (let [first-t (:t (first (d/trail work (datom/db c) "you")))]
+      (datom/transact! c (d/perform work c :prioritise {:id "t1" :value 10} "grace"))
+      (is (= "“Write it once”: Priority is now 70 — changed again since; undo the later change first."
+             (:refused (run! c :undo {:t first-t})))))))
+
+(deftest before-and-after-says-what-changed-thing-by-thing
+  (let [c (fresh)
+        before (datom/db c)]
+    (run! c :prioritise {:id "t1" :value 70})
+    (run! c :add {:title "Fresh one"})
+    (let [cs (d/compare-dbs work before (datom/db c))
+          t1 (first (filter (fn [x] (= "t1" (:k x))) cs))
+          t2 (first (filter (fn [x] (= "t2" (:k x))) cs))]
+      (is (= [{:label "Priority" :before "40" :after "70"}] (:changes t1)))
+      (is (= true (:came t2)))
+      (is (= "Fresh one" (:title t2))))))
+
+(deftest the-store-can-be-walked-back-change-by-change
+  (let [c (fresh)]
+    (run! c :prioritise {:id "t1" :value 70})
+    (run! c :assign {:id "t1" :who "grace"})
+    (let [db (datom/db c)
+          ms (d/moments work db)]
+      (is (= [:prioritise :assign] (vec (map :intent ms))) "oldest first, seeding is not a change")
+      (is (= ["Write it once"] (:what (first ms))))
+      (is (= "you" (:by (first ms))))
+      ;; as of the first change, the second had not happened
+      (is (= ["ada" 70] (let [e (d/entity work (datom/as-of db (:t (first ms))) :task "t1")] [(:task/owner e) (:task/priority e)])))
+      (is (= ["grace" 70] (let [e (d/entity work (datom/as-of db (:t (second ms))) :task "t1")] [(:task/owner e) (:task/priority e)]))))))
+
+(deftest an-optional-parameter-left-out-keeps-its-default
+  (let [it {:params {:title :task/title :who :person/id} :optional [:who] :creates :task}
+        dom (assoc-in work [:intents :jot] it)]
+    (is (= {:ok {:title "Plan"}} (d/check dom (datom/db (fresh)) :jot {:title "Plan"})))
+    (is (= {:ok {:title "Plan" :who "grace"}} (d/check dom (datom/db (fresh)) :jot {:title "Plan" :who "grace"})))
+    (is (= {:refused "No Person called zed."} (d/check dom (datom/db (fresh)) :jot {:title "Plan" :who "zed"})))))
+
+(deftest a-state-is-reached-only-by-a-declared-move
+  (let [c (fresh)]
+    (is (= :ok (run! c :set-state {:id "t1" :value "done"})))
+    (is (= true (:task/done (d/entity work (datom/db c) :task "t1"))))
+    (is (= {:refused "Done cannot become Done."} (run! c :set-state {:id "t1" :value "done"})))
+    (is (= {:refused "Done must be one of Open, Done."} (run! c :set-state {:id "t1" :value "lost"})))))
+
+
+;; ── what you missed ─────────────────────────────────────────────────
+
+(defn- run-as! [c op payload who]
+  (let [r (d/perform work c op payload who)]
+    (if (contains? r :refused) r (do (datom/transact! c r) :ok))))
+
+(deftest news-is-what-others-changed-grouped-by-thing
+  (let [c (fresh)]
+    (is (= [] (d/news work (datom/db c) "you")))
+    (run-as! c :prioritise {:id "t1" :value 70} "grace")
+    (run-as! c :assign {:id "t1" :who "grace"} "grace")
+    (run! c :prioritise {:id "t1" :value 10})
+    (let [n (d/news work (datom/db c) "you")]
+      (is (= 1 (count n)))
+      (is (= "task/t1" (:id (first n))))
+      (is (= "Write it once" (:name (first n))))
+      ;; the thing's changes by others, newest first; your own are not news
+      (is (= ["grace" "grace"] (map :by (:changes (first n)))))
+      (is (= [:assign :prioritise] (map :intent (:changes (first n))))))
+    ;; for grace, the news is what you did
+    (is (= ["you"] (map :by (:changes (first (d/news work (datom/db c) "grace"))))))))
+
+(deftest a-mark-is-read-everywhere-and-later-comes-back
+  (let [c (fresh)]
+    (run-as! c :prioritise {:id "t1" :value 70} "grace")
+    (let [n (first (d/news work (datom/db c) "you"))
+          t (:t (first (:changes n)))]
+      ;; done: read up to that change
+      (datom/transact! c (d/perform work c :seen {:thing "task/t1" :t (str t)} "you"))
+      (is (= [] (d/news work (datom/db c) "you")))
+      ;; marks are not news, nor in anyone's trail
+      (is (= [] (d/news work (datom/db c) "grace")))
+      ;; a newer change brings it back
+      (run-as! c :prioritise {:id "t1" :value 80} "grace")
+      (is (= 1 (count (:changes (first (d/news work (datom/db c) "you")))))))
+    ;; later: put off until an instant; still unread after it
+    (let [n (first (d/news work (datom/db c) "you"))
+          t (:t (first (:changes n)))
+          now (erlang/system_time :millisecond)]
+      (datom/transact! c (d/perform work c :seen {:thing "task/t1" :t (str (dec t)) :until (str (+ now 60000))} "you"))
+      (is (= [] (d/news work (datom/db c) "you" now)))
+      (is (= 1 (count (d/news work (datom/db c) "you" (+ now 120000))))))
+    ;; everything read at once
+    (run-as! c :finish {:id "t1"} "grace")
+    (datom/transact! c (d/perform work c :seen {:thing "*"} "you"))
+    (is (= [] (d/news work (datom/db c) "you" (+ (erlang/system_time :millisecond) 120000))))))
+
+(d/defdomain notes
+  {:entities
+   {:person person
+    :note {:id {:type :string :key true :prefix "n" :order 0}
+           :title {:type :string :means :name :order 1}
+           :body {:type :string :means :prose :order 2}}}
+   :intents {:write {:params {:id :note/id :value :note/body} :writes [:note/body]}}})
+
+(deftest a-mention-of-you-is-said
+  (let [c (d/seed! notes (d/connect! notes)
+            [{:person/id "ada" :person/name "Ada Lovelace"}
+             {:note/id "n1" :note/title "Plan" :note/body "Draft."}])]
+    (datom/transact! c (d/perform notes c :write {:id "n1" :value "Ask @[ada] to look."} "grace"))
+    (is (:mentions-you (first (d/news notes (datom/db c) "ada"))))
+    (is (not (:mentions-you (first (d/news notes (datom/db c) "you")))))))
