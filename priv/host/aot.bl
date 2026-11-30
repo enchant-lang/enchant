@@ -6860,7 +6860,9 @@
                       (:artifact-workspace (constructor_context!))
                       (constructor_source_path! target))
                  (sdk_dependency_ready? target))
-    (stage-refuse :sdk-stage-dependency-not-ready)))
+    (throw (ex-info (str "SDK declaration staging refused for " (:ns header)
+                         ": dependency " target " is not ready")
+                    {:kind :sdk-stage-dependency-not-ready :dependency target}))))
   (doseq [form (rest forms)]
    (let [head (stage-head form) items (when head (stage-items form :list))]
     (cond
