@@ -680,10 +680,22 @@
     }
 
     // open (or re-open) the socket and wire its handlers.
+    function currentSocketUrl(baseUrl) {
+      try {
+        var u = new URL(baseUrl, window.location.href);
+        if (u.pathname === "/ws" || u.pathname.indexOf("/ws/") === 0) {
+          u.pathname = "/ws" + window.location.pathname;
+          u.search = window.location.search;
+          return u.toString();
+        }
+      } catch (_e) {}
+      return baseUrl;
+    }
+
     function openSocket() {
       if (suspended || (ws && (ws.readyState === WebSocket.OPEN ||
                               ws.readyState === WebSocket.CONNECTING))) return;
-      ws = new WebSocket(sessionUrl(opts.url));
+      ws = new WebSocket(sessionUrl(currentSocketUrl(opts.url)));
       ws.__send = sendFrame;   // relay() and __navigate use this
       ws.__sendNav = sendNav;  // relay() uses this for a view-declared :navigate
       // The NAVIGATOR is per-socket too, for the same reason: the click handler
@@ -881,11 +893,11 @@
       // never preventDefault'd into silence. This is what makes EVERY
       // screen-to-screen move live without wiring a single link by hand.
       var a = e.target.closest && e.target.closest("a[href]");
-      if (a && !a.closest('[data-live-await-region],[data-live-await-regions]') && !e.defaultPrevented && !e.metaKey && !e.ctrlKey &&
+      if (a && !a.hasAttribute("download") && !a.closest('[data-live-await-region],[data-live-await-regions]') && !e.defaultPrevented && !e.metaKey && !e.ctrlKey &&
           !e.shiftKey && !e.altKey && (a.getAttribute("target") || "") === "") {
         var href = a.getAttribute("href") || "";
         if (href.indexOf("/") === 0 && href.indexOf("//") !== 0 &&
-            href.indexOf("#") < 0 && ws && ws.__navigate) {
+            href.indexOf("#") < 0 && ws && ws.readyState === WebSocket.OPEN && mounted && ws.__navigate) {
           e.preventDefault();
           ws.__navigate(href);
           return;
@@ -1190,12 +1202,13 @@
     // server still gets the SAME event and re-routes; this only syncs the URL.
     var nav = navTarget(term);
     if (nav && !hasIntent(term)) {
+      if (!(ws && ws.readyState === WebSocket.OPEN && document.documentElement && document.documentElement.getAttribute("data-mounted") === "1")) {
+        if (typeof window !== "undefined" && window.location && typeof window.location.assign === "function") {
+          window.location.assign(nav);
+          return true;
+        }
+      }
       try { history.pushState({ live: nav }, "", nav); } catch (_e) {}
-      // The URL just moved. If the socket is down the term below is dropped, so
-      // remember the route for the reopen flush — otherwise the address bar
-      // would sit ahead of a stale page across the reconnect. When OPEN the
-      // navigate rides in the term itself, so this only buffers on a dead
-      // socket (no double send).
       if (!(ws && ws.readyState === WebSocket.OPEN) && ws && ws.__sendNav) {
         ws.__sendNav(nav);
       }
