@@ -1,5 +1,5 @@
 (ns datom.replica-apply-test
- (:require [datom :as d] [datom.replica.apply :as replica]))
+ (:require [datom :as d] [datom.replica.apply :as replica] [datom.store-fjall :as fjall]))
 
 (defn refuse [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn entry [position id value]
@@ -10,7 +10,8 @@
    :result {"value" (get input "value")}}))
 
 (deftest a-replica-commits-state-receipts-and-log-position-together
- (let [connection (d/connect [{:db/ident :example/value :db/valueType :db.type/string}])
+ (let [path (str (System/tmp_dir!) "/replica-apply-" (System/unique_integer (list :positive)) ".fjall")
+       connection (d/connect-with (fjall/open path) [{:db/ident :example/value :db/valueType :db.type/string}])
        first-entry (entry 1 "a" "one") second-entry (entry 2 "b" "two")]
   (try
    (replica/install! connection)
@@ -27,4 +28,7 @@
           (replica/apply! connection first-entry (fn [_ _ _] (throw (ex-info "unexpected replay" {}))))))
    (is (= 2 (replica/position (replica/db-at-least connection "tenant" 2) "tenant")))
    (is (= #{"one" "two"} (set (map first (d/q '[:find ?v :where [?id :example/value ?v]] (d/db connection))))))
-   (finally (d/close! connection)))))
+   (finally
+    (d/close! connection)
+    (File/rm_rf! path)
+    (File/rm_rf! (str path ".blobs"))))))

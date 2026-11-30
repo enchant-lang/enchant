@@ -1,7 +1,7 @@
 ;; Apply entries that a replica has read from its authoritative committed log.
 ;; The log's quorum/writer fence is the transport's responsibility.
 (ns datom.replica.apply
- (:require [datom :as d] [datom.conn :as conn]))
+ (:require [datom :as d] [datom.conn :as conn] [datom.store :as store]))
 
 (def schema
  [{:db/ident :replica/stream :db/valueType :db.type/string :db/unique :db.unique/identity}
@@ -53,22 +53,28 @@
   avoid system time and provider calls, and reserve the :replica namespace
   and tempids -900000001 and -900000002.
   No network wait belongs in a writer turn. Writes, applied position and command
-  receipt share one transaction. Exact replays return the stored receipt."
+  receipt share one transaction. Stable-storage sync precedes every returned
+  receipt, including an exact replay whose earlier sync outcome was unknown."
  [connection {:keys [stream id command input] logical-position :position :as entry} plan]
  (validate! entry)
- (conn/serialized! connection
-  (fn []
-   (let [db (d/db connection) operation (str stream "/" id)]
-    (if-let [previous (lookup db :replica/operation operation)]
-     (do
-      (when-not (= entry (:replica/entry previous)) (refuse :operation-conflict))
-      (:replica/result previous))
-     (do
-      (when-not (= logical-position (inc (position db stream))) (refuse :out-of-order))
-      (let [{:keys [tx result]} (conn/observing #(plan db command input))]
-       (when-not (and (vector? tx) (map? result)) (refuse :invalid-plan))
-       (let [receipt {:position logical-position :result result}]
-        (d/transact! connection
-         (conj tx {:db/id -900000001 :replica/stream stream :replica/position logical-position}
-                  {:db/id -900000002 :replica/operation operation :replica/entry entry :replica/result receipt}))
-        receipt))))))))
+ (let [substrate (:store connection)]
+  (when-not (store/durable? substrate) (refuse :durability-unavailable))
+  (conn/serialized! connection
+   (fn []
+    (let [db (d/db connection) operation (str stream "/" id)
+          receipt
+          (if-let [previous (lookup db :replica/operation operation)]
+           (do
+            (when-not (= entry (:replica/entry previous)) (refuse :operation-conflict))
+            (:replica/result previous))
+           (do
+            (when-not (= logical-position (inc (position db stream))) (refuse :out-of-order))
+            (let [{:keys [tx result]} (conn/observing #(plan db command input))]
+             (when-not (and (vector? tx) (map? result)) (refuse :invalid-plan))
+             (let [receipt {:position logical-position :result result}]
+              (d/transact! connection
+               (conj tx {:db/id -900000001 :replica/stream stream :replica/position logical-position}
+                        {:db/id -900000002 :replica/operation operation :replica/entry entry :replica/result receipt}))
+              receipt))))]
+     (store/sync! substrate)
+     receipt)))))
