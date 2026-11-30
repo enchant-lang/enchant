@@ -35,9 +35,9 @@
 ;; 1. COLOUR — sRGB hex ⇄ OKLCH, with chroma reduced into gamut
 ;; ════════════════════════════════════════════════════════════════════
 
-(defn- m [f & args] (erlang/apply :math f args))
+(defn- pow [base exponent] (erlang/apply :math :pow (list base exponent)))
 (defn- clamp [lo hi x] (max lo (min hi x)))
-(defn- cbrt [x] (if (neg? x) (- (m :pow (- x) (/ 1.0 3))) (m :pow x (/ 1.0 3))))
+(defn- cbrt [x] (if (neg? x) (- (pow (- x) (/ 1.0 3))) (pow x (/ 1.0 3))))
 
 (defn- cube [x] (* x x x))
 
@@ -49,9 +49,9 @@
     (if (= 1 (count s)) (str "0" s) s)))
 
 (defn- to-linear [c]
-  (let [c (/ c 255.0)] (if (<= c 0.04045) (/ c 12.92) (m :pow (/ (+ c 0.055) 1.055) 2.4))))
+  (let [c (/ c 255.0)] (if (<= c 0.04045) (/ c 12.92) (pow (/ (+ c 0.055) 1.055) 2.4))))
 (defn- from-linear [x]
-  (erlang/round (* 255 (clamp 0.0 1.0 (if (<= x 0.0031308) (* 12.92 x) (- (* 1.055 (m :pow x (/ 1.0 2.4))) 0.055))))))
+  (erlang/round (* 255 (clamp 0.0 1.0 (if (<= x 0.0031308) (* 12.92 x) (- (* 1.055 (pow x (/ 1.0 2.4))) 0.055))))))
 
 (defn- oklab->linear [L a b]
   (let [l (cube (+ L (* 0.3963377774 a) (* 0.2158037573 b)))
@@ -62,7 +62,7 @@
      (+ (* -0.0041960863 l) (* -0.7034186147 mm) (* 1.7076147010 s))]))
 
 (defn- lch->linear [L C h]
-  (let [r (* h (/ (m :pi) 180))] (oklab->linear L (* C (m :cos r)) (* C (m :sin r)))))
+  (let [r (* h (/ (erlang/apply :math :pi (list)) 180))] (oklab->linear L (* C (erlang/apply :math :cos (list r))) (* C (erlang/apply :math :sin (list r))))))
 
 (defn- in-gamut? [lin] (every? (fn [x] (and (>= x -0.0001) (<= x 1.0001))) lin))
 
@@ -90,8 +90,8 @@
         L (+ (* 0.2104542553 l) (* 0.7936177850 mm) (* -0.0040720468 s))
         a (+ (* 1.9779984951 l) (* -2.4285922050 mm) (* 0.4505937099 s))
         bb (+ (* 0.0259040371 l) (* 0.7827717662 mm) (* -0.8086757660 s))
-        deg (* (m :atan2 bb a) (/ 180 (m :pi)))]
-    {:l L :c (m :sqrt (+ (* a a) (* bb bb))) :h (if (neg? deg) (+ deg 360) deg)}))
+        deg (* (erlang/apply :math :atan2 (list bb a)) (/ 180 (erlang/apply :math :pi (list))))]
+    {:l L :c (erlang/apply :math :sqrt (list (+ (* a a) (* bb bb)))) :h (if (neg? deg) (+ deg 360) deg)}))
 
 (defn luminance "WCAG relative luminance."
   [hex]
