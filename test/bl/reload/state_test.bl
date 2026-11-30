@@ -100,21 +100,24 @@
 
 (deftest dynamic-bindings-restore-on-throw-and-stay-with-the-selected-generation
  (let [key :local-binding-example
-       sources {"state.local-demo" "(ns state.local-demo (:require [reload.state :as state])) (defn read [key] (state/local key :absent)) (defn run [key action] (state/with-local key :managed action))"}
+       sources {"state.local-demo" "(ns state.local-demo (:require [reload.state :as state])) (defn read [key] (state/local key :absent)) (defn run [key] (state/with-local key :managed (fn [] (state/local key))))"}
        a (gen/prepare! {:application-id "local-a" :sources sources :stable-namespaces #{"reload.state"}})
        b (gen/prepare! {:application-id "local-b" :sources sources :stable-namespaces #{"reload.state"}})]
   (try
    (state/with-local key :development
     (fn []
      (is (= :absent (gen/invoke! a "state.local-demo/read" [key])))
-     (gen/invoke! a "state.local-demo/run"
-      [key (fn []
-       (is (= :managed (state/local key)))
-       (is (= :absent (gen/invoke! b "state.local-demo/read" [key])))
-       (is (= :expected (kind #(state/with-local key nil
-                               (fn [] (is (nil? (state/local key :absent)))
-                                      (throw (ex-info "Expected" {:kind :expected})))))))
-       (is (= :managed (state/local key))))])
+     (is (= :managed (gen/invoke! a "state.local-demo/run" [key])))
+     (gen/with! a
+      (fn []
+       (state/with-local key :outer
+        (fn []
+         (is (= :outer (gen/invoke! a "state.local-demo/read" [key])))
+         (is (= :absent (gen/invoke! b "state.local-demo/read" [key])))
+         (is (= :expected (kind #(state/with-local key nil
+                                 (fn [] (is (nil? (state/local key :absent)))
+                                        (throw (ex-info "Expected" {:kind :expected})))))))
+         (is (= :outer (state/local key)))))))
      (is (= :development (state/local key)))))
    (is (= :absent (state/local key :absent)))
    (is (= :invalid-local-key (kind #(state/local "arbitrary-native-key"))))
