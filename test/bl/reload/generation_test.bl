@@ -345,6 +345,19 @@
           (refused #(gen/prepare! {:sources {"unsafe-call" "(ns unsafe-call) (println :must-not-run)"}}))))
    (finally (gen/retire! old) (gen/retire! fresh)))))
 
+(deftest writable-paths-follow-the-managed-data-root-and-the-standalone-command
+ (let [generation (gen/prepare! {:resources {:data-root "/var/backdesk"}
+                                 :stable-namespaces #{"reload.generation"}
+                                 :sources {"data-root-client" "(ns data-root-client (:require [reload.generation :as reload])) (defn path [p] (reload/data-path p))"}})
+       resolve-path #(gen/invoke! generation "data-root-client/path" [%])]
+  (try
+   (is (= "/work/service/control" (BeamLisp/with_cwd "/work/service" #(gen/data-path "control"))))
+   (is (= "/var/backdesk/control" (resolve-path "control")))
+   (is (= "/var/backdesk/tenant/notes" (resolve-path "/var/backdesk/tenant/notes")))
+   (is (= :invalid-resource-path (refused #(resolve-path "../unowned"))))
+   (is (= :invalid-resource-path (refused #(resolve-path "/var/backdesk-other/control"))))
+   (finally (gen/retire! generation)))))
+
 (deftest initializer-owned-runtime-handles-are-generation-specific-and-write-once
  (let [options {:application-id "second-app" :stable-namespaces #{"reload.generation"}
                 :sources {"runtime.handles" "(ns runtime.handles (:require [reload.generation :as gen])) (defn init [state] (gen/bind-runtime! {:state state})) (defn read [] [(gen/runtime-resource :state) (:application-id (gen/current))])"}}
