@@ -35,6 +35,17 @@
  [db stream]
  (get (lookup db :replica/stream stream) :replica/position 0))
 
+(defn db-at-least
+ "Return one immutable snapshot at or beyond the required committed position.
+  The caller obtains that floor from the authoritative log. Poll catch-up
+  outside the Datom writer turn."
+ [connection stream required]
+ (when-not (and (identifier? stream) (erlang/is_integer required) (<= 0 required 9223372036854775807))
+  (refuse :invalid-position))
+ (let [db (d/db connection)]
+  (when (< (position db stream) required) (refuse :replica-behind))
+  db))
+
 (defn apply!
  "Commit a quorum-approved entry in position order. plan is trusted application
   code that receives the prior DB, command name and data and returns a map with
