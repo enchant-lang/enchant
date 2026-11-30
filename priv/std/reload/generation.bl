@@ -166,8 +166,10 @@
                    ;; Named factories are proved from compiler ANF before any
                    ;; initializer runs. Keep obvious mutable constructors out
                    ;; of even the structural plan; unknown calls are not trusted.
-                   (and head (not (contains? #{"atom" "ref" "agent" "volatile!"} head))
-                        (every? immutable-form-candidate? (rest (children form)))))
+                   (let [items (children form)]
+                    (and (or (= :keyword (rn/node-tag (rn/node-form (first items))))
+                             (and head (not (contains? #{"atom" "ref" "agent" "volatile!"} head))))
+                         (every? immutable-form-candidate? (rest items)))))
    :else false)))
 
 (defn- definition-candidate? [form]
@@ -199,7 +201,10 @@
     (let [form (elem pair 0) executable (elem pair 1)]
      (check-reflective-forms! name executable)
      (when-not (definition-candidate? form)
-      (refuse! :effectful-generation {:namespace name :form (head-of form)})))))
+      (let [head (head-of form)]
+       (refuse! :effectful-generation
+        (cond-> {:namespace name :form head}
+         (= "def" head) (assoc :definition (name-of (second (children form)))))))))))
   (let [definitions (keep #(when (contains? #{"def" "defn" "defn-" "defmacro" "defserver" "defrecord" "deftype"} (head-of %))
                             (name-of (second (children %)))) (rest forms))]
    (when (not= (count definitions) (count (distinct definitions)))
