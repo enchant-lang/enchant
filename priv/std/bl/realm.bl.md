@@ -21,7 +21,7 @@ directory other than the current one, and `--json` prints data instead of text.
 
 ```beam-lisp
 (ns bl.realm
-  (:require [bl.util :as u] [bl.json] [bl.vm :as vm] [vm.inventory :as inv]
+  (:require [bl.util :as u] [bl.json] [bl.vm :as vm] [vm.client :as client] [vm.inventory :as inv]
             [vm.paths :as paths] [bl.realm-lifecycle :as lifecycle] [vm.inspect :as inspect]
             [bl.ports :as ports]))
 ```
