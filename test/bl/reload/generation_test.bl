@@ -303,6 +303,20 @@
   (is (= :available (:status (gen/capacity {:source-bytes 134217727} 1 1))))
   (is (= :invalid-protocol-inventory (refused #(gen/plan (assoc base :protocols {(String/duplicate "x" 129) 1})))))))
 
+(deftest keyword-lookups-in-immutable-definitions-still-check-each-argument
+ (let [options {:sources {"keyword-initializer" (str "(ns keyword-initializer) "
+                                                     "(def colors {:paper "ivory"}) "
+                                                     "(def palette [(:paper colors) (:ink colors "black")]) "
+                                                     "(defn read [] palette)")}}
+       generation (gen/prepare! options)]
+  (try
+   (is (= ["ivory" "black"] (gen/invoke! generation "keyword-initializer/read" [])))
+   (is (= :effectful-generation
+          (refused #(gen/plan {:sources {"keyword-effect" "(ns keyword-effect) (def bad (:x {} (atom 0)))"}}))))
+   (is (= :effectful-generation
+          (refused #(gen/prepare! {:sources {"keyword-effect" "(ns keyword-effect) (def bad (:x {} (println :effect)) )"}}))))
+   (finally (gen/retire! generation)))))
+
 (deftest immutable-callback-values-regex-and-definition-macros-are-compiler-checked
  (env/eval "(ns generation.macros) (defmacro screen [name args & body] (list* 'defn name args body)) (defmacro unsafe [name] (list 'def name (list 'atom 0))) (defmacro reflective [name] (list 'defn name [] (list 'BeamLisp.Env/fetch! \"untracked\" \"run\"))) (defmacro invoke-reflective [name] (list 'defn name [] (list 'BeamLisp.Ns.Rt/invoke (list 'quote 'untracked) (list 'quote '()))))")
  (let [options (fn [n]
