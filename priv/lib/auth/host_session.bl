@@ -3,13 +3,14 @@
 (ns auth.host-session
  (:require [auth] [auth.identity :as identity] [auth.password :as password]))
 
-(defn- signing-root [owner]
+(defn- signing-root [owner seed-supplier]
  (let [name (tuple :auth.host-session owner)]
   (or (persistent_term/get name nil)
       (global/trans (tuple name (erlang/self))
        (fn []
         (or (persistent_term/get name nil)
-            (let [pair (auth/keypair)]
+            (let [seed (seed-supplier)
+                  pair (if (nil? seed) (auth/keypair) {:private seed :public (auth/public seed)})]
              (persistent_term/put name pair)
              pair)))))))
 
@@ -22,12 +23,13 @@
  (persistent_term/put (tuple :auth.host-session owner) {:private seed :public (auth/public seed)})
  nil)
 
-(defn public-key [owner] (:public (signing-root owner)))
+(defn public-key [owner seed-supplier] (:public (signing-root owner seed-supplier)))
 
-(defn mint [owner claims] (identity/issue (signing-root owner) claims))
+(defn mint [owner seed-supplier claims]
+ (identity/issue (signing-root owner seed-supplier) claims))
 
-(defn verify [owner token audience revocation]
- (identity/verify-token (public-key owner) token audience revocation))
+(defn verify [owner seed-supplier token audience revocation]
+ (identity/verify-token (public-key owner seed-supplier) token audience revocation))
 
 (defn absent-verifier
  "Run the normal password KDF for missing accounts. The caller still checks
