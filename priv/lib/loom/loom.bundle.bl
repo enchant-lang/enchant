@@ -1,5 +1,5 @@
 ;; New Loom design system: perceptual paint, looks, semantic parts, kit and motifs.
-;; Allows apps on any pinned Enchant SDK to adopt Loom directly via env.bl :source/imports.
+;; Self-contained bundle so apps on any pinned Enchant SDK can adopt Loom via env.bl.
 {:format "enchant.source-bundle/1"
  :sources {"loom.fact" "fact.bl"
            "loom.paint" "paint.bl"
@@ -17,5 +17,4 @@
            "loom.motif.entry.read" "motif/entry/read.bl"
            "loom.motif.time" "motif/time.bl"
            "loom.presence" "presence.bl"
-           "loom.space" "space.bl"
-           "loom.shape" "shape.bl"}}
+           "loom.space" "space.bl"}}
