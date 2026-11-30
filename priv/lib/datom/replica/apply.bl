@@ -27,7 +27,7 @@
   (refuse :invalid-entry)))
 
 (defn- lookup [db attribute value]
- (when-let [eid (d/entid db [attribute value])] (d/entity db eid)))
+ (d/entity db [attribute value]))
 
 (defn position
  "Applied logical position for this stream on this exact immutable database
@@ -39,7 +39,8 @@
  "Commit a quorum-approved entry in position order. plan is trusted application
   code that receives the prior DB, command name and data and returns a map with
   :tx and :result. It must be deterministic, use stable business identities,
-  avoid system time and provider calls, and reserve the :replica namespace.
+  avoid system time and provider calls, and reserve the :replica namespace
+  and tempids -900000001 and -900000002.
   No network wait belongs in a writer turn. Writes, applied position and command
   receipt share one transaction. Exact replays return the stored receipt."
  [connection {:keys [stream id command input] logical-position :position :as entry} plan]
