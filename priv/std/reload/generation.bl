@@ -1446,6 +1446,19 @@
    (refuse! :invalid-resource-path {:resource key :path relative}))
   (Path/join root relative)))
 
+(defn data-path
+ "Resolve a writable state path against the generation's configured data root.
+  Standalone hosts resolve relative paths in the active command's directory."
+ [path]
+ (if (current)
+  (let [root (resource :data-root)
+        path (if (= :absolute (Path/type path)) (Path/expand path) (resource-path :data-root path))]
+   (when-not (and (string? root) (= root (Path/expand root))
+                  (String/starts_with? path (str root "/")))
+    (refuse! :invalid-resource-path {:resource :data-root}))
+   path)
+  (Path/expand path (BeamLisp/cwd))))
+
 ; Compatibility entrypoints: runtime-only state owners use reload.execution.
 ; Keep existing public generation APIs and the same native generation locks.
 (defn runtime-value? [value] (execution/runtime-value? value))
