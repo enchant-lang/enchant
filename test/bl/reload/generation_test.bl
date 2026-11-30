@@ -305,12 +305,12 @@
 
 (deftest keyword-lookups-in-immutable-definitions-still-check-each-argument
  (let [options {:sources {"keyword-initializer" (str "(ns keyword-initializer) "
-                                                     "(def colors {:paper "ivory"}) "
-                                                     "(def palette [(:paper colors) (:ink colors "black")]) "
+                                                     "(def colors {:paper :ivory}) "
+                                                     "(def palette [(:paper colors) (:ink colors :black)]) "
                                                      "(defn read [] palette)")}}
        generation (gen/prepare! options)]
   (try
-   (is (= ["ivory" "black"] (gen/invoke! generation "keyword-initializer/read" [])))
+   (is (= [:ivory :black] (gen/invoke! generation "keyword-initializer/read" [])))
    (is (= :effectful-generation
           (refused #(gen/plan {:sources {"keyword-effect" "(ns keyword-effect) (def bad (:x {} (atom 0)))"}}))))
    (is (= :effectful-generation
