@@ -15,6 +15,7 @@
   (try
    (replica/install! connection)
    (is (= 0 (replica/position (d/db connection) "tenant")))
+   (is (= :replica-behind (refuse #(replica/db-at-least connection "tenant" 1))))
    (is (= :out-of-order (refuse #(replica/apply! connection second-entry plan))))
    (is (= {:position 1 :result {"value" "one"}} (replica/apply! connection first-entry plan)))
    (is (= :operation-conflict (refuse #(replica/apply! connection (entry 1 "a" "altered") plan))))
@@ -24,6 +25,6 @@
    (is (= {:position 2 :result {"value" "two"}} (replica/apply! connection second-entry plan)))
    (is (= {:position 1 :result {"value" "one"}}
           (replica/apply! connection first-entry (fn [_ _ _] (throw (ex-info "unexpected replay" {}))))))
-   (is (= 2 (replica/position (d/db connection) "tenant")))
+   (is (= 2 (replica/position (replica/db-at-least connection "tenant" 2) "tenant")))
    (is (= #{"one" "two"} (set (map first (d/q '[:find ?v :where [?id :example/value ?v]] (d/db connection))))))
    (finally (d/close! connection)))))
