@@ -1,0 +1,214 @@
+; loom/live.bl — Loom parts under live.app: the sheet, the theme, the page host.
+;
+; ── What this adds, and what it does not ──────────────────────────────
+;
+; A part is already a live view's citizen: it is hiccup, and its events are
+; the terms the view gave it. live.socket renders, diffs and patches it like
+; anything else. So this namespace changes nothing in live. It supplies the
+; three things a page of parts needs around the socket:
+;
+;   the SHEET    static, once in <head>: every look of every part in every
+;                state. Parts hash no class, so a patch can never name a
+;                style the page does not hold.
+;   the THEME    loom.token's colours regenerated from the same system, so
+;                sx-based components on the page sit on the same grounds.
+;   the HOST     loom/fold.js, 5 KB gzipped, behavior the wire does not carry:
+;                cursor, typeahead, an open layer, a drag in progress.
+;   the READER   loom.motif.entry.read compiled to JavaScript (bl.js), so
+;                quick add reads its line in the page: a Live region the
+;                server never patches inside, sent once (see `reader!`).
+;
+;   (live.app/serve (loom.live/with-loom my-app {}) {:port 4040})
+;
+; ── Where each fact lives ─────────────────────────────────────────────
+;
+;   ephemeral   the cursor, an open popup, a drag    the page (fold.js)
+;   chosen      a selected item, a committed value   the server, via the
+;               part's own term → a commit → a patch to every viewer
+;
+; The page host keeps no state: it reads the cursor and the selection from
+; the witnesses in the DOM, so a server patch can never leave it stale.
+
+(ns loom.live
+  (:require [loom.look :as look]
+            [loom.paint :as paint]
+            [loom.token :as t]
+            [bl.js :as js]
+            [web]))
+
+(defn page-host
+  "The page host's source. LOOM_PAGE_HOST names another file, for working on
+   the host itself."
+  []
+  (let [override (System/get_env "LOOM_PAGE_HOST")]
+    (if (or (nil? override) (= "" override))
+      (web/asset "lib/loom/fold.js")
+      (File/read! override))))
+
+(def host-path "/loom/fold.js")
+
+;; ── the reader, compiled for the page ───────────────────────────────
+;;
+;; Typing into quick add used to be a server render per keystroke (the whole
+;; screen, ~140 ms) whose patches then raced the caret. The reader is pure,
+;; so the page runs it: built once per source and compiler, under
+;; ~/.cache/loom-page/<fingerprint>, in the background so no page waits for it.
+;; Until it exists, quick add is served as before (the server reads each
+;; keystroke); once it does, loom.motif.entry/page-reads? is true and every
+;; page renders quick add as a region. LOOM_PAGE_READER=0 turns it off.
+
+(def ^:private reader-ns "loom.motif.entry.read")
+(def page-prefix "/loom/page")
+(def ^:private bundle-key :loom.page/bundle)
+
+(defn- sha [body] (Base/encode16 (crypto/hash :sha256 body) (list (tuple :case :lower))))
+
+(def ^:private boot-source
+  (str "import './out/ns/" reader-ns ".mjs';\n"
+       "import {requireNamespace} from './out/interop.mjs';\n"
+       "globalThis.LoomRead = requireNamespace('" reader-ns "');\n"
+       "document.dispatchEvent(new CustomEvent('loom:read'));\n"))
+
+(defn- cache-root
+  "Where built readers live: content-addressed, so every service and every
+   VM shares them, and absolute, so a VM shared between checkouts (bl's
+   --share-vm) finds the same files whatever its working directory."
+  []
+  (let [x (System/get_env "XDG_CACHE_HOME")
+        base (if (or (nil? x) (= "" x)) (str (System/get_env "HOME") "/.cache") x)]
+    (str base "/loom-page")))
+
+(defn- bundle-of
+  "The reader this source and compiler build: {:short :out :boot}."
+  []
+  (let [src (BeamLisp.Loader/source_path reader-ns)
+        fp (sha (str (BeamLisp.AOTCache/compiler_key) "\n" (File/read! src) "\n" boot-source))
+        short (subs fp 0 16)
+        out (str (cache-root) "/" short)]
+    {:short short :out out :boot (str out "/boot.mjs")}))
+
+(defn- publish! [b]
+  (persistent_term/put bundle-key (select-keys b [:short :out]))
+  (persistent_term/put :loom.page/reader true)
+  b)
+
+(defn reader!
+  "Build the page's reader if this source has not been built, and publish it:
+   {:short fingerprint :out dir}. Raises if the build fails."
+  []
+  (let [b (bundle-of)]
+    (when-not (File/regular? (:boot b))
+      (File/mkdir_p! (:out b))
+      (js/build! reader-ns {:out (str (:out b) "/out")
+                            :paths (to-list (reverse (vec (BeamLisp.Loader/search_dirs))))
+                            :entry-vars {reader-ns #{"understand-page"}}})
+      (File/write! (:boot b) boot-source))
+    (publish! b)))
+
+(defn- say! [msg]
+  (try (io/format :standard_error "~ts~n" (to-list [msg])) (catch _ nil)))
+
+(defn- start-reader!
+  "Publish the reader now when it is built; otherwise build it in the
+   background, once per fingerprint, and publish it when done. Until then
+   quick add is served as before. Nothing here outlives its fingerprint: a
+   VM that serves again (or another checkout) decides afresh."
+  []
+  (when-not (= "0" (System/get_env "LOOM_PAGE_READER"))
+    (let [b (try (bundle-of) (catch _ nil))
+          building (tuple :loom.page/building (:short b))]
+      (cond (nil? b) nil
+            (File/regular? (:boot b)) (publish! b)
+            (= true (persistent_term/get building false)) nil
+            :else
+            (do (persistent_term/put building true)
+                (spawn (fn []
+                         (try (reader!)
+                              (say! (str "loom.live: the page reader is built (" (:short b) "); quick add reads its line in the page"))
+                           (catch e (say! (str "loom.live: the page reader was not built; quick add stays on the server ("
+                                               (try (ex-message e) (catch _ "error")) ")"))))
+                         (persistent_term/put building false))))))))
+
+(defn- reader-asset
+  "A file of the built reader, if `path` names one."
+  [conn path]
+  (let [b (persistent_term/get bundle-key nil)
+        prefix (when (some? b) (str page-prefix "/" (:short b) "/"))]
+    (when (and (some? prefix) (String/starts_with? path prefix))
+      (let [rel (subs path (count prefix))
+            file (Path/expand (str (:out b) "/" rel))]
+        (if (and (String/ends_with? rel ".mjs") (String/starts_with? file (str (:out b) "/")) (File/regular? file))
+          (web/bytes-cached conn "application/javascript" (File/read! file))
+          (web/text conn 404 "Not found"))))))
+
+(defn- reader-tag []
+  (let [b (persistent_term/get bundle-key nil)]
+    (if (nil? b) ""
+      (str "<script type=\"module\" src=\"" page-prefix "/" (:short b) "/boot.mjs\"></script>"))))
+
+(defn sheet-tag
+  "The static stylesheet of the page's systems as a <style> element's text:
+   each system scoped to the subtree that names it (loom.look/scoped-sheet)."
+  [systems]
+  (str "<style id=\"loom-sheet\">" (look/scoped-sheet systems) "</style>"))
+
+(defn shell
+  "A page document for live.app: the Loom sheet, then live's own request
+   sheet, the SSR body, live's client and the page host.
+
+   The sheet is made when a page is served, not when the app is defined: a
+   required namespace loads when one of its vars is first used, so kinds a
+   screen declares (loom.shape's, an app's own) may only exist once the
+   first body has rendered. It is kept until the set of looks changes.
+
+   Every system the page offers is in the sheet; <html> names the first, and
+   any subtree may name another with data-theme, so switching is an attribute."
+  [systems]
+  (let [cache (atom {:key nil :tag ""})
+        sheet (fn []
+                (let [k (erlang/phash2 (look/looks))]
+                  (if (= k (:key @cache)) (:tag @cache)
+                    (let [tag (sheet-tag systems)] (reset! cache {:key k :tag tag}) tag))))
+        sys (first systems)
+        mode (name (get sys :mode :dark))
+        theme (name (get sys :id :loom))]
+    (fn [title body-html style-html]
+      (str "<!doctype html><html lang=\"en\" data-theme=\"" theme "\" data-mode=\"" mode "\"><head>"
+           "<meta charset=\"utf-8\">"
+           "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+           "<title>" title "</title>"
+           (sheet)
+           style-html
+           "</head><body>"
+           "<div id=\"live-root\">" body-html "</div>"
+           "<script src=\"/client.js\"></script>"
+           "<script src=\"" host-path "\"></script>"
+           (reader-tag)
+           "<script>Live.connect({url:(location.protocol==='https:'?'wss://':'ws://')"
+           "+location.host+'/ws'+location.pathname+location.search,"
+           "root:document.getElementById('live-root')})</script>"
+           "</body></html>"))))
+
+(defn with-loom
+  "An app value, made a page of Loom parts. opts: :system (default
+   loom.paint/loom), :skin (default none, merged over the system's own),
+   :systems (more systems the page may switch to with data-theme). Sets
+   :shell and :theme, and serves the page host ahead of the app's own :assets."
+  [app opts]
+  (let [sys0 (get opts :system paint/loom)
+        sys (assoc sys0 :skin (look/merge-looks (get sys0 :skin {}) (get opts :skin {})))
+        systems (vec (cons sys (filter (fn [s] (not (= (get s :id) (get sys :id)))) (get opts :systems []))))
+        mode (get sys :mode :dark)
+        theme (paint/token-theme sys mode)
+        own-assets (get app :assets)
+        own-theme (get app :theme)
+        js (page-host)]
+    (start-reader!)
+    (assoc app
+           :shell (shell systems)
+           :theme (fn [] (t/install-theme! theme) (when (some? own-theme) (own-theme)))
+           :assets (fn [conn path]
+                     (cond (= path host-path) (web/js conn js)
+                           (String/starts_with? path page-prefix) (reader-asset conn path)
+                           (some? own-assets) (own-assets conn path)
+                           :else nil)))))
