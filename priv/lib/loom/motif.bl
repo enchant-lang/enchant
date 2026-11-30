@@ -1,0 +1,161 @@
+; loom/motif.bl — what every motif shares: the nesting rules and declared keys.
+;
+; A MOTIF is a part made of parts with a contract none of its parts has
+; alone: keys and focus across its parts, one result sent to the server, what
+; it says aloud. Motifs live in one namespace per family, by what a person
+; is doing:
+;
+;   loom.motif.entry     saying things    quick add (edit in place, mentions, …)
+;   loom.motif.command   doing things     palette with arguments (menu, snooze, …)
+;   loom.motif.browse    seeing many/one  peek (table, filter bar, agenda, …)
+;   loom.motif.time      what changed     scrubber (timeline, diff, deadline ring, …)
+;
+; Each takes plain data (options, chips, steps, moments) and gives back
+; terms; none knows about a domain. loom.shape derives that data from a domain's
+; meanings. research/loom-style/motifs/MOTIFS.org lists them all.
+;
+; ── Nesting ───────────────────────────────────────────────────────────
+;
+;   1. Focus belongs to the innermost motif: its keys win while it holds
+;      focus, and Escape closes one level at a time. (The page host gives an
+;      open dialog's declared keys precedence over the page's.)
+;   2. An inner result is the outer motif's argument, not the server's: only
+;      the outermost sends a term, so one action is one transaction and one
+;      undo.
+;   3. What is said carries its context ("Assign, step 2 of 3: Grace Hopper").
+;   4. A shape may sit inside a motif (a peek holds the inspect screen).
+;
+; ── Declared keys ─────────────────────────────────────────────────────
+;
+; A press may say which keys are its own: (keyed {…} "j" "ArrowDown"). The
+; page host presses it for those keys when focus is not in a field and no
+; modifier is held. A key is then visible as a hint (`hints`) and works
+; without a script of the view's own.
+
+(ns loom.motif
+  (:require [loom.look :as look]
+            [loom.part :as part]
+            [loom.kit :as kit]))
+
+;; the kinds below derive from the kit's, which must exist first
+(def ^:private kit-sheet kit/sheet)
+
+;; ── what every family's parts use ───────────────────────────────────
+
+(defn text-of [v] (if (keyword? v) (name v) (str v)))
+(defn commit-input
+  "The hidden input a page-host behavior puts its result on."
+  [term]
+  [:input {:type "hidden" :data-commit "" :value "" :on-change term}])
+(defn split-keys [s] (if (or (nil? s) (= "" s)) [] (into [] (filter (fn [x] (not (= "" x))) (String/split (str s) ",")))))
+(defn join-keys [ks] (join "," ks))
+(defn call
+  "A view's function applied, or nil when the view gave none (a specimen)."
+  [f & args]
+  (if (some? f) (apply f args) nil))
+(defn toggle [ks k] (if (some (fn [x] (= x k)) ks) (into [] (filter (fn [x] (not (= x k))) ks)) (conj (into [] ks) k)))
+
+;; ── kinds every family uses: a key, a sign, a surface over everything ──
+
+(look/deflook :kbd "A key to press." :tag :kbd
+  {:type :data :ink :text-3 :pad [0 1.5] :radius :control :line :subtle :surface :sunken
+   :css "font-size:11px;line-height:18px;min-width:18px;display:inline-grid;place-items:center;font-family:inherit"
+   ;; a key is no hint to a finger
+   [:touch] {:css "display:none"}})
+
+;; ── a modal surface ─────────────────────────────────────────────────
+
+(look/deflook :dialog "A surface over everything, on the platform's own dialog." :tag :dialog
+  {:surface :overlay :line :normal :radius :surface :depth 3 :pad 0 :ink :text
+   :css "max-width:min(calc(var(--u)*160),calc(100vw - var(--u)*8));width:100%;max-height:min(70vh,calc(var(--u)*130));overflow:hidden;color:inherit;margin:12vh auto auto"
+   [:sub "::backdrop"] {:css "background:rgb(0 0 0 / .5);backdrop-filter:blur(3px)"}
+   [:sub "[open]"] {:css "animation:loom-rise var(--m-fast) var(--m-ease)"}})
+
+(look/deflook :glyph "A small drawn sign." :tag :span
+  {:ink :text-3 :css "display:inline-grid;place-items:center;width:1.25em;height:1.25em;flex:none"})
+
+(def icons
+  {:search "⌕" :grip "⠿" :more "⋯" :plus "+" :check "✓" :x "×" :up "↑" :down "↓" :both "↕" :prev "‹" :next "›" :run "↵"})
+
+(def drawn
+  ;; drawn, so they do not depend on which glyphs a face has
+  {:search [:svg {:viewBox "0 0 16 16" :width "15" :height "15" :aria-hidden "true"}
+            [:circle {:cx "7" :cy "7" :r "4.5" :fill "none" :stroke "currentColor" :stroke-width "1.6"}]
+            [:path {:d "M10.4 10.4 14 14" :stroke "currentColor" :stroke-width "1.6" :stroke-linecap "round"}]]
+   :grip [:svg {:viewBox "0 0 16 16" :width "16" :height "16" :aria-hidden "true"}
+          [:g {:fill "currentColor"}
+           [:circle {:cx "6" :cy "4" :r "1.3"}] [:circle {:cx "10" :cy "4" :r "1.3"}]
+           [:circle {:cx "6" :cy "8" :r "1.3"}] [:circle {:cx "10" :cy "8" :r "1.3"}]
+           [:circle {:cx "6" :cy "12" :r "1.3"}] [:circle {:cx "10" :cy "12" :r "1.3"}]]]})
+
+(defn glyph "A small drawn sign: a key of `icons`, drawn where `drawn` has it." [k] (part/part :glyph {:aria-hidden "true"} (get drawn k (get icons k ""))))
+
+(defn keyed
+  "Attributes `attrs`, with the keys that press it (data-keys: never data-key,
+   which is how a keyed child is named to the differ)."
+  [attrs & ks]
+  (assoc attrs :data-keys (join " " ks)))
+
+;; ── the nesting rules, checked ──────────────────────────────────────
+;;
+;; Checked on a rendered tree, the page as it will be held, rather than
+;; trusted to each motif:
+;;   1. within one scope (the page, or one dialog) no key is declared by two
+;;      presses, so the innermost scope's keys are unambiguously its own;
+;;   2. a step that leads on (data-step) sends no intent: only the last
+;;      choice of the outermost motif writes;
+;;   3. a step after the first says where it is ("…, step 2 of 3").
+
+(defn- el? [x] (and (vector? x) (keyword? (first x))))
+(defn- attrs-of [x] (if (and (> (count x) 1) (map? (nth x 1))) (nth x 1) {}))
+(defn- kids-of [x]
+  (let [cs (if (and (> (count x) 1) (map? (nth x 1))) (drop 2 x) (rest x))]
+    (mapcat (fn [c] (cond (el? c) [c]
+                          (or (seq? c) (and (vector? c) (not (el? c)))) (kids-of (into [:splice] c))
+                          :else []))
+            cs)))
+(defn- sends? [t]
+  (cond (vector? t) (or (= :intent (first t)) (some sends? t))
+        (seq? t) (some sends? t)
+        :else false))
+
+(defn nesting
+  "Where `tree` breaks a nesting rule: [{:rule n :why \"…\"}], empty when it keeps them."
+  [tree]
+  (let [found (atom [])
+        say! (fn [r why] (swap! found conj {:rule r :why why}))
+        walk (fn walk [x scope keys]
+               (let [a (attrs-of x)
+                     dialog (or (= :dialog (first x)) (= "dialog" (:data-part a)))
+                     ;; a dialog opens a scope of its own
+                     keys (if dialog (atom {}) keys)
+                     scope (if dialog (or (:aria-label a) (:id a) "a dialog") scope)]
+                 (when-let [ks (:data-keys a)]
+                   (doseq [k (String/split ks " ")]
+                     (when (contains? @keys k)
+                       (say! 1 (str "Two presses in " scope " answer " k ": “" (get @keys k) "” and “" (or (:aria-label a) (:data-part a) "a press") "”.")))
+                     (swap! keys assoc k (or (:aria-label a) (:data-part a) "a press"))))
+                 (when (and (contains? a :data-step) (sends? (:on-click a)))
+                   (say! 2 (str "A step that leads on sends an intent: " (pr-str (:on-click a)))))
+                 (when (and (contains? a :data-step-at) (not (= "" (str (:data-step-at a))))
+                            (not (String/contains? (str (:data-step-says a)) "step")))
+                   (say! 3 (str "Step “" (:data-step-at a) "” does not say where it is.")))
+                 (doseq [c (kids-of x)] (walk c scope keys))))]
+    (when (el? tree) (walk tree "the page" (atom {})))
+    @found))
+
+(defn hints
+  "A row of key hints: [[\"J\" \"K\" \"move\"] [\"Esc\" \"close\"]]."
+  [rows]
+  (part/part :motif-hints {:aria-hidden "true"}
+    (map (fn [r]
+           (part/part :motif-hint
+             (map (fn [k] (part/part :kbd k)) (butlast r))
+             [:span (last r)]))
+         rows)))
+
+(look/deflook :motif-hints "Which keys do what, said quietly." :tag :span
+  {:flow :wrap :gap :tight :align :center :type :small :ink :text-3
+   [:touch] {:css "display:none"}})
+(look/deflook :motif-hint "One key, or a few, and what they do." :tag :span
+  {:flow :inline :gap 1 :align :center})

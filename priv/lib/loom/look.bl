@@ -1,0 +1,496 @@
+; loom/look.bl — looks: how a kind of part appears, as data the program reads.
+;
+; ── The idea ──────────────────────────────────────────────────────────
+;
+; A part has a KIND (:button, :option, :panel). Kinds form a hierarchy: a
+; button is a pressable. A LOOK is written once per kind and says how that
+; kind appears, as a map from ASPECT to value:
+;
+;   (deflook :option "One of many, inside a list."
+;     :is :pressable :role "option"
+;     {:flow :row :gap 2 :pad [2 3] :radius :control :ink :text-2
+;      [:on :cursor]           {:surface :hover}
+;      [:on :selected]         {:ink :text}
+;      [:on :selected :cursor] {:surface :selected}
+;      [:in :toolbar]          {:pad [1 2]}
+;      [:at 480]               {:pad [3 4]}})
+;
+; A key that is a vector is a CONDITION, in the language of the page's truth:
+;
+;   [:on fact …]     these facts hold on the part        (loom.fact)
+;   [:in kind fact…] an ancestor is of this kind (and these facts hold on it)
+;   [:at n]          the part's container is at least n px wide
+;   [:screen n]      the screen itself is at least n px wide: only for what is
+;                    placed against the screen (a sheet fixed to its bottom),
+;                    never for what flows in a container
+;   [:touch]         the pointer is a finger (coarse), so targets grow
+;   [:sub "sel"]     a pseudo-element or a raw sub-selector
+;
+; An aspect names a ROLE, never a value: `:ink :text-2`, `:surface :hover`,
+; `:radius :control`. The design system (loom.paint) decides what each role
+; is, so one look serves every system and both modes.
+;
+; ── Why it is data ────────────────────────────────────────────────────
+;
+;   * `deflook` checks it where it is written: an unknown aspect, a fact with
+;     no witness or a malformed condition is refused at expansion.
+;   * `css` compiles every look to static rules. Each rule is wrapped in
+;     :where(), so no rule has specificity: ORDER is the only authority, and
+;     order is computed (a kind after its parents, a longer condition after a
+;     shorter one, a wider container after a narrower one). No class is hashed
+;     during a render, so parts need no per-render sheet.
+;   * `explain` answers "which rules apply to this part in this state".
+;   * A SKIN is a map of partial looks merged over the registered ones:
+;     a brand is a value, checked by the same code.
+
+(ns loom.look
+  (:require [loom.fact :as fact]
+            [loom.paint :as paint]))
+
+;; ── the registry: kind → parent, look, how it renders ───────────────
+
+;; {:kinds {kind parent} :looks {kind look} :meta {kind {:doc :tag :role}} :order [kind …]}
+;; `defonce`: reloading this namespace must not forget the kinds that other,
+;; already-loaded namespaces declared into it.
+(defonce registry (atom {:kinds {} :looks {} :meta {} :order []}))
+;; READ from a published copy. Reading an atom copies its whole value out of
+;; its cell (22 ms for a map of 1500 entries); the registry is written only
+;; when a kind is declared and read for every part of every render, so each
+;; write publishes it to persistent_term, which a read does not copy.
+(def ^:private published :loom.look/registry)
+(def ^:private generation :loom.look/generation)
+
+(defn- reg []
+  (let [r (persistent_term/get published nil)] (if (nil? r) @registry r)))
+
+(defn- publish! []
+  (persistent_term/put published @registry)
+  (persistent_term/put generation (inc (persistent_term/get generation 0))))
+
+(defn kinds "kind → the kind it derives from." [] (:kinds (reg)))
+(defn looks "kind → its look." [] (:looks (reg)))
+(defn kind? [k] (contains? (:kinds (reg)) k))
+(defn meta-of "How a kind renders: {:doc :tag :role}." [k] (get (:meta (reg)) k {}))
+
+(defn depth [kinds k] (loop [k k d 0] (let [p (get kinds k)] (if (nil? p) d (recur p (inc d))))))
+
+(defn isa
+  "Whether kind `k` is, or derives from, `ancestor`."
+  ([k ancestor] (isa (kinds) k ancestor))
+  ([kinds k ancestor]
+   (loop [k k] (cond (= k ancestor) true (nil? k) false :else (recur (get kinds k))))))
+
+(defn lineage "A kind and its ancestors, root first."
+  ([k] (lineage (kinds) k))
+  ([kinds k] (loop [k k acc (list)] (if (nil? k) (vec acc) (recur (get kinds k) (cons k acc))))))
+
+(defn family "A kind and every kind that derives from it."
+  [kinds k]
+  (vec (sort-by name (filter (fn [x] (isa kinds x k)) (keys kinds)))))
+
+;; ── aspects ─────────────────────────────────────────────────────────
+
+;; A length is a number of units, a RELATIONSHIP (:tight :related :group
+;; :section — how close two things are in meaning, which the system turns into
+;; a distance), or raw CSS text.
+(defn- u [n]
+  (cond (number? n) (str "calc(var(--u)*" n ")")
+        (keyword? n) (str "var(--g-" (name n) ")")
+        :else (str n)))
+(defn- us [v] (if (vector? v) (join " " (map u v)) (u v)))
+
+(defn- extent [v]
+  (cond (= v :fill) "100%" (= v :hug) "fit-content" (= v :auto) "auto" :else (u v)))
+
+(def ^:private align-css {:start "flex-start" :center "center" :end "flex-end" :stretch "stretch" :baseline "baseline"})
+(def ^:private justify-css {:start "flex-start" :center "center" :end "flex-end" :between "space-between" :around "space-around"})
+(def ^:private flow-css
+  {:row "display:flex;flex-direction:row" :stack "display:flex;flex-direction:column"
+   :wrap "display:flex;flex-direction:row;flex-wrap:wrap" :inline "display:inline-flex;flex-direction:row"
+   :grid "display:grid" :block "display:block" :none "display:none"})
+
+(defn- paint-vars [t w]
+  (let [p (str "var(--p-" (name t) "-" (name w))]
+    (str "--bg:" p "-bg);--fg:" p "-fg);--ln:" p "-ln);--bg-h:" p "-bg-h);--bg-p:" p "-bg-p)")))
+
+(def ^:private own-paint "background:var(--bg);color:var(--fg);border-color:var(--ln)")
+
+(defn- line [side v]
+  (let [prop (if (nil? side) "border" (str "border-" side))]
+    (if (= v :none) (str prop ":0") (str prop ":var(--bw) solid var(--l-" (name v) ")"))))
+
+(defn- one-of! [k v table]
+  (let [css (get table v)]
+    (if (nil? css)
+      (throw (str "loom.look: " (pr-str k) " cannot be " (pr-str v) " — one of " (pr-str (vec (sort (map name (keys table)))))))
+      css)))
+
+(def aspects
+  "aspect → (value → CSS declarations). The closed set a look may use; `:css`
+   is the escape hatch and is emitted last, so it wins within its rule."
+  {:paint     (fn [v] (if (= v :own) own-paint (str (paint-vars (nth v 0) (nth v 1)) ";" own-paint)))
+   :tone      (fn [v] (paint-vars (nth v 0) (nth v 1)))
+   :surface   (fn [v] (str "background:" (if (= v :none) "transparent" (str "var(--s-" (name v) ")"))))
+   :ink       (fn [v] (str "--ink-now:var(--i-" (name v) ");color:var(--i-" (name v) ")"))
+   :line      (fn [v] (line nil v))
+   :line-b    (fn [v] (line "bottom" v))
+   :line-t    (fn [v] (line "top" v))
+   :line-l    (fn [v] (line "left" v))
+   :line-r    (fn [v] (line "right" v))
+   :radius    (fn [v] (str "border-radius:var(--r-" (name v) ")"))
+   :depth     (fn [v] (str "box-shadow:var(--d-" v ")"))
+   :type      (fn [v] (str "font:var(--t-" (name v) ");letter-spacing:var(--tr-" (name v) ");text-transform:var(--tc-" (name v) ")"))
+   :pad       (fn [v] (str "padding:" (us v)))
+   :margin    (fn [v] (str "margin:" (us v)))
+   :gap       (fn [v] (str "gap:" (us v)))
+   :flow      (fn [v] (one-of! :flow v flow-css))
+   :align     (fn [v] (str "align-items:" (one-of! :align v align-css)))
+   :justify   (fn [v] (str "justify-content:" (one-of! :justify v justify-css)))
+   :cols      (fn [v] (str "grid-template-columns:" (if (number? v) (str "repeat(" v ",minmax(0,1fr))") v)))
+   :w         (fn [v] (str "width:" (extent v)))
+   :h         (fn [v] (str "height:" (extent v)))
+   :min-h     (fn [v] (str "min-height:" (extent v)))
+   :min-w     (fn [v] (str "min-width:" (extent v)))
+   :max-w     (fn [v] (str "max-width:" (extent v)))
+   :grow      (fn [v] (str "flex:" v " 1 0;min-width:0"))
+   :ring      (fn [v] "--ring-now:var(--ring);outline:var(--ring);outline-offset:var(--ring-off)")
+   :fade      (fn [v] "opacity:.45;pointer-events:none")
+   :container (fn [v] "container-type:inline-size")
+   :motion    (fn [v] (str "transition:" (join "," (map (fn [p] (str p " var(--m-fast) var(--m-ease)")) v))))
+   :cursor    (fn [v] (str "cursor:" (name v)))
+   :css       (fn [v] v)})
+
+(defn decl "One aspect of a look as CSS declarations."
+  [k v]
+  (let [f (get aspects k)]
+    (when (nil? f)
+      (throw (str "loom.look: no aspect " (pr-str k) " — aspects are "
+                  (pr-str (vec (sort (map name (keys aspects))))))))
+    (f v)))
+
+;; ── conditions ──────────────────────────────────────────────────────
+
+(def ^:private heads #{:on :in :at :screen :sub :touch})
+
+(defn parse
+  "A condition key as {:on [fact …] :in [{:kind k :on [fact …]} …] :at px|nil :screen px|nil :sub \"…\"}."
+  [k]
+  (when-not (and (vector? k) (contains? heads (first k)))
+    (throw (str "loom.look: a condition starts with :on, :in, :at, :screen, :touch or :sub, not " (pr-str k))))
+  (loop [ts k i 0 mode nil acc {:on [] :in [] :at nil :screen nil :sub ""}]
+    (if (>= i (count ts))
+      acc
+      (let [t (nth ts i)]
+        (cond (contains? heads t) (recur ts (inc i) t (if (= t :touch) (assoc acc :touch true) acc))
+              (= mode :on) (recur ts (inc i) mode (assoc acc :on (conj (:on acc) (fact/check! t))))
+              ;; after :in, a kind opens an ancestor; a fact holds on the last one
+              (= mode :in) (if (and (fact/known? t) (seq (:in acc)))
+                             (let [n (dec (count (:in acc))) a (nth (:in acc) n)]
+                               (recur ts (inc i) mode
+                                      (assoc acc :in (assoc (:in acc) n (assoc a :on (conj (:on a) t))))))
+                             (recur ts (inc i) mode (assoc acc :in (conj (:in acc) {:kind t :on []}))))
+              (= mode :at) (if (number? t)
+                             (recur ts (inc i) mode (assoc acc :at t))
+                             (throw (str "loom.look: [:at n] takes a width in px, not " (pr-str t))))
+              (= mode :screen) (if (number? t)
+                                 (recur ts (inc i) mode (assoc acc :screen t))
+                                 (throw (str "loom.look: [:screen n] takes a width in px, not " (pr-str t))))
+              :else (recur ts (inc i) mode (assoc acc :sub (str (:sub acc) t))))))))
+
+(defn check-look!
+  "Return `look`, or throw naming what is wrong and where: an unknown aspect,
+   a fact with no witness, a malformed condition. Called by `deflook` at
+   expansion and by `register!` at load."
+  [kind look]
+  (when-not (map? look) (throw (str "loom.look: the look of " (pr-str kind) " must be a map")))
+  (let [check-style (fn [where style]
+                      (doseq [kv (seq style)]
+                        (when-not (contains? aspects (first kv))
+                          (throw (str "loom.look: " (pr-str kind) " " where " names " (pr-str (first kv))
+                                      ", which is not an aspect")))))]
+    (check-style "" (into {} (filter (fn [kv] (keyword? (first kv))) (seq look))))
+    (doseq [kv (seq look)]
+      (when (vector? (first kv))
+        (try (parse (first kv))
+             (catch e (throw (str "loom.look: " (pr-str kind) " " (pr-str (first kv)) " — " (if (string? e) e (pr-str e))))))
+        (when-not (map? (second kv))
+          (throw (str "loom.look: " (pr-str kind) " " (pr-str (first kv)) " must map to aspects")))
+        (check-style (pr-str (first kv)) (second kv))))
+    look))
+
+(defn register!
+  "Declare kind `k`: its parent, how it renders ({:doc :tag :role}) and its
+   look. Redeclaring a kind replaces it and keeps its place in the order."
+  [k opts look]
+  (check-look! k look)
+  (let [parent (get opts :is)
+        ]
+    (when (and (some? parent) (not (kind? parent)))
+      (throw (str "loom.look: " (pr-str k) " derives from " (pr-str parent) ", which is not a declared kind")))
+    ;; a kind is redeclared by its own namespace (a reload); another namespace
+    ;; taking its name would silently restyle every part of it
+    (when (and (kind? k) (some? (:ns (meta-of k))) (some? (:ns opts)) (not (= (:ns (meta-of k)) (:ns opts))))
+      (throw (str "loom.look: " (pr-str k) " is already declared by " (:ns (meta-of k))
+                  "; " (:ns opts) " must give its kind another name")))
+    (swap! registry
+           (fn [r]
+             (assoc r
+                    :kinds (assoc (:kinds r) k parent)
+                    :looks (assoc (:looks r) k look)
+                    :meta (assoc (:meta r) k (dissoc opts :is))
+                    :order (if (contains? (:kinds r) k) (:order r) (conj (:order r) k)))))
+    ;; every value remembered so far was of the kinds before this one
+    (publish!)
+    k))
+
+(defmacro deflook
+  "(deflook :kind \"doc\"? :is parent? :tag t? :role r? {look}). Declares a
+   kind and its look. A literal look is checked while this form expands."
+  [kind & more]
+  (let [doc (if (string? (first more)) (first more) nil)
+        more (if (nil? doc) more (rest more))
+        look (last more)
+        kvs (butlast more)
+        opts (if (nil? doc) (apply hash-map kvs) (assoc (apply hash-map kvs) :doc doc))]
+    (when (map? look) (check-look! kind look))
+    `(register! ~kind ~(assoc opts :ns (str (BeamLisp.Env/current_ns))) ~look)))
+
+;; ── from looks to rules ─────────────────────────────────────────────
+
+(defn- sel-of [kinds k]
+  (let [ks (family kinds k)]
+    (if (= 1 (count ks))
+      (str "[data-part=" (name (nth ks 0)) "]")
+      (str ":is(" (join "," (map (fn [x] (str "[data-part=" (name x) "]")) ks)) ")"))))
+
+(defn- weight [c]
+  (+ (count (:on c)) (count (:in c)) (if (nil? (:at c)) 0 1) (if (nil? (:screen c)) 0 1) (if (:touch c) 1 0)))
+
+(defn- rank
+  "Aspects are emitted in a fixed order, so a rule never depends on map order:
+   tone, then lines, then paint, then the rest, and raw CSS last (it wins)."
+  [k]
+  (cond (= k :tone) 0
+        (contains? #{:line :line-b :line-t :line-l :line-r} k) 1
+        (= k :paint) 2
+        (= k :css) 9
+        :else 5))
+
+(defn- body [style]
+  (join ";" (map (fn [kv] (decl (first kv) (second kv)))
+                 (sort-by (fn [kv] (str (rank (first kv)) (name (first kv)))) (seq style)))))
+
+(defn- rule [kinds kind c style]
+  (let [base (str ":where(" (sel-of kinds kind) (apply str (map fact/selector (:on c))) ")" (:sub c))
+        scoped (if (empty? (:in c))
+                 base
+                 (str ":where("
+                      (join " " (map (fn [a] (str (sel-of kinds (:kind a)) (apply str (map fact/selector (:on a)))))
+                                     (:in c)))
+                      ") " base))
+        text (str scoped "{" (body style) "}")
+        text (if (nil? (:at c)) text (str "@container (min-width:" (:at c) "px){" text "}"))
+        text (if (nil? (:screen c)) text (str "@media (min-width:" (:screen c) "px){" text "}"))]
+    (if (:touch c) (str "@media (pointer:coarse){" text "}") text)))
+
+(def ^:private none {:on [] :in [] :at nil :screen nil :sub ""})
+
+(defn- pad [n width]
+  (let [s (str n)] (str (apply str (repeat (max 0 (- width (count s))) "0")) s)))
+
+(defn- order-key
+  "The place of a rule in the sheet, as text that sorts. Most significant
+   first: how many conditions it has (so a state always outranks a rest look,
+   even a deeper kind's: a child's resting ground can never erase its parent's
+   hover), then how deep its kind is, then part before sub-selector, then the
+   precedence of its facts (loom.fact/precedence), then container width."
+  [d c]
+  (str (pad (weight c) 2) (pad d 3) (if (= "" (:sub c)) 0 1)
+       (pad (fact/rank (concat (:on c) (apply concat (map :on (:in c))))) 2)
+       (pad (if (nil? (:at c)) 0 (:at c)) 5)
+       (pad (if (nil? (:screen c)) 0 (:screen c)) 5)))
+
+(defn rules
+  "A kind's look as [order-key css] pairs (see `order-key`)."
+  [kinds kind look]
+  (let [d (depth kinds kind)
+        base (into {} (filter (fn [kv] (keyword? (first kv))) (seq look)))
+        conds (sort-by (fn [kv] (pr-str (first kv))) (filter (fn [kv] (vector? (first kv))) (seq look)))]
+    (concat
+      (if (empty? base) [] [[(order-key d none) (rule kinds kind none base)]])
+      (map (fn [kv]
+             (let [c (parse (first kv))]
+               [(order-key d c) (rule kinds kind c (second kv))]))
+           conds))))
+
+(defn merge-looks
+  "A skin over looks: per kind, per condition, the skin's aspects win."
+  [base skin]
+  (reduce (fn [acc kv]
+            (let [kind (first kv) over (second kv) cur (get acc kind {})]
+              (assoc acc kind
+                     (reduce (fn [l ckv]
+                               (let [k (first ckv) v (second ckv)]
+                                 (if (vector? k) (assoc l k (merge (get l k {}) v)) (assoc l k v))))
+                             cur (seq over)))))
+          base (seq skin)))
+
+(defn skin
+  "Check a skin against the declared kinds and return it. A skin is a map of
+   kind → partial look; it may name only kinds that exist."
+  [m]
+  (doseq [kv (seq m)]
+    (when-not (kind? (first kv))
+      (throw (str "loom.look: a skin names " (pr-str (first kv)) ", which is not a declared kind")))
+    (check-look! (first kv) (second kv)))
+  m)
+
+(defmacro defskin
+  "(defskin name {kind partial-look …}). A brand as a value: merged over the
+   declared looks by `css`, and checked like them."
+  [name m]
+  `(def ~name (skin ~m)))
+
+(defn css
+  "Every declared look (under `skin`, if given) as one stylesheet, in order."
+  ([] (css {}))
+  ([skin]
+   (let [r (reg)
+         kinds (:kinds r)
+         looks (merge-looks (:looks r) skin)
+         index (reduce (fn [m k] (assoc m k (count m))) {} (:order r))
+         all (apply concat
+               (map (fn [k]
+                      (map (fn [oc] [(str (nth oc 0) (pad (get index k 0) 4)) (nth oc 1)])
+                           (rules kinds k (get looks k {}))))
+                    (:order r)))]
+     (join "\n" (map second (sort-by first all))))))
+
+(def reset
+  "The floor under every look. In a layer, so it loses to any look however
+   little specificity that look has."
+  (str "@layer loom-reset{*,*::before,*::after{box-sizing:border-box;margin:0}"
+       "html{-webkit-text-size-adjust:100%}body{-webkit-font-smoothing:antialiased}"
+       "button,input,select,textarea{font:inherit;color:inherit;background:none;border:0;padding:0}"
+       "@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}}\n"
+       ;; A page may also carry a stylesheet that styles ELEMENTS: loom.token's
+       ;; base gives every link the accent colour and every focused element an
+       ;; outline. A look has no specificity, so those would win. These few
+       ;; rules, the only ones here with any, hand both decisions back to the
+       ;; look: a part is ringed or coloured only as its look says (--ring-now,
+       ;; --ink-now), never by a rule that does not know what the part is.
+       "@property --ring-now{syntax:\"*\";inherits:false}"
+       "@property --ink-now{syntax:\"*\";inherits:false}"
+       "[data-part]:focus-visible{outline:var(--ring-now,none);outline-offset:var(--ring-off,0)}"
+       "a[data-part],a[data-part]:hover{color:var(--ink-now,inherit);text-decoration:none}"
+       ;; What the page host hides stays hidden whatever a look's display says;
+       ;; a closed dialog likewise.
+       "[hidden],dialog:not([open]){display:none!important}"
+       ;; Motion a few looks share, and the letters a filter matched.
+       "@keyframes loom-rise{from{opacity:0;transform:translateY(6px)}}"
+       "@keyframes loom-pop{from{opacity:0;transform:scale(.9)}}"
+       "@keyframes loom-ttl{from{transform:scaleX(1)}to{transform:scaleX(0)}}"
+       "@keyframes loom-blink{50%{opacity:0}}"
+       "@keyframes loom-shimmer{from{background-position:100% 0}to{background-position:0 0}}"
+       "::highlight(loom-match){color:var(--i-accent);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px}"
+       ;; What is being carried, under a pointer.
+       "[data-ghost]{box-shadow:0 18px 44px rgb(0 0 0 / .38);cursor:grabbing;opacity:.97}"))
+
+(defn sheet
+  "The whole stylesheet of a system: reset, roles, paints, looks."
+  ([sys] (sheet sys {}))
+  ([sys skin] (str reset "\n" (paint/css sys) "\n" (css skin))))
+
+(defn- decls [pairs] (join ";" (map (fn [p] (str (nth p 0) ":" (nth p 1))) pairs)))
+
+(defn system-css
+  "One system's whole sheet, scoped to the subtree that names it with
+   data-theme: its roles in either mode, its paints, every declared look under
+   its :skin, and its :extra CSS. The scope ends where another system begins,
+   so systems nest and sit side by side, and inside one scope the looks keep
+   their order (a state still outranks a rest look). Skin entries for kinds
+   not declared on this page are left out."
+  [sys]
+  (let [id (name (get sys :id :loom))
+        mode (get sys :mode :dark)]
+    (str "@scope ([data-theme=" id "]) to ([data-theme]){\n"
+         ":scope{" (decls (paint/vars sys mode)) "}\n"
+         ;; a selector in @scope matches below the root unless it says :scope
+         ":scope[data-mode=dark],[data-mode=dark]{" (decls (paint/vars sys :dark)) "}\n"
+         ":scope[data-mode=light],[data-mode=light]{" (decls (paint/vars sys :light)) "}\n"
+         ":where(:scope,[data-mode]){background:var(--s-base);color:var(--i-text);font:var(--t-body)}\n"
+         paint/paint-rules "\n"
+         ;; a skin may style kinds this page never declared (loom.shape's, on a
+         ;; page without shapes); those are left out, the rest checked
+         (css (skin (into {} (filter (fn [kv] (kind? (first kv))) (seq (get sys :skin {})))))) "\n"
+         (get sys :extra "") "\n}")))
+
+(defn scoped-sheet
+  "Several systems on one page: the reset, the first system's roles on :root,
+   then each system inside its own scope. A subtree says which it is drawn by
+   with data-theme=ID (and data-mode)."
+  [systems]
+  (let [d (first systems)]
+    (str reset "\n"
+         ":root{" (decls (paint/vars d (get d :mode :dark))) "}\n"
+         (join "\n" (map system-css systems)))))
+
+(defn explain
+  "Which rules of a kind's look (and its ancestors') hold for these facts, in
+   the order they apply: [{:kind :when :sets}]. `facts` is a set."
+  ([kind facts] (explain kind facts {}))
+  ([kind facts skin]
+   (let [r (reg)
+         looks (merge-looks (:looks r) skin)]
+     (let [kinds (:kinds r)
+           steps (apply concat
+                   (map (fn [k]
+                          (let [look (get looks k {})
+                                d (depth kinds k)
+                                base (vec (sort-by name (filter keyword? (keys look))))
+                                held (filter (fn [kv]
+                                               (and (vector? (first kv))
+                                                    (let [c (parse (first kv))]
+                                                      (and (empty? (:in c)) (nil? (:at c)) (nil? (:screen c)) (= "" (:sub c))
+                                                           (not (:touch c))
+                                                           (every? (fn [s] (contains? facts s)) (:on c))))))
+                                             (seq look))]
+                            (concat
+                              (if (empty? base) [] [[(order-key d none) {:kind k :when [] :sets base}]])
+                              (map (fn [kv] [(order-key d (parse (first kv)))
+                                             {:kind k :when (first kv) :sets (vec (sort-by name (keys (second kv))))}])
+                                   held))))
+                        (lineage kinds kind)))]
+       ;; the same key the stylesheet is sorted by, so this IS the page's order
+       (vec (map second (sort-by first steps)))))))
+
+(declare value)
+
+(defn gap-of
+  "The gap a kind puts between its children at rest (a number of units, a
+   relationship keyword, or nil): what loom.space reads to check proximity."
+  [kind]
+  (value kind #{} :gap))
+
+(defn value
+  "The value an aspect ends with for a kind in a state: the last rule that
+   sets it wins, exactly as in the page. nil when nothing sets it.
+
+   Remembered in the asking process's dictionary until a kind is declared
+   (the key carries the registry's generation): the layout check asks it
+   several times for every node of every render, and a viewer's renders all
+   happen in its own process."
+  ([kind facts aspect] (value kind facts aspect {}))
+  ([kind facts aspect skin]
+   (let [k [::value (persistent_term/get generation 0) kind facts aspect skin]
+         hit (erlang/get k)]
+     (if (not (= hit :undefined)) (nth hit 0)
+       (let [looks (merge-looks (:looks (reg)) skin)
+             v (reduce (fn [acc step]
+                         (if (some (fn [a] (= a aspect)) (:sets step))
+                           (let [look (get looks (:kind step))]
+                             (if (= [] (:when step)) (get look aspect) (get (get look (:when step)) aspect)))
+                           acc))
+                       nil (explain kind facts skin))]
+         (erlang/put k [v])
+         v)))))
