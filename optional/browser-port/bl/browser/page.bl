@@ -27,7 +27,15 @@
         page)
       (catch error (port/close p) (throw error)))))
 
-(defn close! [page] (port/close (:port page)))
+(defn close!
+  "Close the created target before stopping the browser so Chromium flushes
+   its persistent profile (.bl-saved) cleanly instead of stalling on Browser.close."
+  [page]
+  (when-let [tid (:target page)]
+    (try
+      (port/request (:port page) {"op" "cdp" "method" "Target.closeTarget" "params" {"targetId" tid}} 3000)
+      (catch _ nil)))
+  (port/close (:port page)))
 
 (defn record!
   "Stream native compositor frames to an MP4 independently of screenshots and
