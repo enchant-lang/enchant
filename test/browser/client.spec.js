@@ -358,3 +358,59 @@ test("clipboard denial selects an existing field without changing live child pat
   expect(await page.locator("input").evaluate(el => [el.selectionStart,el.selectionEnd])).toEqual([0,8]);
   expect(await page.evaluate(() => Live.pathOf(document.getElementById("live-root"),document.querySelector("button")))).toEqual([1,0]);
 });
+
+test("intent buttons enter data-live-pending until settlement and block double-submit", async ({ page }) => {
+  await page.setContent('<div id="live-root"></div>');
+  await page.addScriptTag({ content: clientJs });
+  const frames = await page.evaluate(() => {
+    window.__sent = [];
+    class FakeWS {
+      constructor() {
+        this.readyState = 1;
+        FakeWS.OPEN = 1;
+        FakeWS.CONNECTING = 0;
+        window.__ws = this;
+        queueMicrotask(() => {
+          this.onopen?.();
+          this.onmessage?.({
+            data: JSON.stringify([
+              "mount",
+              '<div><button id="go" data-ev-click=\'["intent","work/start",{"x":1}]\'>Lancer</button><button id="opt" data-live-no-pending data-ev-click=\'["intent","work/ping",{}]\'>Ping</button></div>',
+              { settlement: true }
+            ])
+          });
+        });
+      }
+      send(raw) { window.__sent.push(JSON.parse(raw)); }
+      close() {}
+    }
+    window.WebSocket = FakeWS;
+    Live.connect({ url: "ws://local/ws", root: document.getElementById("live-root"), reconnect: false, heartbeatMs: 0 });
+    return true;
+  });
+  await page.waitForSelector("#go");
+  await page.click("#go");
+  await expect(page.locator("#go")).toHaveAttribute("data-live-pending", "true");
+  await expect(page.locator("#go")).toHaveAttribute("aria-busy", "true");
+  await expect(page.locator("#go")).toBeDisabled();
+  // Second click while pending is ignored
+  await page.evaluate(() => {
+    document.getElementById("go").disabled = false;
+    document.getElementById("go").click();
+  });
+  const sentBeforeSettle = await page.evaluate(() => window.__sent);
+  const events = sentBeforeSettle.filter(f => f[0] === "event");
+  const settles = sentBeforeSettle.filter(f => f[0] === "settle");
+  expect(events).toHaveLength(1);
+  expect(settles).toHaveLength(1);
+  // Server settles -> button releases cleanly
+  await page.evaluate((id) => {
+    window.__ws.onmessage({ data: JSON.stringify(["settled", id]) });
+  }, settles[0][1]);
+  await expect(page.locator("#go")).not.toHaveAttribute("data-live-pending", "true");
+  await expect(page.locator("#go")).not.toHaveAttribute("aria-busy", "true");
+  await expect(page.locator("#go")).toBeEnabled();
+  // Opt-out button never sets data-live-pending
+  await page.click("#opt");
+  await expect(page.locator("#opt")).not.toHaveAttribute("data-live-pending", "true");
+});
