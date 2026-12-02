@@ -112,8 +112,12 @@
   (let [out (or (:out st) (str "out/js/" entry))
         t0 (erlang/monotonic_time :millisecond)
         roots (conj (conj (conj (roots-of st) (boot-root)) (compat-root)) (lib-root))
-        ; Declaration requires use the loader's roots as well as the linker.
-        _ (doseq [root roots] (BeamLisp.Env/add_search_path root))
+        ; Declaration requires use the loader's roots as well as the linker,
+        ; preserving existing precedence when a root is already registered.
+        existing (set (map Path/expand (BeamLisp.Loader/search_dirs)))
+        _ (doseq [root (reverse roots)]
+            (when-not (contains? existing (Path/expand root))
+              (BeamLisp.Env/add_search_path root)))
         ; ONE target. core and rt are COMPILED from priv/boot into the build
         ; (out/ns/), and every core call links to them; there is no
         ; hand-written core to opt into and no mode flag. priv/compat
