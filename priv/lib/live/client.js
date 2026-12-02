@@ -340,6 +340,8 @@
       el.setAttribute("data-ev-" + k.slice(3), evJson(v));
       return;
     }
+    if (k === "disabled") delete el.__livePendingDisabled;
+    if (k === "aria-busy") delete el.__livePendingBusy;
     if (v === true) el.setAttribute(k, "");
     else if (v === false || v === null || v === undefined) el.removeAttribute(k);
     else el.setAttribute(k, String(v));
@@ -463,7 +465,7 @@
       var k = op[2];
       if (k === "key") el.removeAttribute("data-key");
       else if (k.indexOf("on-") === 0) el.removeAttribute("data-ev-" + k.slice(3));
-      else el.removeAttribute(k);
+      else { if (k === "disabled") delete el.__livePendingDisabled; if (k === "aria-busy") delete el.__livePendingBusy; el.removeAttribute(k); }
     } else if (kind === "text") {
       // a text op's path ends at a child slot that is a TEXT node. Walk the
       // parent's ALL child nodes (text + element) to the slot and set its
@@ -739,6 +741,7 @@
       ws.onclose = function () {
         if (sock !== ws) return;
         discardInputs();
+        clearPendingIntents(false);
         rejectSettlements('Connection lost before confirmation. Your writing is retained.');
         if (beat) { clearInterval(beat); beat = null; }
         setLive(false);
@@ -776,6 +779,7 @@
           // a waitable mark (an event can fire before a test starts waiting)
           try { document.documentElement.setAttribute("data-mounted", "1"); } catch (_e) {}
           mounted = true;
+          clearPendingIntents(true);
           announce("live:mount", { root: root });
         } else if (kind === "style") {
           // the head sheet holds what the warm reached; a socket that renders
@@ -801,6 +805,7 @@
           tag.appendChild(document.createTextNode(a + "\n"));
         } else if (kind === "patch") {
           const failed = applyPatch(root, a);
+          clearPendingIntents(true);
           announce("live:patch", { root: root, ops: a });
           if (failed.length) {
             // the page no longer matches the tree the server diffs against, so
@@ -824,6 +829,7 @@
           // onDenied (live.app's default shell gives an app no way to): the
           // DOM event is what any page can listen to
           if (opts.onDenied) opts.onDenied(a);
+          clearPendingIntents(true);
           announce("live:denied", { why: a });
         } else if (kind === "ack") {
           if (outbox) { outbox.ack(a); setLive(true); }   // the gesture landed — drop it
@@ -847,6 +853,7 @@
       if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
       if (beat) { clearInterval(beat); beat = null; }
       discardInputs();
+      clearPendingIntents(false);
       rejectSettlements('The page closed before confirmation. Your writing is retained.');
       setLive(false);
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -1134,6 +1141,41 @@
 
   // relay the JSON term stored in attribute `attr` of `el` to the server
   const settlingActions = new WeakSet(), actionWarnings = new WeakMap();
+  const pendingIntents = new Set();
+  function clearPendingIntent(el) {
+    if (!el) return;
+    pendingIntents.delete(el);
+    delete el.__livePendingFallback;
+    if (!el.isConnected) return;
+    el.removeAttribute("data-live-pending");
+    if (el.__livePendingBusy) {
+      el.removeAttribute("aria-busy");
+      delete el.__livePendingBusy;
+    }
+    if (el.__livePendingDisabled) {
+      el.disabled = false;
+      delete el.__livePendingDisabled;
+    }
+  }
+  function clearPendingIntents(fallbackOnly) {
+    for (const el of [...pendingIntents]) {
+      if (!fallbackOnly || el.__livePendingFallback) clearPendingIntent(el);
+    }
+  }
+  function markPendingIntent(el) {
+    if (!el || !el.isConnected || el.closest?.("[data-live-no-pending]")) return null;
+    el.setAttribute("data-live-pending", "true");
+    if (!el.hasAttribute("aria-busy")) {
+      el.setAttribute("aria-busy", "true");
+      el.__livePendingBusy = true;
+    }
+    if ((el.tagName === "BUTTON" || (el.tagName === "INPUT" && (el.type === "submit" || el.type === "button"))) && !el.disabled) {
+      el.disabled = true;
+      el.__livePendingDisabled = true;
+    }
+    pendingIntents.add(el);
+    return function () { clearPendingIntent(el); };
+  }
   const awaitSelector = '[data-live-await-region],[data-live-await-regions]';
   function clearActionWarning(el) {
     const warning=actionWarnings.get(el);if(!warning)return;
@@ -1218,10 +1260,21 @@
     // "ev/id" BEFORE the send — so a drop-then-reconnect replays it exactly
     // once. A non-durable gesture (or an app without {outbox:true}) is a no-op
     // pass-through, unchanged.
+    var actionEv = (attr === "data-ev-click" || attr === "data-ev-submit" || attr === "data-ev-keydown.enter");
+    if (actionEv && hasIntent(term) && el.getAttribute("data-live-pending") === "true") return false;
+    var releasePending = (actionEv && hasIntent(term)) ? markPendingIntent(el) : null;
     var d = (Live.__durable ? Live.__durable(el, term, data || {}) : (data || {}));
     // __send guards readyState (buffer while CONNECTING, drop when CLOSED) so a
     // fire before the handshake or after a drop never throws.
     (ws.__send || ws.send.bind(ws))(JSON.stringify(["event", term, d]));
+    if (releasePending) {
+      var owner = el.closest?.("#live-root") || Live.root;
+      if (owner && owner.__liveSettlement && owner.__liveSettle && ws && ws.readyState === WebSocket.OPEN) {
+        owner.__liveSettle({ timeout: 30000 }).then(releasePending, releasePending);
+      } else {
+        el.__livePendingFallback = true;
+      }
+    }
     onRelayed?.();
     return true;
   }
