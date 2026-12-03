@@ -1,0 +1,110 @@
+(ns loom.carry-test
+  (:require [bl.test :refer [deftest is testing]]
+            [loom.fact :as fact]
+            [loom.fold :as fold]
+            [loom.look :as look]
+            [loom.paint :as paint]
+            [loom.motif :as motif]
+            [loom.motif.carry :as carry]
+            [loom.motif.carry.match :as match]))
+
+(deftest carry-fact-witnesses
+  (testing "carry & drop facts are registered with valid selectors and roundtrip read"
+    (doseq [f [:lifted :carrying :can-drop :cannot-drop :drop-over]]
+      (is (fact/known? f))
+      (is (string? (fact/selector f))))
+    (let [a (fact/attrs {:lifted true :can-drop true :drop-over true})]
+      (is (= "" (:data-lifted a)))
+      (is (= "" (:data-can-drop a)))
+      (is (= "" (:data-over a)))
+      (is (= {:lifted true :can-drop true :drop-over true} (fact/read a))))))
+
+(deftest fold-vocabulary-and-sweep-preserved
+  (testing ":carry and :receptor are valid host behaviors without altering core sweep"
+    (is (contains? fold/host-behaviors :carry))
+    (is (contains? fold/host-behaviors :receptor))
+    (is (= [[:carry] [:receptor]] (fold/check-spec! [[:carry] [:receptor]])))
+    (is (= [820 583445] (fold/sweep 3)))))
+
+(deftest carrier-receptor-matching-and-guards
+  (let [task {:kind :task :id "t1" :label "Ship Loom carry"
+              :traits #{:schedulable :placeable}
+              :meta {:place "hq" :stage "TODO" :due "2026-12-05" :writable true}}
+        svc  {:kind :service :id "svc-1" :label "machine-next :24119"
+              :traits #{:placeable}
+              :meta {:place "hq"}}
+        cal-same {:id "cal-5" :effect :schedule :accepts #{:task} :label "Dec 5" :target {:due "2026-12-05"}}
+        cal-next {:id "cal-6" :effect :schedule :accepts #{:task} :label "Dec 6" :target {:due "2026-12-06"}}
+        place-ro {:id "pl-ro" :effect :move-place :accepts #{:trait/placeable} :label "Archive" :target {:place "archive" :writable false}}
+        place-rw {:id "pl-st" :effect :move-place :accepts #{:trait/placeable} :label "Studio" :target {:place "studio" :writable true}}
+        self-rec {:id "t1-sub" :effect :subtask :accepts #{:task} :label "Ship Loom carry" :target {:id "t1" :kind :task}}
+        rules [{:from :task :to :schedule
+                :guard (fn [c r _]
+                         (if (= (get-in c [:meta :due]) (get-in r [:target :due]))
+                           {:ok? false :noop? true :reason "Already due Dec 5"}
+                           {:ok? true}))
+                :verb (fn [_ r _] (str "Schedule · " (:label r)))
+                :tone :accent
+                :action (fn [c r _] {:op "task/update" :id (:id c) :due (get-in r [:target :due])})}
+               {:from :placeable :to :move-place
+                :guard (fn [_ r _]
+                         (if (false? (get-in r [:target :writable]))
+                           {:ok? false :reason "Read-only place"}
+                           {:ok? true}))
+                :verb (fn [c r mods]
+                        (if (:alt mods) (str "Link in " (:label r)) (str "Move → " (:label r))))
+                :tone :info
+                :action (fn [c r _] {:op "move" :id (:id c) :place (get-in r [:target :place])})}]]
+    (testing "structural accepts? handles kind, trait, wildcard, and self-drop guard"
+      (is (true? (match/accepts? task cal-next)))
+      (is (false? (match/accepts? svc cal-next)))
+      (is (true? (match/accepts? svc place-rw)))
+      (is (false? (match/accepts? task self-rec))))
+
+    (testing "resolve-drop evaluates guards, noops, modifiers, and actions"
+      (let [r-same (match/resolve-drop rules task cal-same)
+            r-next (match/resolve-drop rules task cal-next)
+            r-ro   (match/resolve-drop rules task place-ro)
+            r-rw   (match/resolve-drop rules svc place-rw)
+            r-alt  (match/resolve-drop rules svc place-rw {:alt true})]
+        (is (false? (:ok? r-same)))
+        (is (true? (:noop? r-same)))
+        (is (true? (:ok? r-next)))
+        (is (= "Schedule · Dec 6" (:verb r-next)))
+        (is (= {:op "task/update" :id "t1" :due "2026-12-06"} (:action r-next)))
+        (is (false? (:ok? r-ro)))
+        (is (= "Read-only place" (:reason r-ro)))
+        (is (true? (:ok? r-rw)))
+        (is (= "Move → Studio" (:verb r-rw)))
+        (is (= "Link in Studio" (:verb r-alt)))))
+
+    (testing "resolve-batch handles multi-select handfuls"
+      (let [t2 {:kind :task :id "t2" :label "Second task" :traits #{:schedulable} :meta {:due ""}}
+            batch (match/resolve-batch rules [task t2] cal-next)
+            partial (match/resolve-batch rules [task svc] cal-next)]
+        (is (true? (:ok? batch)))
+        (is (= 2 (:count batch)))
+        (is (= "Schedule · Dec 6 (2)" (:verb batch)))
+        (is (true? (:ok? partial)))
+        (is (= 1 (:count partial)))))
+
+    (testing "valid-receptors filters targets cleanly for live lighting & teleporter"
+      (let [hits (match/valid-receptors rules task [cal-same cal-next place-ro place-rw self-rec])]
+        (is (= 2 (count hits)))
+        (is (= #{"cal-6" "pl-st"} (set (map #(get-in % [:receptor :id]) hits))))))))
+
+(deftest carry-parts-and-sheet-looks
+  (testing "carrier, receptor, and tray render valid Loom parts & obey nesting rules"
+    (let [c (carry/carrier {:kind :task :id "t1" :label "Do thing" :traits #{:schedulable}} "Do thing")
+          r (carry/receptor {:id "cal-1" :effect :schedule :accepts #{:task} :label "Dec 5" :verb "Schedule"} "Dec 5")
+          t (carry/tray {:id "test-tray" :items []})
+          css (look/scoped-sheet [paint/loom])]
+      (is (= "carry-item" (get-in c [1 :data-part])))
+      (is (= "task" (get-in c [1 :data-carry-kind])))
+      (is (= "carry-receptor" (get-in r [1 :data-part])))
+      (is (= "schedule" (get-in r [1 :data-receptor-effect])))
+      (is (= "carry-tray" (get-in t [1 :data-part])))
+      (is (empty? (motif/nesting [:div c r t])))
+      (is (String/contains? css "[data-can-drop]"))
+      (is (String/contains? css "[data-lifted]"))
+      (is (String/contains? css "[data-over]")))))

@@ -24,24 +24,29 @@
   "fact → [kind name]. :pseudo is a CSS pseudo-class the browser maintains;
    :aria and :data are attributes the view writes; :var is a number carried as
    a custom property (and as aria-valuenow, so assistive tech reads it too)."
-  {:hover    [:pseudo "hover"]
-   :pressed  [:pseudo "active"]
-   :focus    [:pseudo "focus-visible"]
-   :within   [:pseudo "focus-within"]
-   :disabled [:aria "disabled"]
-   :selected [:aria "selected"]
-   :checked  [:aria "checked"]
-   :expanded [:aria "expanded"]
-   :invalid  [:aria "invalid"]
-   :busy     [:aria "busy"]
-   :current  [:data "current"]
-   :open     [:data "open"]
-   :cursor   [:data "cursor"]
-   :dragging [:data "dragging"]
-   :active   [:data "active"]
-   :done     [:data "done"]
-   :empty    [:data "empty"]
-   :value    [:var "value"]})
+  {:hover       [:pseudo "hover"]
+   :pressed     [:pseudo "active"]
+   :focus       [:pseudo "focus-visible"]
+   :within      [:pseudo "focus-within"]
+   :disabled    [:aria "disabled"]
+   :selected    [:aria "selected"]
+   :checked     [:aria "checked"]
+   :expanded    [:aria "expanded"]
+   :invalid     [:aria "invalid"]
+   :busy        [:aria "busy"]
+   :current     [:data "current"]
+   :open        [:data "open"]
+   :cursor      [:data "cursor"]
+   :dragging    [:data "dragging"]
+   :lifted      [:data "lifted"]
+   :carrying    [:data "carrying"]
+   :can-drop    [:data "can-drop"]
+   :cannot-drop [:data "cannot-drop"]
+   :drop-over   [:data "over"]
+   :active      [:data "active"]
+   :done        [:data "done"]
+   :empty       [:data "empty"]
+   :value       [:var "value"]})
 
 (defn known? "Whether `fact` has a witness." [fact] (contains? witness fact))
 
@@ -52,7 +57,8 @@
    doing outranks both; unavailable ends the argument. Stated once, so no
    stylesheet depends on the order a map happened to print in."
   [:within :hover :focus :cursor :current :expanded :open :checked :selected
-   :active :done :empty :value :invalid :pressed :dragging :busy :disabled])
+   :active :done :empty :value :invalid :pressed :cannot-drop :can-drop
+   :drop-over :carrying :lifted :dragging :busy :disabled])
 
 (def ^:private rank-of
   (reduce (fn [m f] (assoc m f (inc (count m)))) {} precedence))

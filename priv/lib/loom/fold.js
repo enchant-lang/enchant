@@ -1427,6 +1427,597 @@
     });
   }
 
-  global.LoomFold = { core, bind, bindMotifs };
-  if (typeof document !== "undefined") bind(document);
+
+  // ── universal cross-surface carry & drop (loom.motif.carry) ──────────
+  function bindUniversalCarry(doc) {
+    if (doc.__loomUniversalCarry) return;
+    doc.__loomUniversalCarry = true;
+
+    const parseJson = (s, fb) => {
+      if (!s) return fb;
+      try { return JSON.parse(s); } catch { return fb; }
+    };
+    const splitTokens = (s) => (s || "").split(/\s+/).filter(Boolean);
+
+    const readCarrier = (el) => {
+      if (!el || !el.getAttribute) return null;
+      const kind = el.getAttribute("data-carry-kind") || "";
+      const id = el.getAttribute("data-carry-id") || "";
+      if (!kind && !id) return null;
+      return {
+        kind,
+        id,
+        label: el.getAttribute("data-carry-label") || el.getAttribute("aria-label") || id || "Item",
+        traits: splitTokens(el.getAttribute("data-carry-traits")),
+        meta: parseJson(el.getAttribute("data-carry-meta"), {}),
+      };
+    };
+
+    const readReceptor = (el) => {
+      if (!el || !el.getAttribute) return null;
+      const effect = el.getAttribute("data-receptor-effect") || "";
+      if (!effect) return null;
+      return {
+        id: el.getAttribute("data-receptor-id") || effect,
+        effect,
+        accepts: splitTokens(el.getAttribute("data-receptor-accepts")),
+        label: el.getAttribute("data-receptor-label") || el.getAttribute("aria-label") || effect,
+        verb: el.getAttribute("data-receptor-verb") || "",
+        tone: el.getAttribute("data-receptor-tone") || "accent",
+        target: parseJson(el.getAttribute("data-receptor-target"), {}),
+        spring: el.getAttribute("data-receptor-spring") || "",
+      };
+    };
+
+    const defaultResolve = (carriers, receptor, mods) => {
+      const list = Array.isArray(carriers) ? carriers : [carriers];
+      const acc = receptor.accepts || [];
+      const matchesOne = (c) => {
+        if (!c || !receptor) return false;
+        const selfId = receptor.target && receptor.target.id != null ? String(receptor.target.id) : null;
+        const selfKind = receptor.target && receptor.target.kind ? String(receptor.target.kind) : c.kind;
+        if (selfId && selfId === String(c.id) && selfKind === c.kind) return false;
+        if (acc.includes("*")) return true;
+        if (acc.includes(c.kind)) return true;
+        return (c.traits || []).some((t) => acc.includes(t) || acc.includes("trait/" + t));
+      };
+      const accepted = list.filter(matchesOne);
+      if (!accepted.length) return { ok: false, noop: false, reason: "", verb: "", tone: "neutral", count: 0, accepted: [] };
+      const baseVerb = receptor.verb || ("Drop on " + (receptor.label || receptor.effect));
+      const verb = accepted.length > 1 ? baseVerb + " (" + accepted.length + ")" : baseVerb;
+      return { ok: true, noop: false, reason: null, verb, tone: receptor.tone || "accent", count: accepted.length, accepted, modifiers: mods || {} };
+    };
+
+    const resolve = (carriers, receptor, mods) => {
+      if (typeof globalThis.__loomCarryResolve === "function") {
+        try {
+          const out = globalThis.__loomCarryResolve(carriers, receptor, mods || {});
+          if (out && typeof out === "object") return out;
+        } catch (err) {
+          console.warn("[loom.carry] resolver error, using fallback:", err);
+        }
+      }
+      return defaultResolve(carriers, receptor, mods);
+    };
+
+    const receptorsInScope = () => {
+      const openDialogs = [...doc.querySelectorAll("dialog[open]")].filter((d) => !d.hasAttribute("data-carry-teleporter"));
+      const scope = openDialogs.length ? openDialogs[openDialogs.length - 1] : doc;
+      return [...scope.querySelectorAll("[data-receptor]")].filter((el) => {
+        if (el.hasAttribute("data-carry-tray")) return true;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+    };
+
+    const isSelectedCarrier = (el) =>
+      el.hasAttribute("data-carry-selected") ||
+      el.getAttribute("aria-selected") === "true" ||
+      !!el.querySelector("[data-carry-check]:checked");
+
+    const selectedCarriers = (primaryEl) => {
+      const primary = readCarrier(primaryEl);
+      if (!primary) return [];
+      if (!isSelectedCarrier(primaryEl)) return [primary];
+      const all = [...doc.querySelectorAll("[data-carry-item]")].filter((n) => n !== primaryEl && isSelectedCarrier(n));
+      const seen = new Set([primary.kind + ":" + primary.id]);
+      const out = [primary];
+      for (const n of all) {
+        const c = readCarrier(n);
+        if (!c) continue;
+        const key = c.kind + ":" + c.id;
+        if (!seen.has(key)) { seen.add(key); out.push(c); }
+      }
+      return out;
+    };
+
+    const announce = (msg) => {
+      let live = doc.querySelector("[data-loom-live]");
+      if (!live) {
+        live = doc.createElement("div");
+        live.setAttribute("data-loom-live", "");
+        live.setAttribute("aria-live", "polite");
+        live.setAttribute("aria-atomic", "true");
+        live.style.cssText = "position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap";
+        doc.body.appendChild(live);
+      }
+      live.textContent = "";
+      requestAnimationFrame(() => { live.textContent = msg; });
+    };
+
+    const buildGhost = (el, rect, carriers) => {
+      const wrap = doc.createElement("div");
+      wrap.setAttribute("data-carry-ghost", "");
+      wrap.setAttribute("aria-hidden", "true");
+      const w = Math.min(Math.max(rect.width, 160), 320);
+      Object.assign(wrap.style, {
+        position: "fixed",
+        left: rect.left + "px",
+        top: rect.top + "px",
+        width: w + "px",
+        pointerEvents: "none",
+        zIndex: "92",
+        transformOrigin: "top left",
+      });
+      if (carriers.length > 1) {
+        const card = doc.createElement("div");
+        card.className = "loom-carry-stack-ghost";
+        card.innerHTML =
+          '<span class="loom-carry-stack-count">' + carriers.length + '</span>' +
+          '<span class="loom-carry-stack-label"></span>';
+        card.querySelector(".loom-carry-stack-label").textContent =
+          carriers[0].label + " + " + (carriers.length - 1) + " more";
+        wrap.appendChild(card);
+      } else {
+        const clone = el.cloneNode(true);
+        clone.removeAttribute("id");
+        clone.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+        clone.style.margin = "0";
+        clone.style.width = "100%";
+        clone.style.maxHeight = "120px";
+        clone.style.overflow = "hidden";
+        wrap.appendChild(clone);
+      }
+      doc.body.appendChild(wrap);
+      return wrap;
+    };
+
+    let pillEl = null;
+    const showPill = (text, tone, x, y, muted) => {
+      if (!text) { hidePill(); return; }
+      if (!pillEl) {
+        pillEl = doc.createElement("div");
+        pillEl.setAttribute("data-part", "carry-pill");
+        pillEl.setAttribute("aria-hidden", "true");
+        doc.body.appendChild(pillEl);
+      }
+      pillEl.textContent = text;
+      pillEl.setAttribute("data-tone", muted ? "neutral" : (tone || "accent"));
+      if (muted) pillEl.setAttribute("data-muted", ""); else pillEl.removeAttribute("data-muted");
+      pillEl.style.left = Math.max(80, Math.min(window.innerWidth - 80, x)) + "px";
+      pillEl.style.top = Math.max(36, y - 14) + "px";
+      pillEl.hidden = false;
+    };
+    const hidePill = () => { if (pillEl) pillEl.hidden = true; };
+
+    let active = null;
+    let suppressClickUntil = 0;
+
+    doc.addEventListener("click", (e) => {
+      if (Date.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    // Prevent browser native HTML5 ghost on our universal carriers so pointer carry stays crisp
+    doc.addEventListener("dragstart", (e) => {
+      if (e.target && e.target.closest && e.target.closest("[data-carry-item]")) {
+        e.preventDefault();
+      }
+    });
+
+    const clearSpring = (st) => {
+      if (!st) return;
+      if (st.springTimer) { clearTimeout(st.springTimer); st.springTimer = null; }
+      if (st.springEl) { st.springEl.removeAttribute("data-springing"); st.springEl = null; }
+    };
+
+    const refreshReceptors = (st) => {
+      const mods = { alt: !!st.alt, shift: !!st.shift };
+      st.receptors = receptorsInScope();
+      st.resMap = new WeakMap();
+      for (const rEl of st.receptors) {
+        if (st.el && (rEl === st.el || st.el.contains(rEl))) {
+          rEl.removeAttribute("data-can-drop");
+          rEl.removeAttribute("data-cannot-drop");
+          continue;
+        }
+        const rec = readReceptor(rEl);
+        const res = rec ? resolve(st.carriers, rec, mods) : { ok: false };
+        st.resMap.set(rEl, { rec, res });
+        if (res.ok) {
+          rEl.setAttribute("data-can-drop", "");
+          rEl.setAttribute("data-drop-tone", res.tone || "accent");
+          rEl.removeAttribute("data-cannot-drop");
+        } else {
+          rEl.removeAttribute("data-can-drop");
+          rEl.removeAttribute("data-drop-tone");
+          rEl.setAttribute("data-cannot-drop", "");
+        }
+      }
+      if (st.over) {
+        const entry = st.resMap.get(st.over);
+        if (entry && entry.res && (entry.res.ok || entry.res.reason)) {
+          showPill(entry.res.verb || entry.res.reason, entry.res.tone, st.px, st.py, !entry.res.ok);
+        } else {
+          hidePill();
+        }
+      }
+    };
+
+    const setOver = (st, rEl) => {
+      if (st.over === rEl) return;
+      clearSpring(st);
+      if (st.over) st.over.removeAttribute("data-over");
+      st.over = rEl;
+      if (!rEl) { hidePill(); return; }
+      const entry = st.resMap.get(rEl);
+      if (entry && entry.res && entry.res.ok) {
+        rEl.setAttribute("data-over", "");
+        showPill(entry.res.verb, entry.res.tone, st.px, st.py, false);
+        if (st.touch && navigator.vibrate) navigator.vibrate(4);
+      } else if (entry && entry.res && entry.res.reason) {
+        showPill(entry.res.reason, "neutral", st.px, st.py, true);
+      } else {
+        hidePill();
+      }
+      // Spring-loaded hover navigation (Finder-style 650ms hold over Place/Tab)
+      const springUrl = rEl.getAttribute("data-receptor-spring");
+      if (springUrl && (!entry || !entry.rec || entry.rec.effect !== "pocket")) {
+        st.springEl = rEl;
+        rEl.setAttribute("data-springing", "");
+        st.springTimer = setTimeout(() => {
+          if (active !== st || st.over !== rEl) return;
+          const carriers = st.carriers.slice();
+          const rec = entry ? entry.rec : readReceptor(rEl);
+          endCarry(st, false);
+          doc.dispatchEvent(new CustomEvent("loom:carry-spring", {
+            bubbles: true,
+            detail: { carriers, url: springUrl, receptor: rec, el: rEl },
+          }));
+        }, 650);
+      }
+    };
+
+    const lift = (st) => {
+      st.lifted = true;
+      st.el.setAttribute("data-lifted", "");
+      doc.documentElement.setAttribute("data-carrying", st.carriers[0].kind || "item");
+      doc.documentElement.setAttribute("data-carrying-count", String(st.carriers.length));
+      if (!st.kb) {
+        const r = st.el.getBoundingClientRect();
+        st.ox = st.px - r.left;
+        st.oy = st.py - r.top;
+        st.ghost = buildGhost(st.el, r, st.carriers);
+      }
+      if (st.touch && navigator.vibrate) navigator.vibrate(8);
+      refreshReceptors(st);
+      doc.dispatchEvent(new CustomEvent("loom:carry-lift", {
+        bubbles: true,
+        detail: { carriers: st.carriers, el: st.el },
+      }));
+      const count = st.receptors.filter((r) => r.hasAttribute("data-can-drop")).length;
+      announce("Lifted " + st.carriers[0].label + (st.carriers.length > 1 ? " and " + (st.carriers.length - 1) + " more" : "") + ". " + count + " drop targets available.");
+    };
+
+    const autoScrollStep = () => {
+      if (!active || !active.lifted || active.kb) return;
+      const edge = 56;
+      const py = active.py, px = active.px;
+      let dy = 0, dx = 0;
+      if (py < edge) dy = -Math.round((edge - py) / 4);
+      else if (py > window.innerHeight - edge) dy = Math.round((py - (window.innerHeight - edge)) / 4);
+      if (px < edge) dx = -Math.round((edge - px) / 5);
+      else if (px > window.innerWidth - edge) dx = Math.round((px - (window.innerWidth - edge)) / 5);
+      if (dy || dx) window.scrollBy(dx, dy);
+      active.raf = requestAnimationFrame(autoScrollStep);
+    };
+
+    const dispatchDrop = (carriers, receptor, resolution, modifiers, el, rEl) => {
+      doc.dispatchEvent(new CustomEvent("loom:carry-drop", {
+        bubbles: true,
+        detail: { carriers, receptor, resolution, modifiers: modifiers || {}, carrierEl: el || null, receptorEl: rEl || null },
+      }));
+    };
+
+    const endCarry = (st, commitDrop) => {
+      if (!st) return;
+      clearTimeout(st.touchTimer);
+      clearSpring(st);
+      if (st.raf) cancelAnimationFrame(st.raf);
+      if (active === st) active = null;
+      hidePill();
+      doc.documentElement.removeAttribute("data-carrying");
+      doc.documentElement.removeAttribute("data-carrying-count");
+      if (st.el) st.el.removeAttribute("data-lifted");
+      const overEl = st.over;
+      const entry = overEl && st.resMap ? st.resMap.get(overEl) : null;
+      const ok = !!(commitDrop && overEl && entry && entry.res && entry.res.ok);
+      if (st.receptors) {
+        for (const rEl of st.receptors) {
+          rEl.removeAttribute("data-can-drop");
+          rEl.removeAttribute("data-cannot-drop");
+          rEl.removeAttribute("data-drop-tone");
+          rEl.removeAttribute("data-over");
+          rEl.removeAttribute("data-springing");
+        }
+      }
+      if (st.ghost) {
+        const g = st.ghost;
+        g.style.transition = ok ? "opacity .14s ease, transform .14s ease" : "transform .18s cubic-bezier(.2,.8,.2,1), opacity .18s ease";
+        g.style.opacity = "0";
+        if (ok) g.style.transform = (g.style.transform || "") + " scale(0.92)";
+        setTimeout(() => g.remove(), 200);
+      }
+      if (st.lifted) suppressClickUntil = Date.now() + 220;
+      doc.dispatchEvent(new CustomEvent("loom:carry-end", {
+        bubbles: true,
+        detail: { carriers: st.carriers, ok },
+      }));
+      if (ok) {
+        announce(entry.res.verb || ("Dropped on " + entry.rec.label));
+        dispatchDrop(st.carriers, entry.rec, entry.res, { alt: !!st.alt, shift: !!st.shift }, st.el, overEl);
+      } else if (st.lifted && commitDrop && entry && entry.res && entry.res.reason) {
+        announce(entry.res.reason);
+      }
+    };
+
+    const updatePointer = (st, x, y) => {
+      st.px = x; st.py = y;
+      if (st.ghost) {
+        st.ghost.style.left = (x - Math.min(st.ox, 160)) + "px";
+        st.ghost.style.top = (y - Math.min(st.oy, 40)) + "px";
+      }
+      const under = doc.elementFromPoint(x, y);
+      const rEl = under && under.closest ? under.closest("[data-receptor]") : null;
+      const validEl = rEl && st.resMap && st.resMap.has(rEl) ? rEl : null;
+      setOver(st, validEl);
+      if (validEl && pillEl && !pillEl.hidden) {
+        pillEl.style.left = Math.max(80, Math.min(window.innerWidth - 80, x)) + "px";
+        pillEl.style.top = Math.max(36, y - 16) + "px";
+      }
+    };
+
+    const isInteractiveTarget = (t, item) => {
+      if (!t || t === item) return false;
+      if (t.closest && t.closest("[data-carry-handle]")) return false;
+      return !!(t.closest && t.closest("input,textarea,select,button,[contenteditable='true'],[data-sm-editable],[data-no-carry]"));
+    };
+
+    doc.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || active) return;
+      const item = e.target && e.target.closest ? e.target.closest("[data-carry-item]") : null;
+      if (!item) return;
+      if (isInteractiveTarget(e.target, item)) return;
+      const carriers = selectedCarriers(item);
+      if (!carriers.length) return;
+      const touch = e.pointerType === "touch";
+      active = {
+        el: item,
+        carriers,
+        id: e.pointerId,
+        touch,
+        kb: false,
+        lifted: false,
+        x0: e.clientX,
+        y0: e.clientY,
+        px: e.clientX,
+        py: e.clientY,
+        alt: e.altKey,
+        shift: e.shiftKey,
+        over: null,
+        receptors: [],
+        resMap: null,
+      };
+      if (touch) {
+        active.touchTimer = setTimeout(() => {
+          if (active && !active.lifted) {
+            lift(active);
+            active.raf = requestAnimationFrame(autoScrollStep);
+          }
+        }, 250);
+      }
+    });
+
+    doc.addEventListener("pointermove", (e) => {
+      const st = active;
+      if (!st || st.kb || e.pointerId !== st.id) return;
+      st.alt = e.altKey;
+      st.shift = e.shiftKey;
+      if (!st.lifted) {
+        const dist = Math.hypot(e.clientX - st.x0, e.clientY - st.y0);
+        if (st.touch) {
+          if (dist > 8) { clearTimeout(st.touchTimer); active = null; }
+          return;
+        }
+        if (dist < 6) return;
+        st.px = e.clientX; st.py = e.clientY;
+        lift(st);
+        st.raf = requestAnimationFrame(autoScrollStep);
+      }
+      e.preventDefault();
+      updatePointer(st, e.clientX, e.clientY);
+    }, { passive: false });
+
+    doc.addEventListener("pointerup", (e) => {
+      if (!active || active.kb || e.pointerId !== active.id) return;
+      const st = active;
+      if (st.lifted) updatePointer(st, e.clientX, e.clientY);
+      endCarry(st, true);
+    });
+
+    doc.addEventListener("pointercancel", (e) => {
+      if (!active || active.kb || e.pointerId !== active.id) return;
+      endCarry(active, false);
+    });
+
+    // Live Alt modifier toggling mid-drag (move <-> copy/link)
+    const onModKey = (e) => {
+      if (!active || !active.lifted) return;
+      if (e.key === "Alt" || e.key === "Shift") {
+        active.alt = e.altKey;
+        active.shift = e.shiftKey;
+        refreshReceptors(active);
+      }
+    };
+    doc.addEventListener("keydown", onModKey);
+    doc.addEventListener("keyup", onModKey);
+
+    // Keyboard carrying: Escape cancels, `m` opens Teleporter, Space on handle lifts in keyboard mode
+    doc.addEventListener("keydown", (e) => {
+      if (active && active.lifted) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          endCarry(active, false);
+          return;
+        }
+        if (active.kb) {
+          const valid = active.receptors.filter((r) => r.hasAttribute("data-can-drop"));
+          if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "Tab") {
+            e.preventDefault();
+            if (!valid.length) return;
+            const i = valid.indexOf(active.over);
+            const nxt = valid[(i + 1) % valid.length];
+            const r = nxt.getBoundingClientRect();
+            active.px = r.left + r.width / 2; active.py = r.top;
+            setOver(active, nxt);
+            nxt.scrollIntoView && nxt.scrollIntoView({ block: "nearest", inline: "nearest" });
+            const en = active.resMap.get(nxt);
+            announce(en && en.res ? en.res.verb : (nxt.getAttribute("data-receptor-label") || "Target"));
+            return;
+          }
+          if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+            e.preventDefault();
+            if (!valid.length) return;
+            const i = valid.indexOf(active.over);
+            const nxt = valid[(i <= 0 ? valid.length - 1 : i - 1)];
+            const r = nxt.getBoundingClientRect();
+            active.px = r.left + r.width / 2; active.py = r.top;
+            setOver(active, nxt);
+            nxt.scrollIntoView && nxt.scrollIntoView({ block: "nearest", inline: "nearest" });
+            const en = active.resMap.get(nxt);
+            announce(en && en.res ? en.res.verb : (nxt.getAttribute("data-receptor-label") || "Target"));
+            return;
+          }
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            endCarry(active, true);
+            return;
+          }
+        }
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+
+      // Press `m` on any focused carrier -> open Keyboard Teleporter palette
+      if (e.key === "m" || e.key === "M") {
+        const item = t && t.closest ? t.closest("[data-carry-item]") : null;
+        if (!item) return;
+        const carriers = selectedCarriers(item);
+        if (!carriers.length) return;
+        e.preventDefault();
+        doc.dispatchEvent(new CustomEvent("loom:carry-teleport", {
+          bubbles: true,
+          detail: { carriers, el: item, receptors: receptorsInScope().map((rEl) => ({ el: rEl, receptor: readReceptor(rEl) })) },
+        }));
+        return;
+      }
+
+      // Press Space on a [data-carry-handle] -> lift in keyboard carry mode
+      if (e.key === " " && t && t.closest && t.closest("[data-carry-handle]")) {
+        const item = t.closest("[data-carry-item]");
+        if (!item) return;
+        const carriers = selectedCarriers(item);
+        if (!carriers.length) return;
+        e.preventDefault();
+        active = { el: item, carriers, kb: true, lifted: false, alt: false, shift: false, px: 0, py: 0, over: null, receptors: [], resMap: null };
+        lift(active);
+        const firstValid = active.receptors.find((r) => r.hasAttribute("data-can-drop"));
+        if (firstValid) {
+          const r = firstValid.getBoundingClientRect();
+          active.px = r.left + r.width / 2; active.py = r.top;
+          setOver(active, firstValid);
+        }
+      }
+    });
+
+    // Native OS external drag-in (files, URLs, text)
+    let extDepth = 0;
+    const isExternalDrag = (e) => {
+      const dt = e.dataTransfer;
+      if (!dt || !dt.types) return false;
+      const ts = [...dt.types];
+      return ts.includes("Files") || ts.includes("text/uri-list") || ts.includes("text/plain");
+    };
+    const clearExternal = () => {
+      extDepth = 0;
+      doc.documentElement.removeAttribute("data-carrying-external");
+      doc.querySelectorAll("[data-receptor][data-can-drop]").forEach((r) => {
+        r.removeAttribute("data-can-drop");
+        r.removeAttribute("data-over");
+      });
+    };
+    doc.addEventListener("dragenter", (e) => {
+      if (active || !isExternalDrag(e)) return;
+      extDepth++;
+      if (extDepth === 1) {
+        doc.documentElement.setAttribute("data-carrying-external", "1");
+        for (const rEl of receptorsInScope()) {
+          const acc = splitTokens(rEl.getAttribute("data-receptor-accepts"));
+          if (acc.includes("external") || acc.includes("external-file") || acc.includes("external-url") || acc.includes("external-text")) {
+            rEl.setAttribute("data-can-drop", "");
+          }
+        }
+      }
+    });
+    doc.addEventListener("dragover", (e) => {
+      if (active || !isExternalDrag(e)) return;
+      const rEl = e.target && e.target.closest ? e.target.closest("[data-receptor][data-can-drop]") : null;
+      doc.querySelectorAll("[data-receptor][data-over]").forEach((x) => { if (x !== rEl) x.removeAttribute("data-over"); });
+      if (rEl) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+        rEl.setAttribute("data-over", "");
+      }
+    });
+    doc.addEventListener("dragleave", (e) => {
+      if (active || extDepth <= 0) return;
+      extDepth--;
+      if (extDepth <= 0) clearExternal();
+    });
+    doc.addEventListener("drop", (e) => {
+      if (active || extDepth <= 0) return;
+      const rEl = e.target && e.target.closest ? e.target.closest("[data-receptor][data-can-drop]") : null;
+      const dt = e.dataTransfer;
+      clearExternal();
+      if (!rEl || !dt) return;
+      e.preventDefault();
+      const files = dt.files ? [...dt.files] : [];
+      const url = dt.getData("text/uri-list") || "";
+      const text = dt.getData("text/plain") || "";
+      doc.dispatchEvent(new CustomEvent("loom:carry-external-drop", {
+        bubbles: true,
+        detail: { receptor: readReceptor(rEl), receptorEl: rEl, files, url, text },
+      }));
+    });
+
+    global.LoomFoldCarry = { readCarrier, readReceptor, receptorsInScope, selectedCarriers, resolve, dispatchDrop };
+  }
+
+  global.LoomFold = { core, bind, bindMotifs, bindUniversalCarry };
+  if (typeof document !== "undefined") { bind(document); bindUniversalCarry(document); }
 })(typeof globalThis !== "undefined" ? globalThis : this);
