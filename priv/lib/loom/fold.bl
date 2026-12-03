@@ -265,9 +265,9 @@
 ;; server as an ordinary term, so the server's checks are the same. They are
 ;; modelled here when placement by proof compiles the page from Enchant.
 
-(def host-behaviors #{:filter :drop :reorder :dialog :toast})
+(def host-behaviors #{:filter :drop :reorder :carry :receptor :dialog :toast})
 
-(def vocabulary #{:cursor :marks :typeahead :layer :drag :filter :drop :reorder :dialog :toast})
+(def vocabulary #{:cursor :marks :typeahead :layer :drag :filter :drop :reorder :carry :receptor :dialog :toast})
 
 (defn check-spec!
   "Return `spec`, or throw naming the entry that is not in the vocabulary."
