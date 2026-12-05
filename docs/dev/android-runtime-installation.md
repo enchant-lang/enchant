@@ -44,11 +44,14 @@ the APK digest marker `files/.bl-runtime`; a failed marker publication therefore
 requires a retry. Failed attempts retain user backups. This is a file projection,
 not an atomic database migration or a transaction spanning the entire directory.
 
-Both installers acquire `files/.bl-runtime-install.lock` with atomic directory
-creation. An existing lock refuses a second writer. The owner removes only its
-empty lock. A process crash or permission failure can leave a stale lock: stop
-all runtime and installer processes, inspect it, then remove only the empty lock
-directory before retrying. Lock ownership is never inferred from age. Runtime
+The Kotlin installer acquires an OS-level `FileChannel.tryLock()` (`flock`) on
+`files/.bl-runtime-install.lockfile` plus an in-process root guard, so a killed
+or swiped-away process releases its lock automatically without wedging unrooted
+devices. A non-empty legacy `files/.bl-runtime-install.lock` directory is still
+refused without modification; an empty stale legacy lock directory is cleaned up
+once the OS lock is held. Per-file `fsync` is omitted during bulk staging and
+reserved for user backups, the ownership receipt, and the final commit marker;
+unchanged owned files are skipped during upgrade publication. Runtime
 installation and Source push must run while ERTS and application data writers
 are stopped.
 

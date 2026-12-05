@@ -251,14 +251,19 @@
      (let [n (:namespace unit) key (BeamLisp.AOTCache/compiler_key)
            closure (BeamLisp.AOT/ns_closure_hash n (:witness unit))
            modules (Enum/map (get-in unit [:captured :beams]) (fn [beam] (elem beam 0)))
-           previous (when closure (BeamLisp.AOTCache/prepare_fetch key closure))]
+           expected-beams (sort (get-in unit [:captured :beams]))
+           previous (when closure (BeamLisp.AOTCache/prepare_fetch key closure))
+           previous-exact? (and previous (BeamLisp.AOTCache/prepared_replay_complete? previous)
+                                (= (sort (:beams previous)) expected-beams))]
       (when-not closure
        (throw (ex-info "Ordinary application closure is unavailable" {:kind :application-unit-source :namespace n})))
-      (when-not (and previous (BeamLisp.AOTCache/prepared_replay_complete? previous))
-       (BeamLisp.AOTCache/store key closure (:directory unit) modules))
+      (when-not previous-exact?
+       (if (and previous (erlang/function_exported :Elixir.BeamLisp.AOTCache :replace 4))
+        (BeamLisp.AOTCache/replace key closure (:directory unit) modules)
+        (BeamLisp.AOTCache/store key closure (:directory unit) modules)))
       (let [prepared (BeamLisp.AOTCache/prepare_fetch key closure)]
        (when-not (and prepared (BeamLisp.AOTCache/prepared_replay_complete? prepared)
-                      (= (sort (:beams prepared)) (sort (get-in unit [:captured :beams]))))
+                      (= (sort (:beams prepared)) expected-beams))
         (throw (ex-info "Ordinary application has no exact compiled replay"
                  {:kind :application-unit-replay :namespace n :compiler key :closure closure
                   :cache-present? (not (nil? prepared))

@@ -4,29 +4,44 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
 import java.nio.charset.CodingErrorAction
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
-import java.nio.file.FileVisitResult
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipInputStream
 
 /** Install signed APK runtime files before ERTS starts. Application data is never
  * inferred from an otp/ directory: only an unchanged receipt-owned file may be
  * pruned. This shares otp/.bl-runtime-files with the Source push installer.
+ *
+ * Locking uses an OS-level flock (FileChannel.tryLock) on .bl-runtime-install.lockfile
+ * plus an in-process root guard so a killed or swiped-away process never leaves a
+ * permanently wedged lock on unrooted devices. Per-file fsync is omitted during bulk
+ * staging and reserved for user backups, the ownership receipt, and the final commit
+ * marker so first launch and upgrades stay fast and crash-safe.
+ *
  * No Android dependencies; the same installer is exercised by JVM tests.
  */
 object BlRuntime {
     private const val RECEIPT = ".bl-runtime-files"
+    private const val LEGACY_LOCK = ".bl-runtime-install.lock"
+    private const val LOCK_FILE = ".bl-runtime-install.lockfile"
     private const val REQUIRED = "lib/beam_lisp-0.1.0/ebin/beam_lisp.app"
     private const val MAX_FILES = 100000
     private const val MAX_BYTES = 4L * 1024 * 1024 * 1024
     private val hashPattern = Regex("[a-f0-9]{64}")
+    private val activeRoots = ConcurrentHashMap<Path, Boolean>()
 
     private fun exists(file: File) = Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
     private fun regular(file: File) = Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)
@@ -72,7 +87,7 @@ object BlRuntime {
     private fun digest(file: File): String {
         val hash = MessageDigest.getInstance("SHA-256")
         Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { input ->
-            val bytes = ByteArray(8192)
+            val bytes = ByteArray(32768)
             while (true) {
                 val size = input.read(bytes)
                 if (size == -1) break
@@ -150,32 +165,92 @@ object BlRuntime {
         })
     }
 
-    @Synchronized
     fun install(filesDir: File, expectedDigest: String, openArchive: () -> InputStream) {
+        install(filesDir, expectedDigest, null, openArchive)
+    }
+
+    fun install(
+        filesDir: File,
+        expectedDigest: String,
+        onProgress: ((String, Int) -> Unit)?,
+        openArchive: () -> InputStream,
+    ) {
         require(hashPattern.matches(expectedDigest)) { "Invalid runtime digest" }
         val root = filesDir.canonicalFile
         check(directory(root)) { "Runtime files directory is unavailable" }
-        val lock = File(root, ".bl-runtime-install.lock")
-        try {
-            Files.createDirectory(lock.toPath())
-        } catch (busy: java.nio.file.FileAlreadyExistsException) {
-            throw IllegalStateException("Runtime install is already owned; a stale lock needs explicit recovery", busy)
+        val rootPath = root.toPath()
+
+        if (activeRoots.putIfAbsent(rootPath, true) != null) {
+            throw IllegalStateException("Runtime install is already in progress")
         }
+        var channel: FileChannel? = null
+        var lock: FileLock? = null
         var failure: Throwable? = null
         try {
-            installLocked(root, expectedDigest, openArchive)
+            // Respect any non-empty legacy lock directory (it may contain user data)
+            // or non-directory at that path; recover an empty stale legacy lock dir
+            // left by an older crashed installer only after acquiring the OS flock.
+            val legacyLock = File(root, LEGACY_LOCK)
+            if (exists(legacyLock)) {
+                noLink(legacyLock)
+                if (!directory(legacyLock)) {
+                    throw IllegalStateException("Legacy runtime lock path is not a directory")
+                }
+                val entries = legacyLock.list()
+                if (entries == null || entries.isNotEmpty()) {
+                    throw IllegalStateException("Legacy runtime lock directory is not empty; refusing to modify")
+                }
+            }
+
+            val lockFile = File(root, LOCK_FILE)
+            noLink(lockFile)
+            require(!exists(lockFile) || regular(lockFile)) { "Runtime lockfile is not a regular file" }
+            channel = FileChannel.open(
+                lockFile.toPath(),
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE,
+            )
+            lock = try {
+                channel.tryLock()
+            } catch (busy: OverlappingFileLockException) {
+                throw IllegalStateException("Runtime install is already owned by another attempt", busy)
+            } ?: throw IllegalStateException("Runtime install is already owned by another process")
+
+            // Clean up an empty stale legacy directory lock now that we hold the OS lock.
+            if (directory(legacyLock)) {
+                val entries = legacyLock.list()
+                if (entries != null && entries.isEmpty()) {
+                    Files.deleteIfExists(legacyLock.toPath())
+                }
+            }
+
+            installLocked(root, expectedDigest, onProgress, openArchive)
         } catch (error: Throwable) {
             failure = error
             throw error
         } finally {
-            // Never recursively remove a lock or steal one left by another attempt.
-            try { Files.delete(lock.toPath()) } catch (cleanup: Exception) {
-                if (failure != null) failure.addSuppressed(cleanup) else throw cleanup
+            var cleanupError: Throwable? = null
+            try { lock?.release() } catch (cleanup: Exception) {
+                if (failure != null) failure.addSuppressed(cleanup) else cleanupError = cleanup
             }
+            try { channel?.close() } catch (cleanup: Exception) {
+                when {
+                    failure != null -> failure.addSuppressed(cleanup)
+                    cleanupError != null -> cleanupError.addSuppressed(cleanup)
+                    else -> cleanupError = cleanup
+                }
+            }
+            activeRoots.remove(rootPath)
+            if (failure == null && cleanupError != null) throw cleanupError
         }
     }
 
-    private fun installLocked(root: File, expectedDigest: String, openArchive: () -> InputStream) {
+    private fun installLocked(
+        root: File,
+        expectedDigest: String,
+        onProgress: ((String, Int) -> Unit)?,
+        openArchive: () -> InputStream,
+    ) {
         val runtime = File(root, "otp")
         noLink(runtime)
         require(!exists(runtime) || directory(runtime)) { "Runtime root is not a directory" }
@@ -187,8 +262,12 @@ object BlRuntime {
         val required = target(runtime, REQUIRED)
         if (regular(marker) && marker.length() <= 128 && marker.readText().trim() == expectedDigest &&
             previous?.containsKey(REQUIRED) == true && regular(required) &&
-            digest(required) == previous[REQUIRED]) return
+            digest(required) == previous[REQUIRED]) {
+            onProgress?.invoke("Starting…", 100)
+            return
+        }
 
+        onProgress?.invoke("Preparing runtime…", 5)
         val stage = Files.createTempDirectory(root.toPath(), ".bl-runtime-install-").toFile()
         val candidate = File(stage, "otp")
         var failure: Throwable? = null
@@ -202,6 +281,8 @@ object BlRuntime {
                 val zip = ZipInputStream(checked)
                 val seen = HashSet<String>()
                 var total = 0L
+                var entriesCount = 0
+                val bytes = ByteArray(32768)
                 try {
                     while (true) {
                         val entry = zip.nextEntry ?: break
@@ -226,7 +307,6 @@ object BlRuntime {
                             val hash = MessageDigest.getInstance("SHA-256")
                             val stream = output?.let { FileOutputStream(it) }
                             try {
-                                val bytes = ByteArray(8192)
                                 while (true) {
                                     val size = zip.read(bytes)
                                     if (size == -1) break
@@ -234,19 +314,23 @@ object BlRuntime {
                                     require(total <= MAX_BYTES) { "Runtime bundle exceeds byte limit" }
                                     stream?.write(bytes, 0, size); hash.update(bytes, 0, size)
                                 }
-                                stream?.fd?.sync()
                             } finally { stream?.close() }
                             if (output != null) incoming[path] = hex(hash.digest())
+                        }
+                        entriesCount++
+                        if (onProgress != null && entriesCount % 250 == 0) {
+                            val pct = (10 + (entriesCount / 250).coerceAtMost(55))
+                            onProgress.invoke("Extracting runtime…", pct)
                         }
                         zip.closeEntry()
                     }
                     // ZipInputStream need not consume the central directory.
-                    val remainder = ByteArray(8192)
-                    while (checked.read(remainder) != -1) { }
+                    while (checked.read(bytes) != -1) { }
                     check(hex(archiveHash.digest()) == expectedDigest) { "Runtime checksum mismatch" }
                 } finally { zip.close() }
             }
             check(incoming.containsKey(REQUIRED)) { "Incomplete runtime bundle" }
+            onProgress?.invoke("Installing runtime…", 70)
             // Refuse all known path/type conflicts before changing active files.
             for (path in incoming.keys) {
                 val file = target(runtime, path)
@@ -261,21 +345,51 @@ object BlRuntime {
             for (path in directories.sortedBy { it.count { char -> char == '/' } }) {
                 parents(runtime, "$path/placeholder")
             }
-            for (path in incoming.keys) {
+            val totalFiles = incoming.size.coerceAtLeast(1)
+            var published = 0
+            for ((path, newHash) in incoming) {
                 parents(runtime, path)
                 val file = target(runtime, path)
                 require(!exists(file) || regular(file)) { "Runtime destination changed type" }
-                if (regular(file) && (previous?.get(path) == null || digest(file) != previous[path])) {
-                    backups.preserve(file, "otp/$path")
+                val prevHash = previous?.get(path)
+                var skipMove = false
+                if (regular(file)) {
+                    val curHash = digest(file)
+                    if (prevHash == null || curHash != prevHash) {
+                        backups.preserve(file, "otp/$path")
+                    }
+                    if (curHash == newHash) {
+                        skipMove = true
+                    }
                 }
-                Files.move(target(candidate, path).toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING)
+                if (!skipMove) {
+                    Files.move(target(candidate, path).toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING)
+                }
+                published++
+                if (onProgress != null && published % 300 == 0) {
+                    val pct = 70 + ((published * 25) / totalFiles).coerceAtMost(25)
+                    onProgress.invoke("Installing runtime…", pct)
+                }
             }
             for ((path, hash) in previous.orEmpty()) {
                 if (incoming.containsKey(path)) continue
                 val file = try { target(runtime, path) } catch (_: IllegalArgumentException) { continue }
-                if (regular(file) && digest(file) == hash) Files.delete(file.toPath())
+                if (regular(file) && digest(file) == hash) {
+                    Files.delete(file.toPath())
+                    var parent = file.parentFile
+                    while (parent != null && parent != runtime && directory(parent)) {
+                        val kids = parent.list()
+                        if (kids != null && kids.isEmpty()) {
+                            Files.deleteIfExists(parent.toPath())
+                            parent = parent.parentFile
+                        } else {
+                            break
+                        }
+                    }
+                }
             }
+            onProgress?.invoke("Finalizing…", 96)
             // Commit ownership first, APK version last. Interrupted publication
             // therefore retries; user backups are retained across every retry.
             atomic(index, incoming.toSortedMap().entries.joinToString("") { "${it.value}  ${it.key}\n" })
@@ -283,6 +397,7 @@ object BlRuntime {
                 backups.preserve(marker, "metadata/.bl-runtime")
             }
             atomic(marker, expectedDigest)
+            onProgress?.invoke("Starting…", 100)
         } catch (error: Throwable) {
             failure = error
             throw error

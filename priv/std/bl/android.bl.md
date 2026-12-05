@@ -221,15 +221,22 @@ naming the step and the tail of its output — never a stack trace through here.
 (defn- have [label ok? detail] {:name label :ok ok? :detail detail})
 
 (defn checks []
-  [(have "Android SDK" (File/dir? (sdk)) (sdk))
-   (have (str "NDK " ndk-version) (File/dir? (ndk)) (ndk))
-   (have "adb" (File/exists? (adb)) (adb))
-   (have "JDK 21" (File/exists? (Path/join (java-home) "bin/java")) (java-home))
-   (have (str "zig " zig-version) (File/exists? (zig)) (zig))
-   (have "mob OTP runtime (x86_64)" (File/dir? (otp-dir "x86_64")) (otp-dir "x86_64"))
-   (let [r (adb! "devices")
-         n (count (filter (fn [l] (ends-with? l "\tdevice")) (split (str (:out r)) "\n")))]
-     (have "a device" (= 1 n) (str n " attached")))])
+  (let [natives (System/get_env "BL_ANDROID_NATIVES")
+        zip-bin (System/find_executable "zip")]
+    [(have "Android SDK" (File/dir? (sdk)) (sdk))
+     (have (str "NDK " ndk-version) (File/dir? (ndk)) (ndk))
+     (have "adb" (File/exists? (adb)) (adb))
+     (have "JDK 21" (File/exists? (Path/join (java-home) "bin/java")) (java-home))
+     (have (str "zig " zig-version) (File/exists? (zig)) (zig))
+     (have "zip (for --standalone)" (boolean zip-bin) (or zip-bin "missing from PATH"))
+     (have "BL_ANDROID_NATIVES (for --standalone/push)"
+           (and (string? natives) (not (empty? natives)) (File/dir? natives))
+           (or natives "unset"))
+     (have "mob OTP runtime (x86_64)" (File/dir? (otp-dir "x86_64")) (otp-dir "x86_64"))
+     (have "mob OTP runtime (arm64-v8a)" (File/dir? (otp-dir "arm64-v8a")) (otp-dir "arm64-v8a"))
+     (let [r (adb! "devices")
+           n (count (filter (fn [l] (ends-with? l "\tdevice")) (split (str (:out r)) "\n")))]
+       (have "a device" (= 1 n) (str n " attached")))]))
 
 (defn doctor [_t st]
   (let [cs (checks)]
@@ -427,10 +434,42 @@ not an app that silently lacks its bridge.
   (let [i (+ (index-of s a) (count a))]
     (subs s i (index-of s b))))
 
+(defn- version-key [v]
+  (vec (map (fn [part]
+              (if (Regex/match? #"^[0-9]+$" part)
+                (erlang/binary_to_integer part)
+                0))
+            (String/split v "."))))
+
+(defn- latest-sdk-subdir [sub]
+  (let [dir (Path/join (sdk) sub)]
+    (when (File/dir? dir)
+      (let [entries (filter (fn [name] (File/dir? (Path/join dir name))) (File/ls! dir))]
+        (when (seq entries)
+          (last (sort-by version-key entries)))))))
+
+(defn- patch-gradle-sdk-versions! [gradle-file]
+  (let [bt (latest-sdk-subdir "build-tools")
+        cm (latest-sdk-subdir "cmake")
+        body (File/read! gradle-file)
+        body (if (and bt (not (includes? body "buildToolsVersion")) (includes? body "compileSdk 35"))
+               (String/replace body "compileSdk 35" (str "compileSdk 35\n    buildToolsVersion \"" bt "\"")
+                               (list (tuple :global false)))
+               body)
+        body (if (and cm (includes? body "cmake {"))
+               (let [rx (Regex/compile! "(cmake\\s*\\{[^}]*?version\\s+\")[0-9.]+(\")")]
+                 (Regex/replace rx body (fn [_ prefix suffix] (str prefix cm suffix))
+                                (list (tuple :global false))))
+               body)]
+    (when-not (= body (File/read! gradle-file))
+      (File/write! gradle-file body))))
+
 (defn layer! [t out]
   (let [bl-android (Path/join (priv) "android")
         main (Path/join out "android/app/src/main")
-        pkg (Path/join main "java/io/beamlisp/android")]
+        pkg (Path/join main "java/io/beamlisp/android")
+        activity (Path/join (list main "java" (join "/" (vec (split (:id t) "."))) "MainActivity.kt"))
+        gradle-file (Path/join out "android/app/build.gradle")]
     (doseq [[f body] plugin-stubs] (write! (Path/join (list main "java/io/mob/plugin" f)) body))
     (doseq [[f body] icon] (write! (Path/join main f) body))
     (doseq [f (Path/wildcard (Path/join bl-android "kotlin/*.kt"))]
@@ -441,14 +480,19 @@ not an app that silently lacks its bridge.
           mf (Path/join main "AndroidManifest.xml")]
       (edit! mf "    <application" (str (between frag "<bl-permissions>" "</bl-permissions>") "    <application"))
       (edit! mf "    </application>" (str (between frag "<bl-components>" "</bl-components>") "    </application>")))
-    (edit! (Path/join (list main "java" (join "/" (vec (split (:id t) "."))) "MainActivity.kt"))
+    (edit! activity
            "        nativeSetActivity(this)\n"
            "        nativeSetActivity(this)\n        io.beamlisp.android.BlBridge.attach(this)\n")
+    (when (includes? (File/read! activity) "MobNavHost(state)")
+      (edit! activity
+             "MobNavHost(state)"
+             "if (state.node != null) { MobNavHost(state) } else { io.beamlisp.android.BlBootStatus.Overlay { finish() } }"))
     ; One ABI: the native lib is built for exactly one, and a filter naming
     ; others sends gradle's CMake step after libs that do not exist.
-    (edit! (Path/join out "android/app/build.gradle")
+    (edit! gradle-file
            "ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }"
            (str "ndk { abiFilters '" (:abi t) "' }"))
+    (patch-gradle-sdk-versions! gradle-file)
     (write! (Path/join out "android/local.properties")
             (str "sdk.dir=" (sdk) "\n"))))
 
@@ -495,6 +539,9 @@ not an app that silently lacks its bridge.
 (declare stage! tree-files sync-files!)
 
 (defn bundle! [t out]
+  (when-not (System/find_executable "zip")
+    (throw (ex-info "bl android --standalone requires `zip` on PATH (run `bl android doctor`)"
+                    {:kind :android-zip-required})))
   (let [st (stage! t)
         assets (Path/join out "android/app/src/main/assets")
         archive (Path/join assets "bl-runtime.zip")]
@@ -510,20 +557,33 @@ not an app that silently lacks its bridge.
       (edit! activity "Thread({ nativeStartBeam() }, \"beam-main\").start()"
         (str "Thread({\n"
              "                try {\n"
+             "                    io.beamlisp.android.BlBootStatus.update(\"Preparing runtime…\", 5)\n"
              "                    val digest = assets.open(\"bl-runtime.sha256\").bufferedReader().use { it.readText().trim() }\n"
-             "                    io.beamlisp.android.BlRuntime.install(filesDir, digest) { assets.open(\"bl-runtime.zip\") }\n"
+             "                    io.beamlisp.android.BlRuntime.install(filesDir, digest, { msg, pct ->\n"
+             "                        io.beamlisp.android.BlBootStatus.update(msg, pct)\n"
+             "                    }) { assets.open(\"bl-runtime.zip\") }\n"
+             "                    io.beamlisp.android.BlBootStatus.update(\"Starting runtime…\", null)\n"
              "                    nativeStartBeam()\n"
+             "                    io.beamlisp.android.BlBootStatus.fail(\"BEAM runtime exited during startup. Check logcat (BEAMout / MobBeam).\")\n"
              "                } catch (e: Throwable) {\n"
              "                    android.util.Log.e(\"Beam Lisp\", \"Runtime startup failed\", e)\n"
-             "                    runOnUiThread { android.app.AlertDialog.Builder(this)\n"
-             "                        .setTitle(\"Could not start app\").setMessage(e.message ?: \"Runtime installation failed\")\n"
-             "                        .setPositiveButton(\"Close\") { _, _ -> finish() }.show() }\n"
+             "                    io.beamlisp.android.BlBootStatus.fail(e.message ?: \"Runtime installation failed\")\n"
              "                }\n"
              "            }, \"beam-main\").start()")))))
 
+(defn- aapt2-override-args []
+  (if-let [bt (latest-sdk-subdir "build-tools")]
+    (let [aapt2 (Path/join (list (sdk) "build-tools" bt "aapt2"))]
+      (if (File/exists? aapt2)
+        [(str "-Pandroid.aapt2FromMavenOverride=" aapt2)]
+        []))
+    []))
+
 (defn apk! [out release?]
   ; An absolute path: System.cmd looks a relative command up on PATH, not in :cd.
-  (step! "APK (gradle)" (Path/join out "android/gradlew") [(if release? "assembleRelease" "assembleDebug") "--no-daemon" "-q"]
+  (step! "APK (gradle)" (Path/join out "android/gradlew")
+         (vec (concat [(if release? "assembleRelease" "assembleDebug") "--no-daemon" "-q"]
+                      (aapt2-override-args)))
          {:cd (Path/join out "android") :env {"JAVA_HOME" (java-home)}})
   (Path/join out (if release? "android/app/build/outputs/apk/release/app-release-unsigned.apk"
                             "android/app/build/outputs/apk/debug/app-debug.apk")))
@@ -547,6 +607,22 @@ not an app that silently lacks its bridge.
                             (join "/" (vec (split (:id t) "."))) "MainActivity.kt"))
              "        nativeSetActivity(this)\n"
              "        android.system.Os.setenv(\"MOB_RELEASE\", \"1\", true)\n        nativeSetActivity(this)\n"))
+    (when-not (:standalone? t)
+      (let [activity (Path/join (list generated "android/app/src/main/java"
+                                      (join "/" (vec (split (:id t) "."))) "MainActivity.kt"))]
+        (when (and (File/regular? activity)
+                   (includes? (File/read! activity) "Thread({ nativeStartBeam() }, \"beam-main\").start()"))
+          (edit! activity "Thread({ nativeStartBeam() }, \"beam-main\").start()"
+            (str "Thread({\n"
+                 "                try {\n"
+                 "                    io.beamlisp.android.BlBootStatus.update(\"Starting dev runtime…\", null)\n"
+                 "                    nativeStartBeam()\n"
+                 "                    io.beamlisp.android.BlBootStatus.fail(\"No BEAM runtime found in app storage. This is a dev host APK — run `bl android push` over ADB, or rebuild with `bl android build --standalone`.\")\n"
+                 "                } catch (e: Throwable) {\n"
+                 "                    android.util.Log.e(\"Beam Lisp\", \"Runtime startup failed\", e)\n"
+                 "                    io.beamlisp.android.BlBootStatus.fail(e.message ?: \"Runtime startup failed\")\n"
+                 "                }\n"
+                 "            }, \"beam-main\").start()")))))
     (sync-files! (:android t) (tree-files (Path/join generated "android") "")
                  (Path/join out "project-files.term"))
     (native! t mob exqlite otp out)
@@ -555,6 +631,8 @@ not an app that silently lacks its bridge.
       (do (println (str "  ✓ project " (:android t))) 0)
       (let [apk (apk! out (:release? t))]
         (println (str "  ✓ " apk))
+        (when-not (:standalone? t)
+          (println "  ! dev host APK (no bundled runtime) — run `bl android push` before launching, or pass `--standalone`"))
         0))))
 ```
 
@@ -587,16 +665,24 @@ dependencies are missing.
                           (File/ls! source)))
     {prefix source}))
 
+(defn- file-size [path]
+  (let [r (File/stat path)]
+    (when (and (erlang/is_tuple r) (= :ok (erlang/element 1 r)))
+      (:size (erlang/element 2 r)))))
+
 (defn- copy-file-if-changed! [source destination]
-  (let [bytes (File/read! source)]
-    (when-not (and (File/regular? destination) (= bytes (File/read! destination)))
+  (let [bytes (File/read! source)
+        src-size (erlang/byte_size bytes)
+        dst-size (when (File/regular? destination) (file-size destination))]
+    (when-not (and (= src-size dst-size) (= bytes (File/read! destination)))
       (File/mkdir_p! (Path/dirname destination))
       (when (File/exists? destination) (File/chmod! destination 420))
-      (File/cp! source destination))))
+      (File/cp! source destination))
+    bytes))
 
-(defn sync-files!
-  "Synchronize one generated projection. Its manifest owns only its prior files;
-   Gradle caches and other projections are preserved. Unchanged files retain mtimes."
+(defn- sync-files-digests!
+  "Synchronize one generated projection and return `{relative-path sha256-hex}`
+   in a single pass, avoiding redundant full-tree re-reads when writing receipts."
   [destination files manifest]
   (File/mkdir_p! destination)
   (let [old (if (File/regular? manifest)
@@ -613,10 +699,20 @@ dependencies are missing.
             (when (and (not= parent destination) (File/dir? parent) (empty? (File/ls! parent)))
               (File/rmdir! parent)
               (recur (Path/dirname parent)))))))
-    (doseq [[name source] files] (copy-file-if-changed! source (Path/join destination name)))
-    (let [bytes (erlang/term_to_binary names)]
+    (let [digests (reduce (fn [acc [name source]]
+                            (let [bytes (copy-file-if-changed! source (Path/join destination name))]
+                              (assoc acc name (String/downcase (Base/encode16 (crypto/hash :sha256 bytes))))))
+                          {} files)
+          bytes (erlang/term_to_binary names)]
       (when-not (and (File/regular? manifest) (= bytes (File/read! manifest)))
-        (File/write! manifest bytes))))
+        (File/write! manifest bytes))
+      digests)))
+
+(defn sync-files!
+  "Synchronize one generated projection. Its manifest owns only its prior files;
+   Gradle caches and other projections are preserved. Unchanged files retain mtimes."
+  [destination files manifest]
+  (sync-files-digests! destination files manifest)
   destination)
 
 (defn- copy-tree! [from to]
@@ -671,35 +767,58 @@ dependencies are missing.
     dst))
 
 (defn- boot-module!
-  "The Erlang entry mob's launcher runs (`-eval '<app>:start().'`)."
-  [t dir target]
-  (let [src (Path/join dir (str (:app t) ".erl"))
-        binary-literal (fn [bytes] (str "<<" (Enum/map_join (erlang/binary_to_list bytes) "," (fn [byte] (str byte))) ">>"))
-        expected (binary-literal (erlang/term_to_binary target))
-        native (get-in target [:native "lazy_memo.so"])]
-    (File/write! src
-      (str "-module(" (:app t) ").\n-export([start/0]).\n"
-           "%% Generated by bl android. The BEAM's first call: start OTP and\n"
-           "%% beam-lisp, then hand over to the app namespace " (:ns t) ".\n"
-           "start() ->\n"
-           "    {ok, _} = application:ensure_all_started(crypto),\n"
-           "    Priv = code:priv_dir(beam_lisp),\n"
-           "    {ok, Native} = file:read_file(filename:join([Priv, \"native\", \"lazy_memo.so\"])),\n"
-           "    true = crypto:hash(sha256, Native) =:= binary:decode_hex(<<\"" native "\">>),\n"
-           "    true = os:putenv(\"BEAM_LISP_AOT_STRICT\", \"1\"),\n"
-           "    true = os:putenv(\"BEAM_LISP_AOT_REPAIR\", \"off\"),\n"
-           "    {ok, _} = application:ensure_all_started(beam_lisp),\n"
-           "    ok = 'Elixir.BeamLisp':init(),\n"
-           "    Root = unicode:characters_to_binary(filename:dirname(code:which(?MODULE))),\n"
-           "    ok = 'Elixir.BeamLisp.Loader':ensure_loaded(<<\"application.package\">>),\n"
-           "    _ = 'Elixir.BeamLisp.Ns.Application.Package':'install-ordinary-units!'(Root, binary_to_term(" expected ")),\n"
-           "    ok = 'Elixir.BeamLisp.Ns.Application.Package':'with-source-root'(filename:join(Root, \"source\"),\n"
-           "      fun() -> 'Elixir.BeamLisp.Loader':ensure_loaded(<<\"" (:ns t) "\">>) end),\n"
-           "    ok = 'Elixir.BeamLisp.Loader':ensure_loaded(<<\"android.app\">>),\n"
-           "    'Elixir.BeamLisp.Ns.Android.App':'start!'('" (:ns t) "', " (:app t) "),\n"
-           "    timer:sleep(infinity).\n"))
-    (erl-compile! "boot module" src dir)
-    (File/rm! src)))
+  "The Erlang entry mob's launcher runs (`-eval '<app>:start().'`).
+   Scopes BEAM_LISP_AOT_CACHE_DIR per deployment digest so APK upgrades never
+   inherit stale cached BEAM bytes from an earlier release."
+  ([t dir target] (boot-module! t dir target nil))
+  ([t dir target cache-tag]
+   (let [src (Path/join dir (str (:app t) ".erl"))
+         binary-literal (fn [bytes] (str "<<" (Enum/map_join (erlang/binary_to_list bytes) "," (fn [byte] (str byte))) ">>"))
+         expected-bin (erlang/term_to_binary target)
+         expected (binary-literal expected-bin)
+         tag (subs (String/downcase (Base/encode16
+                     (crypto/hash :sha256 (str expected-bin (or cache-tag ""))))) 0 32)
+         native (get-in target [:native "lazy_memo.so"])]
+     (File/write! src
+       (str "-module(" (:app t) ").\n-export([start/0]).\n"
+            "%% Generated by bl android. The BEAM's first call: start OTP and\n"
+            "%% beam-lisp, then hand over to the app namespace " (:ns t) ".\n"
+            "prune_old_caches(CacheRoot, Keep) ->\n"
+            "    case file:list_dir(CacheRoot) of\n"
+            "        {ok, Entries} ->\n"
+            "            lists:foreach(fun(E) ->\n"
+            "                case E =:= Keep of\n"
+            "                    true -> ok;\n"
+            "                    false -> _ = file:del_dir_r(filename:join([CacheRoot, E])), ok\n"
+            "                end\n"
+            "            end, Entries);\n"
+            "        _ -> ok\n"
+            "    end.\n\n"
+            "start() ->\n"
+            "    {ok, _} = application:ensure_all_started(crypto),\n"
+            "    Priv = code:priv_dir(beam_lisp),\n"
+            "    {ok, Native} = file:read_file(filename:join([Priv, \"native\", \"lazy_memo.so\"])),\n"
+            "    true = crypto:hash(sha256, Native) =:= binary:decode_hex(<<\"" native "\">>),\n"
+            "    CacheRoot = filename:join([filename:basedir(user_cache, \"beam_lisp\"), \"android-aot\"]),\n"
+            "    CacheTag = \"" tag "\",\n"
+            "    CacheDir = filename:join([CacheRoot, CacheTag]),\n"
+            "    ok = filelib:ensure_dir(filename:join([CacheDir, \"x\"])),\n"
+            "    prune_old_caches(CacheRoot, CacheTag),\n"
+            "    true = os:putenv(\"BEAM_LISP_AOT_CACHE_DIR\", CacheDir),\n"
+            "    true = os:putenv(\"BEAM_LISP_AOT_STRICT\", \"1\"),\n"
+            "    true = os:putenv(\"BEAM_LISP_AOT_REPAIR\", \"off\"),\n"
+            "    {ok, _} = application:ensure_all_started(beam_lisp),\n"
+            "    ok = 'Elixir.BeamLisp':init(),\n"
+            "    Root = unicode:characters_to_binary(filename:dirname(code:which(?MODULE))),\n"
+            "    ok = 'Elixir.BeamLisp.Loader':ensure_loaded(<<\"application.package\">>),\n"
+            "    _ = 'Elixir.BeamLisp.Ns.Application.Package':'install-ordinary-units!'(Root, binary_to_term(" expected ")),\n"
+            "    ok = 'Elixir.BeamLisp.Ns.Application.Package':'with-source-root'(filename:join(Root, \"source\"),\n"
+            "      fun() -> 'Elixir.BeamLisp.Loader':ensure_loaded(<<\"" (:ns t) "\">>) end),\n"
+            "    ok = 'Elixir.BeamLisp.Loader':ensure_loaded(<<\"android.app\">>),\n"
+            "    'Elixir.BeamLisp.Ns.Android.App':'start!'('" (:ns t) "', " (:app t) "),\n"
+            "    timer:sleep(infinity).\n"))
+     (erl-compile! "boot module" src dir)
+     (File/rm! src))))
 
 (defn validate-native!
   "Verify the selected SDK's native Source/API contract against one Android product."
@@ -751,18 +870,37 @@ dependencies are missing.
 
 (defn compile-tree! [t out] (compile! "the tree" (:root t) (:paths t) out))
 
+(def desktop-only-otp-apps
+  "Desktop, telecom, and test OTP applications that Android apps never need."
+  #{"megaco" "snmp" "common_test" "diameter" "dialyzer" "edoc" "et" "observer"
+    "wx" "debugger" "eunit" "eldap" "ftp" "tftp" "reltool" "odbc" "jinterface"
+    "erl_interface" "os_mon" "tools"})
+
 (defn runtime-owned-file?
-  "Only shipped runtime files enter the projection receipt. Mob creates ERTS
-   helper and SQLite links to the actual APK native libraries at startup."
+  "Only shipped Android runtime files enter the projection receipt. Excludes:
+   - static libs/objects and macOS AppleDouble (._*) metadata files
+   - ERTS helper and Exqlite native binaries symlinked by Mob's launcher
+   - host-only beam_lisp payloads (x86_64 priv/z3, priv/formal, host priv/native/*.so)
+   - unused desktop/telecom/test OTP applications"
   [path]
-  (let [parts (vec (String/split path "/"))]
-    (not (or (String/ends_with? path ".a") (String/ends_with? path ".o")
-      (and (= 4 (count parts)) (= "otp" (nth parts 0))
-           (String/starts_with? (nth parts 1) "erts-") (= "bin" (nth parts 2))
-           (contains? #{"beam.smp" "erl_child_setup" "inet_gethost" "epmd"} (nth parts 3)))
-      (and (= 5 (count parts)) (= "otp" (nth parts 0)) (= "lib" (nth parts 1))
-           (String/starts_with? (nth parts 2) "exqlite-") (= "priv" (nth parts 3))
-           (= "sqlite3_nif.so" (nth parts 4)))))))
+  (let [parts (vec (String/split path "/"))
+        base (last parts)]
+    (not (or (String/ends_with? path ".a")
+             (String/ends_with? path ".o")
+             (String/starts_with? base "._")
+             (and (= 4 (count parts)) (= "otp" (nth parts 0))
+                  (String/starts_with? (nth parts 1) "erts-") (= "bin" (nth parts 2))
+                  (contains? #{"beam.smp" "erl_child_setup" "inet_gethost" "epmd"} (nth parts 3)))
+             (and (= 5 (count parts)) (= "otp" (nth parts 0)) (= "lib" (nth parts 1))
+                  (String/starts_with? (nth parts 2) "exqlite-") (= "priv" (nth parts 3))
+                  (= "sqlite3_nif.so" (nth parts 4)))
+             (and (>= (count parts) 4) (= "otp" (nth parts 0)) (= "lib" (nth parts 1))
+                  (contains? desktop-only-otp-apps (app-name-of (nth parts 2))))
+             (and (>= (count parts) 5) (= "otp" (nth parts 0)) (= "lib" (nth parts 1))
+                  (String/starts_with? (nth parts 2) "beam_lisp-") (= "priv" (nth parts 3))
+                  (or (contains? #{"z3" "formal"} (nth parts 4))
+                      (and (= "native" (nth parts 4))
+                           (not (and (= 6 (count parts)) (= "lazy_memo.so" (nth parts 5)))))))))))
 
 (defn stage! [t]
   (let [st (:stage t) cache (Path/join (:build t) "aot")
@@ -792,7 +930,8 @@ dependencies are missing.
         target (assoc-in ((BeamLisp.Env/fetch! "application.package" "ordinary-runtime-target"))
                         [:native "lazy_memo.so"]
                         (String/downcase (Base/encode16 (crypto/hash :sha256 (File/read! native)))))
-        _ (boot-module! t erl-out target)
+        unit-tag (str product ":" (count witness-files))
+        _ (boot-module! t erl-out target unit-tag)
         _ (erl-compile! "bl_android_nif stub" (Path/join (priv) "android/erl/bl_android_nif.erl") erl-out)
         _ (BeamLisp.Loader/ensure_loaded "deps-compile")
         _ (BeamLisp.Loader/ensure_loaded "deps")
@@ -822,24 +961,23 @@ dependencies are missing.
                      {(str "otp/" (:app t) "/" (:app t) ".beam") (Path/join erl-out (str (:app t) ".beam"))
                       (str bl-prefix "/ebin/bl_android_nif.beam") (Path/join erl-out "bl_android_nif.beam")
                       (str bl-prefix "/priv/native/lazy_memo.so") native})
+        files (into {} (filter (fn [[name _]] (runtime-owned-file? name)) files))
         library-names (vec (distinct (keep (fn [path]
                          (let [parts (String/split path "/")]
                            (when (and (>= (count parts) 4) (= "lib" (nth parts 1))) (nth parts 2)))) (keys files))))
         resource (device-app-file! (Path/join (lib-dir :beam_lisp) "ebin/beam_lisp.app")
                                   (Path/join erl-out "beam_lisp.app") library-names)
-        files (assoc files (str bl-prefix "/ebin/beam_lisp.app") resource)
-        files (into {} (filter (fn [[name _]] (runtime-owned-file? name)) files))]
+        files (assoc files (str bl-prefix "/ebin/beam_lisp.app") resource)]
     (println "  · synchronize runtime")
-    (sync-files! st files (Path/join (:build t) "stage-files.term"))
-    (let [names (vec (sort (keys files)))
+    (let [digests (sync-files-digests! st files (Path/join (:build t) "stage-files.term"))
+          names (vec (sort (keys files)))
           receipt (Path/join st "otp/.bl-runtime-files")]
       (doseq [name names]
         (when (or (not (String/starts_with? name "otp/"))
                   (String/contains? name "\n") (String/contains? name "\r"))
           (throw (ex-info "Invalid Android runtime member" {:kind :android-stage-inventory}))))
       (let [bytes (str (Enum/map_join names "\n" (fn [name]
-               (str (String/downcase (Base/encode16 (crypto/hash :sha256 (File/read! (Path/join st name)))))
-                    "  " (String/replace_prefix name "otp/" "")))) "\n")
+               (str (get digests name) "  " (String/replace_prefix name "otp/" "")))) "\n")
             listing (Path/join (:build t) "runtime-files.txt")
             listed (str (Enum/map_join (conj names "otp/.bl-runtime-files") "\n" (fn [name] name)) "\n")]
         (when-not (and (File/regular? receipt) (= bytes (File/read! receipt))) (File/write! receipt bytes))
