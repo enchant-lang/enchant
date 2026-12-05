@@ -129,10 +129,69 @@
 (deftest runtime-inventory-leaves-apk-launcher-links-to-the-real-launcher
  (doseq [path ["otp/erts-17.0/bin/beam.smp" "otp/erts-17.0/bin/erl_child_setup"
                "otp/erts-17.0/bin/inet_gethost" "otp/erts-17.0/bin/epmd"
-               "otp/lib/exqlite-0.37.0/priv/sqlite3_nif.so"]]
+               "otp/lib/exqlite-0.37.0/priv/sqlite3_nif.so"
+               "otp/lib/beam_lisp-0.1.0/priv/z3/bin/z3"
+               "otp/lib/beam_lisp-0.1.0/priv/formal/proof.tla"
+               "otp/lib/beam_lisp-0.1.0/priv/native/datom_fjall.so"
+               "otp/lib/megaco-4.9/ebin/megaco.beam"
+               "otp/lib/snmp-5.20.3/ebin/snmp.beam"
+               "otp/lib/dialyzer-6.0/ebin/dialyzer.beam"
+               "otp/._erts-17.0"]]
   (is (= false (invoke "runtime-owned-file?" [path]))))
  (doseq [path ["otp/erts-17.0/bin/escript" "otp/erts-17.0/bin/erl"
                "otp/lib/mob-0.9.3/ebin/Elixir.Mob.beam"
                "otp/lib/beam_lisp-0.1.0/priv/native/lazy_memo.so"
+               "otp/lib/beam_lisp-0.1.0/priv/sdk-code.term"
+               "otp/lib/ssh-5.3/ebin/ssh.beam"
+               "otp/lib/ssl-11.7/ebin/ssl.beam"
                "otp/lib/exqlite-0.37.0/ebin/Elixir.Exqlite.beam"]]
   (is (= true (invoke "runtime-owned-file?" [path])))))
+
+(deftest generated-phone-entry-accepts-cache-tag-and-scopes-aot-cache
+ (let [root (scratch)
+       native (Path/join (BeamLisp.Tiers/priv_root) "native/lazy_memo.so")
+       sha (String/downcase (Base/encode16 (crypto/hash :sha256 (File/read! native))))]
+  (try
+   (invoke "boot-module!" [{:app "android_boot_tagged" :ns "android.boot.tagged"}
+                            root {:native {"lazy_memo.so" sha}} "deployment-v2"])
+   (let [file (Path/join root "android_boot_tagged.beam")
+         chunks (beam_lib/chunks (String/to_charlist file) (list :exports :atoms))]
+    (is (= :ok (elem chunks 0)))
+    (is (Enum/member? (Keyword/get (elem (elem chunks 1) 1) :exports) (tuple :start 0))))
+   (finally (File/rm_rf! root)))))
+
+(deftest patch-gradle-sdk-versions-matches-installed-sdk
+ (let [root (scratch) fake-sdk (Path/join root "sdk")
+       gradle (Path/join root "build.gradle")
+       old-home (System/get_env "ANDROID_HOME")]
+  (try
+   (File/mkdir_p! (Path/join fake-sdk "build-tools/34.0.0"))
+   (File/mkdir_p! (Path/join fake-sdk "build-tools/35.0.0"))
+   (File/mkdir_p! (Path/join fake-sdk "cmake/3.22.1"))
+   (File/mkdir_p! (Path/join fake-sdk "cmake/4.1.2"))
+   (System/put_env "ANDROID_HOME" fake-sdk)
+   (File/write! gradle "android {\n    compileSdk 35\n    externalNativeBuild {\n        cmake {\n            version \"3.22.1\"\n        }\n    }\n}\n")
+   (invoke "patch-gradle-sdk-versions!" [gradle])
+   (let [patched (File/read! gradle)]
+    (is (String/contains? patched "buildToolsVersion \"35.0.0\""))
+    (is (String/contains? patched "version \"4.1.2\"")))
+   (finally
+    (if old-home (System/put_env "ANDROID_HOME" old-home) (System/delete_env "ANDROID_HOME"))
+    (File/rm_rf! root)))))
+
+
+(deftest artifact-immutable-directory-refuses-unset-platform-clearly
+ (let [ns-name "qualification.android-artifact-check"]
+  (BeamLisp.Env/with_ns ns-name
+   (fn [] (BeamLisp/eval
+            (String/replace (BeamLisp.Loader/read_source
+                              (Path/join source-root "priv/build/artifact.bl"))
+              "(ns artifact" (str "(ns " ns-name)))))
+  (doseq [bad [nil ""]]
+   (let [err (try
+               (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! ns-name "immutable-directory!") (list bad))
+               nil
+               (catch e e))]
+    (is (not (nil? err)))
+    (is (= :artifact-refused (:kind (ex-data err))))
+    (is (String/contains? (ex-message err) "BL_ARTIFACT_PLATFORM"))))))

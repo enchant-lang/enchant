@@ -810,10 +810,15 @@
    keys. Atomic via temp-dir + rename; failures are ignored. The manifest is
    `%{version: 2, modules: modules, digests: digests}` — the SAME layout the
    recalled module wrote, so entries are interchangeable in both directions.
-   The five-arg form validates source_key while publishing under cache_key."
+   The five-arg form validates source_key while publishing under cache_key.
+   When `replace?` is true, an existing valid entry at `final` is atomically
+   replaced after `tmp` passes provenance verification (used when installing
+   exact packaged application units across upgrades)."
   ([compiler_key closure_key compile_path modules]
-   (store_unlocked compiler_key closure_key compile_path modules closure_key))
+   (store_unlocked compiler_key closure_key compile_path modules closure_key false))
   ([compiler_key cache_key compile_path modules source_key]
+   (store_unlocked compiler_key cache_key compile_path modules source_key false))
+  ([compiler_key cache_key compile_path modules source_key replace?]
   (let [final (writable_entry_dir compiler_key cache_key)
         tmp (temp_path final)]
     (try
@@ -839,7 +844,9 @@
           (with_file_lock (Path/join (Path/join (Path/join (dir) ".entries") compiler_key) cache_key) false
           (fn []
             (cond
-              (erlang/not (erlang/== nil (valid_keyed_entry final compiler_key source_key))) (File/rm_rf! tmp)
+              (and (erlang/not replace?)
+                   (erlang/not (erlang/== nil (valid_keyed_entry final compiler_key source_key))))
+              (File/rm_rf! tmp)
               :else (do (File/rm_rf! final) (File/rename! tmp final))))
           500))
         :ok)
@@ -850,7 +857,20 @@
   ([key cache out modules source]
    (writable_entry_dir key cache)
    (try
-     (with_generation key (fn [] (store_unlocked key cache out modules source)))
+     (with_generation key (fn [] (store_unlocked key cache out modules source false)))
+     (maybe_cleanup_obsolete_generations key)
+     :ok
+     (catch _ :ok))))
+
+(defn replace
+  "Atomically replace an existing cache entry with verified beams for the same
+   `(compiler_key, closure)` pair. Only verified complete provenance-matched
+   entries are published; tampered inputs are discarded."
+  ([key closure out modules] (replace key closure out modules closure))
+  ([key cache out modules source]
+   (writable_entry_dir key cache)
+   (try
+     (with_generation key (fn [] (store_unlocked key cache out modules source true)))
      (maybe_cleanup_obsolete_generations key)
      :ok
      (catch _ :ok))))

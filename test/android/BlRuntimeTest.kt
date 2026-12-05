@@ -410,12 +410,8 @@ class BlRuntimeTest {
             check(root.setWritable(true, true))
             assertEquals(digest(old), root.resolve(".bl-runtime").readText())
             assertEquals(1, backups(root, "user before marker failure").size)
-            // Permission loss also prevented release of this attempt's empty
-            // lock. Recover explicitly; a new installer must not steal it.
-            val lock = root.resolve(".bl-runtime-install.lock")
-            assertTrue(lock.isDirectory)
-            assertEquals(0, lock.list()!!.size)
-            assertTrue(lock.delete())
+            // Kernel-owned FileLock releases automatically when the channel closes,
+            // even after permission loss on root; retry succeeds without manual lock cleanup.
             install(root, bytes)
             assertEquals(digest(bytes), root.resolve(".bl-runtime").readText())
             assertEquals(1, backups(root, "user before marker failure").size)
@@ -445,7 +441,39 @@ class BlRuntimeTest {
                 ByteArrayInputStream(bytes)
             }
             assertEquals("owner", root.resolve(app).readText())
-            assertFalse(root.resolve(".bl-runtime-install.lock").exists())
+            // Subsequent install succeeds immediately once the owner releases its lock.
+            install(root, archive(app to "next"))
+            assertEquals("next", root.resolve(app).readText())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun emptyLegacyLockDirectoryRecoversAutomatically() {
+        val root = Files.createTempDirectory("runtime-empty-legacy-lock").toFile()
+        try {
+            val legacy = root.resolve(".bl-runtime-install.lock")
+            assertTrue(legacy.mkdir())
+            val bytes = archive(app to "recovered")
+            install(root, bytes)
+            assertEquals("recovered", root.resolve(app).readText())
+            assertFalse(legacy.exists())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun upgradeSkipsRewritingUnchangedOwnedFilesAndReportsProgress() {
+        val root = Files.createTempDirectory("runtime-incremental").toFile()
+        try {
+            install(root, archive(app to "v1", "otp/stable.beam" to "same-bytes", "otp/changing.beam" to "old"))
+            val stable = root.resolve("otp/stable.beam")
+            val oldTime = java.nio.file.attribute.FileTime.fromMillis(1_600_000_000_000L)
+            Files.setLastModifiedTime(stable.toPath(), oldTime)
+            val events = mutableListOf<Pair<String, Int>>()
+            val v2 = archive(app to "v2", "otp/stable.beam" to "same-bytes", "otp/changing.beam" to "new")
+            BlRuntime.install(root, digest(v2), { msg, pct -> events.add(msg to pct) }) { ByteArrayInputStream(v2) }
+            assertEquals("v2", root.resolve(app).readText())
+            assertEquals("new", root.resolve("otp/changing.beam").readText())
+            assertEquals(oldTime, Files.getLastModifiedTime(stable.toPath()))
+            assertTrue(events.isNotEmpty())
+            assertEquals(100, events.last().second)
         } finally { root.deleteRecursively() }
     }
 }

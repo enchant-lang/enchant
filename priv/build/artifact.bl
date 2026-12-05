@@ -17,6 +17,8 @@
                [kind (erlang/apply :Elixir.System :get_env (list key))]))))
 (defn- refuse [message data] (throw (ex-info message (assoc data :kind :artifact-refused))))
 (defn- immutable-directory! [path]
+  (when-not (and (string? path) (not (empty? path)))
+    (refuse "A retained immutable store directory is required (BL_ARTIFACT_PLATFORM is unset; invoke via the managed checkout launcher bin/bl)" {:path path}))
   (let [expanded (Path/expand path)
         link (File/read_link expanded)
         resolved (if (= :ok (erlang/element 1 link)) (erlang/element 2 link) expanded)]

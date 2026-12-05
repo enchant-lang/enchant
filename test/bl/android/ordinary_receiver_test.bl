@@ -116,3 +116,64 @@
     (restore "BEAM_LISP_AOT_CACHE_DIR" old-cache) (restore "BEAM_LISP_AOT_CACHE" old-on)
     (restore "BEAM_LISP_AOT_STRICT" old-strict) (restore "BEAM_LISP_AOT_REPAIR" old-repair)
     (File/rm_rf! root)))))
+
+
+(deftest ordinary-unit-install-replaces-stale-mismatched-aot-cache-entry
+ (let [source-root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
+       pkg-ns "qualification.android-package-upgrade"
+       root (Path/join (System/tmp_dir!) (str "android-upgrade-" (erlang/unique_integer (list :positive))))
+       source (Path/join root "source") file (Path/join source "android/upgrade/fixture.bl")
+       dir-v1 (Path/join root "v1/units/android.upgrade.fixture")
+       dir-v2 (Path/join root "v2/units/android.upgrade.fixture")
+       text "(ns android.upgrade.fixture (:require [android.screen :refer [defscreen]])) (defscreen) (defn answer [] 77)"
+       old-cache (System/get_env "BEAM_LISP_AOT_CACHE_DIR")
+       old-on (System/get_env "BEAM_LISP_AOT_CACHE")
+       old-strict (System/get_env "BEAM_LISP_AOT_STRICT")
+       old-repair (System/get_env "BEAM_LISP_AOT_REPAIR")]
+  (try
+   (BeamLisp.Env/with_ns pkg-ns
+    (fn [] (BeamLisp/eval
+             (String/replace (BeamLisp.Loader/read_source
+                               (Path/join source-root "priv/lib/application/package.bl"))
+               "(ns application.package" (str "(ns " pkg-ns)))))
+   ;; Verify the updated host AOTCache source exports replace/4 and replace/5
+   (let [cache-src (BeamLisp.Loader/read_source (Path/join source-root "priv/host/aot_cache.bl"))]
+    (is (String/contains? cache-src "(defn replace")))
+   (File/mkdir_p! (Path/dirname file)) (File/write! file text)
+   (let [compile-copy (fn [label out-dir]
+                        (let [ebin (Path/join root (str label "/ebin"))
+                              compiler-env (BeamLisp.Env/fork)
+                              result (try
+                                       (BeamLisp.Env/with_env compiler-env
+                                        (fn [] (build/produce! {:root (Path/join root label) :sources [file] :out ebin})))
+                                       (finally (BeamLisp.Env/destroy compiler-env)))
+                              workspace (BeamLisp.AOT/open_workspace
+                                          {:version 1 :roots (list source)
+                                           :sources (list {:namespace 'android.upgrade.fixture :file file})} {})]
+                         (try
+                          (let [prepared (BeamLisp.AOT/prepare_unit workspace 'android.upgrade.fixture)
+                                record (get (:manifest result) file)
+                                captured (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! producer "emit-produced-unit!")
+                                           (list prepared record ebin out-dir))]
+                           (doseq [[module _] (:beams captured)] (code/purge module) (code/delete module))
+                           captured)
+                          (finally (BeamLisp.AOT/close_workspace! workspace)))))]
+    (File/mkdir_p! (Path/join root "v1/source/android/upgrade"))
+    (File/mkdir_p! (Path/join root "v2/source/android/upgrade"))
+    (File/write! (Path/join root "v1/source/android/upgrade/fixture.bl") text)
+    (File/write! (Path/join root "v2/source/android/upgrade/fixture.bl") text)
+    (compile-copy "v1" dir-v1)
+    (compile-copy "v2" dir-v2)
+    (System/put_env "BEAM_LISP_AOT_CACHE_DIR" (Path/join root "cache"))
+    (System/put_env "BEAM_LISP_AOT_CACHE" "on")
+    (System/put_env "BEAM_LISP_AOT_STRICT" "1")
+    (System/put_env "BEAM_LISP_AOT_REPAIR" "off")
+    (let [target (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! pkg-ns "ordinary-runtime-target") (list))]
+     (is (= ["android.upgrade.fixture"]
+            (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! pkg-ns "install-ordinary-units!") (list (Path/join root "v1") target))))
+     (is (= ["android.upgrade.fixture"]
+            (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! pkg-ns "install-ordinary-units!") (list (Path/join root "v2") target))))))
+   (finally
+    (restore "BEAM_LISP_AOT_CACHE_DIR" old-cache) (restore "BEAM_LISP_AOT_CACHE" old-on)
+    (restore "BEAM_LISP_AOT_STRICT" old-strict) (restore "BEAM_LISP_AOT_REPAIR" old-repair)
+    (File/rm_rf! root)))))
