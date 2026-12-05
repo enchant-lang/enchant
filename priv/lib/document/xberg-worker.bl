@@ -45,15 +45,24 @@
 
 ;; ── the runtime directory ───────────────────────────────────────────────────
 
-(defn- carrier-ebin?
-  "A build lib dir is a CARRIER only when it actually holds the engine. Asking
-   for the app beam AND its JSON dep is not ceremony: `:code.priv_dir(:xberg)`
-   must resolve for the NIF to be found, and a directory that merely exists must
-   not be mistaken for the pinned artifact."
+(defn- pure-erlang-carrier?
+  "A pure-Erlang Xberg carrier compiled with `document.xberg-native`: holds the
+   OTP app, native NIF stub + facade beams, and `priv/native/` with zero Elixir,
+   Jason, Mix, or RustlerPrecompiled dependencies."
   [rt]
   (and (File/exists? (Path/join (list rt "xberg" "ebin" "Elixir.Xberg.beam")))
-       (File/exists? (Path/join (list rt "jason" "ebin" "Elixir.Jason.beam")))
-       (File/exists? (Path/join (list rt "rustler_precompiled" "ebin")))))
+       (File/exists? (Path/join (list rt "xberg" "ebin" "Elixir.Xberg.Native.beam")))
+       (File/exists? (Path/join (list rt "xberg" "ebin" "xberg.app")))
+       (File/exists? (Path/join (list rt "xberg" "priv" "native")))))
+
+(defn- carrier-ebin?
+  "A build lib dir is a CARRIER when it holds either a pure-Erlang NIF carrier
+   or a legacy Elixir/Mix carrier (`xberg` + `jason` + `rustler_precompiled`)."
+  [rt]
+  (or (pure-erlang-carrier? rt)
+      (and (File/exists? (Path/join (list rt "xberg" "ebin" "Elixir.Xberg.beam")))
+           (File/exists? (Path/join (list rt "jason" "ebin" "Elixir.Jason.beam")))
+           (File/exists? (Path/join (list rt "rustler_precompiled" "ebin"))))))
 
 (defn runtime-status
   "`{:ok dir}` | `{:error {:reason :unset|:missing|:not-a-carrier :path …}}`.
