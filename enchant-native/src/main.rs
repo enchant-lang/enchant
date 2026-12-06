@@ -11,6 +11,7 @@
 mod actor;
 mod anf;
 mod boot_rt;
+mod ecidx;
 mod etf_cerl;
 mod facts;
 mod gpu_ptx;
@@ -678,6 +679,22 @@ fn cmd_bench_memory(reader_bl: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn split_index_flag(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
+    let mut idx = None;
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--index" && i + 1 < args.len() {
+            idx = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else {
+            rest.push(args[i].clone());
+            i += 1;
+        }
+    }
+    (idx, rest)
+}
+
 fn main() {
     #[cfg(unix)]
     unsafe {
@@ -699,6 +716,9 @@ fn main() {
         eprintln!("  enchant-native search [--pure] [-k N] <query> <paths...>");
         eprintln!("  enchant-native similar <fn> <paths...>");
         eprintln!("  enchant-native clones <paths...>");
+        eprintln!("  enchant-native index [--out <code.ecidx>] <paths...>");
+        eprintln!("  enchant-native radar [--threshold 0.72] [--index <code.ecidx>] [--json] <file> [paths...]");
+        eprintln!("  enchant-native drift [--json] (<old> <new> | --git <rev> <file>)");
         eprintln!("  enchant-native boot-core <priv/boot/core.bl>");
         std::process::exit(1);
     }
@@ -719,40 +739,50 @@ fn main() {
         "horizons" => horizons::run_all_horizons(Path::new(args.get(2).map(|s| s.as_str()).unwrap_or(".."))),
         "check" => tools::cmd_check(&args[2..]),
         "lint" => tools::cmd_lint(&args[2..]),
+        "index" => ecidx::cmd_index(&args[2..], Path::new(".")),
+        "radar" => ecidx::cmd_radar(&args[2..], Path::new(".")),
+        "drift" => ecidx::cmd_drift(&args[2..], Path::new(".")),
         "ask" => {
-            if args.len() < 4 {
-                Err("usage: enchant-native ask <callers|impact|reachable|symbols|dead-code> [target] <paths...>".into())
+            let (idx_p, rest_all) = split_index_flag(&args[2..]);
+            if rest_all.is_empty() {
+                Err("usage: enchant-native ask [--index <.ecidx>] <callers|impact|reachable|symbols|dead-code> [target] [paths...]".into())
             } else {
-                let q = args[2].as_str();
+                let q = rest_all[0].as_str();
                 let needs_target = matches!(q, "callers" | "impact" | "reachable");
-                let (tgt, rest) = if needs_target {
-                    (Some(args[3].as_str()), &args[4..])
+                if needs_target && rest_all.len() < 2 {
+                    Err("usage: enchant-native ask <callers|impact|reachable> <target> [paths...]".into())
                 } else {
-                    (None, &args[3..])
-                };
-                tools::cmd_ask(q, tgt, rest, Path::new("."))
+                    let (tgt, rest) = if needs_target {
+                        (Some(rest_all[1].as_str()), &rest_all[2..])
+                    } else {
+                        (None, &rest_all[1..])
+                    };
+                    tools::cmd_ask(q, tgt, rest, Path::new("."), idx_p.as_deref())
+                }
             }
         }
         "search" => {
+            let (idx_p, filtered) = split_index_flag(&args[2..]);
             let mut pure_only = false;
             let mut top_k = 8usize;
             let mut rest = Vec::new();
-            let mut i = 2;
-            while i < args.len() {
-                if args[i] == "--pure" { pure_only = true; i += 1; }
-                else if args[i] == "-k" && i + 1 < args.len() { top_k = args[i+1].parse().unwrap_or(8); i += 2; }
-                else { rest.push(args[i].clone()); i += 1; }
+            let mut i = 0;
+            while i < filtered.len() {
+                if filtered[i] == "--pure" { pure_only = true; i += 1; }
+                else if filtered[i] == "-k" && i + 1 < filtered.len() { top_k = filtered[i+1].parse().unwrap_or(8); i += 2; }
+                else { rest.push(filtered[i].clone()); i += 1; }
             }
-            if rest.len() < 2 { Err("usage: enchant-native search [--pure] [-k N] <query> <paths...>".into()) }
-            else { tools::cmd_search(&rest[0], &rest[1..], Path::new("."), pure_only, top_k) }
+            if rest.is_empty() { Err("usage: enchant-native search [--index <.ecidx>] [--pure] [-k N] <query> [paths...]".into()) }
+            else { tools::cmd_search(&rest[0], &rest[1..], Path::new("."), pure_only, top_k, idx_p.as_deref()) }
         }
         "similar" => {
-            if args.len() < 4 { Err("usage: enchant-native similar <fn> <paths...>".into()) }
-            else { tools::cmd_similar(&args[2], &args[3..], Path::new("."), 8) }
+            let (idx_p, rest) = split_index_flag(&args[2..]);
+            if rest.is_empty() { Err("usage: enchant-native similar [--index <.ecidx>] <fn> [paths...]".into()) }
+            else { tools::cmd_similar(&rest[0], &rest[1..], Path::new("."), 8, idx_p.as_deref()) }
         }
         "clones" => {
-            if args.len() < 3 { Err("usage: enchant-native clones <paths...>".into()) }
-            else { tools::cmd_clones(&args[2..], Path::new("."), 12) }
+            let (idx_p, rest) = split_index_flag(&args[2..]);
+            tools::cmd_clones(&rest, Path::new("."), 12, idx_p.as_deref())
         }
         "boot-core" => boot_rt::cmd_boot_core(Path::new(args.get(2).map(|s| s.as_str()).unwrap_or("../priv/boot/core.bl"))),
         other => Err(format!("unknown command: {}", other)),

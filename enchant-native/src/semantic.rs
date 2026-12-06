@@ -29,8 +29,8 @@ use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const SEM_DIM: usize = 256;
-const STRUCT_DIM: usize = 64;
+pub const SEM_DIM: usize = 256;
+pub const STRUCT_DIM: usize = 64;
 
 // ============================================================================
 // Native Zero-Copy `mmap` Model2Vec (`model.safetensors`) Loader
@@ -293,6 +293,148 @@ pub struct SearchFilter {
 }
 
 impl CodeSearchIndex {
+    /// Index a single source buffer into `FnRecord`s (used by incremental `.ecidx`, `radar`, and `drift`).
+    pub fn index_source_bytes(
+        src: &[u8],
+        file_str: &str,
+        model: Option<&MappedCodeEmbed>,
+        r_arena: &mut ReaderArena,
+        a_arena: &mut AnfArena,
+    ) -> Vec<FnRecord> {
+        r_arena.reset();
+        a_arena.reset();
+        let Ok(forms) = Reader::read_all(src, r_arena) else {
+            return Vec::new();
+        };
+        let unit = Compiler::compile_unit(src, r_arena, &forms, a_arena);
+        let facts = FactTable::analyze_and_optimize(a_arena, &unit.defs);
+        let line_idx = LineIndex::build(src);
+        let doc_map = extract_docstrings(src, r_arena, &forms);
+        let summary_by_fn: HashMap<u32, _> = facts.summaries.iter().map(|s| (s.fn_idx, s)).collect();
+        let mut out = Vec::with_capacity(unit.defs.len());
+
+        for &def_id in &unit.defs {
+            if let AnfNode::Def { name, init, is_private, .. } = a_arena.node(def_id) {
+                let fname = a_arena.sym_str(name).to_string();
+                let qname = format!("{}/{}", unit.ns, fname);
+                let span = a_arena.span(def_id);
+                let (line, _) = line_idx.line_col(span.start);
+                let docstring = doc_map.get(&fname).cloned().unwrap_or_default();
+
+                let (arity, pure, ret_tag, body_root) = match a_arena.node(init) {
+                    AnfNode::Fn(fi) => {
+                        let fd = &a_arena.fns[fi as usize];
+                        let (p, rt) = summary_by_fn
+                            .get(&fi)
+                            .map(|s| (s.pure, s.ret_tag))
+                            .unwrap_or((false, ValTag::Unknown));
+                        (fd.params.len(), p, rt, fd.body)
+                    }
+                    _ => (0, true, ValTag::Unknown, init),
+                };
+
+                let mut struct_vec = [0.0f32; STRUCT_DIM];
+                let mut callees = Vec::new();
+                let mut node_count = 0usize;
+                let mut max_loop = 0u8;
+                sketch_anf_subtree(
+                    a_arena,
+                    body_root,
+                    0,
+                    0,
+                    &mut struct_vec,
+                    &mut callees,
+                    &mut node_count,
+                    &mut max_loop,
+                );
+                struct_vec[arity % 8] += 0.5;
+                if pure {
+                    struct_vec[63] += 1.0;
+                }
+                l2_normalize(&mut struct_vec);
+
+                let mut tokens = Vec::with_capacity(32);
+                for _ in 0..3 {
+                    tokenize_ident(&fname, &mut tokens);
+                }
+                tokenize_ident(&unit.ns, &mut tokens);
+                for _ in 0..2 {
+                    tokenize_prose(&docstring, &mut tokens);
+                }
+                for c in &callees {
+                    tokenize_ident(c, &mut tokens);
+                }
+
+                let sem_vec = if let Some(m) = model {
+                    let v = m.embed_tokens(&tokens);
+                    if v.iter().all(|&x| x == 0.0) {
+                        subword_embed(&tokens)
+                    } else {
+                        v
+                    }
+                } else {
+                    subword_embed(&tokens)
+                };
+
+                out.push(FnRecord {
+                    id: 0,
+                    qname,
+                    ns: unit.ns.clone(),
+                    name: fname,
+                    file: file_str.to_string(),
+                    line,
+                    arity,
+                    is_private,
+                    pure,
+                    ret_tag,
+                    node_count,
+                    loop_depth_max: max_loop,
+                    docstring,
+                    callees,
+                    tokens,
+                    sem_vec,
+                    struct_vec,
+                });
+            }
+        }
+        out
+    }
+
+    /// Reconstruct a ready-to-query `CodeSearchIndex` from cached/merged `FnRecord`s.
+    pub fn from_records(
+        mut records: Vec<FnRecord>,
+        files_indexed: usize,
+        model_active: bool,
+        index_ms: f64,
+    ) -> Self {
+        let mut by_qname = HashMap::with_capacity(records.len());
+        let mut df: HashMap<String, u32> = HashMap::with_capacity(16384);
+        let mut total_tok_len = 0usize;
+        for (i, r) in records.iter_mut().enumerate() {
+            r.id = i;
+            by_qname.insert(r.qname.clone(), i);
+            total_tok_len += r.tokens.len();
+            let uniq: HashSet<&str> = r.tokens.iter().map(|s| s.as_str()).collect();
+            for tok in uniq {
+                *df.entry(tok.to_string()).or_insert(0) += 1;
+            }
+        }
+        let avg_doc_len = if records.is_empty() {
+            1.0
+        } else {
+            total_tok_len as f32 / records.len() as f32
+        };
+        Self {
+            records,
+            by_qname,
+            df,
+            avg_doc_len,
+            model_active,
+            index_ms,
+            files_indexed,
+        }
+    }
+
     /// Build the full Tri-Signal index directly over a list of `.ec`/`.ec.org`/`.bl`/`.bl.org` files.
     pub fn build(files: &[PathBuf], repo_root: &Path) -> Self {
         let t0 = Instant::now();
@@ -890,7 +1032,7 @@ fn mix64(mut x: u64) -> u64 {
 }
 
 #[inline]
-fn dot<const N: usize>(a: &[f32; N], b: &[f32; N]) -> f32 {
+pub fn dot<const N: usize>(a: &[f32; N], b: &[f32; N]) -> f32 {
     let mut s = 0.0f32;
     for i in 0..N {
         s += a[i] * b[i];

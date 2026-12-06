@@ -9,7 +9,7 @@ use crate::facts::FactTable;
 use crate::literate::{is_source_file, load_source_bytes};
 use crate::mem::MemStats;
 use crate::reader::{LineIndex, Reader, ReaderArena};
-use crate::semantic::{CodeSearchIndex, SearchFilter};
+use crate::semantic::SearchFilter;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -274,9 +274,8 @@ fn scan_lint_nplus1(
 // `enchant-native ask <question> [target] <paths...>`
 // ============================================================================
 
-pub fn cmd_ask(question: &str, target: Option<&str>, paths: &[String], repo_root: &Path) -> Result<(), String> {
-    let files = collect_target_files(paths);
-    let idx = CodeSearchIndex::build(&files, repo_root);
+pub fn cmd_ask(question: &str, target: Option<&str>, paths: &[String], repo_root: &Path, explicit_idx: Option<&Path>) -> Result<(), String> {
+    let (idx, _st) = crate::ecidx::build_or_load_for_tool(explicit_idx, paths, repo_root)?;
     let q0 = Instant::now();
 
     // Build reverse & forward adjacency maps from indexed callees
@@ -427,9 +426,8 @@ pub fn cmd_ask(question: &str, target: Option<&str>, paths: &[String], repo_root
 // `enchant-native search` / `similar` / `clones`
 // ============================================================================
 
-pub fn cmd_search(query: &str, paths: &[String], repo_root: &Path, pure_only: bool, top_k: usize) -> Result<(), String> {
-    let files = collect_target_files(paths);
-    let idx = CodeSearchIndex::build(&files, repo_root);
+pub fn cmd_search(query: &str, paths: &[String], repo_root: &Path, pure_only: bool, top_k: usize, explicit_idx: Option<&Path>) -> Result<(), String> {
+    let (idx, _st) = crate::ecidx::build_or_load_for_tool(explicit_idx, paths, repo_root)?;
     let q0 = Instant::now();
     let hits = idx.search_query(
         query,
@@ -461,9 +459,8 @@ pub fn cmd_search(query: &str, paths: &[String], repo_root: &Path, pure_only: bo
     Ok(())
 }
 
-pub fn cmd_similar(target: &str, paths: &[String], repo_root: &Path, top_k: usize) -> Result<(), String> {
-    let files = collect_target_files(paths);
-    let idx = CodeSearchIndex::build(&files, repo_root);
+pub fn cmd_similar(target: &str, paths: &[String], repo_root: &Path, top_k: usize, explicit_idx: Option<&Path>) -> Result<(), String> {
+    let (idx, _st) = crate::ecidx::build_or_load_for_tool(explicit_idx, paths, repo_root)?;
     let q0 = Instant::now();
     let hits = idx.search_similar(
         target,
@@ -494,9 +491,8 @@ pub fn cmd_similar(target: &str, paths: &[String], repo_root: &Path, top_k: usiz
     Ok(())
 }
 
-pub fn cmd_clones(paths: &[String], repo_root: &Path, top_k: usize) -> Result<(), String> {
-    let files = collect_target_files(paths);
-    let idx = CodeSearchIndex::build(&files, repo_root);
+pub fn cmd_clones(paths: &[String], repo_root: &Path, top_k: usize, explicit_idx: Option<&Path>) -> Result<(), String> {
+    let (idx, _st) = crate::ecidx::build_or_load_for_tool(explicit_idx, paths, repo_root)?;
     let q0 = Instant::now();
     let pairs = idx.find_structural_clones(20, top_k);
     let q_ms = q0.elapsed().as_secs_f64() * 1000.0;
