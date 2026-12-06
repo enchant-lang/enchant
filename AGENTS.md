@@ -1,5 +1,18 @@
 # Working in this repo
 
+## Naming: Enchant (`.ec` / `.ec.org`)
+
+Starting with `enchant-native/` and future versions of the language, call the
+language **Enchant** in new code, crates, documentation, and tooling rather than
+`beam-lisp`.
+
+- **Preferred source extensions for new code:** `.ec` (plain source) and
+  `.ec.org` (literate Org documents with `#+begin_src enchant` cells).
+- **Compatibility:** Existing `.bl`, `.bl.org`, `.bl.md` files, `#+begin_src
+  beam-lisp` blocks, and pinned `Elixir.BeamLisp.*` host module ABIs remain
+  fully supported during the transition; do not churn legacy paths or break
+  pinned BEAM host ABIs solely for renaming.
+
 ## One integration checkout
 
 Use this checkout's `main` for Enchant / Beam Lisp integration. Commit a coherent

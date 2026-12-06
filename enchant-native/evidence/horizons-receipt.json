@@ -1,0 +1,51 @@
+{
+  "schema": "enchant.horizons.certificate.v1",
+  "date": "2026-12-06",
+  "horizon_1": {
+    "user_macro_expansions": 3,
+    "macro_hygiene_verified": true,
+    "otp29_beam_etf_verified": true,
+    "macros_etf_sha256": "54fd4a46b34d2b2baecf1ab3f7f646c4fcb2101db2570e0221bc3b6425a08537",
+    "kernels_etf_sha256": "5ba7a1f292953759c1e614aff46e454a900aa707165f1d6dbc38bd06bcdd80ec",
+    "kernels_js_bytes": 2737
+  },
+  "horizon_2": {
+    "bend_rows_beaten": 8,
+    "serial_ms": 0.09221,
+    "tree_1t_ms": 0.18291,
+    "tree_4t_ms": 0.07769,
+    "scan_ms": 0.12526,
+    "mapped_avx2_ms": 0.00137,
+    "fused_avx2_ms": 0.00140,
+    "moments_ms": 0.00004,
+    "pipeline_avx2_ms": 0.00185,
+    "datom_facts": 60000,
+    "datom_join_us": 391.36,
+    "actor_matrix_passed": 1383,
+    "actor_budget_invariant": true
+  },
+  "horizon_3": {
+    "selfhost_stage2_sha256": "cdb0c6c78777c25c10f16c32841d3ba43f7af1b19b6a9beb05fcdfc7c1b700d0",
+    "selfhost_stage3_sha256": "cdb0c6c78777c25c10f16c32841d3ba43f7af1b19b6a9beb05fcdfc7c1b700d0",
+    "selfhost_fixpoint_equal": true,
+    "selfhost_stage1_ms": 2.912,
+    "selfhost_stage2_ms": 2.863,
+    "incremental_units": 86,
+    "incremental_warm_compiled": 0,
+    "incremental_edit_compiled": 1,
+    "incremental_edit_ms": 14.144
+  },
+  "horizon_4": {
+    "living_realms": 128,
+    "living_realm_actors": 32768,
+    "living_realms_all_retired": true,
+    "living_realms_ms": 0.119,
+    "gpu": {"available":true,"device":"NVIDIA GeForce GTX 1660 Ti","ptx_sha256":"68009cd27f00fbf161b425f9448e3f95d72a745d16eab0e00b88009959a84a77","ptx_compile_ms":13.344,"grade_32k_ms":0.01191,"pipe_32k_ms":0.01192,"grade_16m_ms":0.337,"grade_16m_gbps":49.73,"pipe_16m_ms":0.344,"pipe_16m_gbps":48.76,"avx2_16m_grade_ms":1.211,"avx2_16m_pipe_ms":1.636}
+  },
+  "memory_final": {
+    "vm_hwm_mb": 207.03,
+    "vm_rss_mb": 64.55,
+    "pss_mb": 27.68,
+    "shared_clean_mb": 0.19
+  }
+}

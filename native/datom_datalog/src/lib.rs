@@ -45,18 +45,21 @@
 //! predicate is an IDB predicate is a recursive reference. Everything the
 //! engine needs is integers; strings never cross the boundary.
 
-mod ir;
-mod eval;
-mod magic;
+pub mod ir;
+pub mod eval;
+pub mod magic;
 #[allow(dead_code)]
-mod prem;
+pub mod prem;
+#[cfg(feature = "nif")]
 mod nif;
 
 pub use ir::*;
 
 /// Wrap a message as a BEAM-raisable error term.
+#[cfg(feature = "nif")]
 pub(crate) fn err(msg: impl std::fmt::Display) -> rustler::Error {
     rustler::Error::Term(Box::new(format!("{}", msg)))
 }
 
+#[cfg(feature = "nif")]
 rustler::init!("Elixir.BeamLisp.Native.Datom.Datalog");

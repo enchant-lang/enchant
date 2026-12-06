@@ -1,0 +1,1341 @@
+//! 64-bit NaN-boxed Value representation, Atom Interner, Shape-backed Maps,
+//! 32-way CHAMP Persistent Maps, and Perceus-style FBIP (Functional But In-Place) RC.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use crate::numeric::{BigInt, Decimal};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+// ============================================================================
+// 64-bit NaN-Boxed Value Layout (exact 8 bytes)
+// ============================================================================
+//
+// IEEE-754 double has exponent bits [62:52] = 0x7FF for NaN/Inf.
+// We reserve quiet NaN prefix: 0x7FF8_0000_0000_0000 (bits 62..51 all 1, sign bit 63 = 0 or 1).
+// Specifically:
+//   If (bits & QNAN_MASK) != QNAN_MASK  => unboxed IEEE-754 f64!
+//   Otherwise, bits[63] + bits[50:48] give 4 tag bits (16 tags), and bits[47:0] hold 48-bit payload:
+//     QNAN_SPECIAL   = 0x7FF8_0000_0000_0000 | (0 << 48)  -> nil=0, false=1, true=2, empty_list=3
+//     QNAN_INT       = 0x7FF8_0000_0000_0000 | (1 << 48)  -> 48-bit signed i48 in bits[47:0]
+//     QNAN_ATOM      = 0x7FF8_0000_0000_0000 | (2 << 48)  -> 32-bit AtomId in bits[31:0]
+//     QNAN_SHORT_STR = 0x7FF8_0000_0000_0000 | (3 << 48)  -> 0..=5 inline UTF-8 bytes!
+//                      bits[47:40] = len (0..=5), bits[39:0] = up to 5 UTF-8 bytes
+//     QNAN_PTR       = 0xFFF8_0000_0000_0000              -> 48-bit canonical heap pointer (*const HeapObj)
+
+const QNAN_MASK: u64 = 0x7FF8_0000_0000_0000;
+const TAG_MASK: u64 = 0xFFFF_0000_0000_0000;
+const PAYLOAD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+
+const TAG_SPECIAL: u64 = 0x7FF8_0000_0000_0000;
+const TAG_INT: u64 = 0x7FF9_0000_0000_0000;
+const TAG_ATOM: u64 = 0x7FFA_0000_0000_0000;
+const TAG_SHORT_STR: u64 = 0x7FFB_0000_0000_0000;
+const TAG_SYM: u64 = 0x7FFC_0000_0000_0000;
+const TAG_PTR: u64 = 0xFFF8_0000_0000_0000;
+
+const SPECIAL_NIL: u64 = TAG_SPECIAL | 0;
+const SPECIAL_FALSE: u64 = TAG_SPECIAL | 1;
+const SPECIAL_TRUE: u64 = TAG_SPECIAL | 2;
+const SPECIAL_EMPTY_LIST: u64 = TAG_SPECIAL | 3;
+
+const I48_MIN: i64 = -(1i64 << 47);
+const I48_MAX: i64 = (1i64 << 47) - 1;
+
+// Perceus FBIP empirical counters
+pub static FBIP_REUSE_HITS: AtomicU64 = AtomicU64::new(0);
+pub static FBIP_CLONES: AtomicU64 = AtomicU64::new(0);
+
+pub fn reset_fbip_counters() {
+    FBIP_REUSE_HITS.store(0, Ordering::Relaxed);
+    FBIP_CLONES.store(0, Ordering::Relaxed);
+}
+
+pub fn fbip_stats() -> (u64, u64) {
+    (
+        FBIP_REUSE_HITS.load(Ordering::Relaxed),
+        FBIP_CLONES.load(Ordering::Relaxed),
+    )
+}
+
+// Compile-time guarantee: Value is strictly 8 bytes.
+const _: () = assert!(std::mem::size_of::<Value>() == 8);
+
+/// 32-bit interned atom/keyword identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AtomId(pub u32);
+
+/// Shape (hidden class) identifier for fixed-layout immutable ShapeMaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ShapeId(pub u32);
+
+/// Global atom/keyword interner (O(1) integer equality & hashing).
+pub struct AtomTable {
+    map: HashMap<String, AtomId>,
+    names: Vec<String>,
+}
+
+impl AtomTable {
+    fn new() -> Self {
+        Self {
+            map: HashMap::with_capacity(4096),
+            names: Vec::with_capacity(4096),
+        }
+    }
+
+    pub fn intern(&mut self, name: &str) -> AtomId {
+        if let Some(&id) = self.map.get(name) {
+            return id;
+        }
+        let id = AtomId(self.names.len() as u32);
+        let owned = name.to_string();
+        self.map.insert(owned.clone(), id);
+        self.names.push(owned);
+        id
+    }
+
+    pub fn get_name(&self, id: AtomId) -> &str {
+        &self.names[id.0 as usize]
+    }
+
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    pub fn all_names(&self) -> &[String] {
+        &self.names
+    }
+}
+
+static GLOBAL_ATOMS: OnceLock<RwLock<AtomTable>> = OnceLock::new();
+
+fn atoms() -> &'static RwLock<AtomTable> {
+    GLOBAL_ATOMS.get_or_init(|| RwLock::new(AtomTable::new()))
+}
+
+pub fn intern_atom(name: &str) -> AtomId {
+    {
+        let r = atoms().read().unwrap();
+        if let Some(&id) = r.map.get(name) {
+            return id;
+        }
+    }
+    let mut w = atoms().write().unwrap();
+    w.intern(name)
+}
+
+pub fn atom_name(id: AtomId) -> String {
+    atoms().read().unwrap().get_name(id).to_string()
+}
+
+pub fn atom_count() -> usize {
+    atoms().read().unwrap().len()
+}
+
+pub fn snapshot_atoms() -> Vec<String> {
+    atoms().read().unwrap().all_names().to_vec()
+}
+
+pub fn preload_atoms(names: &[String]) {
+    let mut w = atoms().write().unwrap();
+    for n in names {
+        w.intern(n);
+    }
+}
+
+/// Global Shape (hidden-class) registry for fixed-schema maps (ANF nodes, spans, envs).
+#[derive(Debug, Clone)]
+pub struct ShapeDesc {
+    pub keys: Vec<AtomId>,
+}
+
+struct ShapeRegistry {
+    by_keys: HashMap<Vec<AtomId>, ShapeId>,
+    descs: Vec<ShapeDesc>,
+}
+
+static GLOBAL_SHAPES: OnceLock<RwLock<ShapeRegistry>> = OnceLock::new();
+
+fn shapes() -> &'static RwLock<ShapeRegistry> {
+    GLOBAL_SHAPES.get_or_init(|| {
+        RwLock::new(ShapeRegistry {
+            by_keys: HashMap::with_capacity(128),
+            descs: Vec::with_capacity(128),
+        })
+    })
+}
+
+pub fn register_shape(keys: &[AtomId]) -> ShapeId {
+    {
+        let r = shapes().read().unwrap();
+        if let Some(&id) = r.by_keys.get(keys) {
+            return id;
+        }
+    }
+    let mut w = shapes().write().unwrap();
+    if let Some(&id) = w.by_keys.get(keys) {
+        return id;
+    }
+    let id = ShapeId(w.descs.len() as u32);
+    w.by_keys.insert(keys.to_vec(), id);
+    w.descs.push(ShapeDesc {
+        keys: keys.to_vec(),
+    });
+    id
+}
+
+pub fn shape_slot(shape: ShapeId, key: AtomId) -> Option<usize> {
+    let r = shapes().read().unwrap();
+    r.descs[shape.0 as usize]
+        .keys
+        .iter()
+        .position(|&k| k == key)
+}
+
+pub fn shape_keys(shape: ShapeId) -> Vec<AtomId> {
+    shapes().read().unwrap().descs[shape.0 as usize].keys.clone()
+}
+
+// ============================================================================
+// Heap Objects (Single-Header, Perceus Atomic RC)
+// ============================================================================
+
+#[repr(C)]
+pub struct HeapObj {
+    pub rc: AtomicU32,
+    pub payload: HeapPayload,
+}
+
+pub enum HeapPayload {
+    /// Big/out-of-i48 integer fallback.
+    Int64(i64),
+    /// Zero-copy UTF-8 string slice.
+    Str {
+        buf: Arc<[u8]>,
+        start: u32,
+        len: u32,
+    },
+    /// Contiguous byte buffer (zero-copy sliceable).
+    Bytes {
+        buf: Arc<[u8]>,
+        start: u32,
+        len: u32,
+    },
+    /// Flat tuple: single contiguous array.
+    Tuple(Box<[Value]>),
+    /// Persistent Vector with Perceus FBIP in-place mutation when rc == 1.
+    Vec(Vec<Value>),
+    /// Immutable cons cell.
+    Cons(Value, Value),
+    /// Fixed-layout ShapeMap (hidden class): O(1) indexed field loads!
+    ShapeMap {
+        shape: ShapeId,
+        values: Box<[Value]>,
+    },
+    /// 32-way Compressed Hash-Array Mapped Prefix-tree (CHAMP) with FBIP!
+    ChampMap(ChampNode),
+    /// Closure value: compiled function index + captured environment.
+    Closure {
+        func_id: u32,
+        arity: u8,
+        captures: Box<[Value]>,
+    },
+    /// Exact arbitrary-precision BigInt (promotes transparently from i48).
+    BigInt(BigInt),
+    /// Exact Decimal with Q3 canonical equality (`1 == 1.0 == 1.00M`).
+    Decimal(Decimal),
+    /// Mutable atom cell (`(atom init)`, `@a`, `reset!`, `swap!`).
+    AtomCell(Arc<Mutex<Value>>),
+    /// Memoized lazy sequence cell (`(lazy-seq ...)`, realized at most once!).
+    LazySeq(Arc<Mutex<LazyState>>),
+    /// Reduced wrapper (`(reduced x)`) for early-terminating reductions.
+    Reduced(Value),
+    /// Persistent set value.
+    Set(Vec<Value>),
+    /// Native Enchant actor PID (`ec.proc/spawn`, `ec.proc/self`).
+    Pid(u64),
+    /// Unique opaque reference (`ec.proc/make-ref`, monitor ref, timer ref).
+    Ref(u64),
+    /// OS executable port handle (`ec.proc/port-open`).
+    Port(u64),
+    /// Native AF_UNIX or TCP socket handle (`ec.net/listen`, `ec.net/connect`).
+    Socket(u64),
+    /// Compiled Enchant regex pattern (`#"..."`, `ec.re/compile`).
+    Regex(Arc<String>),
+}
+
+pub enum LazyState {
+    Thunk(u32), // user_fn id in EvalRuntime
+    Realized(Value),
+}
+
+// ============================================================================
+// 32-Way CHAMP Persistent Map with Perceus FBIP
+// ============================================================================
+
+#[derive(Clone)]
+pub struct ChampNode {
+    pub data_map: u32,
+    pub node_map: u32,
+    pub entries: Vec<(Value, Value)>,
+    pub children: Vec<Arc<ChampNode>>,
+    pub count: usize,
+}
+
+impl ChampNode {
+    pub fn empty() -> Self {
+        Self {
+            data_map: 0,
+            node_map: 0,
+            entries: Vec::new(),
+            children: Vec::new(),
+            count: 0,
+        }
+    }
+
+    #[inline]
+    fn hash_val(v: &Value) -> u64 {
+        let mut h = FnvHasher::new();
+        v.hash(&mut h);
+        h.finish()
+    }
+
+    #[inline]
+    fn bitpos(hash: u64, shift: u32) -> u32 {
+        1u32 << (((hash >> shift) & 0x1F) as u32)
+    }
+
+    #[inline]
+    fn index(bitmap: u32, bit: u32) -> usize {
+        (bitmap & (bit - 1)).count_ones() as usize
+    }
+
+    pub fn get(&self, key: &Value) -> Option<&Value> {
+        let hash = Self::hash_val(key);
+        self.get_at(key, hash, 0)
+    }
+
+    fn get_at(&self, key: &Value, hash: u64, shift: u32) -> Option<&Value> {
+        let bit = Self::bitpos(hash, shift);
+        if (self.data_map & bit) != 0 {
+            let idx = Self::index(self.data_map, bit);
+            if &self.entries[idx].0 == key {
+                return Some(&self.entries[idx].1);
+            }
+            return None;
+        }
+        if (self.node_map & bit) != 0 {
+            let idx = Self::index(self.node_map, bit);
+            return self.children[idx].get_at(key, hash, shift + 5);
+        }
+        None
+    }
+
+    /// Perceus FBIP in-place insert: mutates directly if uniquely owned (rc == 1)!
+    pub fn insert_mut(&mut self, key: Value, val: Value) -> bool {
+        let hash = Self::hash_val(&key);
+        let added = self.insert_mut_at(key, val, hash, 0);
+        if added {
+            self.count += 1;
+        }
+        added
+    }
+
+    fn insert_mut_at(&mut self, key: Value, val: Value, hash: u64, shift: u32) -> bool {
+        let bit = Self::bitpos(hash, shift);
+        if (self.data_map & bit) != 0 {
+            let idx = Self::index(self.data_map, bit);
+            if self.entries[idx].0 == key {
+                self.entries[idx].1 = val;
+                return false;
+            }
+            if shift >= 60 {
+                // Hash collision tail: replace/append
+                self.entries[idx] = (key, val);
+                return false;
+            }
+            // Push existing entry + new entry into child node
+            let (old_k, old_v) = self.entries.remove(idx);
+            self.data_map &= !bit;
+            let old_hash = Self::hash_val(&old_k);
+            let mut child = ChampNode::empty();
+            child.insert_mut_at(old_k, old_v, old_hash, shift + 5);
+            child.insert_mut_at(key, val, hash, shift + 5);
+            child.count = 2;
+            let nidx = Self::index(self.node_map, bit);
+            self.node_map |= bit;
+            self.children.insert(nidx, Arc::new(child));
+            return true;
+        }
+        if (self.node_map & bit) != 0 {
+            let nidx = Self::index(self.node_map, bit);
+            let child_arc = &mut self.children[nidx];
+            let child = if Arc::strong_count(child_arc) == 1 {
+                FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                Arc::get_mut(child_arc).unwrap()
+            } else {
+                FBIP_CLONES.fetch_add(1, Ordering::Relaxed);
+                Arc::make_mut(child_arc)
+            };
+            let added = child.insert_mut_at(key, val, hash, shift + 5);
+            if added {
+                child.count += 1;
+            }
+            return added;
+        }
+        let idx = Self::index(self.data_map, bit);
+        self.data_map |= bit;
+        self.entries.insert(idx, (key, val));
+        true
+    }
+
+    /// Persistent (shared) insert: clones path only, shares untouched subtrees.
+    pub fn insert_persistent(&self, key: Value, val: Value) -> Self {
+        let mut cloned = self.clone();
+        cloned.insert_mut(key, val);
+        cloned
+    }
+
+    pub fn collect_entries(&self, out: &mut Vec<(Value, Value)>) {
+        for (k, v) in &self.entries {
+            out.push((k.clone(), v.clone()));
+        }
+        for c in &self.children {
+            c.collect_entries(out);
+        }
+    }
+}
+
+struct FnvHasher(u64);
+impl FnvHasher {
+    #[inline]
+    fn new() -> Self {
+        Self(0xcbf29ce484222325)
+    }
+}
+impl Hasher for FnvHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+}
+
+// ============================================================================
+// Value Implementation
+// ============================================================================
+
+#[repr(transparent)]
+pub struct Value(u64);
+
+
+
+unsafe impl Send for Value {}
+unsafe impl Sync for Value {}
+
+impl Value {
+    #[inline(always)]
+    pub fn raw_bits(&self) -> u64 { self.0 }
+
+    #[inline(always)]
+    pub unsafe fn from_raw_bits_borrowed(bits: u64) -> std::mem::ManuallyDrop<Self> {
+        std::mem::ManuallyDrop::new(Self(bits))
+    }
+    #[inline]
+    pub const fn nil() -> Self {
+        Self(SPECIAL_NIL)
+    }
+
+    #[inline]
+    pub const fn bool(b: bool) -> Self {
+        Self(if b { SPECIAL_TRUE } else { SPECIAL_FALSE })
+    }
+
+    #[inline]
+    pub const fn empty_list() -> Self {
+        Self(SPECIAL_EMPTY_LIST)
+    }
+
+    #[inline]
+    pub fn float(f: f64) -> Self {
+        let bits = f.to_bits();
+        if (bits & QNAN_MASK) == QNAN_MASK {
+            // Canonical quiet NaN outside our tag space isn't possible if we avoid QNAN,
+            // so normalize NaN to canonical non-tagged float 0.0 or quiet NaN with bit 50=0?
+            // Use negative quiet NaN? No, TAG_PTR uses 0xFFF8. Standard NaN is rare; map to 0x7FF0...
+            Self(0x7FF4_0000_0000_0000)
+        } else {
+            Self(bits)
+        }
+    }
+
+    #[inline]
+    pub fn int(n: i64) -> Self {
+        if n >= I48_MIN && n <= I48_MAX {
+            Self(TAG_INT | ((n as u64) & PAYLOAD_MASK))
+        } else {
+            Self::alloc(HeapPayload::Int64(n))
+        }
+    }
+
+    #[inline]
+    pub const fn atom(id: AtomId) -> Self {
+        Self(TAG_ATOM | (id.0 as u64))
+    }
+
+    pub fn keyword(name: &str) -> Self {
+        Self::atom(intern_atom(name))
+    }
+
+    #[inline]
+    pub const fn sym_id(id: AtomId) -> Self {
+        Self(TAG_SYM | (id.0 as u64))
+    }
+
+    pub fn symbol(name: &str) -> Self {
+        Self::sym_id(intern_atom(name))
+    }
+
+    #[inline]
+    pub fn as_symbol(&self) -> Option<AtomId> {
+        if (self.0 & TAG_MASK) == TAG_SYM {
+            Some(AtomId((self.0 & 0xFFFF_FFFF) as u32))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn string(s: &str) -> Self {
+        let bytes = s.as_bytes();
+        if bytes.len() <= 5 {
+            let mut payload = (bytes.len() as u64) << 40;
+            for (i, &b) in bytes.iter().enumerate() {
+                payload |= (b as u64) << (i * 8);
+            }
+            Self(TAG_SHORT_STR | payload)
+        } else {
+            let buf: Arc<[u8]> = Arc::from(bytes);
+            let len = bytes.len() as u32;
+            Self::alloc(HeapPayload::Str { buf, start: 0, len })
+        }
+    }
+
+    pub fn str_slice(buf: Arc<[u8]>, start: u32, len: u32) -> Self {
+        if len <= 5 {
+            let s = &buf[start as usize..(start + len) as usize];
+            let mut payload = (len as u64) << 40;
+            for (i, &b) in s.iter().enumerate() {
+                payload |= (b as u64) << (i * 8);
+            }
+            Self(TAG_SHORT_STR | payload)
+        } else {
+            Self::alloc(HeapPayload::Str { buf, start, len })
+        }
+    }
+
+    pub fn bytes(data: &[u8]) -> Self {
+        let buf: Arc<[u8]> = Arc::from(data);
+        let len = data.len() as u32;
+        Self::alloc(HeapPayload::Bytes { buf, start: 0, len })
+    }
+
+    pub fn bytes_arc(buf: Arc<[u8]>, start: u32, len: u32) -> Self {
+        Self::alloc(HeapPayload::Bytes { buf, start, len })
+    }
+
+    pub fn tuple(items: Vec<Value>) -> Self {
+        Self::alloc(HeapPayload::Tuple(items.into_boxed_slice()))
+    }
+
+    pub fn vec(items: Vec<Value>) -> Self {
+        Self::alloc(HeapPayload::Vec(items))
+    }
+
+    pub fn cons(head: Value, tail: Value) -> Self {
+        Self::alloc(HeapPayload::Cons(head, tail))
+    }
+
+    pub fn list_from_slice(items: &[Value]) -> Self {
+        let mut cur = Self::empty_list();
+        for v in items.iter().rev() {
+            cur = Self::cons(v.clone(), cur);
+        }
+        cur
+    }
+
+    pub fn shape_map(shape: ShapeId, values: Vec<Value>) -> Self {
+        Self::alloc(HeapPayload::ShapeMap {
+            shape,
+            values: values.into_boxed_slice(),
+        })
+    }
+
+    pub fn empty_map() -> Self {
+        Self::alloc(HeapPayload::ChampMap(ChampNode::empty()))
+    }
+
+    pub fn closure(func_id: u32, arity: u8, captures: Vec<Value>) -> Self {
+        Self::alloc(HeapPayload::Closure {
+            func_id,
+            arity,
+            captures: captures.into_boxed_slice(),
+        })
+    }
+
+    pub fn bigint(b: BigInt) -> Self {
+        if let Some(n) = b.to_i64() {
+            return Self::int(n);
+        }
+        Self::alloc(HeapPayload::BigInt(b))
+    }
+
+    pub fn decimal(d: Decimal) -> Self {
+        Self::alloc(HeapPayload::Decimal(d))
+    }
+
+    pub fn atom_cell(init: Value) -> Self {
+        Self::alloc(HeapPayload::AtomCell(Arc::new(Mutex::new(init))))
+    }
+
+    pub fn lazy_seq(thunk_fn_id: u32) -> Self {
+        Self::alloc(HeapPayload::LazySeq(Arc::new(Mutex::new(LazyState::Thunk(thunk_fn_id)))))
+    }
+
+    pub fn reduced(v: Value) -> Self {
+        Self::alloc(HeapPayload::Reduced(v))
+    }
+
+    pub fn set(items: Vec<Value>) -> Self {
+        Self::alloc(HeapPayload::Set(items))
+    }
+
+    pub fn pid(id: u64) -> Self {
+        Self::alloc(HeapPayload::Pid(id))
+    }
+
+    pub fn as_pid(&self) -> Option<u64> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Pid(id) = h.payload {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub fn reference(id: u64) -> Self {
+        Self::alloc(HeapPayload::Ref(id))
+    }
+
+    pub fn as_ref_id(&self) -> Option<u64> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Ref(id) = h.payload {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub fn port(id: u64) -> Self {
+        Self::alloc(HeapPayload::Port(id))
+    }
+
+    pub fn as_port(&self) -> Option<u64> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Port(id) = h.payload {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub fn socket(id: u64) -> Self {
+        Self::alloc(HeapPayload::Socket(id))
+    }
+
+    pub fn as_socket(&self) -> Option<u64> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Socket(id) = h.payload {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub fn regex(pat: &str) -> Self {
+        Self::alloc(HeapPayload::Regex(Arc::new(pat.to_string())))
+    }
+
+    pub fn as_regex(&self) -> Option<&str> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Regex(pat) = &h.payload {
+                return Some(pat.as_str());
+            }
+        }
+        None
+    }
+
+    pub fn map_entries(&self) -> Vec<(Value, Value)> {
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::ChampMap(n) => {
+                    let mut out = Vec::with_capacity(n.count);
+                    n.collect_entries(&mut out);
+                    return out;
+                }
+                HeapPayload::ShapeMap { shape, values } => {
+                    return shape_keys(*shape)
+                        .into_iter()
+                        .zip(values.iter().cloned())
+                        .map(|(k, v)| (Value::atom(k), v))
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn map_contains_key(&self, k: &Value) -> bool {
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::ChampMap(n) => return n.get(&k.canonical_key()).is_some(),
+                HeapPayload::ShapeMap { shape, .. } => {
+                    if let Some(a) = k.as_atom() {
+                        return shape_keys(*shape).contains(&a);
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Q3 canonical map key (mirrors BEAM rt.bl `hash-key`):
+    /// `1.0 -> 1`, `-0.0 -> 0`, `1.00M -> 1`, `0.10M -> 0.1M`.
+    pub fn canonical_key(&self) -> Value {
+        if let Some(f) = self.as_float() {
+            if f.is_finite() && f.fract() == 0.0 && f >= (i64::MIN as f64) && f <= (i64::MAX as f64) {
+                return Value::int(f as i64);
+            }
+            if f == 0.0 {
+                return Value::int(0);
+            }
+        }
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Decimal(d) = &h.payload {
+                if let Some(bi) = d.as_exact_bigint() {
+                    return Value::bigint(bi);
+                }
+            }
+        }
+        self.clone()
+    }
+
+    pub fn as_bigint(&self) -> Option<BigInt> {
+        if let Some(n) = self.as_int() {
+            return Some(BigInt::from_i64(n));
+        }
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::BigInt(b) = &h.payload {
+                return Some(b.clone());
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn alloc(payload: HeapPayload) -> Self {
+        let boxed = Box::new(HeapObj {
+            rc: AtomicU32::new(1),
+            payload,
+        });
+        let ptr = Box::into_raw(boxed) as u64;
+        debug_assert!((ptr & !PAYLOAD_MASK) == 0, "48-bit virtual address assumed");
+        Self(TAG_PTR | ptr)
+    }
+
+    #[inline]
+    pub fn is_ptr(&self) -> bool {
+        (self.0 & TAG_MASK) == TAG_PTR
+    }
+
+    #[inline]
+    fn ptr(&self) -> *mut HeapObj {
+        (self.0 & PAYLOAD_MASK) as *mut HeapObj
+    }
+
+    #[inline]
+    pub fn as_heap(&self) -> Option<&HeapObj> {
+        if self.is_ptr() {
+            Some(unsafe { &*self.ptr() })
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn is_nil(&self) -> bool {
+        self.0 == SPECIAL_NIL
+    }
+
+    #[inline]
+    pub fn is_truthy(&self) -> bool {
+        self.0 != SPECIAL_NIL && self.0 != SPECIAL_FALSE
+    }
+
+    #[inline]
+    pub fn is_empty_list(&self) -> bool {
+        self.0 == SPECIAL_EMPTY_LIST
+    }
+
+    #[inline]
+    pub fn as_bool(&self) -> Option<bool> {
+        match self.0 {
+            SPECIAL_TRUE => Some(true),
+            SPECIAL_FALSE => Some(false),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn as_int(&self) -> Option<i64> {
+        if (self.0 & TAG_MASK) == TAG_INT {
+            // Sign-extend 48-bit integer to 64-bit
+            let raw = (self.0 & PAYLOAD_MASK) << 16;
+            Some((raw as i64) >> 16)
+        } else if let Some(h) = self.as_heap() {
+            if let HeapPayload::Int64(n) = h.payload {
+                Some(n)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn as_float(&self) -> Option<f64> {
+        if (self.0 & QNAN_MASK) != QNAN_MASK {
+            Some(f64::from_bits(self.0))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn as_atom(&self) -> Option<AtomId> {
+        if (self.0 & TAG_MASK) == TAG_ATOM {
+            Some(AtomId((self.0 & 0xFFFF_FFFF) as u32))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn is_short_str(&self) -> bool {
+        (self.0 & TAG_MASK) == TAG_SHORT_STR
+    }
+
+    #[inline]
+    pub fn short_str_bytes(&self) -> ([u8; 5], usize) {
+        let len = ((self.0 >> 40) & 0xFF) as usize;
+        let mut out = [0u8; 5];
+        for i in 0..len {
+            out[i] = ((self.0 >> (i * 8)) & 0xFF) as u8;
+        }
+        (out, len)
+    }
+
+    pub fn as_str_owned(&self) -> Option<String> {
+        if self.is_short_str() {
+            let (buf, len) = self.short_str_bytes();
+            return std::str::from_utf8(&buf[..len]).ok().map(|s| s.to_string());
+        }
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Str { buf, start, len } = &h.payload {
+                return std::str::from_utf8(&buf[*start as usize..(*start + *len) as usize])
+                    .ok()
+                    .map(|s| s.to_string());
+            }
+        }
+        None
+    }
+
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::Bytes { buf, start, len }
+                | HeapPayload::Str { buf, start, len } => {
+                    return Some(&buf[*start as usize..(*start + *len) as usize]);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub fn rc(&self) -> u32 {
+        self.as_heap()
+            .map(|h| h.rc.load(Ordering::Acquire))
+            .unwrap_or(0)
+    }
+
+    /// Perceus FBIP `assoc`: if uniquely owned (rc == 1), updates CHAMP in-place!
+    pub fn map_assoc(self, key: Value, val: Value) -> Value {
+        let key = key.canonical_key();
+        if self.is_ptr() {
+            let ptr = self.ptr();
+            let is_unique = unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
+            if is_unique {
+                if let HeapPayload::ChampMap(ref mut node) = unsafe { &mut (*ptr).payload } {
+                    FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                    node.insert_mut(key, val);
+                    return self;
+                }
+            }
+            // Shared map or ShapeMap promotion
+            if let HeapPayload::ChampMap(ref node) = unsafe { &(*ptr).payload } {
+                FBIP_CLONES.fetch_add(1, Ordering::Relaxed);
+                let next = node.insert_persistent(key, val);
+                return Value::alloc(HeapPayload::ChampMap(next));
+            }
+            if let HeapPayload::ShapeMap { shape, ref values } = unsafe { &(*ptr).payload } {
+                if let Some(ka) = key.as_atom() {
+                    if let Some(slot) = shape_slot(*shape, ka) {
+                        if is_unique {
+                            FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                            if let HeapPayload::ShapeMap { ref mut values, .. } =
+                                unsafe { &mut (*ptr).payload }
+                            {
+                                values[slot] = val;
+                                return self;
+                            }
+                        } else {
+                            FBIP_CLONES.fetch_add(1, Ordering::Relaxed);
+                            let mut next = values.to_vec();
+                            next[slot] = val;
+                            return Value::shape_map(*shape, next);
+                        }
+                    }
+                }
+                // Promote ShapeMap to CHAMP when adding a new key
+                let mut champ = ChampNode::empty();
+                for (k, v) in shape_keys(*shape).into_iter().zip(values.iter()) {
+                    champ.insert_mut(Value::atom(k), v.clone());
+                }
+                champ.insert_mut(key, val);
+                return Value::alloc(HeapPayload::ChampMap(champ));
+            }
+        }
+        let mut champ = ChampNode::empty();
+        champ.insert_mut(key, val);
+        Value::alloc(HeapPayload::ChampMap(champ))
+    }
+
+    pub fn map_get(&self, key: &Value) -> Value {
+        let key = &key.canonical_key();
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::ShapeMap { shape, values } => {
+                    if let Some(ka) = key.as_atom() {
+                        if let Some(slot) = shape_slot(*shape, ka) {
+                            return values[slot].clone();
+                        }
+                    }
+                    return Value::nil();
+                }
+                HeapPayload::ChampMap(node) => {
+                    return node.get(key).cloned().unwrap_or_else(Value::nil);
+                }
+                _ => {}
+            }
+        }
+        Value::nil()
+    }
+
+    /// Direct O(1) slot read for ShapeMaps (what the compiler uses when shape is known).
+    #[inline]
+    pub fn shape_get_slot(&self, expected: ShapeId, slot: usize) -> Option<&Value> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::ShapeMap { shape, values } = &h.payload {
+                if *shape == expected {
+                    return Some(&values[slot]);
+                }
+            }
+        }
+        None
+    }
+
+    /// Perceus FBIP `conj` on Vec: pushes in-place when rc == 1!
+    pub fn vec_conj(self, item: Value) -> Value {
+        if self.is_ptr() {
+            let ptr = self.ptr();
+            let is_unique = unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
+            if is_unique {
+                if let HeapPayload::Vec(ref mut v) = unsafe { &mut (*ptr).payload } {
+                    FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                    v.push(item);
+                    return self;
+                }
+            }
+            if let HeapPayload::Vec(ref v) = unsafe { &(*ptr).payload } {
+                FBIP_CLONES.fetch_add(1, Ordering::Relaxed);
+                let mut next = Vec::with_capacity(v.len() + 1);
+                next.extend_from_slice(v);
+                next.push(item);
+                return Value::vec(next);
+            }
+        }
+        Value::vec(vec![item])
+    }
+
+    pub fn map_len(&self) -> usize {
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::ShapeMap { values, .. } => values.len(),
+                HeapPayload::ChampMap(node) => node.count,
+                _ => 0,
+            }
+        } else {
+            0
+        }
+    }
+
+    pub fn vec_len(&self) -> usize {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Vec(v) = &h.payload {
+                return v.len();
+            }
+        }
+        0
+    }
+}
+
+impl Clone for Value {
+    #[inline]
+    fn clone(&self) -> Self {
+        if self.is_ptr() {
+            unsafe {
+                (*self.ptr()).rc.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Self(self.0)
+    }
+}
+
+impl Drop for Value {
+    #[inline]
+    fn drop(&mut self) {
+        if self.is_ptr() {
+            let ptr = self.ptr();
+            unsafe {
+                if (*ptr).rc.fetch_sub(1, Ordering::Release) == 1 {
+                    std::sync::atomic::fence(Ordering::Acquire);
+                    drop(Box::from_raw(ptr));
+                }
+            }
+        }
+    }
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        if self.0 == other.0 {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (self.as_int(), other.as_int()) {
+            return a == b;
+        }
+        if let (Some(a), Some(b)) = (self.as_bigint(), other.as_bigint()) {
+            return a == b;
+        }
+        if let (Some(a), Some(b)) = (self.as_float(), other.as_float()) {
+            return a == b;
+        }
+        // Q3 cross-representation numeric equality (`1 == 1.0 == 1.00M`)
+        let ca = self.canonical_key();
+        let cb = other.canonical_key();
+        if ca.0 != self.0 || cb.0 != other.0 {
+            return ca == cb;
+        }
+        if let (Some(a), Some(b)) = (self.as_str_owned(), other.as_str_owned()) {
+            return a == b;
+        }
+        match (self.as_heap(), other.as_heap()) {
+            (Some(ha), Some(hb)) => match (&ha.payload, &hb.payload) {
+                (HeapPayload::Tuple(a), HeapPayload::Tuple(b)) => a == b,
+                (HeapPayload::Vec(a), HeapPayload::Vec(b)) => a == b,
+                (HeapPayload::Cons(ah, at), HeapPayload::Cons(bh, bt)) => ah == bh && at == bt,
+                (HeapPayload::Decimal(a), HeapPayload::Decimal(b)) => a == b,
+                (HeapPayload::Bytes { buf: ba, start: sa, len: la }, HeapPayload::Bytes { buf: bb, start: sb, len: lb }) => {
+                    ba[*sa as usize..(*sa + *la) as usize] == bb[*sb as usize..(*sb + *lb) as usize]
+                }
+                (HeapPayload::Set(a), HeapPayload::Set(b)) => {
+                    a.len() == b.len() && a.iter().all(|x| b.contains(x))
+                }
+                (HeapPayload::Pid(a), HeapPayload::Pid(b)) => a == b,
+                (HeapPayload::Ref(a), HeapPayload::Ref(b)) => a == b,
+                (HeapPayload::Port(a), HeapPayload::Port(b)) => a == b,
+                (HeapPayload::Socket(a), HeapPayload::Socket(b)) => a == b,
+                (HeapPayload::Regex(a), HeapPayload::Regex(b)) => a == b,
+                (
+                    HeapPayload::ShapeMap {
+                        shape: sa,
+                        values: va,
+                    },
+                    HeapPayload::ShapeMap {
+                        shape: sb,
+                        values: vb,
+                    },
+                ) if sa == sb => va == vb,
+                (
+                    HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. },
+                    HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. },
+                ) => {
+                    if self.map_len() != other.map_len() {
+                        return false;
+                    }
+                    let entries = self.map_entries();
+                    entries.iter().all(|(k, v)| {
+                        other.map_contains_key(k) && &other.map_get(k) == v
+                    })
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Value {}
+
+impl Hash for Value {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        if !self.is_ptr() {
+            self.0.hash(state);
+            return;
+        }
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::Int64(n) => {
+                    1u8.hash(state);
+                    n.hash(state);
+                }
+                HeapPayload::Str { buf, start, len } => {
+                    2u8.hash(state);
+                    buf[*start as usize..(*start + *len) as usize].hash(state);
+                }
+                HeapPayload::Bytes { buf, start, len } => {
+                    3u8.hash(state);
+                    buf[*start as usize..(*start + *len) as usize].hash(state);
+                }
+                HeapPayload::Tuple(xs) => {
+                    4u8.hash(state);
+                    xs.hash(state);
+                }
+                HeapPayload::Vec(xs) => {
+                    5u8.hash(state);
+                    xs.hash(state);
+                }
+                HeapPayload::Cons(hd, tl) => {
+                    6u8.hash(state);
+                    hd.hash(state);
+                    tl.hash(state);
+                }
+                HeapPayload::ShapeMap { shape, values } => {
+                    7u8.hash(state);
+                    shape.hash(state);
+                    values.hash(state);
+                }
+                HeapPayload::ChampMap(n) => {
+                    8u8.hash(state);
+                    n.count.hash(state);
+                }
+                HeapPayload::Closure { func_id, .. } => {
+                    9u8.hash(state);
+                    func_id.hash(state);
+                }
+                HeapPayload::BigInt(b) => {
+                    10u8.hash(state);
+                    b.hash(state);
+                }
+                HeapPayload::Decimal(d) => {
+                    11u8.hash(state);
+                    d.hash(state);
+                }
+                HeapPayload::AtomCell(c) => {
+                    12u8.hash(state);
+                    (Arc::as_ptr(c) as usize).hash(state);
+                }
+                HeapPayload::LazySeq(l) => {
+                    13u8.hash(state);
+                    (Arc::as_ptr(l) as usize).hash(state);
+                }
+                HeapPayload::Reduced(v) => {
+                    14u8.hash(state);
+                    v.hash(state);
+                }
+                HeapPayload::Set(xs) => {
+                    15u8.hash(state);
+                    xs.len().hash(state);
+                }
+                HeapPayload::Pid(id) => {
+                    16u8.hash(state);
+                    id.hash(state);
+                }
+                HeapPayload::Ref(id) => {
+                    17u8.hash(state);
+                    id.hash(state);
+                }
+                HeapPayload::Port(id) => {
+                    18u8.hash(state);
+                    id.hash(state);
+                }
+                HeapPayload::Socket(id) => {
+                    19u8.hash(state);
+                    id.hash(state);
+                }
+                HeapPayload::Regex(pat) => {
+                    20u8.hash(state);
+                    pat.hash(state);
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_nil() {
+            return write!(f, "nil");
+        }
+        if let Some(b) = self.as_bool() {
+            return write!(f, "{}", b);
+        }
+        if self.is_empty_list() {
+            return write!(f, "()");
+        }
+        if let Some(n) = self.as_int() {
+            return write!(f, "{}", n);
+        }
+        if let Some(fl) = self.as_float() {
+            return write!(f, "{}", fl);
+        }
+        if let Some(a) = self.as_atom() {
+            return write!(f, ":{}", atom_name(a));
+        }
+        if let Some(sym) = self.as_symbol() {
+            return write!(f, "{}", atom_name(sym));
+        }
+        if let Some(s) = self.as_str_owned() {
+            return write!(f, "{}", s);
+        }
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::Tuple(xs) => {
+                    write!(f, "{{")?;
+                    for (i, x) in xs.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{}", x)?;
+                    }
+                    write!(f, "}}")
+                }
+                HeapPayload::Vec(xs) => {
+                    write!(f, "[")?;
+                    for (i, x) in xs.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, " ")?;
+                        }
+                        write!(f, "{}", x)?;
+                    }
+                    write!(f, "]")
+                }
+                HeapPayload::Cons(hd, tl) => {
+                    write!(f, "({}", hd)?;
+                    let mut cur = tl.clone();
+                    loop {
+                        if cur.is_empty_list() {
+                            break;
+                        }
+                        if let Some(ch) = cur.as_heap() {
+                            if let HeapPayload::Cons(h2, t2) = &ch.payload {
+                                write!(f, " {}", h2)?;
+                                cur = t2.clone();
+                                continue;
+                            }
+                        }
+                        write!(f, " . {}", cur)?;
+                        break;
+                    }
+                    write!(f, ")")
+                }
+                HeapPayload::ShapeMap { shape, values } => {
+                    write!(f, "{{")?;
+                    for (i, (k, v)) in shape_keys(*shape).into_iter().zip(values.iter()).enumerate()
+                    {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, ":{} {}", atom_name(k), v)?;
+                    }
+                    write!(f, "}}")
+                }
+                HeapPayload::ChampMap(n) => {
+                    let mut all = Vec::with_capacity(n.count);
+                    n.collect_entries(&mut all);
+                    write!(f, "{{")?;
+                    for (i, (k, v)) in all.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{} {}", k, v)?;
+                    }
+                    write!(f, "}}")
+                }
+                HeapPayload::Bytes { len, .. } => write!(f, "#bytes<{}>", len),
+                HeapPayload::Closure { func_id, arity, .. } => {
+                    write!(f, "#fn<{}/{}>", func_id, arity)
+                }
+                HeapPayload::Int64(n) => write!(f, "{}", n),
+                HeapPayload::BigInt(b) => write!(f, "{}", b),
+                HeapPayload::Decimal(d) => write!(f, "{}", d),
+                HeapPayload::AtomCell(c) => write!(f, "#atom<{}>", c.lock().unwrap()),
+                HeapPayload::LazySeq(_) => write!(f, "#lazy-seq"),
+                HeapPayload::Reduced(v) => write!(f, "#reduced<{}>", v),
+                HeapPayload::Set(xs) => {
+                    write!(f, "#{{")?;
+                    for (i, x) in xs.iter().enumerate() {
+                        if i > 0 { write!(f, " ")?; }
+                        write!(f, "{}", x)?;
+                    }
+                    write!(f, "}}")
+                }
+                HeapPayload::Pid(id) => write!(f, "#pid<{}>", id),
+                HeapPayload::Ref(id) => write!(f, "#ref<{}>", id),
+                HeapPayload::Port(id) => write!(f, "#port<{}>", id),
+                HeapPayload::Socket(id) => write!(f, "#socket<{}>", id),
+                HeapPayload::Regex(pat) => write!(f, "#\"{}\"", pat),
+                HeapPayload::Str { .. } => unreachable!(),
+            }
+        } else {
+            write!(f, "#<unknown>")
+        }
+    }
+}
+
+impl fmt::Debug for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self)
+    }
+}

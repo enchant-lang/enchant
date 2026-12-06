@@ -1,0 +1,20 @@
+[package]
+name = "enchant-native"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "enchant-native"
+path = "src/main.rs"
+
+[dependencies]
+# Zero external crates! Direct in-process rlib linkage to Enchant's own native/*
+# engines (dual rlib/cdylib, default-features = false skips rustler/BEAM NIFs).
+datom_datalog = { path = "../native/datom_datalog", default-features = false }
+datom_vector = { path = "../native/datom_vector", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16
+panic = "abort"

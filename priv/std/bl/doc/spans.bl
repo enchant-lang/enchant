@@ -168,7 +168,7 @@
             lang (if (> (count toks) 1) (nth toks 1) "")
             base (assoc (closed r (find-row lines (inc r) (fn [x] (starts-with? (lc-trim x) "#+end_src"))) n)
                         :lang lang)]
-        (if (and (= lang "beam-lisp") (starts-with? (trim l) "#+begin_src"))
+        (if (and (or (= lang "enchant") (= lang "ec") (= lang "beam-lisp")) (starts-with? (trim l) "#+begin_src"))
           (merge base {:kind :cell} (src-attrs (subvec toks (min 2 (count toks)))))
           (assoc base :kind :prose-code)))
 
@@ -225,7 +225,7 @@
             base (closed r (find-row lines (inc r) (fn [x] (= "```" (trim x)))) (count lines))
             more (subvec toks 1)]
         (cond
-          (= lang "beam-lisp") (merge base {:kind :cell :lang lang} (md-attrs more))
+          (or (= lang "enchant") (= lang "ec") (= lang "beam-lisp")) (merge base {:kind :cell :lang lang} (md-attrs more))
           (= lang "bl-result") (assoc base :kind :result :id (if (empty? more) "" (first more)))
           :else (assoc base :kind :prose-code :lang lang))))))
 

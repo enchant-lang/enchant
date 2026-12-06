@@ -290,12 +290,16 @@
    literate `.bl.md` / `.bl.org` sources."
   [root]
   (erlang/++
-    (Path/wildcard (Path/join root "priv/boot/*.bl"))
+    (Path/wildcard (Path/join root "priv/boot/*.ec"))
     (erlang/++
-      (Path/wildcard (Path/join root "priv/std/multi.bl"))
+      (Path/wildcard (Path/join root "priv/boot/*.bl"))
       (erlang/++
-        (Path/wildcard (Path/join root "priv/boot/*.bl.md"))
-        (Path/wildcard (Path/join root "priv/boot/*.bl.org"))))))
+        (Path/wildcard (Path/join root "priv/std/multi.bl"))
+        (erlang/++
+          (Path/wildcard (Path/join root "priv/boot/*.ec.org"))
+          (erlang/++
+            (Path/wildcard (Path/join root "priv/boot/*.bl.md"))
+            (Path/wildcard (Path/join root "priv/boot/*.bl.org"))))))))
 
 (defn build_args
   "The argument map `build/run` takes, key for key as the Elixir twin built it.

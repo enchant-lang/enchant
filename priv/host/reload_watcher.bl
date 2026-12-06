@@ -254,7 +254,7 @@
           (let [raw (File/read! path)]
             (cond
               (String/ends_with? path ".bl.md") (BeamLisp.Loader/doc_source raw :md)
-              (String/ends_with? path ".bl.org") (BeamLisp.Loader/doc_source raw :org)
+              (or (String/ends_with? path ".ec.org") (String/ends_with? path ".bl.org")) (BeamLisp.Loader/doc_source raw :org)
               :else raw)))
         notify
         (fn [result path st]
@@ -316,7 +316,7 @@
           (let [raw (File/read! path)]
             (cond
               (String/ends_with? path ".bl.md") (BeamLisp.Loader/doc_source raw :md)
-              (String/ends_with? path ".bl.org") (BeamLisp.Loader/doc_source raw :org)
+              (or (String/ends_with? path ".ec.org") (String/ends_with? path ".bl.org")) (BeamLisp.Loader/doc_source raw :org)
               :else raw)))
         notify
         (fn [result path st]
@@ -403,7 +403,7 @@
                       (maps/put :debounce_warned true
                         (maps/put :debounce_ref nil (maps/put :debounce nil st))))))))))
         watches?
-        (fn [path] (String/ends_with? path (list ".bl" ".bl.md" ".bl.org" ".clj" ".cljc")))
+        (fn [path] (String/ends_with? path (list ".ec" ".ec.org" ".bl" ".bl.md" ".bl.org" ".clj" ".cljc")))
         defer
         (fn [path st]
           (let [r (arm (maps/put :pending (maps/put path true (maps/get :pending st)) st))]
