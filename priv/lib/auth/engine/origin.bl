@@ -6,8 +6,8 @@
 ; no notion of "which block asserted me". Biscuit's security rests on
 ; exactly that notion: a fact's ORIGIN — the block that produced it —
 ; determines which rules may see it. This file adds origin to the fact and
-; the trust filter to the scan, reusing datom's pure unification
-; primitive (`unify-term`) for the matching itself.
+; the trust filter to the scan, preserving datom's unification semantics
+; while indexing facts by [predicate-name arity] for O(bucket) matching.
 ;
 ; This is the deliberate answer to the "origin seam" fork in PLAN-041:
 ; origin-scoping lives HERE, in auth, not as a hook inside datom's engine.
@@ -17,8 +17,7 @@
 ; authorization. Forcing them through the store resolver would mean
 ; materialising a datom db per request (absurd, and an atom hazard on every
 ; symbol) or an invasive hook on datom's hot path for a feature only auth
-; uses. What reuses cleanly is `unify-term` — pure, store-independent — and
-; that is exactly what this evaluator calls.
+; uses.
 ;
 ; ── Block scoping, precisely (from the spec) ─────────────────────────
 ;
@@ -61,48 +60,53 @@
 ;;
 ;; A fact is `{:tuple ["right" "file1" "read"] :origin <block-id>}`. The
 ;; tuple is the datom-shaped flat vector `dl/predicate->tuple` produces;
-;; origin is the block that asserted it. The set is a plain vector — small
-;; (a token has tens of facts, not millions), so a linear scan filtered by
-;; trust is both correct and fast enough; there is no store to index.
+;; origin is the block that asserted it.
+;;
+;; Callers may pass either a plain vector of facts OR an indexed fact store
+;; built by `index-facts` (`{:facts [...] :by-pred {[name arity] [fact ...]}}`).
+;; Indexed stores avoid scanning unrelated predicates during authorization
+;; checks and policy evaluation, while preserving full compatibility with
+;; plain-vector callers.
 
 (defn fact
   "A fact tuple tagged with its origin block id."
   [tuple origin]
   {:tuple tuple :origin origin})
 
-(defn- visible
-  "The facts in `facts` whose origin is trusted by `trusted` set."
-  [facts trusted]
-  (filterv (fn [f] (contains? trusted (:origin f))) facts))
+(defn indexed?
+  "Whether `facts` is a pre-indexed fact store."
+  [facts]
+  (and (map? facts) (contains? facts :by-pred)))
+
+(defn add-facts
+  "Append `more` facts to an indexed fact store, returning an updated indexed
+   fact store. O(count more) — leaves existing predicate buckets untouched."
+  [indexed more]
+  (if (empty? more)
+    indexed
+    (let [by-pred (reduce (fn [m f]
+                            (let [t (:tuple f)
+                                  k [(nth t 0) (count t)]]
+                              (assoc m k (conj (or (get m k) []) f))))
+                          (:by-pred indexed)
+                          more)]
+      {:facts (into (:facts indexed) more)
+       :by-pred by-pred})))
+
+(defn index-facts
+  "Index a vector of origin-tagged facts by `[predicate-name arity]` for
+   O(bucket) lookup in `eval-body` and `query-matches?`. Idempotent."
+  [facts]
+  (if (indexed? facts)
+    facts
+    (add-facts {:facts [] :by-pred {}} facts)))
+
+(defn raw-facts
+  "The underlying vector of facts from either a vector or an indexed store."
+  [facts]
+  (if (indexed? facts) (:facts facts) facts))
 
 ;; ── unification against a fact ──────────────────────────────────────
-
-(defn- unify-tuple
-  "Extend `bindings` so query `pattern` (a tuple whose terms may be
-   `{:var N}`) matches fact `tuple`, or nil.
-
-   Position by position, reusing datom's `unify-term`: a variable binds or
-   must agree, a constant must equal. The predicate NAME is position 0 and
-   unifies like any other term, so a query with a fixed name only matches
-   facts of that name. Arities must match — a 2-term query never matches a
-   3-term fact."
-  [bindings pattern tuple]
-  (if (not (= (count pattern) (count tuple)))
-    nil
-    (loop [i 0
-           b bindings]
-      (if (>= i (count pattern))
-        b
-        (let [term (nth pattern i)
-              ;; a Biscuit variable {:var N} becomes the symbol datom's
-              ;; unifier expects; a constant passes straight through.
-              dt (if (and (map? term) (contains? term :var))
-                   (var->sym (:var term))
-                   term)
-              b' (dq/unify-term b dt (nth tuple i))]
-          (if (nil? b')
-            nil
-            (recur (+ i 1) b')))))))
 
 (defn var->sym
   "A Biscuit variable index as a datom query variable symbol.
@@ -114,62 +118,107 @@
   [n]
   (symbol (str "?v" n)))
 
+(defn- compile-pattern
+  "Pre-compile a decoded predicate `{:name :terms}` once per body step so
+   variable symbols are allocated once rather than per candidate fact."
+  [pred]
+  (let [pattern (dl/predicate->tuple pred)
+        arity (count pattern)
+        pred-name (nth pattern 0)
+        slots (loop [i 1 acc []]
+                (if (>= i arity)
+                  acc
+                  (let [term (nth pattern i)]
+                    (cond
+                      (and (map? term) (contains? term :var))
+                        (recur (+ i 1) (conj acc [:var (var->sym (:var term))]))
+                      (and (symbol? term) (= "_" (name term)))
+                        (recur (+ i 1) (conj acc [:blank nil]))
+                      (and (symbol? term) (String/starts_with? (name term) "?"))
+                        (recur (+ i 1) (conj acc [:var term]))
+                      :else
+                        (recur (+ i 1) (conj acc [:const term]))))))]
+    {:name pred-name :arity arity :slots slots}))
+
+(defn- unify-compiled
+  "Extend `bindings` so compiled predicate `compiled` matches `tuple`, or nil.
+   Assumes `tuple` already matched `(:name compiled)` and `(:arity compiled)`."
+  [bindings slots tuple]
+  (let [n (count slots)]
+    (loop [i 0 b bindings]
+      (if (>= i n)
+        b
+        (let [slot (nth slots i)
+              kind (nth slot 0)
+              val (nth tuple (+ i 1))]
+          (cond
+            (= kind :var)
+              (let [sym (nth slot 1)]
+                (if (contains? b sym)
+                  (if (= (get b sym) val)
+                    (recur (+ i 1) b)
+                    nil)
+                  (recur (+ i 1) (assoc b sym val))))
+            (= kind :const)
+              (if (= (nth slot 1) val)
+                (recur (+ i 1) b)
+                nil)
+            :else
+              (recur (+ i 1) b)))))))
+
 ;; ── evaluating a rule body ──────────────────────────────────────────
 
-(defn- match-predicate
-  "Every extension of `bindings` under which body-predicate `pred`
-   (a decoded `{:name :terms}`) holds against the trusted `facts`.
-
-   The predicate is flattened to a query tuple and unified against every
-   visible fact. Returns a vector of extended binding maps — the standard
-   datalog 'join one more predicate' step."
-  [facts bindings pred]
-  (let [pattern (dl/predicate->tuple pred)]
-    (filterv some?
-             (mapv (fn [f] (unify-tuple bindings pattern (:tuple f))) facts))))
+(defn- candidates-for
+  "Trusted facts matching `compiled`'s predicate name and arity."
+  [facts trusted compiled]
+  (let [pred-name (:name compiled)
+        arity (:arity compiled)]
+    (if (and (indexed? facts) (string? pred-name))
+      (let [bucket (get (:by-pred facts) [pred-name arity])]
+        (if (empty? bucket)
+          []
+          (filterv (fn [f] (contains? trusted (:origin f))) bucket)))
+      (filterv (fn [f]
+                 (and (contains? trusted (:origin f))
+                      (let [t (:tuple f)]
+                        (and (= (count t) arity)
+                             (= (nth t 0) pred-name)))))
+               (raw-facts facts)))))
 
 (defn eval-body
   "All binding sets satisfying a rule `body` (a vector of predicates) over
    `facts` visible under `trusted`.
 
    A fold over the body: start with one empty binding, and for each
-   predicate expand every surviving binding by every fact it matches. This
-   is naive bottom-up datalog — correct and clear; the fact sets are tiny,
-   so the naive join is the right complexity trade. Expressions are applied
-   by the caller (`auth.engine.expr`) after the predicates bind the
+   predicate expand every surviving binding by every matching trusted fact.
+   When `facts` is indexed (`index-facts`), each predicate looks up only its
+   `[name arity]` bucket instead of scanning every fact. Expressions are
+   applied by the caller (`auth.engine.expr`) after the predicates bind the
    variables they read."
   [facts trusted body]
-  (let [vis (visible facts trusted)]
-    (reduce (fn [binding-sets pred]
-              (into [] (mapcat (fn [b] (match-predicate vis b pred)) binding-sets)))
-            [{}]
-            body)))
+  (if (empty? body)
+    [{}]
+    (loop [idx 0
+           binding-sets [{}]]
+      (if (or (>= idx (count body)) (empty? binding-sets))
+        binding-sets
+        (let [compiled (compile-pattern (nth body idx))
+              cands (candidates-for facts trusted compiled)
+              slots (:slots compiled)
+              next-bindings
+                (if (empty? cands)
+                  []
+                  (reduce (fn [acc b]
+                            (reduce (fn [acc2 f]
+                                      (let [ext (unify-compiled b slots (:tuple f))]
+                                        (if (nil? ext) acc2 (conj acc2 ext))))
+                                    acc
+                                    cands))
+                          []
+                          binding-sets))]
+          (recur (+ idx 1) next-bindings))))))
 
 ;; ── rule application (fact generation) ──────────────────────────────
-
-(defn apply-rule
-  "The facts a `rule` generates, each tagged with `block-id` as origin.
-
-   For every binding that satisfies the body, instantiate the head by
-   substituting bound variables — producing a new fact. A rule's generated
-   facts take the rule's OWN block as origin (per spec), which is what
-   keeps a generated right from silently escaping its block's scope.
-
-   `expr-ok?` is a predicate the caller supplies to apply the rule's
-   expressions to a binding; a binding that fails an expression generates
-   no fact. Defaulting it to always-true lets rules with no expressions
-   work unchanged."
-  [facts rule block-id expr-ok?]
-  (let [trusted (rule-trust rule block-id)
-        bindings (eval-body facts trusted (:body rule))
-        head (:head rule)]
-    (into []
-          (mapcat
-            (fn [b]
-              (if (expr-ok? b)
-                [(fact (instantiate head b) block-id)]
-                []))
-            bindings))))
 
 (defn rule-trust
   "The trusted-origin set for `rule` in `block-id`.
@@ -201,6 +250,29 @@
                   term))
               (:terms head))))
 
+(defn apply-rule
+  "The facts a `rule` generates, each tagged with `block-id` as origin.
+
+   For every binding that satisfies the body, instantiate the head by
+   substituting bound variables — producing a new fact. A rule's generated
+   facts take the rule's OWN block as origin (per spec), which is what
+   keeps a generated right from silently escaping its block's scope.
+
+   `expr-ok?` is a predicate the caller supplies to apply the rule's
+   expressions to a binding; a binding that fails an expression generates
+   no fact. Defaulting it to always-true lets rules with no expressions
+   work unchanged."
+  [facts rule block-id expr-ok?]
+  (let [trusted (rule-trust rule block-id)
+        bindings (eval-body facts trusted (:body rule))
+        head (:head rule)]
+    (reduce (fn [acc b]
+              (if (expr-ok? b)
+                (conj acc (fact (instantiate head b) block-id))
+                acc))
+            []
+            bindings)))
+
 ;; ── saturation ──────────────────────────────────────────────────────
 
 (defn saturate
@@ -213,31 +285,36 @@
    rule to its block id (its origin and scope); `expr-eval` applies its
    expressions.
 
-   Naive (re-runs every rule each round) rather than semi-naive: token
-   rule sets are tiny, so the simpler fixpoint is the right call and reads
-   as the definition of datalog closure."
+   Returns the same representation it was given (indexed store or plain
+   vector). When `rules` is empty, returns `facts` immediately with zero
+   work."
   [facts rules rule-block expr-eval]
-  (loop [current facts]
-    (let [generated (into []
-                          (mapcat (fn [r]
-                                    (apply-rule current r (rule-block r)
-                                                (fn [b] (expr-eval r b))))
-                                  rules))
-          novel (filterv (fn [f] (not (contains-fact? current f))) generated)]
-      (if (empty? novel)
-        current
-        (recur (into current novel))))))
-
-(defn- contains-fact?
-  "Whether `facts` already holds a fact with the same tuple AND origin.
-
-   Origin is part of identity here: the same tuple asserted by two blocks
-   is two facts, because scope treats them differently. Dedup on tuple
-   alone would merge them and leak one block's fact into another's scope."
-  [facts f]
-  (some? (some (fn [g] (and (= (:tuple g) (:tuple f))
-                            (= (:origin g) (:origin f))))
-               facts)))
+  (if (empty? rules)
+    facts
+    (let [want-indexed? (indexed? facts)
+          idx0 (index-facts facts)
+          seen0 (reduce (fn [s f] (conj s [(:tuple f) (:origin f)]))
+                        #{}
+                        (:facts idx0))]
+      (loop [current idx0
+             seen seen0]
+        (let [generated (reduce (fn [acc r]
+                                  (into acc (apply-rule current r (rule-block r)
+                                                        (fn [b] (expr-eval r b)))))
+                                []
+                                rules)
+              step (reduce (fn [st f]
+                             (let [k [(:tuple f) (:origin f)]]
+                               (if (contains? (:seen st) k)
+                                 st
+                                 {:seen (conj (:seen st) k)
+                                  :novel (conj (:novel st) f)})))
+                           {:seen seen :novel []}
+                           generated)
+              novel (:novel step)]
+          (if (empty? novel)
+            (if want-indexed? current (:facts current))
+            (recur (add-facts current novel) (:seen step))))))))
 
 ;; ── querying (checks and policies) ──────────────────────────────────
 
@@ -248,10 +325,17 @@
    A check passes when its query matches; a policy fires when its query
    matches. Both reduce to 'does this rule body have a satisfying binding',
    which is this predicate. Expressions filter bindings before the answer
-   is taken, so a query with an expression that no binding satisfies
-   correctly reports no match."
+   is taken, short-circuiting on the first satisfying binding."
   [facts rule block-id expr-eval]
   (let [trusted (rule-trust rule block-id)
-        bindings (eval-body facts trusted (:body rule))
-        surviving (filterv (fn [b] (expr-eval rule b)) bindings)]
-    (not (empty? surviving))))
+        bindings (eval-body facts trusted (:body rule))]
+    (if (empty? bindings)
+      false
+      (if (empty? (:exprs rule))
+        true
+        (loop [i 0]
+          (if (>= i (count bindings))
+            false
+            (if (expr-eval rule (nth bindings i))
+              true
+              (recur (+ i 1)))))))))

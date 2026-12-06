@@ -4,7 +4,7 @@
  (:require [datom.query.rank-plan :as plan] [datom.query.rank-index :as rank] [datom.query.engine :as engine]
            [datom.query.rank-build :as build] [datom.query.rank-demand :as demand] [datom.conn :as conn]
            [datom.db :as db] [datom.store :as store]
-           [proc.table :as table] [data.bounded-cache :as cache]))
+           [proc.table :as table] [data.bounded-cache :as cache] [datom.attr-marks :as read-marks]))
 (def JOBS :datom.query.rank-workers)
 (def MAX-WORKERS 4)
 (def MAX-STEPS 100000)
@@ -88,6 +88,15 @@
             (nil? (:budget opts)))
   (when-let [p (plan/descriptor query (db/schema-of database) inputs (:order-by opts))]
    (let [s (db/store-of database) id (build/ident p) h (rank/header s id)
+         _ (when (read-marks/tracking?)
+             (let [sid (store/identity-of s)]
+               (if (keyword? (:order-attr p))
+                 (read-marks/record-attr! sid (:order-attr p))
+                 (read-marks/record-all! sid))
+               (when-let [fa (:filter-attr p)]
+                 (if (keyword? fa)
+                   (read-marks/record-attr! sid fa)
+                   (read-marks/record-all! sid)))))
          started (erlang/monotonic_time :microsecond)
          stamp (when h (build/code-stamp))
          result (when (and stamp (= stamp (:writer-code h)))
@@ -110,7 +119,12 @@
             (= 'count (first (second query))))
  (when-let [p (plan/descriptor query (db/schema-of database) inputs nil)]
   (when (= :count (:kind p))
-   (let [s (db/store-of database) stamp (build/code-stamp)]
+   (let [s (db/store-of database) stamp (build/code-stamp)
+         _ (when (read-marks/tracking?)
+             (let [sid (store/identity-of s)]
+               (if (keyword? (:filter-attr p))
+                 (read-marks/record-attr! sid (:filter-attr p))
+                 (read-marks/record-all! sid))))]
     (when stamp
      (first (keep (fn [id]
                     (let [h (rank/header s id)

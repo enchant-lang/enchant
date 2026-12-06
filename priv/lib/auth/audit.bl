@@ -27,8 +27,7 @@
 
 (ns auth.audit
   (:require [auth.biscuit.codec :as codec]
-            [auth.biscuit.crypto :as crypto]
-            [auth.biscuit.datalog :as dl]
+            [auth.authorizer :as authorizer]
             [auth.rls :as rls]
             [datom]))
 
@@ -102,10 +101,8 @@
    verifies under `root-pub`. Facts from an unverified token are
    fiction; this accessor refuses to read them. nil on forgery."
   [root-pub token]
-  (if (crypto/verify root-pub token)
-    (mapv dl/predicate->tuple
-          (:facts (dl/decode-block (:data (:authority token)))))
-    nil))
+  (when-let [prepared (authorizer/prepare root-pub token)]
+    (:authority-tuples prepared)))
 
 (defn principal
   "The principal a verified token speaks for: the argument of its first

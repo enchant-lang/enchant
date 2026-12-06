@@ -1,6 +1,7 @@
 ;; Pure proof for reusing an attribute artifact; unknown and future means miss.
 (ns datom.cache-validity
-  (:require [datom.schema] [datom.index :as index] [datom.db :as db] [datom.store :as store] [datom.attr-basis :as marks]
+  (:require [datom.schema] [datom.index :as index] [datom.db :as db] [datom.store :as store]
+            [datom.attr-basis :as marks] [datom.attr-marks :as read-marks]
             [datom.query.relation :as relation] [data.provenance :as provenance]))
 
 (defn reusable?
@@ -59,3 +60,122 @@
                                  (and (erlang/is_integer t) (<= 0 t basis)))) stamps)
           (when-let [providers (relation/stored-attributes-stamp attrs)]
             (when-let [generation (definition-stamp)] [generation stamps providers]))))))))
+
+
+(def ^:private COUNT-RANGE-LIMIT 1000000000)
+
+(defn- scan-attr-of [index components]
+  (cond
+    (or (= index :aevt) (= index :avet))
+      (when (and (seq components) (keyword? (first components))) (first components))
+    (or (= index :eavt) (= index :vaet))
+      (when (and (seq components) (seq (rest components)) (keyword? (second components)))
+        (second components))
+    :else nil))
+
+(defn count-datoms
+  "Count visible datoms matching `(index & components)` in `db`.
+
+   When `db` is a plain current latest view over an append-only attribute
+   (proven never retracted or excised via `datom.attr-basis/append-only-attr?`),
+   uses the native key-only `datom.store/count-range` scan with zero value
+   decoding or tuple allocation. Fails closed to `(count (datom.db/datoms ...))`
+   for retracted attributes, legacy untracked stores, historical/valid-time
+   views, or non-transparent store wrappers.
+
+   Always records the read footprint in `datom.attr-marks` when tracking."
+  [db index & components]
+  (let [s (db/store-of db)
+        sid (store/identity-of s)
+        attr (scan-attr-of index components)]
+    (when (and (read-marks/tracking?) (not (read-marks/raw-suppressed?)))
+      (if (some? attr)
+        (read-marks/record-attr! sid attr)
+        (read-marks/record-all! sid)))
+    (let [fast? (and (some? attr)
+                     (= :current (:filter-mode db))
+                     (nil? (:since-t db))
+                     (nil? (:valid-at db))
+                     (nil? (:valid-between db))
+                     (= sid (store/capability-target s))
+                     (marks/append-only-attr? s attr))]
+      (if fast?
+        (let [mark (marks/write-basis-t-for s attr nil)
+              bt (db/basis-t db)]
+          (cond
+            (and (erlang/is_integer mark) (<= mark bt))
+              (let [lo (apply index/key-prefix index (or components '()))
+                    hi (index/prefix-end lo)
+                    res (store/count-range s lo hi COUNT-RANGE-LIMIT)]
+                (if (:capped? res)
+                  (count (apply db/datoms db index components))
+                  (:count res)))
+            (nil? mark)
+              ;; Never written: verify 0 raw keys in O(1) before falling back.
+              (let [lo (apply index/key-prefix index (or components '()))
+                    hi (index/prefix-end lo)
+                    res (store/count-range s lo hi 1)]
+                (if (and (= 0 (:count res)) (not (:capped? res)))
+                  0
+                  (count (apply db/datoms db index components))))
+            :else
+              (count (apply db/datoms db index components))))
+        (count (apply db/datoms db index components))))))
+
+(defn record-read-attrs!
+  "Replay a closed attribute set into the process-local read-footprint tracker
+   when active (used on `:datom.query.results` cache hits so enclosing
+   `datom/memo` and LiveView auto-narrowing never miss cached query reads)."
+  [database attrs]
+  (when (and (read-marks/tracking?) (not (read-marks/raw-suppressed?)) (seq attrs))
+    (let [sid (store/identity-of (db/store-of database))]
+      (doseq [a attrs]
+        (read-marks/record-attr! sid a)))))
+
+(defn first-datom
+  "Return the first visible datom matching `(index & components)` in `db`, or nil.
+
+   When `db` is a plain current view over an append-only attribute (proven
+   never retracted or excised via `datom.attr-basis/append-only-attr?`), reads
+   a single raw datom via `datom.store/page-datoms` (`limit = 1`) in O(1)
+   without scanning the column. Fails closed to `(first (apply db/datoms ...))`
+   on retracted, historical, or non-transparent views. Always records the read
+   footprint in `datom.attr-marks` when tracking."
+  [db index & components]
+  (let [s (db/store-of db)
+        sid (store/identity-of s)
+        attr (scan-attr-of index components)]
+    (when (and (read-marks/tracking?) (not (read-marks/raw-suppressed?)))
+      (if (some? attr)
+        (read-marks/record-attr! sid attr)
+        (read-marks/record-all! sid)))
+    (let [fast? (and (some? attr)
+                     (= :current (:filter-mode db))
+                     (nil? (:since-t db))
+                     (nil? (:valid-at db))
+                     (nil? (:valid-between db))
+                     (= sid (store/capability-target s))
+                     (marks/append-only-attr? s attr))]
+      (if fast?
+        (let [mark (marks/write-basis-t-for s attr nil)
+              bt (db/basis-t db)]
+          (cond
+            (and (erlang/is_integer mark) (<= mark bt))
+              (let [lo (apply index/key-prefix index (or components '()))
+                    hi (index/prefix-end lo)
+                    page (store/page-datoms s lo nil hi 1)
+                    ds (:datoms page)]
+                (cond
+                  (and (empty? ds) (= true (:end? page))) nil
+                  (and (seq ds) (= true (nth (first ds) 4)) (<= (nth (first ds) 3) bt)) (first ds)
+                  :else (first (apply db/datoms db index components))))
+            (nil? mark)
+              (let [lo (apply index/key-prefix index (or components '()))
+                    hi (index/prefix-end lo)
+                    page (store/page-datoms s lo nil hi 1)]
+                (if (and (empty? (:datoms page)) (= true (:end? page)))
+                  nil
+                  (first (apply db/datoms db index components))))
+            :else
+              (first (apply db/datoms db index components))))
+        (first (apply db/datoms db index components))))))

@@ -1,0 +1,171 @@
+;; Tests for automatic LiveView read-footprint subscription narrowing
+;; and single-render SSR -> WebSocket hydration.
+(ns live.auto-narrow-and-hydrate-test
+  (:require [live.app :as app]
+            [live.socket :as sock]
+            [datom :as d]))
+
+(def SCHEMA
+  [{:db/ident :task/title :db/valueType :db.type/string}
+   {:db/ident :task/done  :db/valueType :db.type/boolean}
+   {:db/ident :audit/note :db/valueType :db.type/string}])
+
+(defn- drain []
+  (loop [frames []]
+    (let [frame (receive [:mount html features] [:mount html features]
+                         [:hydrate features] [:hydrate features]
+                         [:patch ops] [:patch ops]
+                         [:style css] [:style css]
+                         (after 80 nil))]
+      (if frame (recur (conj frames frame)) frames))))
+
+(defn- extract-ssr-id [html]
+  (let [marker "<meta name=\"live-ssr\" content=\""
+        i (index-of html marker)]
+    (when (some? i)
+      (let [start (+ i (count marker))
+            tail (subs html start (count html))
+            end (index-of tail "\"")]
+        (when (some? end) (subs tail 0 end))))))
+
+(deftest auto-narrow-skips-unrelated-commits-and-wakes-on-read-attrs
+  (let [conn (d/connect SCHEMA)
+        renders (atom 0)
+        application {:worlds (fn [_ _] {:main (d/db conn)})
+                     :observe (fn [_] [conn])
+                     :routes [["/" (fn [{:keys [db locals]}]
+                                     (swap! renders inc)
+                                     (let [m (db :main)
+                                           mode (get locals :mode :titles)]
+                                       (if (= mode :wild)
+                                         [:main (str "bt=" (d/basis-t m))]
+                                         (let [ts (mapv first (d/q '[:find ?t :where [?e :task/title ?t]] m))]
+                                           [:main (str "n=" (count ts))]))))]]}
+        init {:app application :me "viewer" :route "/" :shared conn :observe [conn]
+              :sid (str "narrow-" (erlang/unique_integer (list :positive))) :mounted? false}
+        ws ((:init app/ws-handlers) init)
+        pid (get-in ws [1 :srv])]
+    (try
+      (is (some #(= :mount (first %)) (drain)))
+      (is (= 1 @renders))
+      ;; Unrelated write to :audit/note MUST NOT trigger a re-render!
+      (d/transact! conn [{:db/id -1 :audit/note "noise-1"}])
+      (is (= [] (drain)))
+      (is (= 1 @renders) "unrelated attribute commit must not re-render screen")
+      ;; Writing to :task/title (even from previously-empty query!) MUST wake immediately!
+      (d/transact! conn [{:db/id -1 :task/title "First task"}])
+      (let [frames (drain)]
+        (is (some #(= :patch (first %)) frames) "read attribute commit wakes screen")
+        (is (= 2 @renders)))
+      ;; Another unrelated write still skipped
+      (d/transact! conn [{:db/id -1 :audit/note "noise-2"}])
+      (is (= [] (drain)))
+      (is (= 2 @renders))
+      ;; Switching to a view that reads datom/basis-t widens back to :all (fail closed)!
+      (call pid [:event [:assign :mode :wild]])
+      (drain)
+      (let [before @renders]
+        (d/transact! conn [{:db/id -1 :audit/note "wakes-wild"}])
+        (is (some #(= :patch (first %)) (drain)) "basis-t view fails closed to :all")
+        (is (= (inc before) @renders)))
+      ;; Manual :attrs on listen-options remains forbidden by design
+      (is (thrown? (sock/listen-options {:attrs #{:task/title}})))
+      (finally
+        (stop pid)
+        (d/close! conn)
+        (drain)))))
+
+(deftest ssr-handoff-eliminates-double-render-and-falls-back-when-stale
+  (let [conn (d/connect SCHEMA)
+        renders (atom 0)
+        application {:worlds (fn [_ _] {:main (d/db conn)})
+                     :observe (fn [_] [conn])
+                     :shared-conn conn
+                     :routes [["/board" (fn [{:keys [db query]}]
+                                          (swap! renders inc)
+                                          (let [ts (mapv first (d/q '[:find ?t :where [?e :task/title ?t]] (db :main)))]
+                                            [:main {:data-q (pr-str query)} (str "tasks=" (count ts))]))]]}
+        render-page (fn [me route]
+                      (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "live.app" "render-page")
+                                             (list application me route)))]
+    (try
+      ;; Case 1: Fresh SSR -> WS hydrates in place with ZERO second render!
+      (d/transact! conn [{:db/id -1 :task/title "Initial"}])
+      (let [html (render-page "alice" "/board")
+            ssr-id (extract-ssr-id html)]
+        (is (some? ssr-id) "SSR embeds live-ssr handoff token")
+        (is (= 1 @renders))
+        ;; Even an unrelated commit between SSR and WS keeps handoff fresh!
+        (d/transact! conn [{:db/id -1 :audit/note "between-ssr-and-ws"}])
+        (let [ws ((:init app/ws-handlers)
+                  {:app application :me "alice" :route "/board" :shared conn :observe [conn]
+                   :sid (str "ssr-ok-" (erlang/unique_integer (list :positive)))
+                   :mounted? false :ssr-id ssr-id})
+              pid (get-in ws [1 :srv])
+              frames (drain)]
+          (try
+            (is (= 1 @renders) "WS hydration must NOT re-render the screen")
+            (is (some #(= :hydrate (first %)) frames) "fresh handoff sends [:hydrate]")
+            (is (not (some #(= :mount (first %)) frames)) "fresh handoff skips [:mount]")
+            ;; Subscriptions are still live after hydration!
+            (d/transact! conn [{:db/id -1 :task/title "Added after hydrate"}])
+            (is (some #(= :patch (first %)) (drain)))
+            (is (= 2 @renders))
+            (finally (stop pid) (drain)))))
+
+      ;; Case 2: Read attribute mutated between SSR and WS -> falls back to full [:mount]!
+      (reset! renders 0)
+      (let [html (render-page "alice" "/board")
+            ssr-id (extract-ssr-id html)]
+        (is (= 1 @renders))
+        (d/transact! conn [{:db/id -1 :task/title "Changed before WS"}])
+        (let [ws ((:init app/ws-handlers)
+                  {:app application :me "alice" :route "/board" :shared conn :observe [conn]
+                   :sid (str "ssr-stale-" (erlang/unique_integer (list :positive)))
+                   :mounted? false :ssr-id ssr-id})
+              pid (get-in ws [1 :srv])
+              frames (drain)]
+          (try
+            (is (= 2 @renders) "stale handoff re-renders fresh data")
+            (is (some #(= :mount (first %)) frames) "stale handoff sends [:mount]")
+            (finally (stop pid) (drain)))))
+
+      ;; Case 3: Different principal CANNOT adopt another principal's SSR handoff!
+      (reset! renders 0)
+      (let [html (render-page "alice" "/board")
+            ssr-id (extract-ssr-id html)
+            ws ((:init app/ws-handlers)
+                {:app application :me "bob" :route "/board" :shared conn :observe [conn]
+                 :sid (str "ssr-other-" (erlang/unique_integer (list :positive)))
+                 :mounted? false :ssr-id ssr-id})
+            pid (get-in ws [1 :srv])
+            frames (drain)]
+        (try
+          (is (= 2 @renders) "different principal cannot reuse alice's SSR handoff")
+          (is (some #(= :mount (first %)) frames))
+          (finally (stop pid) (drain))))
+
+      ;; Case 4: Custom :shell that ignores its style-html arg (like Practice's
+      ;; patch/shell) still gets <meta name="live-ssr"> injected before </head>
+      ;; and hydrates in place with zero second render!
+      (reset! renders 0)
+      (let [custom-app (assoc application :shell
+                         (fn [title body _ignored-style]
+                           (str "<!doctype html><html><head><title>" title "</title></head>"
+                                "<body><div id=\"live-root\">" body "</div></body></html>")))
+            html (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "live.app" "render-page")
+                                        (list custom-app "alice" "/board"))
+            ssr-id (extract-ssr-id html)]
+        (is (some? ssr-id) "custom :shell ignoring style-html still gets live-ssr meta")
+        (is (= 1 @renders))
+        (let [ws ((:init app/ws-handlers)
+                  {:app custom-app :me "alice" :route "/board" :shared conn :observe [conn]
+                   :sid (str "ssr-custom-" (erlang/unique_integer (list :positive)))
+                   :mounted? false :ssr-id ssr-id})
+              pid (get-in ws [1 :srv])
+              frames (drain)]
+          (try
+            (is (= 1 @renders) "custom :shell hydrates with zero second render")
+            (is (some #(= :hydrate (first %)) frames))
+            (finally (stop pid) (drain)))))
+      (finally (d/close! conn)))))

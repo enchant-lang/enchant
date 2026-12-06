@@ -12,11 +12,15 @@
         read-only (and (map? f) (fp/pure? f))
         independent (and read-only (empty? f) (empty? (:latent s)) (not conditional))
         sort (smt/sort-of-tags (:returns s))]
-    {:version VERSION :summary s :read-only (boolean read-only) :state-independent (boolean independent)
-     :conditional (boolean conditional) :terminates (:terminates s) :return-sort sort
-     :native-candidate (boolean (and independent (:terminates s) (not= :unknown sort)))
-     :reuse (cond (or (not read-only) conditional (seq (:latent s))) :refused
-                  (empty? f) :value-candidate :else :versioned-candidate)}))
+    (let [dreads (when (map? f) (fp/datom-reads f))
+          memo-safe (boolean (and read-only (not conditional) (empty? (:latent s))
+                                  (:terminates s) (fp/pure-datom-read? f)))]
+      {:version VERSION :summary s :read-only (boolean read-only) :state-independent (boolean independent)
+       :conditional (boolean conditional) :terminates (:terminates s) :return-sort sort
+       :datom-reads dreads :memo-safe memo-safe
+       :native-candidate (boolean (and independent (:terminates s) (not= :unknown sort)))
+       :reuse (cond (or (not read-only) conditional (seq (:latent s))) :refused
+                    (empty? f) :value-candidate :else :versioned-candidate)})))
 
 (defn generation []
   (let [analysis (incr/evidence-generation)

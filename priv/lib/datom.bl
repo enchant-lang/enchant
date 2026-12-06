@@ -84,7 +84,7 @@
             [datom.schema] [datom.store] [datom.store-ets] [datom.time]
             [datom.tx] [datom.migrate]
             [datom.frame] [datom.broadcast] [datom.watch]
-            [datom.blob] [datom.file]))
+            [datom.blob] [datom.file] [datom.attr-marks] [datom.cache-validity]))
 
 ;; ── connecting ──────────────────────────────────────────────────────
 
@@ -346,6 +346,24 @@
                     ":db/index true, or read :aevt " attr " and filter by value.")))))
   (apply datom.db/datoms db index components))
 
+(defn count-datoms
+  "Count visible datoms from `index` matching `components` in `db`.
+
+   When `db` is a plain current view over an append-only attribute (never
+   retracted or excised), uses the native key-only `count-range` scan with
+   zero datom decoding or tuple allocation. Fails closed to `(count (datoms ...))`
+   otherwise."
+  [db index & components]
+  (when (and (= index :avet) (seq components))
+    (let [attr (first components)
+          sch (datom.db/schema-of db)]
+      (when (and (keyword? attr) (some? (datom.schema/attr-def sch attr))
+                 (not (datom.schema/indexed? sch attr)))
+        (throw (str "datom/count-datoms :avet " attr " — this attribute keeps no AVET "
+                    "index, so the read would silently answer nothing. Mark it "
+                    ":db/index true, or read :aevt " attr " instead.")))))
+  (apply datom.cache-validity/count-datoms db index components))
+
 ;; ── attribute-value index reads for app code ──
 ;;
 ;; "Every entity whose :hotel/kind is \"work\"" is an AVET range read, not a
@@ -414,7 +432,82 @@
 (defn basis-t
   "The transaction this value reads as of."
   [db]
+  (when (datom.attr-marks/tracking?)
+    (datom.attr-marks/record-all! (datom.store/identity-of (datom.db/store-of db))))
   (datom.db/basis-t db))
+
+;; ── automatic read-footprint memoization ────────────────────────────
+
+(def ^:private MEMO-TABLE :datom_auto_memo)
+(def ^:private MEMO-MAX 1024)
+
+(defn- memo-t2 [a b] (erlang/list_to_tuple (to-list [a b])))
+
+(defn- memo-table []
+  (when (= :undefined (ets/info MEMO-TABLE))
+    (try
+      (ets/new MEMO-TABLE (to-list [:set :public :named_table
+                                    (memo-t2 :read_concurrency true)
+                                    (memo-t2 :write_concurrency true)]))
+      (catch _ :ok)))
+  MEMO-TABLE)
+
+(defn memo
+  "Evaluate `(f db)` and cache its return value by automatically deducing the
+   exact set of attributes `(f db)` read from `db` — no hand-authored `:attrs`
+   list required!
+
+   On subsequent calls with the same `cache-key` and a `db` (or `conn`) over
+   the same store, validates every deduced attribute in O(k) via
+   `datom.cache-validity/read-stamp` (`datom.attr-basis/basis-t-for`).
+   Unrelated writes to the same store do NOT invalidate the cache.
+
+   Fails closed (never serves stale results):
+     • wildcard / entity / `basis-t` reads (`:all`) are never cached;
+     • reads touching another store are never cached;
+     • zero-read functions are never cached;
+     • historical (`as-of` / `since` / `history` / `valid-at`) views or
+       older snapshots never reuse future cache entries.
+
+   Composes with enclosing `memo` calls and LiveView renders: a cache hit
+   replays its exact attribute dependencies into any enclosing tracker."
+  [cache-key db-or-conn f]
+  (let [db (if (and (map? db-or-conn) (contains? db-or-conn :writer))
+             (datom.conn/db db-or-conn)
+             db-or-conn)
+        s (datom.db/store-of db)
+        sid (datom.store/identity-of s)
+        ckey (datom.store/cache-key sid)]
+    (if (or (nil? ckey)
+            (not= sid (datom.store/capability-target s))
+            (not= :current (:filter-mode db))
+            (some? (:since-t db))
+            (some? (:valid-at db))
+            (some? (:valid-between db)))
+      (f db)
+      (let [tbl (memo-table)
+            ek [ckey cache-key]
+            hit (ets/lookup tbl ek)
+            entry (when (not (empty? hit)) (erlang/element 2 (first (to-list hit))))]
+        (if (and (some? entry)
+                 (let [cur-stamp (datom.cache-validity/read-stamp
+                                   db (:attrs entry) {:prove-empty? true})]
+                   (and (some? cur-stamp) (= cur-stamp (:stamp entry)))))
+          (:value entry)
+          (let [tracked (datom.attr-marks/with-tracking (fn [] (f db)))
+                reads (:reads tracked)
+                my-reads (get reads sid)
+                val (:value tracked)]
+            (when (and (= 1 (count reads))
+                       (set? my-reads)
+                       (seq my-reads))
+              (let [attrs (vec (sort my-reads))
+                    stamp (datom.cache-validity/read-stamp db attrs {:prove-empty? true})]
+                (when (some? stamp)
+                  (when (>= (ets/info tbl :size) MEMO-MAX)
+                    (ets/delete_all_objects tbl))
+                  (ets/insert tbl (memo-t2 ek {:attrs attrs :stamp stamp :value val})))))
+            val))))))
 
 ;; ── files: a file is a fact, its bytes are not ──────────────────────────
 ;;

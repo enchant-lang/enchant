@@ -83,6 +83,26 @@ it validates with `db-question?` and keeps its own MRTR envelope around them.
     :needs-target? false
     :scope :db
     :doc "store reads (pull / q / entity / datoms) issued inside a per-element loop — one request per row"}
+   {:name "transitive-nplus1"
+    :needs-target? false
+    :scope :db
+    :doc "direct or multi-hop Datom reads and expensive Auth calls reached from inside a per-element loop"}
+   {:name "unindexed-filters"
+    :needs-target? false
+    :scope :db
+    :doc "bound query or eids-by filters targeting schema attributes without :db/index, :db/unique, or ref"}
+   {:name "invalid-lookup-refs"
+    :needs-target? false
+    :scope :db
+    :doc "lookup refs [:attr v] targeting schema attributes without :db/unique (runtime failure)"}
+   {:name "wildcard-degradations"
+    :needs-target? false
+    :scope :db
+    :doc "fns directly or transitively calling pull '[*], datom/entity, or datom/basis-t (degrading auto-narrowing & memo)"}
+   {:name "datom-audit"
+    :needs-target? false
+    :scope :db
+    :doc "unified whole-program Datom/Auth audit (transitive N+1, unindexed filters, invalid lookup refs)"}
    {:name "dead-code"
     :needs-target? false
     :scope :source
@@ -317,6 +337,26 @@ question; an interface validates first, so it never reaches here.
 
     (= question "nplus1")
       (rows-of (codebase/nplus1 db))
+
+    (= question "transitive-nplus1")
+      (mapv (fn [r] [(:caller r) (:line r) (name (:kind r)) (join " -> " (:chain r))])
+            (codebase/transitive-nplus1 db))
+
+    (= question "unindexed-filters")
+      (mapv (fn [r] [(:caller r) (:line r) (pr-str (:attr r))])
+            (codebase/unindexed-query-filters db))
+
+    (= question "invalid-lookup-refs")
+      (mapv (fn [r] [(:caller r) (:line r) (pr-str (:attr r))])
+            (codebase/invalid-lookup-refs db))
+
+    (= question "wildcard-degradations")
+      (mapv (fn [r] [(:fn r) (:sink r) (join " -> " (:chain r))])
+            (codebase/wildcard-degradations db))
+
+    (= question "datom-audit")
+      (mapv (fn [d] [(name (:severity d)) (name (:kind d)) (or (:file d) "<source>") (or (:line d) 1) (:msg d)])
+            (codebase/audit-diagnostics db))
 
     (= question "callers")
       (rows-of (datom/q '[:find ?caller ?line

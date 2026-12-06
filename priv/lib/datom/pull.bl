@@ -29,7 +29,7 @@
 ; They compose: `q` finds the entity ids, `pull` shapes them.
 
 (ns datom.pull
-  (:require [datom.db] [datom.index] [datom.schema]))
+  (:require [datom.db] [datom.index] [datom.schema] [datom.store] [datom.attr-marks :as marks]))
 
 ;; ── pattern elements ────────────────────────────────────────────────
 ;;
@@ -95,10 +95,74 @@
             {}
             ds)))
 
+(defn- pattern-attrs
+  "Exact set of attributes a pull `pattern` can read, or `:all` if wildcarded
+   or unbounded (fail closed)."
+  [pattern]
+  (if (not (vector? pattern))
+    :all
+    (reduce
+      (fn [acc el]
+        (if (= acc :all)
+          :all
+          (cond
+            (wildcard? el) :all
+            (keyword? el)
+              (cond
+                (= el :db/id) acc
+                (reverse-attr? el) (conj acc (forward-attr el))
+                :else (conj acc el))
+            (option-form? el)
+              (let [a (option-attr el)]
+                (if (keyword? a)
+                  (conj acc (if (reverse-attr? a) (forward-attr a) a))
+                  :all))
+            (map? el)
+              (reduce
+                (fn [acc2 entry]
+                  (if (= acc2 :all)
+                    :all
+                    (let [k (key entry)
+                          sub (val entry)]
+                      (if (not (keyword? k))
+                        :all
+                        (let [a (if (reverse-attr? k) (forward-attr k) k)
+                              acc3 (conj acc2 a)]
+                          (cond
+                            (recursive-spec? sub) acc3
+                            (vector? sub)
+                              (let [sub-a (pattern-attrs sub)]
+                                (if (= sub-a :all) :all (into acc3 sub-a)))
+                            :else :all))))))
+                acc
+                (seq el))
+            :else :all)))
+      #{}
+      pattern)))
+
+(defn- track-pull-entity!
+  "Record `pattern`'s footprint plus an entity-existence anchor for one
+   resolved non-nil entity `e` whose facet is `fct`. If `fct` is nil (the
+   entity has no datoms), any attribute asserted on `e` could turn nil into
+   `{:db/id e}`, so fail closed to `:all`."
+  [db pat-attrs e fct]
+  (when (and (marks/tracking?) (some? e))
+    (let [sid (datom.store/identity-of (datom.db/store-of db))]
+      (cond
+        (= pat-attrs :all) (marks/record-all! sid)
+        (nil? fct) (marks/record-all! sid)
+        :else
+          (do
+            (doseq [a pat-attrs] (marks/record-attr! sid a))
+            (when (not (some (fn [k] (contains? pat-attrs k)) (keys fct)))
+              (when-let [anchor (first (keys fct))]
+                (marks/record-attr! sid anchor))))))))
+
 (defn- facet
-  "`e`'s current datoms as a facet. ONE store read."
+  "`e`'s current datoms as a facet. ONE store read (raw `:eavt` wildcard
+   tracking is suppressed because `pull` records its exact pattern footprint)."
   [db e]
-  (facet-of (datom.db/entity-datoms db e)))
+  (marks/without-raw-scan (fn [] (facet-of (datom.db/entity-datoms db e)))))
 
 (defn- values-of
   "Every current value of `attr` in facet `fct`, or [] when absent."
@@ -204,7 +268,9 @@
   [db attr spec e seen pattern reverse?]
   (if (contains? seen e)
     {:db/id e}
-    (let [fct (facet db e)]
+    (let [fct (facet db e)
+          _ (when (marks/tracking?)
+              (track-pull-entity! db (pattern-attrs pattern) e fct))]
       (if (nil? fct)
         nil
         ; The recursive level uses the SAME pattern as the level above,
@@ -377,8 +443,19 @@
     ; `[:p/email "ada@x.com"]` went into the EAVT prefix as a VECTOR,
     ; matched no datoms, and returned nil \u2014 indistinguishable from
     ; `no such entity`, for an entity that plainly exists.
-    (let [e (resolve-entity db e)]
-      (pull-facet db pattern e (if (nil? e) nil (facet db e))))))
+    (let [e (resolve-entity db e)
+          fct (if (nil? e) nil (facet db e))]
+      (when (marks/tracking?)
+        (if (some? e)
+          (track-pull-entity! db (pattern-attrs pattern) e fct)
+          ;; lookup-ref returned nil -> resolve-entity already recorded the unique attr;
+          ;; still record the pattern attrs in case caller inspects footprint.
+          (let [pa (pattern-attrs pattern)
+                sid (datom.store/identity-of (datom.db/store-of db))]
+            (if (= pa :all)
+              (marks/record-all! sid)
+              (doseq [a pa] (marks/record-attr! sid a))))))
+      (pull-facet db pattern e fct))))
 
 (defn- pull-facet
   "The pull of `pattern` over an entity whose facet is already in hand;
@@ -432,18 +509,36 @@
                     {:entities entities}))
     (let [ids (mapv (fn [e] (resolve-entity db e)) entities)
           wanted (filterv some? (into [] (distinct ids)))
-          ds (if (empty? wanted) [] (datom.db/datoms-many db :eavt (mapv (fn [e] [e]) wanted)))
+          ds (if (empty? wanted)
+               []
+               (marks/without-raw-scan
+                 (fn [] (datom.db/datoms-many db :eavt (mapv (fn [e] [e]) wanted)))))
           ; group the one read by entity, keeping each entity's key order
           by-e (reduce (fn [m d]
                          (let [e (datom.index/-e d)]
                            (assoc m e (conj (or (get m e) []) d))))
                        {}
-                       ds)]
+                       ds)
+          facets (reduce (fn [m e] (assoc m e (facet-of (get by-e e)))) {} wanted)]
+      (when (marks/tracking?)
+        (let [pa (pattern-attrs pattern)
+              sid (datom.store/identity-of (datom.db/store-of db))]
+          (if (= pa :all)
+            (marks/record-all! sid)
+            (do
+              (doseq [a pa] (marks/record-attr! sid a))
+              (doseq [e wanted]
+                (let [fct (get facets e)]
+                  (cond
+                    (nil? fct) (marks/record-all! sid)
+                    (not (some (fn [k] (contains? pa k)) (keys fct)))
+                      (when-let [anchor (first (keys fct))]
+                        (marks/record-attr! sid anchor)))))))))
       ;; classify the pattern ONCE for the whole batch
-      (if-let [wanted (plain-pattern pattern)]
-        (mapv (fn [e] (if (nil? e) nil (pull-facet-plain db wanted e (facet-of (get by-e e)))))
+      (if-let [plain (plain-pattern pattern)]
+        (mapv (fn [e] (if (nil? e) nil (pull-facet-plain db plain e (get facets e))))
               ids)
-        (mapv (fn [e] (if (nil? e) nil (pull-facet db pattern e (facet-of (get by-e e)))))
+        (mapv (fn [e] (if (nil? e) nil (pull-facet db pattern e (get facets e))))
               ids)))))
 
 ;; ── lookup refs ─────────────────────────────────────────────────────

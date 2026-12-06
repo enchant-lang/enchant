@@ -61,8 +61,13 @@
             [live.temporal :as temporal] [connector.clock :as clock]
             [data.projection :as managed]
             [live.hiccup :as h]
+            [live.diff :as diff]
             [loom.token :as t]
             [datom]
+            [datom.db]
+            [datom.store]
+            [datom.attr-basis]
+            [datom.attr-marks]
             [web]
             ;; bare AND aliased: the aliased form is demand-driven, and `defserver`
             ;; below needs proc.reg's `registry` clause registered at load time
@@ -276,6 +281,100 @@
        "root:document.getElementById('live-root')})</script>"
        "</body></html>"))
 
+;; ── SSR → WebSocket single-render handoff ───────────────────────────
+;;
+;; Hard page loads used to render every screen twice: once for HTTP SSR and
+;; again ~30 ms later when the browser opened `/ws/...`. Recording a short-lived,
+;; single-use handoff of the SSR tree + deduced Datom read footprint lets the
+;; connecting WebSocket adopt the SSR DOM in place (`[:hydrate]`) whenever none
+;; of the screen's read attributes moved in between — cutting initial load work
+;; in half with zero app code changes.
+
+(def ^:private SSR-HANDOFF-TABLE :live_ssr_handoff)
+(def ^:private SSR-HANDOFF-MAX 256)
+(def ^:private SSR-HANDOFF-TTL-MS 30000)
+
+(defn- ssr-t2 [a b] (erlang/list_to_tuple (to-list [a b])))
+
+(defn- ssr-table []
+  (when (= :undefined (ets/info SSR-HANDOFF-TABLE))
+    (try
+      (ets/new SSR-HANDOFF-TABLE (to-list [:set :public :named_table
+                                           (ssr-t2 :read_concurrency true)
+                                           (ssr-t2 :write_concurrency true)]))
+      (catch _ :ok)))
+  SSR-HANDOFF-TABLE)
+
+(defn- mint-ssr-id []
+  (String/downcase (Base/encode16 (erlang/apply :crypto :strong_rand_bytes (list 16)))))
+
+(defn- put-ssr-handoff! [entry]
+  (let [tbl (ssr-table)
+        id (mint-ssr-id)]
+    (when (>= (ets/info tbl :size) SSR-HANDOFF-MAX)
+      (ets/delete_all_objects tbl))
+    (ets/insert tbl (ssr-t2 id (assoc entry :expires (+ (erlang/monotonic_time :millisecond) SSR-HANDOFF-TTL-MS))))
+    id))
+
+(defn- take-ssr-handoff! [id]
+  (when (and (string? id) (pos? (count id)))
+    (let [tbl (ssr-table)
+          taken (ets/take tbl id)]
+      (when (not (empty? taken))
+        (let [entry (erlang/element 2 (first (to-list taken)))]
+          (when (<= (erlang/monotonic_time :millisecond) (:expires entry))
+            entry))))))
+
+(defn- normalize-ssr-route [app target]
+  (let [[path query] (split-target (str (or target "/")))
+        r0 (if (or (= path "/") (= path "")) (get app :home "/") path)]
+    (if (empty? query)
+      r0
+      (let [qs (let [i (index-of (str target) "?")]
+                 (if (some? i) (subs (str target) (+ i 1) (count (str target))) ""))]
+        (if (= "" qs) r0 (str r0 "?" qs))))))
+
+(defn- observed-conns-for [app me shared session]
+  (let [obs (or (when-let [f (get app :observe)] (f me)) [])
+        base (into (if (some? shared) [shared] []) obs)]
+    (vec (distinct (if (and (some? session) (not= session shared))
+                     (conj base session)
+                     base)))))
+
+(defn- handoff-fresh?
+  "True iff `handoff` belongs to `(me, route)` and none of the observed stores'
+   deduced read attributes have moved since SSR."
+  [handoff me route conns has-deadline?]
+  (and (some? handoff)
+       (= me (:me handoff))
+       (= route (:route handoff))
+       (let [reads (:reads handoff)
+             bases (:bases handoff)
+             any-reads? (boolean (seq reads))]
+         (every?
+           (fn [c]
+             (let [s (:store c)]
+               (if (nil? s)
+                 true
+                 (let [sid (datom.store/identity-of s)
+                       bt0 (get bases sid)]
+                   (if (nil? bt0)
+                     false
+                     (let [bt1 (try (datom.db/basis-t (datom/db c)) (catch _ -1))]
+                       (cond
+                         (= bt1 bt0) true
+                         (or has-deadline? (not any-reads?)) false
+                         :else
+                           (let [r (get reads sid)]
+                             (cond
+                               (= r :all) false
+                               (set? r)
+                                 (every? (fn [a]
+                                           (<= (datom.attr-basis/basis-t-for s a bt1) bt0))
+                                         r)
+                               :else true)))))))))
+           conns))))
+
 (defn- render-body
   "SSR one route to a body HTML string for `me`. HTML realization collects
    all reachable class and animation rules for render-page in this process."
@@ -288,17 +387,47 @@
 
 (defn- render-page
   "Render one requested route and its CSS in the same process. Lazy children
-   register styles during HTML realization; no sample route list is needed."
+   register styles during HTML realization; no sample route list is needed.
+   Records a single-use SSR handoff so the connecting WebSocket can hydrate
+   without re-rendering when no read attribute moved."
   ([app me target] (render-page app me target nil))
   ([app me target session]
   (t/reset-sheet!)
-  (let [body (render-body app me target session)
+  (let [shared (if-let [f (get app :shared-for)] (f me) (get app :shared-conn))
+        conns (observed-conns-for app me shared session)
+        bases (sock/capture-bases conns)
+        locals {:app app :me me :route target}
+        tracked (datom.attr-marks/with-tracking
+                  (fn [] (dispatch nil (when session (datom/db session)) locals)))
+        tree (:value tracked)
+        body (measure/phase :html (h/hiccup->html tree))
         ;; id="live-style": the client appends the rules a later mount/patch
         ;; reaches INTO this sheet, so they keep the cascade position the
-        ;; app's :shell gave it (an app sheet placed after it still wins)
-        css (measure/phase :styles (h/hiccup->html [:style {:id "live-style"} (str (t/base-css) "\n" (t/sheet-css))]))
-        shell (get app :shell default-shell)]
-    (shell (get app :title "App") body css))))
+        ;; app's :shell gave it (an app sheet placed after it still wins).
+        ;; The <meta name="live-ssr"> tag rides right after it so custom :shells
+        ;; automatically participate in single-render hydration.
+        style-tag (measure/phase :styles (h/hiccup->html [:style {:id "live-style"} (str (t/base-css) "\n" (t/sheet-css))]))
+        ssr-id (put-ssr-handoff!
+                 {:me me
+                  :route (normalize-ssr-route app target)
+                  :tree tree
+                  :reads (:reads tracked)
+                  :bases bases
+                  :shipped (set (t/sheet-classes))
+                  :base (t/base-css)
+                  :text-layout (diff/text-layout tree)})
+        meta-tag (str "<meta name=\"live-ssr\" content=\"" ssr-id "\">")
+        css (str style-tag meta-tag)
+        shell (get app :shell default-shell)
+        html (shell (get app :title "App") body css)]
+    (if (and (string? html) (not (String/contains? html "name=\"live-ssr\"")))
+      (cond
+        (String/contains? html "</head>")
+          (String/replace html "</head>" (str meta-tag "</head>"))
+        (String/contains? html "<body")
+          (String/replace html "<body" (str meta-tag "<body"))
+        :else html)
+      html))))
 
 ;; ── the ws boundary: one app-socket per connection ──────────────────
 
@@ -408,6 +537,8 @@
           observe (get ctx :observe [])
           shared (get ctx :shared) session (get ctx :session)
           listen (sock/listen-options (or (get ctx :listen) {}))
+          all-conns (vec (distinct (let [base (into (if (some? shared) [shared] []) observe)]
+                                     (if (and session (not= session shared)) (conj base session) base))))
           ;; The write target is necessarily observable. `:observe` only adds
           ;; secondary worlds; omitting the shared conn cannot strand an intent.
           _ (doseq [c (distinct (into (if (some? shared) [shared] []) observe))]
@@ -415,18 +546,28 @@
           ;; App-owned private worlds also reproject without :observe wiring.
           _ (when (and session (not= session shared))
               (datom/listen! session (sock/listen-options {})))
-          projection-at (when (get-in ctx [:locals :app :deadline])
+          has-deadline? (some? (get-in ctx [:locals :app :deadline]))
+          projection-at (when has-deadline?
                           (clock/now (get-in ctx [:locals :app :clock])))
-          st (sock/mount {:projection-readers readers :view (contextual-view ctx)
-                          :shared (get ctx :shared)
-                          :session (get ctx :session)
-                          :sink (get ctx :sink)
-                          :locals (dissoc (get ctx :locals {}) :app :me)
-                          :me (get ctx :me)
-                          :resume-ms (get ctx :resume-ms)
-                          :auth (get ctx :auth)
-                          :intents (get ctx :intents {})
-                          :tap (get ctx :tap)})]
+          mount-opts {:projection-readers readers :view (contextual-view ctx)
+                      :shared (get ctx :shared)
+                      :session (get ctx :session)
+                      :sink (get ctx :sink)
+                      :locals (dissoc (get ctx :locals {}) :app :me)
+                      :me (get ctx :me)
+                      :resume-ms (get ctx :resume-ms)
+                      :auth (get ctx :auth)
+                      :intents (get ctx :intents {})
+                      :tap (get ctx :tap)
+                      :observed-conns all-conns
+                      :listen-base listen
+                      :auto-narrow? (not has-deadline?)}
+          handoff (when (= false (get ctx :mounted? true))
+                    (take-ssr-handoff! (get ctx :ssr-id)))
+          route-key (normalize-ssr-route (get-in ctx [:locals :app]) (get-in ctx [:locals :route]))
+          st (if (handoff-fresh? handoff (get ctx :me) route-key all-conns has-deadline?)
+               (sock/hydrate mount-opts handoff)
+               (sock/mount mount-opts))]
       (if-let [deadline (get-in ctx [:locals :app :deadline])]
         (let [app (get-in ctx [:locals :app])
               _ (when-not (erlang/is_function deadline 1)
@@ -524,6 +665,8 @@
      ;; the app's declared commit filter (`{:attrs #{…}}`, optional): the
      ;; sockets subscribe with it and skip a re-projection it makes irrelevant.
      :listen (get app :listen {})
+     :ssr-id (get init-state :ssr-id)
+     :mounted? (get init-state :mounted? true)
      :locals {:app app :me me :route (get init-state :route)}}))
 (defn- ws-init [init-state]
   ;; init-state carries {:app :me :route :observe :shared :sid :resume-ms}.
@@ -615,21 +758,24 @@
 ;; ════════════════════════════════════════════════════════════════════
 
 (defn- take-sid
-  "Pull `live-sid` out of a raw query string → [sid route-query mounted?]. The session
-   id is the transport's own concern: it must not leak into the route's query
-   params, or a screen reading :q would see it. live-mounted is the client's
-   initial hydration receipt; older clients omit it and retain delta resume."
+  "Pull transport params (`live-sid`, `live-mounted`, `live-ssr`) out of a raw
+   query string → [sid route-query mounted? ssr-id]. None of these may leak into
+   the route's query params."
   [qs]
   (if (or (nil? qs) (= "" qs))
-    [nil "" true]
+    [nil "" true nil]
     (let [pairs (String/split qs "&")
           sid (some (fn [p] (if (String/starts_with? p "live-sid=")
                               (web/url-decode (subs p 9 (count p))) nil))
                     pairs)
+          ssr-id (some (fn [p] (if (String/starts_with? p "live-ssr=")
+                                 (web/url-decode (subs p 9 (count p))) nil))
+                       pairs)
           mounted? (not (some (fn [p] (= "live-mounted=0" p)) pairs))
           kept (into [] (filter (fn [p] (not (or (String/starts_with? p "live-sid=")
-                                                (String/starts_with? p "live-mounted=")))) pairs))]
-      [sid (join "&" kept) mounted?])))
+                                                 (String/starts_with? p "live-mounted=")
+                                                 (String/starts_with? p "live-ssr=")))) pairs))]
+      [sid (join "&" kept) mounted? ssr-id])))
 
 (defn router
   "The HTTP router for an app: assets, client.js, the ws upgrade, and SSR
@@ -668,12 +814,12 @@
       (String/starts_with? path "/ws")
         (let [suffix (subs path 3 (count path))         ; "/ws/lib/x" → "/lib/x"
               route0 (if (or (= suffix "") (= suffix "/")) (get app :home "/") suffix)
-              [sid q mounted?] (take-sid (web/query conn))       ; the session id is NOT route state
+              [sid q mounted? ssr-id] (take-sid (web/query conn)) ; transport params are NOT route state
               target (if (or (nil? q) (= "" q)) route0 (str route0 "?" q))]
           (web/upgrade conn ws-handlers
                        {:app app :me me
                         :route target
-                        :sid sid :mounted? mounted?
+                        :sid sid :mounted? mounted? :ssr-id ssr-id
                         :observe (if-let [obs (get app :observe)] (obs me) [])
                         :auth (if-let [ar (get app :auth-info)] (ar me) nil)
                         :session (when-let [select (get app :session-for)] (select me conn))

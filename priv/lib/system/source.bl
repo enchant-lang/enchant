@@ -17,6 +17,8 @@
                        (catch _ nil))
                   {:loops datalog-shape/LOOP-HEADS
                    :reads datalog-shape/STORE-READ-NAMES
+                   :auth datalog-shape/EXPENSIVE-AUTH-NAMES
+                   :wildcards datalog-shape/WILDCARD-READ-NAMES
                    :callee-name datalog-shape/callee-name})]
         (erlang/put :datalog-shape-vocab v)
         v))))

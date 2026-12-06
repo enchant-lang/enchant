@@ -558,6 +558,12 @@
     // A reconnect before initial delivery cannot resume from SSR as though
     // it were hydrated. Only a successfully applied mount changes this receipt.
     var mounted = false;
+    var ssrId = (function () {
+      try {
+        var meta = document.querySelector('meta[name="live-ssr"]');
+        return meta && meta.content ? meta.content : null;
+      } catch (_e) { return null; }
+    })();
     var sid = (function () {
       var a = new Uint8Array(16), i, s = "";
       if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(a);
@@ -566,7 +572,9 @@
       return s;
     })();
     function sessionUrl(url) {
-      return url + (url.indexOf("?") === -1 ? "?" : "&") + "live-sid=" + sid + "&live-mounted=" + (mounted ? "1" : "0");
+      var base = url + (url.indexOf("?") === -1 ? "?" : "&") + "live-sid=" + sid + "&live-mounted=" + (mounted ? "1" : "0");
+      if (!mounted && ssrId) return base + "&live-ssr=" + encodeURIComponent(ssrId);
+      return base;
     }
 
     // `ws` is now MUTABLE — a reconnect swaps in a fresh socket while the event
@@ -777,6 +785,23 @@
           syncInputs(root);
           restoreFields(root, kept);
           // a waitable mark (an event can fire before a test starts waiting)
+          ssrId = null;
+          try { document.documentElement.setAttribute("data-mounted", "1"); } catch (_e) {}
+          mounted = true;
+          clearPendingIntents(true);
+          announce("live:mount", { root: root });
+        } else if (kind === "hydrate") {
+          // SSR already rendered this exact tree into `root` and its styles into
+          // #live-style, and no datom dependency moved since SSR. Adopt the DOM
+          // in place without replacing innerHTML, preserving any user typing/focus.
+          ssrId = null;
+          remountAsked = false;
+          discardInputs();
+          root.__liveInputAck = !!(a && a["input-ack"]);
+          root.__liveSettlement = !!(a && a.settlement);
+          hydrateText(root, a && a["text-layout"]);
+          syncRegions(root);
+          syncInputs(root);
           try { document.documentElement.setAttribute("data-mounted", "1"); } catch (_e) {}
           mounted = true;
           clearPendingIntents(true);
@@ -933,7 +958,7 @@
     // clears the field — the chat-composer gesture. The `.enter` modifier is
     // part of the attribute name (data-ev-keydown.enter), so match by prefix.
     root.addEventListener("keydown", function (e) {
-      if (e.key !== "Enter" || e.shiftKey) return;
+      if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
       var el = closestAttrPrefix(e.target, "data-ev-keydown");
       if (!el) return;
       e.preventDefault();
@@ -941,7 +966,7 @@
       // honour a `.enter` modifier if present; a bare keydown fires on any key
       if (attr.indexOf(".enter") >= 0 || attr === "data-ev-keydown") {
         relay(el, attr, ws, { value: e.target.value });
-        if (el.tagName === "INPUT") el.value = "";
+        if (el.tagName === "INPUT" || (el.tagName === "TEXTAREA" && !el.__liveValueControlled)) el.value = "";
       }
     });
 
@@ -1092,9 +1117,9 @@
   // the value of the input nearest `el` (itself, or one in its container),
   // so a button click carries the message the user typed
   function formData(el) {
-    if (el.tagName === "INPUT") return { value: el.value };
+    if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") return { value: el.value };
     var box = el.closest("div,footer,form,section") || el.parentElement;
-    var input = box && box.querySelector("input");
+    var input = box && box.querySelector("input,textarea");
     var data = input ? { value: input.value } : {};
     if (input) input.__clear = true;
     return data;
@@ -1287,7 +1312,7 @@
     // declared — the client never invents an intent, it only relays one.
     const clearComposer = () => {
       var box = target.closest("div,footer,form,section");
-      var input = box && box.querySelector("input");
+      var input = box && box.querySelector("input,textarea");
       if (input && input.__clear) { input.value = ""; input.__clear = false; }
     };
     // Clear only after relaying: a blocked publication retains attempted input.

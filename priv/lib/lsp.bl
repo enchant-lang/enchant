@@ -641,7 +641,7 @@
    say the same words for the same fact."
   [fp]
   (when (seq fp)
-    (join ", " (map effect-name (sort (keys fp))))))
+    (join ", " (sort (map effect-name (keys fp))))))
 
 (defn- kind-word
   "What the point is on, in the language's words rather than the IR's op
@@ -661,9 +661,13 @@
    name for the one it cannot see through is `:opaque-world`, which is honest
    and unhelpful — the interesting fact is that the call reaches OUT."
   [k]
-  (case k
-    :opaque-world "state outside the program"
-    (if (keyword? k) (name k) (pr-str k))))
+  (cond
+    (= k :opaque-world) "state outside the program"
+    (= k :datom/all) "datom:* (wildcard read)"
+    (and (vector? k) (= :datom/attr (first k)) (keyword? (second k)))
+      (str "datom " (pr-str (second k)))
+    (keyword? k) (name k)
+    :else (pr-str k)))
 
 (defn- proof-bullets
   "What the compiler proved about the fn projection `p`, one markdown bullet
@@ -675,8 +679,8 @@
        (if (empty? (:footprint p))
          "- **pure** — it touches no state, so a call to it may be reordered or dropped\n"
          (str "- **effects** — it touches "
-              (join ", " (map (fn [k] (effect-name k))
-                               (sort (keys (:footprint p)))))
+              (join ", " (sort (map (fn [k] (effect-name k))
+                                    (keys (:footprint p)))))
               "\n"))
        (if (:terminates p)
          "- **terminates** — every loop in it halts\n"
@@ -763,8 +767,46 @@
               ; BadArityError here. The compiler emits a generic RT.invoke and
               ; resolves the callee at runtime, so this is the only pass that
               ; can refuse it.
-              arity (ar/diagnostics-forms (or (BeamLisp.Loader/declared_ns src) "user") (:forms a))]
-          (into [] (concat interproc local linear arity)))))
+              arity (ar/diagnostics-forms (or (BeamLisp.Loader/declared_ns src) "user") (:forms a))
+              memo-diags
+                (letfn [(walk-memo [n parent-ann]
+                          (if-not (map? n) []
+                            (let [cur-ann (if (and (map? (:ann n)) (some? (:line (:ann n)))) (:ann n) parent-ann)
+                                  here
+                                  (let [cs (try (ir/call-site n) (catch _ nil))]
+                                    (if (and cs (>= (count (:args cs)) 3)
+                                             (or (and (= :remote (:mode cs))
+                                                      (or (= (:mod cs) :Elixir.BeamLisp.Ns.Datom) (= (:mod cs) :datom))
+                                                      (= :memo (:fun cs)))
+                                                 (and (= :invoke (:mode cs))
+                                                      (= :global (:op (:callee cs)))
+                                                      (contains? #{"datom/memo" "d/memo"} (ir/global-key (:callee cs))))))
+                                      (let [fn-arg (nth (:args cs) 2)
+                                            fn-node (fp/unwrap-anf-fn fn-arg)
+                                            fp (when fn-node (fp/fp-fn-body fn-node))]
+                                        (if (and (map? fp) (not (fp/pure? fp)))
+                                          (let [ann (or (when (some? (:line (:ann n))) (:ann n))
+                                                        (when (some? (:line (:ann fn-arg))) (:ann fn-arg))
+                                                        cur-ann
+                                                        {})]
+                                            [{:msg (str "datom/memo body is not read-only ("
+                                                        (footprint-str fp)
+                                                        ") — cached value may hide side effects or serve stale results")
+                                              :line (or (:line ann) 1)
+                                              :col (or (:col ann) 1)
+                                              :end-col (or (:end-col ann) 1)
+                                              :severity :warning
+                                              :source "system.footprint"}])
+                                          []))
+                                      []))]
+                              (into here (mapcat (fn [c] (walk-memo c cur-ann))
+                                                 (try (ir/child-nodes n) (catch _ [])))))))]
+                  (into [] (mapcat (fn [[_ b]]
+                                     (if (seq (:clauses b))
+                                       (mapcat (fn [cl] (walk-memo (:body cl) nil)) (:clauses b))
+                                       (walk-memo (:body b) nil)))
+                                   (:bodies a))))]
+          (into [] (concat interproc local linear arity memo-diags)))))
       (if ambient? (typed/ambient-warnings) []))))
 
 (defn check-document

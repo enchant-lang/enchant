@@ -101,8 +101,18 @@
    overwrite the authoritative marker record while a commit publishes it."
   [:datom.attr-basis/build])
 
+(def RETRACT-IDENT
+  "Durable retraction evidence: `{:tracked? true :attrs #{attr ...}}`.
+   Records every attribute that has ever received a retraction or excision
+   since the store was created, so count-only index scans (`count-range`)
+   can prove an attribute is append-only in O(1) and fail closed otherwise."
+  [:datom.attr-basis/retractions])
+
 (defn- write-marks [store]
   (or (datom.derived/get-record store MARK-IDENT) {}))
+
+(defn- durable-retractions [store]
+  (datom.derived/get-record store RETRACT-IDENT))
 
 (defn- build-marks [store]
   (or (datom.derived/get-record store BUILD-IDENT) {}))
@@ -140,25 +150,68 @@
           (mark-hydrated! key)
           merged)))))
 
+(defn- retractions-state [store]
+  (table)
+  (let [store (key-of store)
+        ckey (datom.store/cache-key store)]
+    (if (nil? ckey)
+      (try (durable-retractions store) (catch _ nil))
+      (let [ek (t2 ckey :__retractions__)
+            hit (ets/lookup TABLE ek)]
+        (if (not (empty? hit))
+          (erlang/element 2 (first (to-list hit)))
+          (let [d (try (durable-retractions store) (catch _ nil))]
+            (ets/insert TABLE (t2 ek d))
+            d))))))
+
+(defn append-only-attr?
+  "True iff `store` has complete retraction tracking from creation AND `attr`
+   has never been retracted or excised. Fail-closed (false) for legacy stores
+   or unknown state."
+  [store attr]
+  (let [r (retractions-state store)]
+    (and (map? r)
+         (= true (:tracked? r))
+         (not (contains? (:attrs r) attr)))))
+
 (defn record-ops
-  "Record the attributes `tx` wrote, and return the store ops that make the
-   record DURABLE — to be committed WITH the transaction's own ops.
+  "Record the attributes `tx` wrote (and optionally which attributes had
+   retractions/excisions), returning the store ops that make the records
+   DURABLE — to be committed WITH the transaction's own ops.
 
    Both halves in one call on purpose. The ETS map is what the live process
    reads; the ops are what a later process reads. A caller that did only the
    first would work perfectly until a restart, and a caller that did only the
    second would rebuild on every write — so they are not two options, they are
    one write expressed twice, and the API does not offer them separately."
-  [store attrs tx]
-  (table)
-  (let [key (key-of store)
-        incoming (reduce (fn [m a] (assoc m a tx)) {} attrs)]
-    (when-let [cache-key (datom.store/cache-key key)]
-      (publish! cache-key incoming))
-    ;; Only the connection's transaction writes this record. Reader build
-    ;; notes use BUILD-IDENT and cannot race it back to an earlier map.
-    (datom.derived/put-ops MARK-IDENT
-      (marks/merge-marks (write-marks key) incoming))))
+  ([store attrs tx] (record-ops store attrs tx attrs))
+  ([store attrs tx retracted-attrs]
+   (table)
+   (let [key (key-of store)
+         prior-marks (write-marks key)
+         incoming (reduce (fn [m a] (assoc m a tx)) {} attrs)
+         prior-ret (durable-retractions key)
+         ret-set (if (set? retracted-attrs) retracted-attrs (set retracted-attrs))
+         next-ret (cond
+                    (and (map? prior-ret) (= true (:tracked? prior-ret)))
+                      {:tracked? true :attrs (into (or (:attrs prior-ret) #{}) ret-set)}
+                    ;; Brand-new store (no prior marks and no prior retraction record):
+                    ;; start tracking from creation. Legacy stores with existing marks
+                    ;; stay untracked (fail closed).
+                    (and (nil? prior-ret) (empty? prior-marks))
+                      {:tracked? true :attrs ret-set}
+                    :else nil)]
+     (when-let [cache-key (datom.store/cache-key key)]
+       (publish! cache-key incoming)
+       (when (some? next-ret)
+         (ets/insert TABLE (t2 (t2 cache-key :__retractions__) next-ret))))
+     ;; Only the connection's transaction writes these records. Reader build
+     ;; notes use BUILD-IDENT and cannot race them back to an earlier map.
+     (let [mark-ops (datom.derived/put-ops MARK-IDENT
+                      (marks/merge-marks prior-marks incoming))]
+       (if (and (some? next-ret) (not= next-ret prior-ret))
+         (into mark-ops (datom.derived/put-ops RETRACT-IDENT next-ret))
+         mark-ops)))))
 
 (defn note!
   "Raise the mark for `attr` to at least `tx`. Called when a cache BUILDS from
@@ -191,6 +244,8 @@
   "The highest transaction that touched `attr` in `store`, or `fallback`
    when nothing has been recorded (unknown ⇒ treat as changed)."
   [store attr fallback]
+  (when (marks/tracking?)
+    (marks/record-attr! (key-of store) attr))
   ;; hydrate! already returns the selected marker map; do not copy it a
   ;; second time from ETS. Its durable reads retain the real store handle only
   ;; for this call, while global cache keys carry no native resource.
@@ -205,6 +260,8 @@
   "Highest COMMITTED write to attr, excluding reader build hints and in-flight
    ETS publication. Derived indexes use this as their completeness evidence."
   [store attr fallback]
+  (when (marks/tracking?)
+    (marks/record-attr! (key-of store) attr))
   (get (write-marks (key-of store)) attr fallback))
 
 (defn release-store!
@@ -214,7 +271,8 @@
   (when (not= :undefined (ets/info TABLE))
     (when-let [key (datom.store/cache-key store)]
       (ets/delete TABLE key)
-      (ets/delete TABLE (t2 key :__marks_hydrated__)))
+      (ets/delete TABLE (t2 key :__marks_hydrated__))
+      (ets/delete TABLE (t2 key :__retractions__)))
     ;; Also retire pre-upgrade keys during an owned lifetime release.
     (let [legacy (key-of store)]
       (ets/delete TABLE legacy)

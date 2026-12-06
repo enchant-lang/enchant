@@ -856,13 +856,87 @@
                    :rows-out (count result)})
     result))
 
+(defn- builtin-scan-once
+  "Batch a database builtin (`get-else` or `missing?`) across all `bindings`
+   in ONE store read instead of N individual `:eavt` lookups.
+
+   Chooses between one `:aevt` column scan (when all rows ask for the same
+   attribute and the column is smaller than the semi-join) and one
+   `datoms-many :eavt` semi-join (when the store supports multi-scan and
+   distinct `[e a]` pairs fit within `SEMI-JOIN-MAX`). Falls back to
+   per-row `eval-builtin` only when attributes vary across rows and the
+   store cannot multi-scan."
+  [db bindings clause resolve-fn]
+  (let [form (get clause 0)
+        op (first form)
+        rest-args (into [] (rest (rest form)))
+        e-expr (get rest-args 0)
+        a-expr (get rest-args 1)
+        rows (mapv (fn [b]
+                     [b (eval-expr b e-expr resolve-fn)
+                        (eval-expr b a-expr resolve-fn)])
+                   bindings)
+        distinct-pairs (into [] (distinct-rows (mapv (fn [r] [(get r 1) (get r 2)]) rows)))
+        first-a (get (first rows) 2)
+        single-a (when (and (keyword? first-a)
+                            (every? (fn [r] (= (get r 2) first-a)) rows))
+                   first-a)
+        n-pairs (count distinct-pairs)
+        can-multi? (and (<= n-pairs SEMI-JOIN-MAX)
+                        (datom.store/multi-scan? (datom.db/store-of db)))
+        use-aevt? (and (some? single-a)
+                       (or (not can-multi?)
+                           ;; Probe whether the whole `:aevt` column is small
+                           ;; enough to beat `n-pairs` individual `:eavt` seeks.
+                           (let [lo (datom.index/key-prefix :aevt single-a)
+                                 hi (datom.index/prefix-end lo)
+                                 probe (datom.store/count-range (datom.db/store-of db)
+                                         lo hi (max 64 (* 2 n-pairs)))]
+                             (not (:capped? probe)))))]
+    (if (and (not use-aevt?) (not can-multi?))
+      (flat-into (fn [b] (eval-builtin db b clause resolve-fn)) bindings)
+      (let [candidates (if use-aevt?
+                         (datom.db/datoms db :aevt single-a)
+                         (datom.db/datoms-many db :eavt distinct-pairs))
+            _ (when-let [w (Process/get :datom_query_scan_work)]
+                (Process/put :datom_query_scan_work (+ w (count candidates))))
+            ;; Keep FIRST value per `[e a]`, matching `(first values)` in `eval-builtin`
+            ;; (both `:aevt` and `:eavt` order values identically within `[e a]`).
+            by-ea (reduce (fn [m d]
+                            (let [k [(datom.index/-e d) (datom.index/-a d)]]
+                              (if (contains? m k) m (assoc m k (datom.index/-v d)))))
+                          {}
+                          candidates)]
+        (cond
+          (= op (symbol "get-else"))
+            (let [def-expr (get rest-args 2)
+                  out (get clause 1)]
+              (reduce (fn [acc r]
+                        (let [b (get r 0)
+                              k [(get r 1) (get r 2)]
+                              v (if (contains? by-ea k)
+                                  (get by-ea k)
+                                  (eval-expr b def-expr resolve-fn))
+                              ext (unify-term b out v)]
+                          (if (nil? ext) acc (conj acc ext))))
+                      []
+                      rows))
+          (= op (symbol "missing?"))
+            (reduce (fn [acc r]
+                      (let [k [(get r 1) (get r 2)]]
+                        (if (contains? by-ea k) acc (conj acc (get r 0)))))
+                    []
+                    rows)
+          :else [])))))
+
 (defn run-clauses
   "Fold every clause over the binding set.
 
    A PATTERN clause is evaluated with one scan for the whole binding set
-   (see `pattern-scan-once`); everything else \u2014 predicates, functions,
-   rules \u2014 is per-binding, because those are pure computation over a row
-   and cost the store nothing."
+   (see `pattern-scan-once`), and DB builtins (`get-else`, `missing?`)
+   batch across all bindings via `builtin-scan-once`. Everything else —
+   predicates, functions, rules — is per-binding, because those are pure
+   computation over a row and cost the store nothing."
   [db initial clauses resolve-fn rules-rel]
   (get (reduce (fn [state clause]
                  (let [bindings (get state 0)
@@ -876,12 +950,17 @@
                        ; NOT take the hash-join fast path — it routes through
                        ; eval-clause -> eval-pattern -> its provider.
                        next-bindings
-                         (if (and (datom.query.parse/pattern-clause? clause)
-                                  (not (computed-pattern? (first bindings) clause))
-                                  (seq bindings))
-                           (pattern-scan-once db bindings clause later)
-                           (flat-into (fn [b] (eval-clause db b clause resolve-fn rules-rel))
-                                      bindings))]
+                         (cond
+                           (empty? bindings) []
+                           (and (datom.query.parse/pattern-clause? clause)
+                                (not (computed-pattern? (first bindings) clause)))
+                             (pattern-scan-once db bindings clause later)
+                           (and (builtin-clause? clause)
+                                (> (count bindings) 1))
+                             (builtin-scan-once db bindings clause resolve-fn)
+                           :else
+                             (flat-into (fn [b] (eval-clause db b clause resolve-fn rules-rel))
+                                        bindings))]
                    [next-bindings later]))
                [initial (into [] clauses)]
                clauses)
@@ -1145,8 +1224,130 @@
                           (or (:query seeds) {}))
                         {})
             planned (:planned prepared)
-            bindings (run-clauses db initial (:where planned) resolve-fn rules-rel)
-            find-elements (:find parsed)]
+            find-elements (:find parsed)
+            kind0 (datom.query.parse/find-kind parsed)
+            elements0 (cond
+                        (= kind0 :scalar) [(get find-elements 0)]
+                        (or (= kind0 :collection) (= kind0 :tuple)) (get find-elements 0)
+                        :else find-elements)
+            collector0 (erlang/get TRACE-KEY)
+            tracing0? (and (some? collector0) (not= :undefined collector0))
+            ;; Single-pattern `(count ?e)` fast path: when there is 1 initial
+            ;; binding row, 1 plain pattern clause `[?e :attr val]` (or `[?e :attr _]`
+            ;; for cardinality-one), no `:with`, no rules, and not tracing, count
+            ;; directly via `validity/count-datoms` (key-only `count-range` for
+            ;; append-only attributes — zero datom decoding).
+            fast-count
+              (when (and (not tracing0?)
+                         (= 1 (count initial))
+                         (empty? (or (:with parsed) []))
+                         (nil? rules-arg)
+                         (= 1 (count (:where planned)))
+                         (= 1 (count elements0))
+                         (datom.query.agg/aggregate-form? (get elements0 0))
+                         (= 'count (datom.query.agg/aggregate-op (get elements0 0))))
+                (let [c (get (:where planned) 0)
+                      b0 (get initial 0)
+                      cnt-var (datom.query.agg/aggregate-variable (get elements0 0))]
+                  (when (and (datom.query.parse/pattern-clause? c)
+                             (<= 2 (count c) 3)
+                             (not (computed-pattern? b0 c))
+                             (= cnt-var (get c 0))
+                             (not (contains? b0 cnt-var)))
+                    (let [raw-a (get c 1)
+                          a (if (datom.query.parse/variable? raw-a) (get b0 raw-a) raw-a)
+                          sch (datom.db/schema-of db)]
+                      (when (and (keyword? a) (nil? (relation/relation a)))
+                        (if (= 2 (count c))
+                          ;; `[?e :attr]` -> each entity appears once iff cardinality-one
+                          (when (not (datom.schema/many? sch a))
+                            (validity/count-datoms db :aevt a))
+                          (let [raw-v (get c 2)
+                                v-bound? (and (datom.query.parse/variable? raw-v)
+                                              (contains? b0 raw-v))
+                                v-const? (and (not (datom.query.parse/variable? raw-v))
+                                              (not (datom.query.parse/blank? raw-v)))]
+                            (cond
+                              (and (or v-bound? v-const?) (datom.schema/indexed? sch a))
+                                (validity/count-datoms db :avet a (if v-bound? (get b0 raw-v) raw-v))
+                              (and (not v-bound?) (not v-const?)
+                                   (not= raw-v cnt-var)
+                                   (not (datom.schema/many? sch a)))
+                                (validity/count-datoms db :aevt a)
+                              :else nil))))))))
+            ;; Single-pattern `:scalar` (`.`) / `:tuple` (`[?a ?b]`) early-exit
+            ;; fast path: stops on the very first visible datom in O(1) via
+            ;; `validity/first-datom` instead of scanning the entire column.
+            fast-first
+              (when (and (nil? fast-count)
+                         (not tracing0?)
+                         (= 1 (count initial))
+                         (empty? (or (:with parsed) []))
+                         (nil? rules-arg)
+                         (= 1 (count (:where planned)))
+                         (or (= kind0 :scalar) (= kind0 :tuple))
+                         (not (datom.query.agg/has-aggregates? elements0)))
+                (let [c (get (:where planned) 0)
+                      b0 (get initial 0)]
+                  (when (and (datom.query.parse/pattern-clause? c)
+                             (<= 2 (count c) 3)
+                             (not (computed-pattern? b0 c)))
+                    (let [raw-e (get c 0)
+                          raw-a (get c 1)
+                          raw-v (when (= 3 (count c)) (get c 2))
+                          a (if (datom.query.parse/variable? raw-a) (get b0 raw-a) raw-a)
+                          e-var? (datom.query.parse/variable? raw-e)
+                          v-var? (and (= 3 (count c)) (datom.query.parse/variable? raw-v))
+                          same-ev? (and e-var? v-var? (= raw-e raw-v))
+                          e-bound? (and e-var? (contains? b0 raw-e))
+                          e-const? (and (not e-var?) (not (datom.query.parse/blank? raw-e)))
+                          v-bound? (and v-var? (contains? b0 raw-v))
+                          v-const? (and (= 3 (count c)) (not v-var?) (not (datom.query.parse/blank? raw-v)))
+                          sch (datom.db/schema-of db)]
+                      (when (and (keyword? a) (nil? (relation/relation a)) (not same-ev?))
+                        (let [e-val (cond e-bound? (get b0 raw-e) e-const? raw-e :else nil)
+                              v-val (cond v-bound? (get b0 raw-v) v-const? raw-v :else nil)
+                              d (cond
+                                  (and (or e-bound? e-const?) (or v-bound? v-const?))
+                                    (let [found (validity/first-datom db :eavt e-val a)]
+                                      (if (and found (= (nth found 2) v-val)) found
+                                          ;; multi-valued eavt needs fallback when first != v-val
+                                          (if found :fallback nil)))
+                                  (or e-bound? e-const?)
+                                    (validity/first-datom db :eavt e-val a)
+                                  (and (or v-bound? v-const?) (datom.schema/indexed? sch a))
+                                    (validity/first-datom db :avet a v-val)
+                                  (and (not v-bound?) (not v-const?))
+                                    (validity/first-datom db :aevt a)
+                                  :else :fallback)]
+                          (when (not= d :fallback)
+                            (if (nil? d)
+                              {:hit? true :value nil}
+                              (let [b1 (cond-> b0
+                                         (and e-var? (not e-bound?)) (assoc raw-e (nth d 0))
+                                         (and v-var? (not v-bound?)) (assoc raw-v (nth d 2)))
+                                    fvars (datom.query.parse/find-variables parsed)
+                                    row (mapv (fn [v] (get b1 v)) fvars)]
+                                {:hit? true
+                                 :value (if (= kind0 :scalar) (get row 0) row)})))))))))]
+        (cond
+          (some? fast-count)
+          {:value (if (= 0 fast-count)
+                    (cond
+                      (= kind0 :scalar) nil
+                      (= kind0 :collection) []
+                      (= kind0 :tuple) nil
+                      :else #{})
+                    (cond
+                      (= kind0 :scalar) fast-count
+                      (= kind0 :collection) [fast-count]
+                      (= kind0 :tuple) [fast-count]
+                      :else #{[fast-count]}))
+           :work (max 1 fast-count)}
+          (:hit? fast-first)
+          {:value (:value fast-first) :work 1}
+          :else
+          (let [bindings (run-clauses db initial (:where planned) resolve-fn rules-rel)]
         ; With an aggregate present, the fold runs over the raw BINDINGS
         ; rather than over projected tuples — projecting first would
         ; collapse rows that differ only in an aggregated variable, and
@@ -1173,7 +1374,7 @@
                     (= kind :collection) (into [] (distinct-rows (mapv (fn [r] (get r 0)) rows)))
                     (= kind :tuple) (if (empty? rows) nil (first rows))
                     :else (set rows))
-           :work (max (count bindings) (count initial))})))))
+           :work (max (count bindings) (count initial))})))))))
 
 (defn- execute-prepared [prepared database inputs]
   (let [previous (Process/get :datom_query_scan_work)]
@@ -1218,12 +1419,26 @@
                               (nil? (relation/relation (get c 1))))) clauses))
       (vec (distinct-rows (mapv (fn [c] (get c 1)) clauses))))))
 
-(defn- plain-read-attrs [parsed]
-  (or (flat-read-attrs parsed) (read-plan/attributes parsed)))
+(defn- supplied-rules-input [parsed supplied]
+  (let [forms (datom.query.parse/input-forms parsed)
+        values (into [] supplied)]
+    (loop [i 0]
+      (cond
+        (>= i (count forms)) nil
+        (datom.query.parse/rules-var? (get forms i)) (get values i)
+        :else (recur (+ i 1))))))
+
+(defn- plain-read-attrs
+  ([parsed] (plain-read-attrs parsed nil))
+  ([parsed supplied]
+   (let [rules (when supplied (supplied-rules-input parsed supplied))]
+     (if (some? rules)
+       (read-plan/attributes-with-rules parsed rules)
+       (or (flat-read-attrs parsed) (read-plan/attributes parsed))))))
 
 (defn- finite-cache-inputs? [parsed supplied]
-  ;; Collection input semantics are owned by bind-inputs; cache only concrete
-  ;; finite vectors/lists. Lazy/external input producers keep authoritative reads.
+  ;; Collection and rule input semantics are owned by bind-inputs; cache only
+  ;; concrete finite vectors/lists. Lazy/external input producers keep authoritative reads.
   (let [forms (datom.query.parse/input-forms parsed)]
     (and (= (count forms) (count supplied))
          (let [values (into [] supplied)]
@@ -1232,7 +1447,9 @@
                (let [form (get forms i) value (get values i)]
                  (if (or (datom.query.parse/variable? form)
                          (and (datom.query.parse/collection-binding? form)
-                              (or (vector? value) (erlang/is_list value))))
+                              (or (vector? value) (erlang/is_list value)))
+                         (and (datom.query.parse/rules-var? form)
+                              (vector? value)))
                    (recur (+ i 1)) false))))))))
 
 (defn q-uncached
@@ -1263,14 +1480,15 @@
         tracing? (and (some? collector) (not= :undefined collector))
         attrs (when (and (not tracing?) (:result-cache? prepared)
                          (finite-cache-inputs? (:parsed prepared) inputs))
-                (plain-read-attrs (:parsed prepared)))
+                (plain-read-attrs (:parsed prepared) inputs))
         stamp (when attrs (validity/read-stamp db attrs))
         key (when stamp [::result (datom.db/view-key (assoc db :basis-t 0)) query inputs])
         hit (when stamp (cache-data/lookup :datom.query.results key stamp))]
     ;; Lookup is not a transaction with code publication. Recheck evidence
     ;; before returning a retained model result; a racing reload must miss.
     (if (and (:hit? hit) (= stamp (validity/read-stamp db attrs)))
-      (do (when (:rank-watch? prepared)
+      (do (validity/record-read-attrs! db attrs)
+          (when (:rank-watch? prepared)
             (rank-demand/record-ordinary!
               (cache-data/key-data (datom.store/identity-of (datom.db/store-of db)) 0)
               query inputs (- (erlang/monotonic_time :microsecond) ordinary-start)))
@@ -1293,7 +1511,7 @@
         ;; Learn only from actual work; the hint is bounded by the plan ring.
         (when (and (not tracing?) (>= (:work executed) 32)
                    (finite-cache-inputs? (:parsed prepared) inputs))
-          (when-let [attrs (or attrs (plain-read-attrs (:parsed prepared)))]
+          (when-let [attrs (or attrs (plain-read-attrs (:parsed prepared) inputs))]
             (when-not (:result-cache? prepared)
               (update-plan-cache! :result-cache query nil nil))
             ;; First use learns the work hint only. Retention requires

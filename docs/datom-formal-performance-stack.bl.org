@@ -1,0 +1,381 @@
+#+title: Datom, Auth, LiveView, and the Formal Performance Stack
+
+This guide documents the runtime optimizations and formal-analysis modules that
+work together across Enchant (=beam-lisp=) so applications get high throughput
+and strong correctness guarantees *without* manual cache invalidation keys,
+hand-maintained subscription lists, or fragile conventions.
+
+The overarching design rule across every layer is *fail-closed by construction*:
+
+- No API accepts a caller-supplied =:attrs= shortcut that could silently miss a
+  dependency and serve stale data.
+- Whenever a query, pull pattern, scan, or closure is dynamic, unbounded, or
+  impure, both the runtime tracker and the static analyzers fail closed
+  (=:all=, =:datom/all=, =:opaque-world=, or =:refused=) rather than guessing.
+- Every optimization in the runtime stack applies automatically to existing
+  Enchant applications without requiring code changes.
+
+* Architecture overview
+
+The stack has two halves that reinforce each other:
+
+1. *Runtime performance engine* (=datom=, =auth=, =live=): tracks exact
+   attribute footprints, caches verified tokens and pure derived reads, counts
+   datoms without value decoding, and eliminates redundant LiveView renders.
+2. *Static and formal verification stack* (=datom.query.read-plan=,
+   =system.{footprint,evidence,prove,ownership}=, =lsp=, =codebase=,
+   =datalog-shape=, =deodorant=, =typed=, =errors=, =veritas.model=): statically
+   proves read/write footprints, catches transitive N+1 and schema bugs before
+   runtime, rewrites anti-patterns mechanically, and model-checks stateful
+   invariants over randomized histories.
+
+* Runtime layer
+
+** Process-local Datom read-footprint tracking (=datom.attr-marks=)
+
+[[file:../priv/lib/datom/attr-marks.bl][datom.attr-marks]] maintains a lightweight process-dictionary tracker recording
+every Datom store and attribute touched during a dynamic extent:
+
+#+begin_src clojure
+(require '[datom.attr-marks :as marks] '[datom])
+
+(let [{:keys [value reads]}
+      (marks/with-tracking
+        (fn []
+          (datom/q '[:find ?e :where [?e :doc/status :published]] db)))]
+  ;; reads => {store-id #{:doc/status}}
+  {:value value :reads reads})
+#+end_src
+
+Every Datom read primitive (=q=, =pull=, =pull-many=, =datoms=, =count-datoms=,
+=eids-by=, =attribute-page=, =entity=, =basis-t=) records its exact attribute set
+into the active tracker:
+
+- Narrow reads record individual keywords (=#{:doc/status}=).
+- Wildcard reads (=datom/pull db '[*] e=, =datom/entity=, =datom/basis-t=, or
+  unbound attribute scans) record =:all=, which dominates any set under
+  =marks/merge-marks=.
+- Nested =marks/with-tracking= calls automatically propagate their captured
+  reads upward to any enclosing tracker so inner memoized helpers never hide
+  dependencies from an outer LiveView render.
+
+** Automatic per-attribute memoization (=datom/memo=)
+
+[[file:../priv/lib/datom.bl][datom/memo]] caches any pure derived computation over a Datom database value
+without asking the caller to list dependent attributes:
+
+#+begin_src clojure
+(datom/memo [:folder-summary folder-id] db
+  (fn [d]
+    (let [ids (datom/eids-by d :doc/folder folder-id)]
+      (datom/pull-many d [:doc/title :doc/updated-at] ids))))
+#+end_src
+
+On a cache miss, =datom/memo= wraps =(f db)= in =marks/with-tracking= and stores
+the computed value alongside the observed per-attribute basis vector
+(=datom.attr-basis=). On subsequent calls with newer database snapshots:
+
+- If none of the observed attributes changed since the memoized basis (even
+  after hundreds of unrelated transactions on =:audit/*= or other attributes),
+  =datom/memo= returns the cached value in O(attributes) basis checks and
+  propagates the recorded attributes into any enclosing tracker.
+- If any observed attribute changed — or if the body performed a wildcard read
+  (=:all=) — =datom/memo= recomputes cleanly.
+- Historical =as-of= snapshots are keyed separately so point-in-time queries
+  never collide with head snapshots.
+
+** Key-only counting (=datom/count-datoms= and =datom/q (count ?e)=)
+
+[[file:../priv/lib/datom/db.bl][datom/count-datoms]] counts matching index entries directly from index keys
+without decoding values or allocating row vectors. =datom/q= automatically
+routes single-clause scalar count queries such as:
+
+#+begin_src clojure
+;; Automatically uses the key-only count fast-path (zero row decoding):
+(datom/q '[:find (count ?e) . :where [?e :chunk/source ?s]] db)
+(datom/q '[:find (count ?e) . :in $ ?s :where [?e :chunk/source ?s]] db src-eid)
+
+;; Direct API for explicit index counts:
+(datom/count-datoms db :aevt :chunk/source)
+(datom/count-datoms db :avet :chunk/source src-eid)
+#+end_src
+
+Durable retraction tracking (=datom.conn= / =datom.db=) guarantees the fast-path
+stays exact across assertions, retractions, =datom/load-facts!=, =datom/excise!=,
+and =datom/as-of= snapshots; when a retraction or historical basis requires
+point-in-time filtering, it falls back seamlessly to exact filtered counting.
+
+** Batched =get-else= / =missing?= and =datom.query.read-plan=
+
+[[file:../priv/lib/datom/query/engine.bl][datom.query.engine]] executes =[(get-else $ ?e :attr default) ?v]= and
+=[(missing? $ ?e :attr)]= with a single index scan per query rather than one
+lookup per candidate row.
+
+[[file:../priv/lib/datom/query/read-plan.bl][datom.query.read-plan]] extracts exact attribute dependencies for:
+
+- closed =get-else= and =missing?= clauses (database =$=, literal keyword attribute),
+- closed pure-value predicate and function clauses (37 whitelisted pure ops such
+  as ===, =not==, =<=, =<==, =>=, =>==, =contains?=, =nil?=, =some?=, =count=,
+  =str=, arithmetic, over variables, ground scalars, and flat literal sets/vectors),
+- closed recursive Datalog rule vectors via =read-plan/attributes-with-rules=
+  (cycle-safe traversal over rule bodies).
+
+Whenever a query hits the =:datom.query.results= cache in
+[[file:../priv/lib/datom/query/engine.bl][datom.query.engine]], =datom.cache-validity/record-read-attrs!= replays the
+exact attribute set into =datom.attr-marks= so enclosing =datom/memo= calls and
+LiveView renders never lose track of cached query dependencies.
+
+In addition, single-pattern =:scalar= (=[:find ?e . :where ...]=) and =:tuple=
+(=[:find [?e ?v] :where ...]=) queries without aggregates use an O(1) early-exit
+fast-path (=datom.cache-validity/first-datom= backed by =store/page-datoms= with
+=limit = 1= on append-only attributes), stopping at the first visible datom
+instead of scanning the entire column:
+
+#+begin_src clojure
+(require '[datom.query.parse :as qparse] '[datom.query.read-plan :as qplan])
+
+(qplan/attributes
+  (qparse/parse '[:find ?e ?l
+                  :where [?e :item/code _]
+                         [(get-else $ ?e :item/label "untitled") ?l]]))
+;; => #{:item/code :item/label}
+#+end_src
+
+Because =read-plan/attributes= returns a closed attribute set instead of =nil=,
+=datom/q='s built-in =:datom.query.results= cache automatically reuses query
+results across unrelated commits while invalidating immediately when
+=:item/code= or =:item/label= changes. Any dynamic attribute variable or nested
+call expression fails closed to =nil=.
+
+** Auth token verification cache and =auth/prepare=
+
+[[file:../priv/lib/auth.bl][auth]] and [[file:../priv/lib/auth/authorizer.bl][auth.authorizer]] keep Biscuit authorization fast under fan-out
+workloads (such as listing 50+ libraries or folders per request):
+
+- *Transparent ETS verified-token cache*: Ed25519 signature verification and
+  fact decoding are cached per token digest + public key so repeated
+  =auth/authorize= calls skip redundant cryptographic work automatically.
+- *Predicate-indexed origin engine* ([[file:../priv/lib/auth/engine/origin.bl][auth.engine.origin]]): Datalog origin
+  evaluation indexes facts by predicate name rather than linearly scanning all
+  facts on every rule.
+- *Explicit preparation for tight loops* (=auth/prepare= +
+  =auth/authorize-prepared=): parses and verifies a token once before a loop,
+  while still evaluating fresh revocation checks, TTL, and resource policies on
+  every authorization check:
+
+#+begin_src clojure
+(require '[auth])
+
+(let [prepared (auth/prepare token public-key)]
+  (filterv (fn [resource]
+             (:allowed? (auth/authorize-prepared prepared {:resource resource :action :read})))
+           resources))
+#+end_src
+
+** LiveView automatic subscription narrowing and SSR hydration
+
+[[file:../priv/lib/live/socket.bl][live.socket]], [[file:../priv/lib/live/app.bl][live.app]], and [[file:../priv/lib/live/client.js][live/client.js]] eliminate two common LiveView
+bottlenecks automatically:
+
+1. *Automatic =datom/listen!= narrowing*: every LiveView render runs inside
+   =marks/with-tracking=. When a Datom transaction commits, the socket checks
+   whether any mutated attribute intersects the view's last observed read
+   footprint. Unrelated commits (such as background =:audit/*= writes) trigger
+   zero re-renders. When a user switches filters or tabs, the next render
+   updates the tracked footprint automatically — zero lost updates.
+2. *Single-render SSR to WebSocket hydration*: SSR embeds the initial render's
+   state token and basis metadata in =<meta name="live-ssr">=. On WebSocket
+   connect, =live/client.js= sends =[:hydrate ...]=; if the database basis is
+   still current, the server attaches the socket without re-running the mount
+   query or re-rendering the initial HTML. If a commit landed in between, it
+   performs a fresh render so stale HTML is never kept.
+
+* Formal and static analysis stack
+
+** Fine-grained Datom footprints (=system.footprint=, =system.evidence=, =system.prove=)
+
+[[file:../priv/lib/system/footprint.bl][system.footprint]] compiles source forms to bl-ANF and derives per-attribute
+Datom read/write effects directly from the IR:
+
+- =datom/q= (closed literal query via =datom.query.read-plan=), =datom/pull=,
+  =datom/pull-many=, =datom/datoms=, =datom/count-datoms=, =datom/eids-by=, and
+  =datom/attribute-page= emit ={[:datom/attr :a] :R}= for each literal
+  attribute.
+- =datom/memo= unwraps its compiled anonymous closure (including bl-ANF's
+  self-recursive =fnself= =:let= wrapper via =fp/unwrap-anf-fn=) so
+  =system.footprint= sees right through =datom/memo= and proves the wrapped
+  read's exact attribute footprint!
+- =datom/entity=, =datom/basis-t=, =datom/pull '[*]=, and dynamic attribute
+  scans fail closed to ={:datom/all :R}=. Dynamic queries fail closed to
+  ={:opaque-world :W}=.
+- =datom/transact!= emits ={[:datom/attr :a] :W}= for literal written
+  attributes (alongside =:opaque-world :W=).
+
+Query helpers on =system.footprint=:
+
+#+begin_src clojure
+(require '[system.footprint :as fp] '[system.evidence :as ev])
+
+(fp/datom-reads fp-map)                 ;; => #{:item/tag} | :all | #{}
+(fp/datom-writes fp-map)                ;; => #{:item/score} | #{}
+(fp/pure-datom-read? fp-map)            ;; => true iff read-only & no :opaque-world
+(fp/disjoint-datom-frame? fp-r fp-w)    ;; => true iff reader & writer touch disjoint attrs
+#+end_src
+
+[[file:../priv/lib/system/evidence.bl][system.evidence/classify]] and [[file:../priv/lib/system/prove.bl][system.prove]] propagate these facts into compiler
+proof annotations:
+
+- =:datom-reads= — the statically proved attribute set (or =:all=).
+- =:memo-safe= — =true= iff the function is read-only, unconditional, has no
+  latent effects, terminates, and satisfies =fp/pure-datom-read?=.
+- =:reuse= — =:versioned-candidate= for pure read-only Datom functions,
+  =:refused= for any impure or conditional function.
+
+** Resource lifecycle contracts (=system.ownership=)
+
+[[file:../priv/lib/system/ownership.bl][system.ownership/capability-store-protocol]] encodes the finite ANF lifecycle
+contract for capability-gated tenant Datom stores:
+
+- =auth/prepare= (=:acquire=), =auth/authorize-prepared= (=:use=),
+- =datom/connect= (=:acquire=), =datom/close!= (=:close=, idempotent).
+
+** Editor and CI diagnostics (=lsp=)
+
+[[file:../priv/lib/lsp.bl][lsp]] surfaces the formal proofs directly to developers:
+
+- =lsp/footprint-str= and =lsp/hover-card= render fine-grained Datom footprints
+  (=datom :item/tag=, =datom:* (wildcard read)=) in hover cards.
+- =lsp/diagnostics= inspects every =(datom/memo key db (fn [...] ...))= call in
+  a document and emits a =system.footprint= warning if the memoized closure is
+  not read-only (for example, if it logs, performs IO, or transacts).
+
+** Whole-program Datalog codebase audits (=codebase=, =datalog-shape=, =errors=, =diag=)
+
+[[file:../priv/std/codebase.bl][codebase]] indexes every namespace's functions, call edges, loop bodies, Datom
+schema declarations (=:schema/*=), and query/pull/lookup-ref call sites
+(=:qsite/*=) into a Datom database (=FACTS-VERSION "facts-9"=). Built on top of
+[[file:../priv/std/datalog-shape.bl][datalog-shape]], it exposes five whole-program queries:
+
+| Audit function | What it catches |
+|---+---|
+| =codebase/transitive-nplus1= | Direct *or multi-hop* calls from inside a loop (=map=, =mapv=, =doseq=, =reduce=, =for=, =loop=) to a Datom read or expensive Auth verification (=auth/authorize=, =auth/issue=, =auth/attenuate=, etc.) |
+| =codebase/unindexed-query-filters= | Bound query clauses =[?e :attr ?v]= or =eids-by= where =:attr= is declared in schema without =:db/index true=, =:db/unique=, or =:db.type/ref= |
+| =codebase/invalid-lookup-refs= | Lookup refs =[:attr val]= passed to =pull= or =entity= where =:attr= has no =:db/unique= in schema |
+| =codebase/wildcard-degradations= | Direct or transitive calls to =datom/pull '[*]=, =datom/entity=, =datom/entity-datoms=, or =datom/basis-t= that force LiveView narrowing and =datom/memo= to fail closed to =:all= |
+| =codebase/audit-diagnostics= / =codebase/render-audit= | Emits standard =diag/warning= and =diag/error= records and renders them through [[file:../priv/std/errors.bl][errors/render]] with source excerpts and caret pointers |
+
+Both =transitive-nplus1= and =wildcard-degradations= run a single *O(V + E)*
+level-by-level reverse multi-source BFS over the call graph (rather than
+per-node forward search), and =codebase/transact-sources!= indexes batches of
+namespaces in chunked transactions.
+
+All five audits are first-class questions in [[file:../priv/std/bl/ask.bl.md][bl ask]] and automatically exposed
+through the Enchant MCP server ([[file:../priv/lib/mcp/tools.bl][mcp.tools]] =code/ask=):
+
+#+begin_src sh
+bl ask datom-audit
+bl ask transitive-nplus1
+bl ask unindexed-filters
+bl ask invalid-lookup-refs
+bl ask wildcard-degradations
+#+end_src
+
+#+begin_src clojure
+(require '[codebase] '[datom])
+
+(let [conn (codebase/connect-codebase)]
+  (try
+    (codebase/transact-source! conn {} "app.schema" schema-src)
+    (codebase/transact-source! conn {} "app.service" service-src)
+    (let [db (datom/db conn)]
+      (doseq [msg (codebase/render-audit db {"app.schema" schema-src
+                                             "app.service" service-src})]
+        (println msg)))
+    (finally (datom/close! conn))))
+#+end_src
+
+** Mechanical anti-pattern rewrites (=deodorant=)
+
+[[file:../priv/std/deodorant.bl][deodorant]] includes seven Datom/Auth rules under =:idiomatic=:
+
+- =:datalog/entity-db-id= (autofix): rewrites
+  =(:db/id (datom/entity db [:attr val]))= to
+  =(first (datom/eids-by db :attr val))=.
+- =:datalog/entity-attr-read= (autofix): rewrites
+  =(:attr (datom/entity db e))= to =(:attr (datom/pull db [:attr] e))=.
+- =:datalog/entity-get-read= (autofix): rewrites
+  =(get (datom/entity db e) :attr)= to =(:attr (datom/pull db [:attr] e))=.
+- =:datalog/count-q-single= (autofix): rewrites
+  =(count (datom/q '[:find ?e :where [?e :attr ?v]] db))= to
+  =(or (datom/q '[:find (count ?e) . :where [?e :attr ?v]] db) 0)=.
+- =:datalog/count-datoms= (autofix): rewrites
+  =(count (datom/datoms db idx comps...))= to
+  =(datom/count-datoms db idx comps...)=.
+- =:datalog/pull-in-loop= (autofix): rewrites
+  =(mapv (fn [e] (datom/pull db pat e)) ids)= to
+  =(datom/pull-many db pat ids)=.
+- =:datalog/n+1-auth= (advisory): flags =auth/authorize= inside loops and
+  recommends hoisting =auth/prepare= outside the loop and calling
+  =auth/authorize-prepared= inside.
+
+** Schema-aware static type checking (=typed=)
+
+[[file:../priv/std/typed.bl][typed/check-source-with-schema]] augments the static type checker with Datom
+schema declarations (=typed/schema-type-map=):
+
+#+begin_src clojure
+(require '[typed] '[errors])
+
+(let [res (typed/check-source-with-schema src "app.service" app-schema)]
+  (doseq [w (:warnings res)]
+    (println (errors/render "app.service" src w))))
+#+end_src
+
+In addition to built-in =host-seeds= signatures for =datom/*= and =auth/*=,
+schema-aware checking proves:
+
+- =:non-unique-lookup-ref= — lookup ref =[:attr v]= on an attribute lacking
+  =:db/unique=.
+- =:unindexed-eids-by= — =(datom/eids-by db :attr v)= on an unindexed
+  attribute.
+- =:schema-type-mismatch= — value passed to a lookup ref or =eids-by= disagrees
+  with the attribute's declared =:db/valueType=.
+- *Pulled attribute type inference* — keyword lookups =(:user/name p)= and
+  =(get p :user/name)= infer =#{:string :nil}= (or =#{:vec :nil}= for
+  cardinality-many), so downstream misuse like =(+ 1 (:user/name p))= triggers a
+  static =:type-mismatch= error!
+
+** Randomized state-machine model-checking (=veritas.model=)
+
+[[file:../priv/lib/veritas/model.bl][veritas.model]] tests stateful invariants across randomized command sequences and
+automatically shrinks counterexamples to minimal failing traces.
+
+[[file:../test/bl/datom/formal_stack_veritas_test.bl][test/bl/datom/formal_stack_veritas_test.bl]] runs three Veritas models against
+the live runtime:
+
+1. =count-datoms-equivalence= — verifies =datom/count-datoms= and
+   =datom/q (count ?e)= equal =(count (datom/datoms ...))= across interleaved
+   assertions, retractions, =datom/load-facts!=, and =datom/as-of= snapshots.
+2. =datom-memo-soundness= — verifies =datom/memo= always matches ground truth
+   and performs strictly zero recomputation across unrelated commits.
+3. =read-footprint-auto-narrowing= — verifies LiveView's =marks/with-tracking= +
+   =datom/listen!= contract has zero lost updates (including across dynamic view
+   mode switches) and zero wasted re-renders on unrelated commits.
+
+* Verification commands for maintainers
+
+Run the formal-stack and runtime-invariant suites on the qualified SDK:
+
+#+begin_src sh
+# 1. Fast whole-SDK preflight (syntax, require cycles, coverage across all 701 ns)
+./scripts/sdk-preflight --sdk .bl/sdks/current-sdk --out .local/sdk-preflight.json
+
+# 2. Build immutable qualified SDK after editing priv/
+./scripts/prepare-checkout-sdk
+
+# 3. Run runtime + formal-stack + Veritas tests in one cold VM
+.bl/sdks/current-sdk/bin/bl-cold test \
+  test/bl/datom/auto_perf_invariants_test.bl \
+  test/bl/live/auto_narrow_and_hydrate_test.bl \
+  test/bl/datom/formal_stack_veritas_test.bl
+#+end_src

@@ -20,7 +20,17 @@
   "Callee NAMES (the part after the slash) that read a datom store per call.
    `datom/db` is deliberately absent: it is an O(1) snapshot, never a read."
   #{"pull" "pull-many" "q" "entity" "entity-datoms" "datoms" "attr-datoms"
-    "range-datoms" "attribute-page" "datoms-many" "explain"})
+    "range-datoms" "attribute-page" "datoms-many" "count-datoms" "eids-by" "explain"})
+
+(def EXPENSIVE-AUTH-NAMES
+  "Auth operations that perform Ed25519 signing/verification or full Datalog
+   authorization per call; inside a loop these are the auth N+1 class."
+  #{"authorize" "issue" "attenuate" "verified-facts" "session-of"})
+
+(def WILDCARD-READ-NAMES
+  "Datom read operations whose read footprint cannot be narrowed to a finite
+   attribute set and therefore force LiveView / `datom/memo` to fail closed to `:all`."
+  #{"entity" "entity-datoms" "basis-t"})
 
 (defn callee-name
   "The NAME part of a callee symbol string: `datom/pull` → `pull`."

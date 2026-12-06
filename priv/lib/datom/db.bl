@@ -39,7 +39,7 @@
 ; it is the mode wave 5's `history` selects.
 
 (ns datom.db
-  (:require [datom.index] [datom.schema] [datom.store]))
+  (:require [datom.index] [datom.schema] [datom.store] [datom.attr-marks :as marks]))
 
 ; `blobs` is the bytes port (datom.blob) a `:db.type/file` datom resolves
 ; through. It rides on the VALUE so `file-bytes` needs no registry lookup and
@@ -253,6 +253,24 @@
 
 ;; ── reading ─────────────────────────────────────────────────────────
 
+(defn- track-components!
+  "Record the attribute read by a scan over `index` with `components`,
+   failing closed (`record-all!`) whenever the attribute is not fixed."
+  [db index components]
+  (when (and (marks/tracking?) (not (marks/raw-suppressed?)))
+    (let [sid (datom.store/identity-of (store-of db))]
+      (cond
+        (or (= index :aevt) (= index :avet))
+          (if (and (seq components) (keyword? (first components)))
+            (marks/record-attr! sid (first components))
+            (marks/record-all! sid))
+        (or (= index :eavt) (= index :vaet))
+          (if (and (seq components) (seq (rest components)) (keyword? (second components)))
+            (marks/record-attr! sid (second components))
+            (marks/record-all! sid))
+        :else
+          (marks/record-all! sid)))))
+
 (defn datoms
   "Datoms from `index` matching `components`, filtered by this value.
 
@@ -260,6 +278,7 @@
    wave 3's query engine) goes through here, so the time-travel filter
    cannot be bypassed by accident."
   [db index & components]
+  (track-components! db index components)
   (filter-datoms db (apply datom.index/scan (store-of db) index (or components '()))))
 
 (defn datoms-many
@@ -267,6 +286,9 @@
    this value, in one store request. The read a semi-join makes: the join's
    distinct bound values in, only their datoms out."
   [db index component-vectors]
+  (when (and (marks/tracking?) (not (marks/raw-suppressed?)))
+    (doseq [cv component-vectors]
+      (track-components! db index cv)))
   (filter-datoms db (datom.index/scan-many (store-of db) index component-vectors)))
 
 (defn range-datoms
@@ -280,6 +302,7 @@
 
    Bounds are `[value inclusive?]` or nil for unbounded on that side."
   [db index components low high]
+  (track-components! db index components)
   (filter-datoms db (datom.index/scan-range (store-of db) index components low high)))
 
 (defn resolve-eid
@@ -393,6 +416,8 @@
   (when-not (or (nil? after-eid) (erlang/is_integer after-eid))
     (throw (ex-info "attribute-page: after-eid must be nil or an entity id"
                     {:after-eid after-eid})))
+  (when (marks/tracking?)
+    (marks/record-attr! (datom.store/identity-of (store-of db)) attr))
   (let [base (datom.index/key-prefix :aevt attr)
         ; Resume AFTER the cursor entity: `prefix-end` of that entity's prefix
         ; sorts above every datom about it and below the next entity.

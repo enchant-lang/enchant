@@ -1,0 +1,203 @@
+;; Tests for automatic read-footprint deduction, automatic datom/memo,
+;; batched get-else/missing?, key-only count-datoms, and transparent auth caching.
+(ns datom.auto-perf-invariants-test
+  (:require [datom :as d]
+            [datom.db :as db]
+            [datom.store :as store]
+            [datom.store-ets :as ets-store]
+            [datom.attr-marks :as marks]
+            [datom.profile :as profile]
+            [auth]
+            [auth.authorizer :as az]
+            [auth.revocation :as rev]))
+
+(def SCHEMA
+  [{:db/ident :item/kind  :db/valueType :db.type/string :db/index true}
+   {:db/ident :item/title :db/valueType :db.type/string}
+   {:db/ident :item/score :db/valueType :db.type/long}
+   {:db/ident :item/flag  :db/valueType :db.type/boolean}
+   {:db/ident :item/ref   :db/valueType :db.type/ref}
+   {:db/ident :audit/note :db/valueType :db.type/string}])
+
+;; ── 1. Automatic read-footprint tracking ────────────────────────────
+
+(deftest read-tracker-deduces-exact-attrs-and-fails-closed
+  (let [c (d/connect SCHEMA)
+        sid (store/identity-of (:store c))]
+    (try
+      (let [r (d/transact! c [{:db/id -1 :item/kind "a" :item/title "Alpha" :item/score 10}
+                              {:db/id -2 :item/kind "b" :item/title "Beta"}])
+            e1 (get (:tempids r) -1)
+            d0 (d/db c)]
+        ;; Plain query records only the attributes it touched
+        (let [t (marks/with-tracking
+                  (fn [] (d/q '[:find ?t :where [?e :item/kind "a"] [?e :item/title ?t]] d0)))]
+          (is (= #{["Alpha"]} (:value t)))
+          (is (= #{:item/kind :item/title} (get (:reads t) sid))))
+        ;; Empty query still records the scanned attribute
+        (let [t (marks/with-tracking
+                  (fn [] (d/q '[:find ?e :where [?e :item/kind "nonexistent"]] d0)))]
+          (is (= #{} (:value t)))
+          (is (= #{:item/kind} (get (:reads t) sid))))
+        ;; Explicit pull pattern records ONLY pattern attrs (not :all!)
+        (let [t (marks/with-tracking
+                  (fn [] (d/pull d0 [:item/title :item/score] e1)))]
+          (is (= "Alpha" (:item/title (:value t))))
+          (is (= #{:item/title :item/score} (get (:reads t) sid))))
+        ;; Pull-many records ONLY pattern attrs
+        (let [t (marks/with-tracking
+                  (fn [] (d/pull-many d0 [:item/title] [e1])))]
+          (is (= 1 (count (:value t))))
+          (is (= #{:item/title} (get (:reads t) sid))))
+        ;; Wildcard pull fails closed to :all
+        (let [t (marks/with-tracking (fn [] (d/pull d0 ['*] e1)))]
+          (is (= :all (get (:reads t) sid))))
+        ;; Missing entity pull fails closed to :all
+        (let [t (marks/with-tracking (fn [] (d/pull d0 [:item/title] 999999)))]
+          (is (nil? (:value t)))
+          (is (= :all (get (:reads t) sid))))
+        ;; entity and basis-t fail closed to :all
+        (let [t (marks/with-tracking (fn [] (d/entity d0 e1)))]
+          (is (= :all (get (:reads t) sid))))
+        (let [t (marks/with-tracking (fn [] (d/basis-t d0)))]
+          (is (= :all (get (:reads t) sid)))))
+      (finally (d/close! c)))))
+
+;; ── 2. Automatic datom/memo (zero hand-authored attrs) ──────────────
+
+(deftest datom-memo-auto-deduces-and-survives-unrelated-writes
+  (let [c (d/connect SCHEMA)
+        sid (store/identity-of (:store c))
+        calls (atom 0)
+        k [:test-auto-memo (erlang/unique_integer (list :positive))]]
+    (try
+      (d/transact! c [{:db/id -1 :item/kind "doc" :item/title "V1"}])
+      (let [compute (fn [db]
+                      (swap! calls inc)
+                      (d/q '[:find ?t :where [?e :item/kind "doc"] [?e :item/title ?t]] db))
+            v1 (d/memo k (d/db c) compute)]
+        (is (= #{["V1"]} v1))
+        (is (= 1 @calls))
+        ;; Unrelated write to :audit/note MUST NOT invalidate the memo!
+        (d/transact! c [{:db/id -1 :audit/note "unrelated-read-log"}])
+        (let [outer (marks/with-tracking (fn [] (d/memo k (d/db c) compute)))]
+          (is (= #{["V1"]} (:value outer)))
+          (is (= 1 @calls) "unrelated commit reuses auto-memoized value")
+          ;; Cache hit still replays exact dependencies into enclosing tracker!
+          (is (= #{:item/kind :item/title} (get (:reads outer) sid))))
+        ;; Writing to a tracked attribute IMMEDIATELY invalidates!
+        (d/transact! c [{:db/id -1 :item/kind "doc" :item/title "V2"}])
+        (let [v2 (d/memo k (d/db c) compute)]
+          (is (= #{["V1"] ["V2"]} v2))
+          (is (= 2 @calls)))
+        ;; Wildcard/entity reads fail closed (never cached across calls)
+        (let [wcalls (atom 0)
+              wk [:test-wild-memo (erlang/unique_integer (list :positive))]
+              wf (fn [db] (swap! wcalls inc) (d/basis-t db))]
+          (d/memo wk (d/db c) wf)
+          (d/memo wk (d/db c) wf)
+          (is (= 2 @wcalls) "basis-t read fails closed and is never cached")))
+      (finally (d/close! c)))))
+
+;; ── 3. Batched get-else and missing? ────────────────────────────────
+
+(deftest batched-get-else-and-missing-match-semantics-with-bounded-scans
+  (let [s (profile/watch (ets-store/open))
+        c (d/connect-with s SCHEMA)]
+    (try
+      (let [tx (mapv (fn [i]
+                       (cond-> {:db/id (- -1 i) :item/kind "row" :item/title (str "T" i)}
+                         (= 0 (mod i 2)) (assoc :item/score (* i 10))
+                         (= 0 (mod i 3)) (assoc :item/flag true)))
+                     (range 40))]
+        (d/transact! c tx))
+      (let [db (d/db c)
+            _ (profile/reset! s)
+            res (d/q '[:find ?t ?sc
+                       :where
+                       [?e :item/kind "row"]
+                       [?e :item/title ?t]
+                       [(get-else $ ?e :item/score -1) ?sc]
+                       [(missing? $ ?e :item/flag)]]
+                     db)
+            stats (profile/counters s)]
+        ;; 40 rows: i = 0..39; missing :item/flag iff (not= 0 (mod i 3)) -> 26 rows
+        (is (= 26 (count res)))
+        (is (contains? res ["T1" -1]))
+        (is (contains? res ["T2" 20]))
+        (is (not (contains? res ["T0" 0])))
+        ;; With batched builtins, total scan calls are O(clauses), NOT O(40 * 2)!
+        (is (< (get stats :scans 0) 15)
+            (str "expected batched scans, got " stats)))
+      (finally (d/close! c)))))
+
+;; ── 4. Key-only count-datoms and datom/q count fast path ────────────
+
+(deftest count-datoms-uses-key-only-fast-path-and-stays-exact-with-retractions
+  (let [s (profile/watch (ets-store/open))
+        c (d/connect-with s SCHEMA)]
+    (try
+      (d/transact! c (mapv (fn [i] {:db/id (- -1 i) :item/kind "chunk" :item/title (str "C" i)})
+                           (range 25)))
+      (let [db1 (d/db c)]
+        ;; Append-only attribute uses count-range with 0 decoded rows!
+        (profile/reset! s)
+        (is (= 25 (d/count-datoms db1 :avet :item/kind "chunk")))
+        (is (= 0 (get (profile/counters s) :rows 0)) "count-datoms decodes zero rows on append-only attr")
+        ;; datom/q single-pattern (count ?e) routes through count-datoms automatically!
+        (profile/reset! s)
+        (is (= 25 (d/q '[:find (count ?e) . :where [?e :item/kind "chunk"]] db1)))
+        (is (= 0 (get (profile/counters s) :rows 0)) "datom/q count fast-path decodes zero rows")
+        (is (= #{[25]} (d/q '[:find (count ?e) :where [?e :item/kind "chunk"]] db1)))
+        ;; Empty-result count preserves exact Datomic semantics (nil for scalar, #{} for rel)
+        (is (nil? (d/q '[:find (count ?e) . :where [?e :item/kind "none"]] db1)))
+        (is (= #{} (d/q '[:find (count ?e) :where [?e :item/kind "none"]] db1)))
+        ;; Retract one entity -> count-datoms falls back and stays 100% exact!
+        (let [e0 (first (d/eids-by db1 :item/kind "chunk"))]
+          (d/transact! c [[:db/retract e0 :item/kind "chunk"]])
+          (let [db2 (d/db c)]
+            (is (= 24 (d/count-datoms db2 :avet :item/kind "chunk")))
+            (is (= 24 (d/q '[:find (count ?e) . :where [?e :item/kind "chunk"]] db2)))
+            ;; Historical snapshot db1 still sees 25!
+            (is (= 25 (d/count-datoms db1 :avet :item/kind "chunk"))))))
+      (finally (d/close! c)))))
+
+;; ── 5. Transparent Biscuit caching & auth/prepare ───────────────────
+
+(deftest auth-prepare-and-authorize-cache-preserve-ttl-revocation-and-forgery
+  (az/clear-cache!)
+  (let [kp (auth/keypair)
+        other-kp (auth/keypair)
+        pub (auth/public kp)
+        raw (auth/issue kp [["user" "alice"]
+                            ["right" "lib-1" "read"]
+                            ["right" "lib-2" "read"]])
+        tok (auth/attenuate raw {:facts [] :checks [(auth/ttl-check 0 {:date 2000})]})
+        forged (auth/issue other-kp [["user" "alice"] ["right" "lib-1" "read"]])
+        policy (auth/allow [{:name "right" :terms [{:var 0} "read"]}
+                            {:name "resource" :terms [{:var 0}]}])
+        ctx-for (fn [res now rev-oracle]
+                  (auth/context {:facts [["resource" res] ["time" {:date now}]]
+                                 :policies [policy]
+                                 :revocation rev-oracle}))]
+    ;; Forged token is denied and prepare returns nil
+    (is (nil? (auth/prepare pub forged)))
+    (is (= :deny (:verdict (auth/authorize pub forged (ctx-for "lib-1" 1000 nil)))))
+    ;; Valid token authorizes across multiple resources (hitting prepared cache)
+    (is (= :allow (:verdict (auth/authorize pub tok (ctx-for "lib-1" 1000 nil)))))
+    (is (= :allow (:verdict (auth/authorize pub tok (ctx-for "lib-2" 1000 nil)))))
+    (is (= :deny  (:verdict (auth/authorize pub tok (ctx-for "lib-3" 1000 nil)))))
+    ;; TTL check MUST still fail fresh when time advances past cutoff, even on cached token!
+    (let [expired (auth/authorize pub tok (ctx-for "lib-1" 2500 nil))]
+      (is (= :deny (:verdict expired)))
+      (is (= :failed-check (:reason expired))))
+    ;; Explicit prepare + authorize-prepared matches identically
+    (let [prep (auth/prepare pub tok)]
+      (is (some? prep))
+      (is (= :allow (:verdict (auth/authorize-prepared prep (ctx-for "lib-1" 1500 nil)))))
+      (is (= :deny  (:verdict (auth/authorize-prepared prep (ctx-for "lib-1" 2500 nil)))))
+      ;; Revocation oracle MUST still deny fresh on cached/prepared token!
+      (let [oracle (rev/set-oracle #{(first (auth/revocation-ids tok))})
+            denied (auth/authorize-prepared prep (ctx-for "lib-1" 1000 oracle))]
+        (is (= :deny (:verdict denied)))
+        (is (= :revoked (:reason denied)))))))

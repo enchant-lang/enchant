@@ -6,7 +6,7 @@
             [datom.query.plan :as plan] [datom.cache-validity :as validity]
             [datom.query.engine :as engine] [datom.query.relation :as relation]
             [data.bounded-cache :as cache] [datom.compound :as compound]
-            [datom.index-coverage :as coverage]))
+            [datom.index-coverage :as coverage] [datom.attr-marks :as read-marks]))
 
 (defn- resolve-term [bindings term]
   (if (parse/variable? term) (get bindings term) term))
@@ -181,6 +181,16 @@
         {:status :refused :reason :invalid-cursor}
       :else
         (let [s (db/store-of database)
+              _ (when (read-marks/tracking?)
+                  (let [sid (store/identity-of s)]
+                    (if (keyword? (:attr spec))
+                      (read-marks/record-attr! sid (:attr spec))
+                      (read-marks/record-all! sid))
+                    (doseq [c (:clauses spec)]
+                      (let [a (get c 1)]
+                        (if (keyword? a)
+                          (read-marks/record-attr! sid a)
+                          (read-marks/record-all! sid))))))
               physical (:physical spec)
               physical-attr (or (:attr physical) (:attr spec))
               lo (cond

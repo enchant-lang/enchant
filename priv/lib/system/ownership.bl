@@ -710,3 +710,20 @@
   (let [facts (code/facts program)]
    (assoc (check [{:id [:program (:entry program)] :body (:node program)}] protocol)
           :snapshot (:snapshot facts) :binding-snapshot (:binding-snapshot facts)))))
+
+
+(defn capability-store-protocol
+ "Finite ANF lifecycle contract for capability-gated tenant Datom stores:
+  a verified capability (`auth/prepare`, `auth/authorize`) must precede opening
+  a tenant store, and every opened store must be closed cleanly."
+ []
+ {:version 1 :id 'capability-store-lifecycle-v1
+  :rules
+  {[:remote :Elixir.BeamLisp.Ns.Auth :prepare 2]
+    {:action :acquire :throws :never :runtime [:signature-verified]}
+   [:remote :Elixir.BeamLisp.Ns.Auth :authorize-prepared 2]
+    {:action :use :arg 0 :throws :never :result :scalar :runtime [:fresh-revocation-and-ttl]}
+   [:remote :Elixir.BeamLisp.Ns.Datom :connect 1]
+    {:action :acquire :throws :before :runtime [:store-handle]}
+   [:remote :Elixir.BeamLisp.Ns.Datom :close! 1]
+    {:action :close :arg 0 :throws :never :idempotent true :runtime [:store-release]}}})

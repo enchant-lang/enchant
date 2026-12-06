@@ -32,7 +32,7 @@
            [datom.store-fjall] [datom.conn] [source-graph :as sg]
            [vm.paths :as paths] [env] [system.source :as source] [codebase.phase :as phase]
            [codebase.refactor :as refactor] [data.single-flight :as flight] [runtime.activity :as activity]
-           [data.bounded-cache :as cache] [data.provenance :as provenance]))
+           [data.bounded-cache :as cache] [data.provenance :as provenance] [errors] [diag]))
 
 (defn contextual-facts
  "Project a completed syntax-v1 expansion without reading or expanding again.
@@ -105,7 +105,22 @@
    ;; a literate cell, so an idiom in a skill can be RUN rather than trusted
    ;; (mcp.skill's modules.bl.md, and the test that evaluates every cell).
    ;; Absent means no cell — never an empty one.
-   {:db/ident :instr/code     :db/valueType :db.type/string}])
+   {:db/ident :instr/code     :db/valueType :db.type/string}
+   ;; Datom schema declarations extracted from source maps `{:db/ident :a/b ...}`
+   ;; so whole-program queries can check unindexed filters & non-unique lookup refs.
+   {:db/ident :schema/ident       :db/valueType :db.type/keyword :db/index true}
+   {:db/ident :schema/valueType   :db/valueType :db.type/keyword}
+   {:db/ident :schema/cardinality :db/valueType :db.type/keyword}
+   {:db/ident :schema/unique      :db/valueType :db.type/keyword}
+   {:db/ident :schema/index       :db/valueType :db.type/boolean}
+   {:db/ident :schema/ns          :db/valueType :db.type/string :db/index true}
+   {:db/ident :schema/line        :db/valueType :db.type/long}
+   ;; Query & pull read-shape sites extracted from source forms
+   {:db/ident :qsite/caller       :db/valueType :db.type/string :db/index true}
+   {:db/ident :qsite/ns           :db/valueType :db.type/string :db/index true}
+   {:db/ident :qsite/attr         :db/valueType :db.type/keyword :db/index true}
+   {:db/ident :qsite/kind         :db/valueType :db.type/keyword :db/index true}
+   {:db/ident :qsite/line         :db/valueType :db.type/long}])
 
 ; Heads that are NOT calls: special forms and the whitelisted macros the
 ; walker handles structurally. A name containing "/" is interop or an
@@ -119,7 +134,7 @@
   "The version of the fact schema, storage format or call-edge meaning these indexers emit.
    Part of every cache key beside the source hash: unchanged source still needs
    re-indexing when fact columns or call classification change."
-  "facts-8")
+  "facts-9")
 
 ;; The N+1 vocabulary lives in ONE home (`datalog-shape`, which both this
 ;; namespace and `deodorant` read), and this is the door to it.
@@ -147,12 +162,14 @@
     ; here would treat "no memo yet" as a hit and hand back :undefined, which
     ; `get` then reads as a vocabulary of nil: the lint stops firing and
     ; reports nothing, quietly. (The same trap `oracle.bl:289` documents.)
-    (if (and (some? hit) (not= :undefined hit))
+    (if (and (some? hit) (not= :undefined hit) (contains? hit :auth))
       hit
       (let [v (do (try (BeamLisp.Loader/ensure_loaded "datalog-shape")
                        (catch _ nil))
                   {:loops datalog-shape/LOOP-HEADS
                    :reads datalog-shape/STORE-READ-NAMES
+                   :auth datalog-shape/EXPENSIVE-AUTH-NAMES
+                   :wildcards datalog-shape/WILDCARD-READ-NAMES
                    :callee-name datalog-shape/callee-name})]
         (erlang/put :datalog-shape-vocab v)
         v))))
@@ -531,6 +548,199 @@
                            (+ (get depths caller 0) (get c :call/loop-depth 0))))))
             (:calls facts)))))
 
+
+;; ── schema & query-site extraction (whole-program Datom audits) ───────
+
+(defn- node-kw [n]
+  (let [f (typed/node-form n)]
+    (when (= :keyword (typed/node-tag f))
+      (let [nm (typed/node-name f)]
+        (keyword (if (and (string? nm) (String/starts_with? nm ":"))
+                   (subs nm 1 (count nm))
+                   nm))))))
+
+(defn- node-bool [n]
+  (let [f (typed/node-form n)]
+    (when (boolean? f) f)))
+
+(defn- node-line-of [n]
+  (let [pos (typed/node-pos n)]
+    (if (and (some? pos) (erlang/is_tuple pos)) (erlang/element 1 pos) 0)))
+
+(defn- extract-schema-map [ns-str node]
+  (let [f (typed/node-form node)]
+    (when (= :map (typed/node-tag f))
+      (let [pairs (typed/node-items f)
+            kv (reduce (fn [m p]
+                         (let [k (node-kw (first (erlang/tuple_to_list p)))
+                               v (second (erlang/tuple_to_list p))]
+                           (if (some? k) (assoc m k v) m)))
+                       {} pairs)
+            ident (when-let [iv (get kv :db/ident)] (node-kw iv))]
+        (when (keyword? ident)
+          (let [vt (when-let [v (get kv :db/valueType)] (node-kw v))
+                card (when-let [v (get kv :db/cardinality)] (node-kw v))
+                uniq (when-let [v (get kv :db/unique)] (node-kw v))
+                idx (when-let [v (get kv :db/index)] (node-bool v))]
+            (cond-> {:schema/ident ident :schema/ns ns-str :schema/line (node-line-of node)}
+              (keyword? vt) (assoc :schema/valueType vt)
+              (keyword? card) (assoc :schema/cardinality card)
+              (keyword? uniq) (assoc :schema/unique uniq)
+              (boolean? idx) (assoc :schema/index idx))))))))
+
+(defn- pull-has-wildcard? [pat-node]
+  (let [f (typed/node-form pat-node)
+        ;; unwrap (quote [...])
+        f (if (and (= :list (typed/node-tag f))
+                   (= 2 (count (typed/node-items f)))
+                   (= :symbol (typed/node-tag (typed/node-form (first (typed/node-items f)))))
+                   (= "quote" (typed/node-name (typed/node-form (first (typed/node-items f))))))
+            (typed/node-form (second (typed/node-items f)))
+            f)]
+    (when (= :vector (typed/node-tag f))
+      (boolean
+        (some (fn [el]
+                (let [ef (typed/node-form el)
+                      ;; handle (quote *)
+                      ef (if (and (= :list (typed/node-tag ef))
+                                  (= 2 (count (typed/node-items ef)))
+                                  (= :symbol (typed/node-tag (typed/node-form (first (typed/node-items ef)))))
+                                  (= "quote" (typed/node-name (typed/node-form (first (typed/node-items ef))))))
+                           (typed/node-form (second (typed/node-items ef)))
+                           ef)]
+                  (or (and (= :symbol (typed/node-tag ef)) (= "*" (typed/node-name ef)))
+                      (and (= :map (typed/node-tag ef))
+                           (some (fn [p] (pull-has-wildcard? (second (erlang/tuple_to_list p))))
+                                 (typed/node-items ef))))))
+              (typed/node-items f))))))
+
+(defn- qsite-from-query-vec [ns-str caller line qvec-node]
+  ;; Inspect quoted query vector `[:find ... :where [?e :attr val] ...]`
+  (let [qf (typed/node-form qvec-node)]
+    (if (not= :vector (typed/node-tag qf))
+      []
+      (let [its (into [] (typed/node-items qf))
+            ;; collect :in vars (bound inputs)
+            in-vars (loop [i 0 mode nil acc #{}]
+                      (if (>= i (count its))
+                        acc
+                        (let [el (get its i) kw (node-kw el)]
+                          (cond
+                            (some? kw) (recur (inc i) kw acc)
+                            (= mode :in)
+                              (let [ef (typed/node-form el)]
+                                (if (and (= :symbol (typed/node-tag ef))
+                                         (String/starts_with? (typed/node-name ef) "?"))
+                                  (recur (inc i) mode (conj acc (typed/node-name ef)))
+                                  (recur (inc i) mode acc)))
+                            :else (recur (inc i) mode acc)))))]
+        (loop [i 0 mode nil out []]
+          (if (>= i (count its))
+            out
+            (let [el (get its i) kw (node-kw el)]
+              (cond
+                (some? kw) (recur (inc i) kw out)
+                (= mode :where)
+                  (let [ef (typed/node-form el)]
+                    (if (and (= :vector (typed/node-tag ef)) (>= (count (typed/node-items ef)) 3))
+                      (let [cits (into [] (typed/node-items ef))
+                            e-node (typed/node-form (get cits 0))
+                            a-kw (node-kw (get cits 1))
+                            v-node (typed/node-form (get cits 2))
+                            e-unbound? (and (= :symbol (typed/node-tag e-node))
+                                            (String/starts_with? (typed/node-name e-node) "?")
+                                            (not (contains? in-vars (typed/node-name e-node))))
+                            v-bound? (cond
+                                       (= :symbol (typed/node-tag v-node))
+                                         (contains? in-vars (typed/node-name v-node))
+                                       (= :keyword (typed/node-tag v-node)) true
+                                       (or (string? v-node) (number? v-node) (boolean? v-node)) true
+                                       :else false)]
+                        (if (and (keyword? a-kw) e-unbound? v-bound?)
+                          (recur (inc i) mode
+                                 (conj out {:qsite/caller caller :qsite/ns ns-str
+                                            :qsite/attr a-kw :qsite/kind :avet-filter
+                                            :qsite/line (let [l (node-line-of el)] (if (pos? l) l line))}))
+                          (recur (inc i) mode out)))
+                      (recur (inc i) mode out)))
+                :else (recur (inc i) mode out)))))))))
+
+(defn- extract-schema-and-qsites [ns-str forms]
+  (let [schemas (atom [])
+        qsites (atom [])
+        walk-node
+          (fn walk-node [caller node]
+            (let [f (typed/node-form node)
+                  t (typed/node-tag f)]
+              (cond
+                (= t :map)
+                  (do
+                    (when-let [sm (extract-schema-map ns-str node)]
+                      (swap! schemas conj sm))
+                    (doseq [p (typed/node-items f)]
+                      (walk-node caller (second (erlang/tuple_to_list p)))))
+                (= t :vector)
+                  (doseq [el (typed/node-items f)] (walk-node caller el))
+                (= t :set)
+                  (doseq [el (typed/node-items f)] (walk-node caller el))
+                (= t :list)
+                  (let [its (into [] (typed/node-items f))]
+                    (when (seq its)
+                      (let [head (typed/node-form (get its 0))
+                            hname (when (= :symbol (typed/node-tag head)) (typed/node-name head))
+                            cname (when (string? hname) ((:callee-name (vocab)) hname))
+                            line (node-line-of node)
+                            next-caller (if (and (contains? #{"defn" "defn-" "def"} hname)
+                                                 (>= (count its) 2)
+                                                 (= :symbol (typed/node-tag (typed/node-form (get its 1)))))
+                                          (str ns-str "/" (typed/node-name (typed/node-form (get its 1))))
+                                          caller)]
+                        ;; 1. (datom/q '[:find ...] db ...)
+                        (when (and (= cname "q") (>= (count its) 3))
+                          (let [qarg (typed/node-form (get its 1))
+                                qvec (if (and (= :list (typed/node-tag qarg))
+                                              (= 2 (count (typed/node-items qarg)))
+                                              (= :symbol (typed/node-tag (typed/node-form (first (typed/node-items qarg)))))
+                                              (= "quote" (typed/node-name (typed/node-form (first (typed/node-items qarg))))))
+                                       (second (typed/node-items qarg))
+                                       (get its 1))]
+                            (doseq [qs (qsite-from-query-vec ns-str next-caller line qvec)]
+                              (swap! qsites conj qs))))
+                        ;; 2. (datom/eids-by db :attr v) or (datom/datoms|count-datoms db :avet :attr ...)
+                        (when (and (= cname "eids-by") (>= (count its) 3))
+                          (when-let [a (node-kw (get its 2))]
+                            (swap! qsites conj {:qsite/caller next-caller :qsite/ns ns-str
+                                                :qsite/attr a :qsite/kind :avet-filter :qsite/line line})))
+                        (when (and (contains? #{"datoms" "count-datoms"} cname) (>= (count its) 4))
+                          (when (= :avet (node-kw (get its 2)))
+                            (when-let [a (node-kw (get its 3))]
+                              (swap! qsites conj {:qsite/caller next-caller :qsite/ns ns-str
+                                                  :qsite/attr a :qsite/kind :avet-filter :qsite/line line}))))
+                        ;; 3. (datom/pull db pat e) / (datom/pull-many db pat es)
+                        (when (and (contains? #{"pull" "pull-many"} cname) (>= (count its) 4))
+                          (when (pull-has-wildcard? (get its 2))
+                            (swap! qsites conj {:qsite/caller next-caller :qsite/ns ns-str
+                                                :qsite/attr :datom/wildcard :qsite/kind :pull-wildcard :qsite/line line}))
+                          ;; Lookup ref `[:attr val]` in `pull` 3rd arg
+                          (when (= cname "pull")
+                            (let [ef (typed/node-form (get its 3))]
+                              (when (and (= :vector (typed/node-tag ef)) (= 2 (count (typed/node-items ef))))
+                                (when-let [a (node-kw (first (typed/node-items ef)))]
+                                  (swap! qsites conj {:qsite/caller next-caller :qsite/ns ns-str
+                                                      :qsite/attr a :qsite/kind :lookup-ref :qsite/line line}))))))
+                        ;; 4. (datom/entity db [:attr val])
+                        (when (and (= cname "entity") (>= (count its) 3))
+                          (let [ef (typed/node-form (get its 2))]
+                            (when (and (= :vector (typed/node-tag ef)) (= 2 (count (typed/node-items ef))))
+                              (when-let [a (node-kw (first (typed/node-items ef)))]
+                                (swap! qsites conj {:qsite/caller next-caller :qsite/ns ns-str
+                                                    :qsite/attr a :qsite/kind :lookup-ref :qsite/line line})))))
+                        (doseq [el (rest its)] (walk-node next-caller el)))))
+                :else nil)))]
+    (doseq [form forms] (walk-node (str ns-str "/<top>") form))
+    {:schema (vec (map-indexed (fn [i m] (assoc m :db/id (+ 800000 i))) @schemas))
+     :qsite  (vec (map-indexed (fn [i m] (assoc m :db/id (+ 900000 i))) @qsites))}))
+
 (defn- index-source-uncached
   "Source text → {:fn […] :calls […] :instr […] :requires […]}.
 
@@ -551,8 +761,11 @@
         requires (vec (map-indexed (fn [i dependency]
                          {:db/id (+ 700000 i) :ns/name ns-str :ns/requires dependency})
                          (nth header 1)))
+        extra (extract-schema-and-qsites ns-str forms)
         facts (assoc (loop-context ns-str (index-forms sigs ns-str forms header options))
-                     :requires requires)]
+                     :requires requires
+                     :schema (:schema extra)
+                     :qsite (:qsite extra))]
     (if (= :calls (:mode options))
       (assoc facts :index-mode :calls :coverage {:returns :not-requested}) facts))))
 
@@ -612,7 +825,8 @@
 
 (defn transact-source! [conn sigs ns-str src]
   (let [facts (index-source sigs ns-str src)]
-    (datom/transact! conn (concat (:fn facts) (:calls facts) (:instr facts) (:requires facts)))
+    (datom/transact! conn (concat (:fn facts) (:calls facts) (:instr facts) (:requires facts)
+                                  (:schema facts) (:qsite facts)))
     facts))
 
 ; --- the analysis cache: content-addressed stores -------------------------------
@@ -1250,3 +1464,283 @@
   [ns-str]
   (set (concat (env/implicit-names)
                (BeamLisp.Env/public_names ns-str))))
+
+
+;; ── whole-program Datom & Auth static audits ──────────────────────────
+
+(defn- offset-fact-id [base m]
+  (if (and (map? m) (erlang/is_integer (:db/id m)))
+    (if (< (:db/id m) 0)
+      (assoc m :db/id (- (:db/id m) base))
+      (assoc m :db/id (- 0 (+ base (:db/id m) 1))))
+    m))
+
+(defn transact-sources!
+  "Index and transact a sequence of `[ns-str src]` pairs in bounded batches
+   with disjoint per-file tempids (much faster than one transaction per file)."
+  [conn sigs ns-src-pairs]
+  (let [pairs (vec ns-src-pairs)
+        n (count pairs)]
+    (loop [i 0]
+      (when (< i n)
+        (let [end (min n (+ i 32))
+              tx (loop [j i acc []]
+                   (if (>= j end)
+                     acc
+                     (let [[ns-str src] (nth pairs j)
+                           facts (index-source sigs ns-str src)
+                           base (* (+ (- j i) 1) 1000000)
+                           add-all (fn [a xs] (reduce (fn [a2 x] (conj a2 (offset-fact-id base x))) a xs))]
+                       (recur (inc j)
+                              (-> acc
+                                  (add-all (:fn facts))
+                                  (add-all (:calls facts))
+                                  (add-all (:instr facts))
+                                  (add-all (:requires facts))
+                                  (add-all (:schema facts))
+                                  (add-all (:qsite facts)))))))]
+          (when (seq tx) (datom/transact! conn tx)))
+        (recur (+ i 32))))))
+
+(defn- reverse-call-graph
+  "Build `{:rows all-call-rows :rev {callee -> #{callers...}}}` in one pass."
+  [db]
+  (let [rows (datom/q '[:find ?cq ?caller ?callee ?calleeq
+                        :where [?c :call/caller ?caller]
+                               [?c :call/callee ?callee]
+                               [(get-else $ ?c :call/caller-qualified ?caller) ?cq]
+                               [(get-else $ ?c :call/callee-qualified ?callee) ?calleeq]]
+                      db)
+        rev (reduce (fn [m row]
+                      (let [[cq caller callee calleeq] (vec row)]
+                        (-> m
+                            (update calleeq (fn [s] (conj (or s #{}) cq)))
+                            (update callee (fn [s] (conj (or s #{}) cq))))))
+                    {} rows)]
+    {:rows rows :rev rev}))
+
+(defn- reverse-bfs-chains
+  "O(V + E) level-by-level multi-source reverse BFS from `seeds`
+   (`{node -> {:kind k :sink s :chain [...]}}`) backwards along `rev-edges`
+   up to `max-depth` hops. Computes shortest sink chains for EVERY reachable
+   caller in one single pass."
+  [rev-edges seeds max-depth]
+  (loop [frontier (vec (keys seeds))
+         dist seeds
+         depth 0]
+    (if (or (empty? frontier) (>= depth max-depth))
+      dist
+      (let [[nf nd]
+            (reduce (fn [[q d] node]
+                      (let [info (get d node)]
+                        (reduce (fn [[q2 d2] caller]
+                                  (if (contains? d2 caller)
+                                    [q2 d2]
+                                    [(conj q2 caller)
+                                     (assoc d2 caller
+                                            {:kind (:kind info)
+                                             :sink (:sink info)
+                                             :chain (into [caller] (:chain info))})]))
+                                [q d]
+                                (get rev-edges node))))
+                    [[] dist]
+                    frontier)]
+        (recur nf nd (inc depth))))))
+
+(defn transitive-nplus1
+  "Cross-namespace transitive N+1 detector over the indexed codebase DB.
+   Uses a single O(V + E) reverse multi-source BFS to find every call site
+   inside a per-element loop (`:call/loop-depth >= 1`) that directly OR
+   transitively reaches a Datom store read (`STORE-READ-NAMES`) or expensive
+   auth operation (`EXPENSIVE-AUTH-NAMES`).
+
+   Returns a sorted vector of `{:caller :callee :line :depth :kind :chain}`."
+  [db]
+  (let [{:keys [reads auth callee-name]} (vocab)
+        {:keys [rows rev]} (reverse-call-graph db)
+        sink-kind (fn [raw]
+                    (let [cn (callee-name raw)]
+                      (cond
+                        (contains? reads cn) :datom-read
+                        (contains? auth cn) :auth-op
+                        :else nil)))
+        seeds (reduce (fn [m row]
+                        (let [[_ _ callee calleeq] (vec row)
+                              k (sink-kind callee)]
+                          (if k
+                            (-> m
+                                (assoc calleeq {:kind k :sink callee :chain [callee]})
+                                (assoc callee  {:kind k :sink callee :chain [callee]}))
+                            m)))
+                      {} rows)
+        reach (reverse-bfs-chains rev seeds 8)
+        loop-sites (datom/q '[:find ?cq ?caller ?callee ?calleeq ?line ?d
+                              :where [?c :call/loop-depth ?d] [(>= ?d 1)]
+                                     [?c :call/caller ?caller]
+                                     [?c :call/callee ?callee]
+                                     [?c :call/line ?line]
+                                     [(get-else $ ?c :call/caller-qualified ?caller) ?cq]
+                                     [(get-else $ ?c :call/callee-qualified ?callee) ?calleeq]]
+                            db)]
+    (vec
+      (sort-by (fn [r] [(:caller r) (:line r) (:callee r)])
+        (keep
+          (fn [row]
+            (let [[cq _caller callee calleeq line depth] (vec row)
+                  direct (sink-kind callee)]
+              (if direct
+                {:caller cq :callee callee :line line :depth depth
+                 :kind direct :chain [cq callee]}
+                (when-let [info (or (get reach calleeq) (get reach callee))]
+                  {:caller cq :callee callee :line line :depth depth
+                   :kind (:kind info)
+                   :chain (into [cq] (:chain info))}))))
+          loop-sites)))))
+
+(defn- schema-index-map [db]
+  (let [rows (datom/q '[:find ?ident ?vt ?uniq ?idx
+                        :where [?s :schema/ident ?ident]
+                               [(get-else $ ?s :schema/valueType :unknown) ?vt]
+                               [(get-else $ ?s :schema/unique :none) ?uniq]
+                               [(get-else $ ?s :schema/index false) ?idx]]
+                      db)]
+    (reduce (fn [m row]
+              (let [[ident vt uniq idx] (vec row)
+                    prev (get m ident)]
+                (assoc m ident
+                       {:ident ident
+                        :valueType (if (not= :unknown vt) vt (:valueType prev))
+                        :unique (if (not= :none uniq) uniq (:unique prev))
+                        :index (or (= true idx) (= true (:index prev)))})))
+            {}
+            rows)))
+
+(defn unindexed-query-filters
+  "Bound-value query filters (`[?e :attr val]` / `eids-by` / `:avet`) whose
+   attribute is declared in the codebase schema WITHOUT `:db/index true`,
+   `:db/unique`, or `:db.type/ref` — causing full-column scans."
+  [db]
+  (let [smap (schema-index-map db)
+        sites (datom/q '[:find ?caller ?ns ?attr ?line
+                         :where [?q :qsite/kind :avet-filter]
+                                [?q :qsite/caller ?caller]
+                                [?q :qsite/ns ?ns]
+                                [?q :qsite/attr ?attr]
+                                [?q :qsite/line ?line]]
+                       db)]
+    (vec
+      (sort-by (fn [r] [(:ns r) (:line r) (:attr r)])
+        (keep (fn [row]
+                (let [[caller ns attr line] (vec row)
+                      spec (get smap attr)]
+                  (when (and spec
+                             (not (:index spec))
+                             (nil? (:unique spec))
+                             (not= :db.type/ref (:valueType spec)))
+                    {:caller caller :ns ns :attr attr :line line
+                     :kind :unindexed-filter})))
+              sites)))))
+
+(defn invalid-lookup-refs
+  "Lookup refs `[:attr val]` in `datom/pull` or `datom/entity` whose attribute
+   is declared in the codebase schema WITHOUT `:db/unique` — a guaranteed runtime
+   error caught statically."
+  [db]
+  (let [smap (schema-index-map db)
+        sites (datom/q '[:find ?caller ?ns ?attr ?line
+                         :where [?q :qsite/kind :lookup-ref]
+                                [?q :qsite/caller ?caller]
+                                [?q :qsite/ns ?ns]
+                                [?q :qsite/attr ?attr]
+                                [?q :qsite/line ?line]]
+                       db)]
+    (vec
+      (sort-by (fn [r] [(:ns r) (:line r) (:attr r)])
+        (keep (fn [row]
+                (let [[caller ns attr line] (vec row)
+                      spec (get smap attr)]
+                  (when (and spec (nil? (:unique spec)))
+                    {:caller caller :ns ns :attr attr :line line
+                     :kind :non-unique-lookup-ref})))
+              sites)))))
+
+(defn wildcard-degradations
+  "Functions that directly or transitively perform a wildcard Datom read
+   (`datom/entity`, `datom/entity-datoms`, `datom/basis-t`, or `datom/pull '[*]`),
+   forcing LiveView auto-narrowing and `datom/memo` to fail closed to `:all`.
+   Uses O(V + E) reverse multi-source BFS. Returns sorted `{:fn :sink :chain}`."
+  [db]
+  (let [{:keys [wildcards callee-name]} (vocab)
+        {:keys [rows rev]} (reverse-call-graph db)
+        pull-wild-fns (set (map first (datom/q '[:find ?caller
+                                                 :where [?q :qsite/kind :pull-wildcard]
+                                                        [?q :qsite/caller ?caller]] db)))
+        all-fns (set (map first (datom/q '[:find ?q :where [?f :fn/qualified ?q]] db)))
+        wild-seeds (merge
+                     (reduce (fn [m row]
+                               (let [[_ _ callee calleeq] (vec row)]
+                                 (if (contains? wildcards (callee-name callee))
+                                   (-> m
+                                       (assoc calleeq {:kind :wildcard :sink callee :chain [callee]})
+                                       (assoc callee  {:kind :wildcard :sink callee :chain [callee]}))
+                                   m)))
+                             {} rows)
+                     (reduce (fn [m f]
+                               (assoc m f {:kind :wildcard :sink "pull '[*]" :chain [f "pull '[*]"]}))
+                             {} pull-wild-fns))
+        reach (reverse-bfs-chains rev wild-seeds 8)]
+    (vec
+      (sort-by :fn
+        (keep (fn [fn-q]
+                (when-let [info (get reach fn-q)]
+                  {:fn fn-q :sink (:sink info) :chain (:chain info)}))
+              all-fns)))))
+
+(defn- caller-ns [caller]
+  (when (string? caller)
+    (let [i (index-of caller "/")]
+      (if (some? i) (subs caller 0 i) nil))))
+
+(defn audit-diagnostics
+  "Whole-program Datom/Auth audit findings as standard `diag` records suitable
+   for `errors/render`."
+  [db]
+  (let [n1 (mapv (fn [r]
+                   (let [ns-name (or (caller-ns (:caller r)) "<unknown>")
+                         line (max 1 (or (:line r) 1))]
+                     (diag/warning :transitive-n+1
+                                   (str "Transitive N+1 (" (name (:kind r)) ") inside loop: "
+                                        (join " -> " (:chain r)))
+                                   {:line line :col 1 :file ns-name}
+                                   {})))
+                 (transitive-nplus1 db))
+        ui (mapv (fn [r]
+                   (let [line (max 1 (or (:line r) 1))]
+                     (diag/warning :unindexed-query-filter
+                                   (str "Bound filter on unindexed attribute " (pr-str (:attr r))
+                                        " — add :db/index true to avoid a full-column scan")
+                                   {:line line :col 1 :file (:ns r)}
+                                   {})))
+                 (unindexed-query-filters db))
+        lr (mapv (fn [r]
+                   (let [line (max 1 (or (:line r) 1))]
+                     (diag/error :non-unique-lookup-ref
+                                 (str "Lookup ref uses " (pr-str (:attr r))
+                                      ", which has no :db/unique in schema (runtime failure)")
+                                 {:line line :col 1 :file (:ns r)}
+                                 {})))
+                 (invalid-lookup-refs db))]
+    (into (into n1 ui) lr)))
+
+(defn render-audit
+  "Render `audit-diagnostics` through `errors/render` with caret source excerpts
+   when `src-by-ns` supplies the namespace's text, and zero raw machine tuples."
+  ([db] (render-audit db {}))
+  ([db src-by-ns]
+   (mapv (fn [d]
+           (let [ns-key (or (:file d) "<source>")
+                 src (get src-by-ns ns-key)]
+             (if (string? src)
+               (errors/render ns-key src d)
+               (str ns-key ":" (or (:line d) 1) ": " (:msg d)))))
+         (audit-diagnostics db))))

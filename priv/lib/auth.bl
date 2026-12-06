@@ -168,6 +168,21 @@
   [root-pub token authorizer-ctx]
   (authorizer/authorize root-pub token authorizer-ctx))
 
+(defn prepare
+  "Verify `token` under `root-pub` and return a reusable prepared token
+   (pre-decoded and predicate-indexed), or nil on forgery. Cached
+   transparently across `authorize` calls; pair with `authorize-prepared`
+   for explicit reuse in tight loops."
+  [root-pub token]
+  (authorizer/prepare root-pub token))
+
+(defn authorize-prepared
+  "Authorize a `prepared` token (from `prepare`) against `authorizer-ctx`.
+   Revocation, authorizer facts (including time/TTL checks), rules, checks,
+   and policies always run fresh."
+  [prepared authorizer-ctx]
+  (authorizer/authorize-prepared prepared authorizer-ctx))
+
 ;; ── policy construction ─────────────────────────────────────────────
 
 (defn allow

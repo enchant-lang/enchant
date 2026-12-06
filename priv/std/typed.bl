@@ -203,7 +203,17 @@
    "Base/decode64"   {:args [#{:string}] :ret any}
    "File/read"       {:args [#{:string}] :ret any}
    "File/write"      {:args [#{:string} any] :ret any}
-   "length"          {:args [any] :ret #{:int}}})
+   "length"          {:args [any] :ret #{:int}}
+   "datom/pull"             {:args [any any any] :ret #{:map :nil}}
+   "datom/pull-many"        {:args [any any any] :ret #{:vec}}
+   "datom/datoms"           {:args [any #{:kw}] :ret #{:vec}}
+   "datom/count-datoms"     {:args [any #{:kw}] :ret #{:int}}
+   "datom/eids-by"          {:args [any #{:kw} any] :ret #{:vec}}
+   "datom/entity"           {:args [any any] :ret #{:map :nil}}
+   "datom/basis-t"          {:args [any] :ret #{:int}}
+   "auth/prepare"           {:args [any any] :ret #{:map :nil}}
+   "auth/authorize"         {:args [any any #{:map}] :ret #{:map}}
+   "auth/authorize-prepared" {:args [any #{:map}] :ret #{:map}}})
 
 
 
@@ -449,9 +459,107 @@
      :callee (if (= :symbol (node-tag head)) (node-name head) "<dynamic>")
      :position (diag/whole pos) :actual actual :declared declared}))))
 
+
+;; ── schema-aware Datom typing ────────────────────────────────────────
+
+(def ^:private SCHEMA-VALUE-TAGS
+  {:db.type/string  #{:string}
+   :db.type/long    #{:int}
+   :db.type/double  #{:float}
+   :db.type/float   #{:float}
+   :db.type/boolean #{:bool}
+   :db.type/keyword #{:kw}
+   :db.type/ref     #{:int}
+   :db.type/instant #{:int}})
+
+(defn schema-type-map
+  "Build `{attr-kw {:value-tags #{...} :pulled-tags #{...} :unique? bool :indexed? bool :many? bool}}`
+   from a sequence of Datom schema definition maps."
+  [schema-defs]
+  (reduce
+    (fn [m d]
+      (let [ident (:db/ident d)]
+        (if (keyword? ident)
+          (let [vtags (get SCHEMA-VALUE-TAGS (:db/valueType d) any)
+                many? (= :db.cardinality/many (:db/cardinality d))
+                ptags (t-union (if many? #{:vec} vtags) #{:nil})
+                uniq? (some? (:db/unique d))
+                idx?  (or (= true (:db/index d)) uniq? (= :db.type/ref (:db/valueType d)))]
+            (assoc m ident {:value-tags vtags :pulled-tags ptags
+                            :unique? uniq? :indexed? idx? :many? many?}))
+          m)))
+    {}
+    (or schema-defs [])))
+
+(defn- kw-of-node [n]
+  (let [f (node-form n)]
+    (when (= :keyword (node-tag f))
+      (let [nm (node-name f)]
+        (keyword (if (and (string? nm) (String/starts_with? nm ":"))
+                   (subs nm 1 (count nm))
+                   nm))))))
+
+(defn- schema-node-type [env n]
+  (let [f (node-form n)
+        tag (node-tag f)]
+    (cond
+      (= tag :keyword) #{:kw}
+      (= tag :symbol)  (get env (node-name f) any)
+      (= tag :vector)  #{:vec}
+      (= tag :map)     #{:map}
+      (= tag :set)     #{:set}
+      :else            (lit-type f))))
+
+(defn- check-datom-schema-call! [schema env hname args arg-types pos whole]
+  (when (seq schema)
+    (let [cname (let [i (index-of hname "/")]
+                  (if (some? i) (subs hname (+ i 1) (count hname)) hname))]
+      ;; 1. Lookup ref [:attr val] in pull (arg 2) or entity (arg 1)
+      (when (or (and (= cname "pull") (>= (count args) 3))
+                (and (= cname "entity") (>= (count args) 2)))
+        (let [e-node (if (= cname "pull") (nth args 2) (nth args 1))
+              ef (node-form e-node)]
+          (when (and (= :vector (node-tag ef)) (= 2 (count (node-items ef))))
+            (let [ref-items (into [] (node-items ef))
+                  a (kw-of-node (get ref-items 0))
+                  spec (when a (get schema a))]
+              (when spec
+                (when-not (:unique? spec)
+                  (warn! :non-unique-lookup-ref
+                         (str hname ": lookup ref " (pr-str a)
+                              " is not :db/unique in schema")
+                         (or (node-pos e-node) pos) e-node))
+                (let [v-node (get ref-items 1)
+                      vt (schema-node-type env v-node)]
+                  (when (and (not= vt any) (empty? (t-meet vt (:value-tags spec))))
+                    (warn! :schema-type-mismatch
+                           (str hname ": lookup ref " (pr-str a) " expects "
+                                (pr-str (sort (into [] (:value-tags spec))))
+                                ", got " (pr-str (sort (into [] vt))))
+                           (or (node-pos v-node) pos) v-node))))))))
+      ;; 2. (datom/eids-by db :attr val)
+      (when (and (= cname "eids-by") (>= (count args) 3))
+        (let [a (kw-of-node (nth args 1))
+              spec (when a (get schema a))
+              actual (get arg-types 2 nil)]
+          (when spec
+            (when-not (:indexed? spec)
+              (warn! :unindexed-eids-by
+                     (str hname ": attribute " (pr-str a)
+                          " is not indexed (:db/index true / :db/unique / ref)")
+                     pos whole))
+            (when (and (some? actual) (not (empty? actual))
+                       (empty? (t-meet actual (:value-tags spec))))
+              (warn! :schema-type-mismatch
+                     (str hname ": attribute " (pr-str a) " expects "
+                          (pr-str (sort (into [] (:value-tags spec))))
+                          ", got " (pr-str (sort (into [] actual))))
+                     pos whole))))))))
+
 (defn walk-call [sigs env items pos whole]
   (let [head (first items)
-        arg-types (into [] (map (fn [a] (walk sigs env a)) (rest items)))]
+        args (into [] (rest items))
+        arg-types (into [] (map (fn [a] (walk sigs env a)) args))]
     (if (= :keyword (node-tag (node-form head)))
       (if (and (= 1 (count arg-types))
                (empty? (t-meet (first arg-types) #{:map})))
@@ -462,7 +570,10 @@
         nil)
       nil)
     (if (= :symbol (node-tag head))
-      (let [sig (when-not (contains? env (node-name head)) (call-sig sigs head))]
+      (let [hname (node-name head)
+            schema (or (:__schema env) (:schema (erlang/get state-key)))
+            _ (when schema (check-datom-schema-call! schema env hname args arg-types pos whole))
+            sig (when-not (contains? env hname) (call-sig sigs head))]
         (observe-call! head arg-types sig pos)
         (if (nil? sig)
           (do (check-head-callable env head arg-types pos whole) any)
@@ -481,8 +592,18 @@
                              pos whole)
                       nil)))
                 (:args sig)))
-            (:ret sig))))
-      (do (observe-call! head arg-types nil pos) any))))
+            (if (and (= "get" hname) (>= (count args) 2) (or (:__schema env) (:schema (erlang/get state-key))))
+              (if-let [spec (get (or (:__schema env) (:schema (erlang/get state-key))) (kw-of-node (nth args 1)))]
+                (:pulled-tags spec)
+                (:ret sig))
+              (:ret sig)))))
+      (do
+        (observe-call! head arg-types nil pos)
+        (if-let [spec (and (= :keyword (node-tag (node-form head)))
+                           (>= (count args) 1)
+                           (get (or (:__schema env) (:schema (erlang/get state-key))) (kw-of-node head)))]
+          (:pulled-tags spec)
+          any)))))
 
 (defn walk-if [sigs env items pos whole]
   (let [test (second items)
@@ -863,6 +984,7 @@
   ; Install THIS call's atoms; restore the caller's (if any) on the way out, so
   ; a check nested inside another check resumes the outer one.
   (let [st (cond-> {:warnings (atom []) :evidence (atom {})}
+             (:schema options) (assoc :schema (:schema options))
              (:coverage options) (assoc :obligations (atom []) :definitions (atom {})))
         prev (erlang/get state-key)]
     (erlang/put state-key st)
@@ -896,7 +1018,7 @@
                 (do (check-defn sigs (node-items f) (node-pos form))
                     never)
 
-              :else (walk sigs {} form))))
+              :else (walk sigs (if-let [sch (:schema options)] {:__schema sch} {}) form))))
           forms))
       (cond-> {:warnings (deref (:warnings st)) :evidence (deref (:evidence st))}
        (:coverage options) (assoc :obligations @(:obligations st)
@@ -950,3 +1072,13 @@
   "Definite native-JS boundary mismatches, with system.ir source evidence."
   [node]
   {:warnings (native-js/check node)})
+
+
+(defn check-source-with-schema
+  "Schema-aware static type check: checks `src` with Datom schema definitions
+   (either a vector of `{:db/ident ...}` maps or a precomputed `schema-type-map`).
+   Catches non-unique lookup refs, unindexed `eids-by`, schema valueType
+   mismatches, and downstream misuse of pulled attribute types."
+  [src ns schema-defs]
+  (let [smap (if (map? schema-defs) schema-defs (schema-type-map schema-defs))]
+    (check-source-with src ns (merge core-seeds-v2 host-seeds) {:schema smap})))

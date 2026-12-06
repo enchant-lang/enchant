@@ -2452,7 +2452,13 @@
         (native-schema-journal-datoms! store schema datoms)
         (migration-policy-datoms! store schema datoms)
         (datom.index/write-datoms store schema datoms
-          (into (datom.attr-basis/record-ops store attrs tx)
+          (into (datom.attr-basis/record-ops store attrs tx
+                  (reduce (fn [acc d]
+                            (if (datom.index/retraction? d)
+                              (conj acc (datom.index/-a d))
+                              acc))
+                          #{}
+                          datoms))
                 (concat (datom.current/transaction-ops store schema datoms tx false)
                         (datom.text/commit-ops store schema datoms)
                         (datom.index-coverage/transaction-ops store schema datoms tx true)
@@ -2547,7 +2553,7 @@
         (migration-policy-datoms! store schema datoms)
     (datom.index/write-datoms store schema datoms
                               (into (datom.attr-basis/record-ops
-                                      store (datom.broadcast/changed-attrs datoms) tx)
+                                      store (datom.broadcast/changed-attrs datoms) tx #{})
                                     (concat (datom.current/transaction-ops store schema datoms tx true)
                                             (datom.text/commit-ops store schema datoms)
                                             (datom.index-coverage/transaction-ops store schema datoms tx false)

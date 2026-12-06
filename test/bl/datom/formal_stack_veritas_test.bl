@@ -1,0 +1,661 @@
+;; test/bl/datom/formal_stack_veritas_test.bl — End-to-end verification &
+;; Veritas model-checking of the full Datom/Auth/LiveView formal performance
+;; stack:
+;;   1. Layer 1: `datom.query.read-plan` caching of `get-else` and `missing?`
+;;   2. Layer 2: `system.{footprint,evidence,prove,ownership}` + `lsp`
+;;   3. Layer 3: `codebase` whole-program audits + `errors/render` + `deodorant`
+;;   4. Layer 4: `typed/check-source-with-schema`
+;;   5. Layer 5: `veritas.model/check` randomized state-machine models for
+;;      `count-datoms` / `q (count ?e)`, `datom/memo`, and LiveView auto-narrowing
+;;      + SSR hydration handoff.
+
+(ns datom.formal-stack-veritas-test
+  (:require [datom]
+            [datom.query.parse :as qparse]
+            [datom.query.read-plan :as qplan]
+            [datom.attr-marks :as marks]
+            [system.footprint :as fp]
+            [system.analyze :as sa]
+            [system.evidence :as ev]
+            [system.prove :as prove]
+            [system.ownership :as own]
+            [lsp]
+            [codebase]
+            [deodorant]
+            [typed]
+            [errors]
+            [datom.query.engine :as qeng]
+            [bl.ask :as ask]
+            [veritas.model :as vm]))
+
+;; ── Shared test schema ──────────────────────────────────────────────────────
+
+(def test-schema
+  [{:db/ident :item/code     :db/valueType :db.type/string  :db/unique :db.unique/identity}
+   {:db/ident :item/tag      :db/valueType :db.type/keyword :db/index true}
+   {:db/ident :item/score    :db/valueType :db.type/long    :db/index true}
+   {:db/ident :item/label    :db/valueType :db.type/string}
+   {:db/ident :item/archived :db/valueType :db.type/boolean}
+   {:db/ident :audit/note    :db/valueType :db.type/string}])
+
+;; ============================================================================
+;; 1. Layer 1: `datom.query.read-plan` for `get-else` and `missing?`
+;; ============================================================================
+
+(deftest read-plan-admits-closed-get-else-and-missing-and-caches-results
+  ;; Static read-plan analysis
+  (let [q-ge '[:find ?e ?l
+               :where [?e :item/code _]
+                      [(get-else $ ?e :item/label "untitled") ?l]]
+        q-mi '[:find ?e
+               :where [?e :item/code _]
+                      [(missing? $ ?e :item/archived)]]
+        q-open '[:find ?e ?v
+                 :in $ ?a
+                 :where [?e :item/code _]
+                        [(get-else $ ?e ?a "x") ?v]]]
+    (is (= #{:item/code :item/label} (set (qplan/attributes (qparse/parse q-ge)))))
+    (is (= #{:item/code :item/archived} (set (qplan/attributes (qparse/parse q-mi)))))
+    (is (nil? (qplan/attributes (qparse/parse q-open)))
+        "dynamic attribute in get-else must fail closed to nil"))
+
+  ;; Runtime cache behavior: unrelated commit preserves cached answer,
+  ;; watched attribute commit invalidates immediately.
+  (let [conn (datom/connect test-schema)]
+    (try
+      (datom/transact! conn [{:db/id -1 :item/code "a" :item/label "Alpha"}
+                             {:db/id -2 :item/code "b"}
+                             {:db/id -3 :item/code "c" :item/archived true}])
+      (let [q-ge '[:find ?c ?l
+                   :where [?e :item/code ?c]
+                          [(get-else $ ?e :item/label "none") ?l]]
+            q-mi '[:find ?c
+                   :where [?e :item/code ?c]
+                          [(missing? $ ?e :item/archived)]]
+            r1 (set (datom/q q-ge (datom/db conn)))
+            m1 (set (datom/q q-mi (datom/db conn)))]
+        (is (= #{["a" "Alpha"] ["b" "none"] ["c" "none"]} r1))
+        (is (= #{["a"] ["b"]} m1))
+        ;; Unrelated commit: cached results remain valid & accurate
+        (datom/transact! conn [{:db/id -1 :audit/note "unrelated"}])
+        (is (= r1 (set (datom/q q-ge (datom/db conn)))))
+        (is (= m1 (set (datom/q q-mi (datom/db conn)))))
+        ;; Now mutate :item/label and :item/archived -> must invalidate immediately
+        (datom/transact! conn [{:db/id -1 :item/code "b" :item/label "Beta" :item/archived true}])
+        (is (= #{["a" "Alpha"] ["b" "Beta"] ["c" "none"]}
+               (set (datom/q q-ge (datom/db conn)))))
+        (is (= #{["a"]}
+               (set (datom/q q-mi (datom/db conn))))))
+      (finally (datom/close! conn)))))
+
+;; ============================================================================
+;; 2. Layer 2: `system.{footprint,evidence,prove,ownership}` + `lsp`
+;; ============================================================================
+
+(deftest system-footprint-evidence-prove-and-lsp-for-datom
+  (let [src "(ns demo.formal
+               (:require [datom]))
+             (defn pure-reader [db]
+               (datom/q '[:find ?e :where [?e :item/tag :hot]] db))
+             (defn pull-reader [db e]
+               (datom/pull db [:item/code :item/label] e))
+             (defn memo-reader [db]
+               (datom/memo :hot-items db
+                 (fn [d] (datom/q '[:find ?e :where [?e :item/tag :hot]] d))))
+             (defn wildcard-reader [db e]
+               (datom/pull db '[*] e))
+             (defn writer [conn]
+               (datom/transact! conn [{:item/score 42}]))
+             (defn impure-memo [db]
+               (datom/memo :bad db
+                 (fn [d]
+                   (println \"side-effect\")
+                   (datom/q '[:find ?e :where [?e :item/tag :hot]] d))))"
+        doc (lsp/check-document src "demo.formal")
+        bodies (:bodies (:analysis doc))
+        pure-b (get bodies "pure-reader")
+        pull-b (get bodies "pull-reader")
+        memo-b (get bodies "memo-reader")
+        wild-b (get bodies "wildcard-reader")
+        writ-b (get bodies "writer")
+        fp-pure (fp/fp-fn-body pure-b)
+        fp-pull (fp/fp-fn-body pull-b)
+        fp-memo (fp/fp-fn-body memo-b)
+        fp-wild (fp/fp-fn-body wild-b)
+        fp-writ (fp/fp-fn-body writ-b)]
+    ;; Exact fine-grained attribute footprints
+    (is (fp/pure? fp-pure))
+    (is (= #{:item/tag} (fp/datom-reads fp-pure)))
+    (is (fp/pure-datom-read? fp-pure))
+
+    (is (fp/pure? fp-pull))
+    (is (= #{:item/code :item/label} (fp/datom-reads fp-pull)))
+
+    ;; system.footprint sees right through datom/memo!
+    (is (fp/pure? fp-memo))
+    (is (= #{:item/tag} (fp/datom-reads fp-memo)))
+    (is (fp/pure-datom-read? fp-memo))
+
+    ;; Wildcard pull fails closed to :all (read-only, but not narrow)
+    (is (fp/pure? fp-wild))
+    (is (= :all (fp/datom-reads fp-wild)))
+
+    ;; Writer has :W on :item/score and is disjoint from pure-reader's :item/tag!
+    (is (not (fp/pure? fp-writ)))
+    (is (= #{:item/score} (fp/datom-writes fp-writ)))
+    (is (fp/disjoint-datom-frame? fp-pure fp-writ)
+        "pure-reader (:item/tag) and writer (:item/score) have disjoint Datom frames")
+    (is (not (fp/disjoint-datom-frame? fp-wild fp-writ))
+        "wildcard reader is NOT disjoint from any writer")
+
+    ;; system.evidence classification
+    (let [ev-pure (ev/classify {:footprint fp-pure :latent {} :terminates true :returns #{:set}})
+          ev-writ (ev/classify {:footprint fp-writ :latent {} :terminates true :returns #{:map}})]
+      (is (:read-only ev-pure))
+      (is (:memo-safe ev-pure))
+      (is (= #{:item/tag} (:datom-reads ev-pure)))
+      (is (= :versioned-candidate (:reuse ev-pure)))
+      (is (not (:memo-safe ev-writ)))
+      (is (= :refused (:reuse ev-writ))))
+
+    ;; LSP footprint formatting & impure datom/memo warning
+    (let [fstr (lsp/footprint-str fp-pure)]
+      (is (string? fstr))
+      (is (some? (index-of fstr ":item/tag"))))
+    (let [diags (:diagnostics doc)
+          memo-warns (filter (fn [d]
+                               (and (= "system.footprint" (:source d))
+                                    (string? (:msg d))
+                                    (some? (index-of (:msg d) "datom/memo"))))
+                             diags)]
+      (is (= 1 (count memo-warns))
+          "LSP must warn on impure-memo and stay quiet on pure memo-reader"))))
+
+(deftest system-ownership-capability-store-protocol
+  (let [proto (own/capability-store-protocol)]
+    (is (= 'capability-store-lifecycle-v1 (:id proto)))
+    (is (contains? (:rules proto) [:remote :Elixir.BeamLisp.Ns.Auth :prepare 2]))
+    (is (contains? (:rules proto) [:remote :Elixir.BeamLisp.Ns.Auth :authorize-prepared 2]))
+    (is (contains? (:rules proto) [:remote :Elixir.BeamLisp.Ns.Datom :connect 1]))
+    (is (contains? (:rules proto) [:remote :Elixir.BeamLisp.Ns.Datom :close! 1]))))
+
+;; ============================================================================
+;; 3. Layer 3: `codebase` whole-program audits + `errors/render` + `deodorant`
+;; ============================================================================
+
+(deftest codebase-whole-program-audits-and-errors-render
+  (let [schema-src "(ns app.schema)
+                    (def schema
+                      [{:db/ident :doc/slug  :db/valueType :db.type/string :db/unique :db.unique/identity}
+                       {:db/ident :doc/title :db/valueType :db.type/string}
+                       {:db/ident :doc/tag   :db/valueType :db.type/keyword :db/index true}])"
+        app-src "(ns app.service
+                   (:require [datom] [auth]))
+                 (defn load-doc [db id]
+                   (datom/pull db [:doc/title] id))
+                 (defn load-all-nplus1 [db ids]
+                   (mapv (fn [id] (load-doc db id)) ids))
+                 (defn auth-loop-nplus1 [tok items]
+                   (mapv (fn [it] (auth/authorize tok it)) items))
+                 (defn unindexed-q [db title]
+                   (datom/q '[:find ?e :in $ ?t :where [?e :doc/title ?t]] db title))
+                 (defn bad-lookup-ref [db title]
+                   (datom/pull db [:doc/slug] [:doc/title title]))
+                 (defn wild-pull [db id]
+                   (datom/pull db '[*] id))
+                 (defn caller-of-wild [db id]
+                   (wild-pull db id))"
+        conn (codebase/connect-codebase)]
+    (try
+      (codebase/transact-source! conn {} "app.schema" schema-src)
+      (codebase/transact-source! conn {} "app.service" app-src)
+      (let [db (datom/db conn)
+            tn1 (codebase/transitive-nplus1 db)
+            uif (codebase/unindexed-query-filters db)
+            ilr (codebase/invalid-lookup-refs db)
+            wds (codebase/wildcard-degradations db)
+            rendered (codebase/render-audit db {"app.schema" schema-src "app.service" app-src})]
+        ;; Transitive N+1 catches both indirect Datom read and auth/authorize in loop
+        (is (some (fn [r] (and (= "app.service/load-all-nplus1" (:caller r))
+                               (= :datom-read (:kind r))))
+                  tn1)
+            "must detect transitive N+1 through helper load-doc")
+        (is (some (fn [r] (and (= "app.service/auth-loop-nplus1" (:caller r))
+                               (= :auth-op (:kind r))))
+                  tn1)
+            "must detect auth/authorize inside loop")
+
+        ;; Unindexed query filter catches :doc/title (not :doc/tag)
+        (is (some (fn [r] (and (= "app.service/unindexed-q" (:caller r))
+                               (= :doc/title (:attr r))))
+                  uif))
+
+        ;; Invalid lookup ref catches [:doc/title title]
+        (is (some (fn [r] (and (= "app.service/bad-lookup-ref" (:caller r))
+                               (= :doc/title (:attr r))))
+                  ilr))
+
+        ;; Wildcard degradation propagates from wild-pull to caller-of-wild
+        (is (some (fn [r] (= "app.service/wild-pull" (:fn r))) wds))
+        (is (some (fn [r] (= "app.service/caller-of-wild" (:fn r))) wds))
+
+        ;; errors/render produces caret-annotated diagnostics
+        (is (>= (count rendered) 3))
+        (is (every? (fn [s] (and (string? s) (some? (index-of s "^")))) rendered)))
+      (finally (datom/close! conn)))))
+
+(deftest deodorant-datalog-autofixes-and-advisories
+  (let [rules (deodorant/every-rule)
+        s-count "(count (datom/datoms db :aevt :item/tag))"
+        fixed-count (deodorant/fix-source rules s-count)
+        s-pull "(mapv (fn [e] (datom/pull db [:a :b] e)) ids)"
+        fixed-pull (deodorant/fix-source rules s-pull)
+        s-auth "(mapv (fn [x] (auth/authorize tok x)) xs)"
+        rep-auth (deodorant/report-source rules s-auth)]
+    (is (= "(datom/count-datoms db :aevt :item/tag)" (trim (:source fixed-count))))
+    (is (= "(datom/pull-many db [:a :b] ids)" (trim (:source fixed-pull))))
+    (is (pos? (get rep-auth 'datalog/n+1-auth 0)))))
+
+;; ============================================================================
+;; 4. Layer 4: Schema-aware `typed/check-source-with-schema`
+;; ============================================================================
+
+(deftest typed-schema-aware-static-checks
+  (let [schema [{:db/ident :user/id   :db/valueType :db.type/long   :db/unique :db.unique/identity}
+                {:db/ident :user/name :db/valueType :db.type/string}
+                {:db/ident :user/bio  :db/valueType :db.type/string}]
+        bad-src "(ns demo.typed-bad
+                   (:require [datom]))
+                 (defn bad-lookup [db]
+                   (datom/pull db [:user/name] [:user/name \"alice\"]))
+                 (defn bad-lookup-type [db]
+                   (datom/pull db [:user/name] [:user/id \"not-an-int\"]))
+                 (defn bad-eids [db]
+                   (datom/eids-by db :user/bio \"hi\"))
+                 (defn bad-eids-type [db]
+                   (datom/eids-by db :user/id \"not-an-int\"))
+                 (defn bad-pulled-use [db e]
+                   (let [p (datom/pull db [:user/name] e)]
+                     (+ 1 (:user/name p))))"
+        res (typed/check-source-with-schema bad-src "demo.typed-bad" schema)
+        kinds (set (map :kind (:warnings res)))]
+    (is (contains? kinds :non-unique-lookup-ref))
+    (is (contains? kinds :unindexed-eids-by))
+    (is (contains? kinds :schema-type-mismatch))
+    (is (contains? kinds :type-mismatch)
+        "(:user/name p) is inferred #{:string :nil}, so (+ 1 ...) is a static type mismatch")
+    ;; Clean code produces zero schema warnings
+    (let [ok-src "(ns demo.typed-ok
+                    (:require [datom]))
+                  (defn ok-use [db]
+                    (let [p (datom/pull db [:user/name] [:user/id 42])]
+                      (str (:user/name p))))"
+          ok-res (typed/check-source-with-schema ok-src "demo.typed-ok" schema)
+          ok-schema-warns (filter #(contains? #{:non-unique-lookup-ref :unindexed-eids-by :schema-type-mismatch} (:kind %))
+                                  (:warnings ok-res))]
+      (is (empty? ok-schema-warns)))))
+
+;; ============================================================================
+;; 5. Layer 5: Veritas randomized state-machine model-checking
+;; ============================================================================
+
+;; ── Model 1: `count-datoms` & `q (count ?e)` equivalence ─────────────────────
+
+(def MODEL-CODES ["c0" "c1" "c2" "c3" "c4" "c5"])
+(def MODEL-TAGS  [:hot :warm :cold])
+
+(def count-datoms-model
+  (vm/model "count-datoms-equivalence"
+    {:state {:present {} :snaps []}
+     :init (fn []
+             (let [conn (datom/connect test-schema)]
+               {:conn conn :snaps (atom []) :next-eid (atom 500000)}))
+     :cleanup (fn [w] (datom/close! (:conn w)))
+     :commands
+     {:assert
+      {:args (vm/tuple (vm/one-of MODEL-CODES) (vm/one-of MODEL-TAGS))
+       :next (fn [s [code tag]] (assoc-in s [:present code] tag))
+       :run  (fn [w [code tag]]
+               (datom/transact! (:conn w) [{:db/id -1 :item/code code :item/tag tag}]))}
+      :retract
+      {:args (vm/pick (fn [s] (sort (keys (:present s)))))
+       :pre  (fn [s code] (contains? (:present s) code))
+       :next (fn [s code] (update s :present dissoc code))
+       :run  (fn [w code]
+               (let [db (datom/db (:conn w))
+                     e (first (datom/eids-by db :item/code code))
+                     old (when e (:item/tag (datom/pull db [:item/tag] e)))]
+                 (when (and e old)
+                   (datom/transact! (:conn w) [[:db/retract e :item/tag old]]))))}
+      :bulk-load
+      {:args (vm/tuple (vm/one-of MODEL-CODES) (vm/one-of MODEL-TAGS))
+       :pre  (fn [s [code _]] (not (contains? (:present s) code)))
+       :next (fn [s [code tag]] (assoc-in s [:present code] tag))
+       :run  (fn [w [code tag]]
+               (let [eid (swap! (:next-eid w) inc)]
+                 (datom/load-facts! (:conn w) [{:db/id eid :item/code code :item/tag tag}])))}
+      :snapshot
+      {:run (fn [w _]
+              (let [db (datom/db (:conn w))
+                    t (datom/basis-t db)
+                    expected-total (count (datom/datoms db :aevt :item/tag))]
+                (swap! (:snaps w) conj [t expected-total])))}}
+     :invariants
+     {:count-datoms-and-q-match-exact-scan
+      (fn [_ w]
+        (let [db (datom/db (:conn w))
+              scan-all (count (datom/datoms db :aevt :item/tag))
+              fast-all (datom/count-datoms db :aevt :item/tag)
+              q-all    (or (datom/q '[:find (count ?e) . :where [?e :item/tag _]] db) 0)
+              by-tag-ok (every?
+                          (fn [t]
+                            (let [sc (count (datom/datoms db :avet :item/tag t))
+                                  fc (datom/count-datoms db :avet :item/tag t)
+                                  qc (or (datom/q '[:find (count ?e) . :in $ ?t :where [?e :item/tag ?t]] db t) 0)]
+                              (and (= sc fc) (= sc qc))))
+                          MODEL-TAGS)
+              snaps-ok (every?
+                         (fn [[t exp]]
+                           (let [adb (datom/as-of db t)]
+                             (= exp (datom/count-datoms adb :aevt :item/tag))))
+                         @(:snaps w))]
+          (and (= scan-all fast-all) (= scan-all q-all) by-tag-ok snaps-ok)))}}))
+
+(deftest veritas-model-count-datoms-equivalence
+  (let [r (vm/check count-datoms-model {:seed 42 :histories 60 :max-len 14 :budget-ms 60000})]
+    (when (= :refuted (:modality r))
+      (println "  count-datoms shrunk:" (pr-str (:shrunk r)) "broke:" (:broke r) (:error r)))
+    (is (= :witnessed (:modality r)))))
+
+;; ── Model 2: `datom/memo` soundness & zero recomputation on unrelated writes ─
+
+(def datom-memo-model
+  (vm/model "datom-memo-soundness"
+    {:state {:scores {}}
+     :init (fn []
+             (let [conn (datom/connect test-schema)]
+               {:conn conn :computes (atom 0) :last-event (atom :init)
+                :prev-computes (atom 0) :snap (atom nil)}))
+     :cleanup (fn [w] (datom/close! (:conn w)))
+     :commands
+     {:write-watched
+      {:args (vm/tuple (vm/one-of ["c0" "c1" "c2"]) (vm/one-of [10 20 30]))
+       :next (fn [s [code sc]] (assoc-in s [:scores code] sc))
+       :run  (fn [w [code sc]]
+               (reset! (:last-event w) :watched)
+               (datom/transact! (:conn w) [{:db/id -1 :item/code code :item/score sc}]))}
+      :write-unrelated
+      {:args (vm/one-of ["n1" "n2" "n3"])
+       :run  (fn [w note]
+               (reset! (:last-event w) :unrelated)
+               (reset! (:prev-computes w) @(:computes w))
+               (datom/transact! (:conn w) [{:db/id -1 :audit/note note}]))}
+      :memo-read
+      {:run (fn [w _]
+              (let [db (datom/db (:conn w))]
+                (datom/memo :total-score db
+                  (fn [d]
+                    (swap! (:computes w) inc)
+                    (reduce + 0 (map first (datom/q '[:find ?s :where [?e :item/score ?s]] d)))))))}
+      :save-snap
+      {:run (fn [w _]
+              (let [db (datom/db (:conn w))
+                    truth (reduce + 0 (map first (datom/q '[:find ?s :where [?e :item/score ?s]] db)))]
+                (reset! (:snap w) [db truth])))}}
+     :invariants
+     {:memo-always-equals-truth-and-skips-unrelated
+      (fn [_ w]
+        (let [db (datom/db (:conn w))
+              before-c @(:computes w)
+              got (datom/memo :total-score db
+                    (fn [d]
+                      (swap! (:computes w) inc)
+                      (reduce + 0 (map first (datom/q '[:find ?s :where [?e :item/score ?s]] d)))))
+              truth (reduce + 0 (map first (datom/q '[:find ?s :where [?e :item/score ?s]] db)))
+              unrelated-ok (if (and (= :unrelated @(:last-event w)) (> @(:prev-computes w) 0))
+                             (= before-c @(:computes w))
+                             true)
+              snap-ok (if-let [[sdb struth] @(:snap w)]
+                        (= struth
+                           (datom/memo :total-score sdb
+                             (fn [d] (reduce + 0 (map first (datom/q '[:find ?s :where [?e :item/score ?s]] d))))))
+                        true)]
+          (and (= got truth) unrelated-ok snap-ok)))}}))
+
+(deftest veritas-model-datom-memo-soundness
+  (let [r (vm/check datom-memo-model {:seed 99 :histories 60 :max-len 14 :budget-ms 60000})]
+    (when (= :refuted (:modality r))
+      (println "  datom-memo shrunk:" (pr-str (:shrunk r)) "broke:" (:broke r) (:error r)))
+    (is (= :witnessed (:modality r)))))
+
+;; ── Model 3: Read-footprint auto-narrowing (LiveView listen! contract) ──────
+
+(defn- drain-datom-msgs! []
+  (loop [acc []]
+    (let [m (receive
+              msg msg
+              (after 0 :done))]
+      (cond
+        (= m :done) acc
+        (and (vector? m) (= :datom/changed (nth m 0)))
+          (recur (conj acc [:changed (nth m 1) (nth m 2)]))
+        :else (recur acc)))))
+
+(def auto-narrow-model
+  (vm/model "read-footprint-auto-narrowing"
+    {:state {:mode :scores :scores {} :labels {}}
+     :init (fn []
+             (drain-datom-msgs!)
+             (let [conn (datom/connect test-schema)
+                   renders (atom 0)
+                   wasted (atom 0)
+                   mode (atom :scores)
+                   last-view (atom nil)
+                   render! (fn []
+                             (let [tracked
+                                   (marks/with-tracking
+                                     (fn []
+                                       (let [db (datom/db conn)]
+                                         (if (= @mode :scores)
+                                           (set (datom/q '[:find ?s :where [?e :item/score ?s]] db))
+                                           (set (datom/q '[:find ?l :where [?e :item/label ?l]] db))))))
+                                   attrs (reduce (fn [acc r] (if (or (= acc :all) (= r :all)) :all (into acc r))) #{} (vals (:reads tracked)))]
+                               (reset! last-view (:value tracked))
+                               (swap! renders inc)
+                               (datom/listen! conn
+                                 (if (= attrs :all)
+                                   {:payload :basis}
+                                   {:attrs attrs :payload :basis}))))
+                   pump! (fn []
+                           (let [msgs (drain-datom-msgs!)]
+                             (when (seq msgs)
+                               (doseq [[_ _ changed] msgs]
+                                 (when (and (= 1 (count changed)) (contains? changed :audit/note))
+                                   (swap! wasted inc)))
+                               (render!))))]
+               ;; Initial render establishes narrowed listen! subscription automatically
+               (render!)
+               {:conn conn :mode mode :renders renders :wasted wasted
+                :last-view last-view :render! render! :pump! pump!}))
+     :cleanup (fn [w]
+                (datom/unlisten! (:conn w))
+                (drain-datom-msgs!)
+                (datom/close! (:conn w)))
+     :commands
+     {:write-score
+      {:args (vm/tuple (vm/one-of ["c0" "c1"]) (vm/one-of [1 2 3]))
+       :next (fn [s [c v]] (assoc-in s [:scores c] v))
+       :run  (fn [w [c v]]
+               (datom/transact! (:conn w) [{:db/id -1 :item/code c :item/score v}])
+               ((:pump! w)))}
+      :write-label
+      {:args (vm/tuple (vm/one-of ["c0" "c1"]) (vm/one-of ["x" "y"]))
+       :next (fn [s [c v]] (assoc-in s [:labels c] v))
+       :run  (fn [w [c v]]
+               (datom/transact! (:conn w) [{:db/id -1 :item/code c :item/label v}])
+               ((:pump! w)))}
+      :write-audit
+      {:args (vm/one-of ["a1" "a2" "a3"])
+       :run  (fn [w note]
+               (datom/transact! (:conn w) [{:db/id -1 :audit/note note}])
+               ((:pump! w)))}
+      :switch-mode
+      {:args (vm/one-of [:scores :labels])
+       :next (fn [s m] (assoc s :mode m))
+       :run  (fn [w m]
+               (reset! (:mode w) m)
+               ((:render! w)))}}
+     :invariants
+     {:zero-lost-updates-and-zero-wasted-audit-renders
+      (fn [_ w]
+        (let [db (datom/db (:conn w))
+              truth (if (= @(:mode w) :scores)
+                      (set (datom/q '[:find ?s :where [?e :item/score ?s]] db))
+                      (set (datom/q '[:find ?l :where [?e :item/label ?l]] db)))]
+          (and (= 0 @(:wasted w))
+               (= truth @(:last-view w)))))}}))
+
+(deftest veritas-model-auto-narrowing-soundness
+  (let [r (vm/check auto-narrow-model {:seed 77 :histories 60 :max-len 14 :budget-ms 60000})]
+    (when (= :refuted (:modality r))
+      (println "  auto-narrow shrunk:" (pr-str (:shrunk r)) "broke:" (:broke r) (:error r)))
+    (is (= :witnessed (:modality r)))))
+
+
+;; ============================================================================
+;; 6. Ecosystem-learned Enchant upgrades:
+;;    - Pure predicates + closed Datalog rules in read-plan & query result cache
+;;    - Cache-hit read-footprint replay into datom.attr-marks
+;;    - O(1) first-datom / scalar `.` & tuple `[?a ?b]` early-exit fast-path
+;;    - bl.ask CLI/MCP formal audit questions + batched codebase/transact-sources!
+;;    - New deodorant autofixes (entity-db-id, entity-attr-read, entity-get-read, count-q-single)
+;;    - system.footprint recognition of auth/prepare & pure-predicate datom/q
+;; ============================================================================
+
+(deftest read-plan-pure-predicates-and-closed-rules-and-cache-hit-tracking
+  ;; Pure predicate clauses admitted with exact attribute sets
+  (let [q-pred '[:find ?e ?s
+                 :in $ ?lo ?tags
+                 :where [?e :item/score ?s]
+                        [(>= ?s ?lo)]
+                        [?e :item/tag ?t]
+                        [(contains? ?tags ?t)]]
+        q-setlit '[:find ?e
+                   :where [?e :item/tag ?t]
+                          [(contains? #{:hot :warm} ?t)]]
+        q-untrusted '[:find ?e
+                      :where [?e :item/label ?l]
+                             [(custom-domain-pred ?l)]]]
+    (is (= #{:item/score :item/tag} (set (qplan/attributes (qparse/parse q-pred)))))
+    (is (= #{:item/tag} (set (qplan/attributes (qparse/parse q-setlit)))))
+    (is (nil? (qplan/attributes (qparse/parse q-untrusted)))
+        "unwhitelisted predicate must fail closed to nil"))
+
+  ;; Closed recursive Datalog rules admitted with exact attribute set (cycle-safe!)
+  (let [rules '[[(reach ?a ?b) [?a :item/code ?b]]
+                [(reach ?a ?b) [?a :item/label ?x] (reach ?x ?b)]]
+        q-rule '[:find ?b :in $ % ?a :where (reach ?a ?b)]]
+    (is (= #{:item/code :item/label}
+           (set (qplan/attributes-with-rules (qparse/parse q-rule) rules)))))
+
+  ;; Runtime: cached query hit MUST still replay exact read-footprint into attr-marks!
+  (let [conn (datom/connect test-schema)]
+    (try
+      ;; Seed > 40 rows so :datom.query.results learns & retains the query
+      (datom/transact! conn
+        (mapv (fn [i] {:db/id (- -1 i)
+                       :item/code (str "k-" i)
+                       :item/score i
+                       :item/tag (if (= 0 (rem i 2)) :hot :cold)})
+              (range 45)))
+      (let [q-hot '[:find ?e ?s
+                    :where [?e :item/score ?s]
+                           [(>= ?s 30)]
+                           [?e :item/tag :hot]]
+            db (datom/db conn)
+            ;; 1st call learns, 2nd call populates, 3rd call hits :datom.query.results
+            r1 (datom/q q-hot db)
+            r2 (datom/q q-hot db)
+            tracked (marks/with-tracking (fn [] (datom/q q-hot db)))
+            observed (reduce (fn [acc r] (if (or (= acc :all) (= r :all)) :all (into acc r)))
+                             #{} (vals (:reads tracked)))]
+        (is (= r1 r2 (:value tracked)))
+        (is (= 8 (count r1)))
+        (is (= #{:item/score :item/tag} observed)
+            "cache hit on :datom.query.results must still record exact attrs in attr-marks"))
+      (finally (datom/close! conn)))))
+
+(deftest scalar-and-tuple-first-datom-fast-path-and-veritas-parity
+  (let [conn (datom/connect test-schema)]
+    (try
+      (datom/transact! conn [{:db/id -1 :item/code "a" :item/tag :hot :item/score 10}
+                             {:db/id -2 :item/code "b" :item/tag :hot :item/score 20}
+                             {:db/id -3 :item/code "c" :item/tag :cold :item/score 30}])
+      (let [db (datom/db conn)
+            q-s1 '[:find ?e . :where [?e :item/tag :hot]]
+            q-s2 '[:find ?e . :in $ ?c :where [?e :item/code ?c]]
+            q-s3 '[:find ?v . :in $ ?e :where [?e :item/score ?v]]
+            q-t1 '[:find [?e ?t] :where [?e :item/tag ?t]]
+            q-miss '[:find ?e . :where [?e :item/tag :nonexistent]]
+            eid-b (datom/q q-s2 db "b")]
+        (is (some? (datom/q q-s1 db)))
+        (is (= (qeng/q-uncached q-s1 db) (datom/q q-s1 db)))
+        (is (= (qeng/q-uncached q-s2 db "b") eid-b))
+        (is (= 20 (datom/q q-s3 db eid-b)))
+        (is (= (qeng/q-uncached q-t1 db) (datom/q q-t1 db)))
+        (is (nil? (datom/q q-miss db)))
+        ;; After retraction, must fall back cleanly and agree with q-uncached
+        (datom/transact! conn [[:db/retract eid-b :item/score 20]])
+        (let [db2 (datom/db conn)]
+          (is (nil? (datom/q q-s3 db2 eid-b)))
+          (is (= (qeng/q-uncached q-s3 db2 eid-b) (datom/q q-s3 db2 eid-b)))))
+      (finally (datom/close! conn)))))
+
+(deftest bl-ask-formal-audit-questions-and-batched-transact-sources
+  (let [schema-src "(ns ask.schema)
+                    (def S [{:db/ident :doc/slug :db/valueType :db.type/string :db/unique :db.unique/identity}
+                            {:db/ident :doc/body :db/valueType :db.type/string}])"
+        app-src "(ns ask.svc (:require [datom] [auth]))
+                 (defn one [db e] (datom/pull db [:doc/body] e))
+                 (defn many [db ids] (mapv (fn [e] (one db e)) ids))
+                 (defn scan [db b] (datom/q '[:find ?e :in $ ?b :where [?e :doc/body ?b]] db b))
+                 (defn bad-ref [db b] (datom/pull db [:doc/slug] [:doc/body b]))
+                 (defn wild [db e] (datom/entity db e))"
+        conn (codebase/connect-codebase)]
+    (try
+      (codebase/transact-sources! conn {} [["ask.schema" schema-src] ["ask.svc" app-src]])
+      (let [db (datom/db conn)]
+        (is (seq (ask/answer db "transitive-nplus1" nil #{})))
+        (is (seq (ask/answer db "unindexed-filters" nil #{})))
+        (is (seq (ask/answer db "invalid-lookup-refs" nil #{})))
+        (is (seq (ask/answer db "wildcard-degradations" nil #{})))
+        (is (>= (count (ask/answer db "datom-audit" nil #{})) 3)))
+      (finally (datom/close! conn)))))
+
+(deftest deodorant-new-entity-and-count-q-autofixes
+  (let [rules (deodorant/every-rule)]
+    (is (= "(first (datom/eids-by db :firm/id fid))"
+           (trim (:source (deodorant/fix-source rules "(:db/id (datom/entity db [:firm/id fid]))")))))
+    (is (= "(:src/folder (datom/pull db [:src/folder] eid))"
+           (trim (:source (deodorant/fix-source rules "(:src/folder (datom/entity db eid))")))))
+    (is (= "(:chunk/embedding (datom/pull db [:chunk/embedding] eid))"
+           (trim (:source (deodorant/fix-source rules "(get (datom/entity db eid) :chunk/embedding)")))))
+    (let [fx (:source (deodorant/fix-source rules "(count (datom/q '[:find ?e :where [?e :item/tag :hot]] db))"))]
+      (is (some? (index-of fx "(count ?e) .")))
+      (is (some? (index-of fx "datom/q"))))))
+
+(deftest system-footprint-pure-pred-query-and-auth-prepare
+  (let [src "(ns demo.formal2
+               (:require [datom] [auth]))
+             (defn filtered-reader [db lo]
+               (datom/q '[:find ?e :in $ ?lo :where [?e :item/score ?s] [(>= ?s ?lo)]] db lo))
+             (defn prep-token [tok pub]
+               (auth/prepare tok pub))"
+        doc (lsp/check-document src "demo.formal2")
+        bodies (:bodies (:analysis doc))
+        fp-q (fp/fp-fn-body (get bodies "filtered-reader"))
+        fp-p (fp/fp-fn-body (get bodies "prep-token"))]
+    (is (fp/pure? fp-q))
+    (is (= #{:item/score} (fp/datom-reads fp-q)))
+    (is (fp/pure? fp-p))
+    (is (= :R (get fp-p :auth/verify)))))

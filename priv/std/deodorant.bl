@@ -309,7 +309,10 @@
       (let [v (do (try (BeamLisp.Loader/ensure_loaded "datalog-shape")
                        (catch _ nil))
                   {:loops datalog-shape/LOOP-HEADS
-                   :reads datalog-shape/STORE-READ-NAMES})]
+                   :reads datalog-shape/STORE-READ-NAMES
+                   :auth datalog-shape/EXPENSIVE-AUTH-NAMES
+                   :wildcards datalog-shape/WILDCARD-READ-NAMES
+                   :callee-name datalog-shape/callee-name})]
         (erlang/put :datalog-shape-vocab v)
         v))))
 
@@ -370,6 +373,47 @@
               ; accept a symbol whose name is a read too
               true))))
 
+; COUNT OVER RAW DATOMS: `(count (datom/datoms db ...))` materializes every
+; matching datom tuple just to count them. `datom/count-datoms` uses the native
+; key-only `count-range` index scan with zero tuple allocation on append-only attrs.
+; ENTITY LOOKUP-REF TO DB/ID: `(:db/id (datom/entity db [:attr val]))` loads
+; the entire entity (and degrades read-tracking to :all) just to resolve an id.
+(defsmell datalog/entity-db-id :idiomatic
+  (:db/id (datom/entity ?db [?a ?v])) => (first (datom/eids-by ?db ?a ?v))
+  :when (fn [b] (keyword? (get b '?a))))
+
+; SINGLE-ATTRIBUTE ENTITY READ: `(:attr (datom/entity db e))` hydrates every
+; attribute on `e` and degrades LiveView/memo tracking to :all. Pull only `:attr`.
+(defsmell datalog/entity-attr-read :idiomatic
+  (?k (datom/entity ?db ?e)) => (?k (datom/pull ?db [?k] ?e))
+  :when (fn [b] (let [k (get b '?k)] (and (keyword? k) (not= :db/id k)))))
+
+; GET ON ENTITY READ: `(get (datom/entity db e) :attr)` — same over-fetch & :all degradation.
+(defsmell datalog/entity-get-read :idiomatic
+  (get (datom/entity ?db ?e) ?k) => (?k (datom/pull ?db [?k] ?e))
+  :when (fn [b] (keyword? (get b '?k))))
+
+; COUNT OVER SINGLE-PATTERN Q: `(count (datom/q '[:find ?e :where [?e :attr ?v]] db))`
+; materializes every matching row just to count them. Aggregate count uses the
+; native key-only count fast-path with zero value decoding.
+(defsmell datalog/count-q-single :idiomatic
+  (count (datom/q (quote [:find ?e :where [?e ?a ?v]]) ?db))
+  => (or (datom/q (quote [:find (count ?e) . :where [?e ?a ?v]]) ?db) 0)
+  :when (fn [b] (and (symbol? (get b '?e)) (keyword? (get b '?a)))))
+
+(defsmell datalog/count-datoms :idiomatic
+  (count (datom/datoms ?db ?idx ?*comps)) => (datom/count-datoms ?db ?idx ?*comps))
+
+; PULL IN A MAPV LOOP: `(mapv (fn [e] (datom/pull db pat e)) ids)` issues N
+; separate store reads. `datom/pull-many` batches all entities in one request.
+(defsmell datalog/pull-in-loop :idiomatic
+  (mapv (fn [?e] (datom/pull ?db ?pat ?e)) ?ids) => (datom/pull-many ?db ?pat ?ids)
+  :when (fn [b]
+          (let [e (get b '?e)]
+            (and (symbol? e)
+                 (not= e (get b '?db))
+                 (not= e (get b '?pat))))))
+
 (defsmell datalog/n+1-read :idiomatic
   (?head ?*args) => (?head ?*args)
   :advisory true
@@ -381,6 +425,30 @@
 ; A bare read passed as the mapping function — `(mapv pull ids)` — has no
 ; lambda to descend, so the rule above does not see it. Same class, its
 ; own spelling.
+
+
+; EXPENSIVE AUTH IN A LOOP: `auth/authorize` or `auth/issue` inside a per-element
+; loop repeats crypto/policy work per item. Prefer `auth/prepare` once outside
+; the loop (or `auth/authorize-prepared`) and hoist token minting out of loops.
+(defsmell datalog/n+1-auth :idiomatic
+  (?head ?*args) => (?head ?*args)
+  :advisory true
+  :note "Calling auth/authorize or auth/issue inside a per-element loop repeats cryptographic/datalog work per row. Hoist token preparation (`auth/prepare`) or minting outside the loop."
+  :when (fn [b]
+          (let [form (cons (get b '?head) (get b '?*args))
+                f (per-element-fn form)
+                auth-names (try (do (BeamLisp.Loader/ensure_loaded "datalog-shape")
+                                    datalog-shape/EXPENSIVE-AUTH-NAMES)
+                                (catch _ #{"authorize" "issue" "attenuate"}))
+                has-auth? (fn has-auth? [x]
+                            (cond
+                              (symbol? x) (contains? auth-names (name x))
+                              (or (list? x) (vector? x)) (boolean (some has-auth? x))
+                              (map? x) (boolean (some has-auth? (vals x)))
+                              :else false))]
+            (and (some? f)
+                 (if (vector? f) (boolean (some has-auth? f)) (has-auth? f))))))
+
 (defsmell datalog/n+1-read-bare :idiomatic
   (?head ?f ?coll) => (?head ?f ?coll)
   :advisory true

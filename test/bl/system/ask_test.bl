@@ -62,7 +62,7 @@
 (deftest questions-are-named
   (testing "every question carries its name, target-need and doc"
     (let [qs (into [] (ask/questions))]
-      (is (= 9 (count qs)))
+      (is (= 14 (count qs)))
       (is (ask/needs-target? "impact"))
       (is (not (ask/needs-target? "arity-mismatches")))
       (is (ask/db-question? "callers"))
@@ -71,7 +71,9 @@
 
 (deftest db-questions-include-the-fact-based-performance-query
   (is (= ["impact" "callers" "reachable" "returns-type"
-          "arity-mismatches" "unknown-callees" "nplus1"]
+          "arity-mismatches" "unknown-callees" "nplus1"
+          "transitive-nplus1" "unindexed-filters" "invalid-lookup-refs"
+          "wildcard-degradations" "datom-audit"]
          (into [] (ask/db-questions)))))
 
 ; ── the database questions ────────────────────────────────────────────

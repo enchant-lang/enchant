@@ -221,14 +221,20 @@
     (if (some? default-idx)
       [state default-idx]
       (let [syms (:symbols state)
-            existing (loop [i 0]
-                       (cond (>= i (count syms)) nil
-                             (= (nth syms i) s) i
-                             :else (recur (+ i 1))))]
+            idx-map (:index state)
+            existing (if (map? idx-map)
+                       (get idx-map s)
+                       (loop [i 0]
+                         (cond (>= i (count syms)) nil
+                               (= (nth syms i) s) i
+                               :else (recur (+ i 1)))))]
         (if (some? existing)
           [state (+ CUSTOM-BASE existing)]
-          [(assoc state :symbols (conj syms s))
-           (+ CUSTOM-BASE (count syms))])))))
+          (let [pos (count syms)]
+            [(if (map? idx-map)
+               (assoc state :symbols (conj syms s) :index (assoc idx-map s pos))
+               (assoc state :symbols (conj syms s)))
+             (+ CUSTOM-BASE pos)]))))))
 
 (defn- encode-string-term
   "Encode a string term: intern it, emit a Term with the string index
@@ -298,7 +304,7 @@
                                facts (second acc)
                                pp (encode-predicate state tuple)]
                            [(first pp) (conj facts (second pp))]))
-                       [{:symbols []} []]
+                       [{:symbols [] :index {}} []]
                        tuples)
         state (first result)
         pred-msgs (second result)

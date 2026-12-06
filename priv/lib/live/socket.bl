@@ -39,6 +39,9 @@
             [datom.store-ets]
             [data.tap :as tap]
             [datom.db]
+            [datom.store]
+            [datom.attr-basis]
+            [datom.attr-marks]
             [auth]
             [loom.token :as t]))
 
@@ -319,9 +322,114 @@
 
 (def ^:private DEFAULT-RESUME-MS 120000)
 
+(defn capture-bases
+  "Capture current basis-t for each connection in `conns`, keyed by store identity."
+  [conns]
+  (reduce (fn [m c]
+            (let [s (:store c)]
+              (if (nil? s)
+                m
+                (assoc m (datom.store/identity-of s)
+                         (try (datom.db/basis-t (datom/db c)) (catch _ 0))))))
+          {}
+          conns))
+
+(defn- apply-read-subs
+  "Automatically narrow `datom/listen!` subscriptions on `(:observed-conns state)`
+   to the exact attributes read during the render, failing closed to `:all`
+   whenever `:auto-narrow?` is false, zero Datom reads occurred across all
+   stores, or a store saw an unbounded/wildcard read (`:all`).
+
+   Race-free: if a subscription widens and a commit touched a newly-added
+   attribute between `before-bases` and the `datom/listen!` update, self-sends
+   one catch-up `:datom/changed`."
+  [state reads before-bases]
+  (let [conns (:observed-conns state)]
+    (if (or (empty? conns) (= false (:auto-narrow? state)))
+      (assoc state :last-reads reads)
+      (let [any-reads? (boolean (seq reads))
+            listen-base (or (:listen-base state) {})
+            prev-subs (or (:sub-attrs state) {})
+            next-subs
+              (reduce
+                (fn [subs c]
+                  (let [s (:store c)]
+                    (if (nil? s)
+                      subs
+                      (let [sid (datom.store/identity-of s)
+                            r (get reads sid)
+                            desired (cond
+                                      (not any-reads?) :all
+                                      (= r :all) :all
+                                      (set? r) r
+                                      :else #{})
+                            prev (get prev-subs sid :all)]
+                        (when (not= desired prev)
+                          (let [opts (if (= desired :all)
+                                       (dissoc listen-base :attrs)
+                                       (assoc listen-base :attrs desired))]
+                            (datom/listen! c opts)
+                            (let [widened? (cond
+                                             (= prev :all) false
+                                             (= desired :all) true
+                                             :else (boolean (some (fn [a] (not (contains? prev a))) desired)))]
+                              (when widened?
+                                (let [bt0 (get before-bases sid 0)
+                                      bt1 (try (datom.db/basis-t (datom/db c)) (catch _ bt0))]
+                                  (when (> bt1 bt0)
+                                    (let [missed? (if (= desired :all)
+                                                    true
+                                                    (boolean
+                                                      (some (fn [a]
+                                                              (and (not (contains? prev a))
+                                                                   (> (datom.attr-basis/basis-t-for s a bt1) bt0)))
+                                                            desired)))]
+                                      (when missed?
+                                        (erlang/send (erlang/self) [:datom/changed bt1 #{}])))))))))
+                        (assoc subs sid desired)))))
+                {}
+                conns)]
+        (assoc state :sub-attrs next-subs :last-reads reads)))))
+
+(defn- render-tracked
+  "Render `state` while tracking its exact Datom read footprint and updating
+   automatic attribute subscriptions on observed connections."
+  [state]
+  (let [conns (:observed-conns state)]
+    (if (or (empty? conns) (= false (:auto-narrow? state)))
+      [(render state) state]
+      (let [before-bases (capture-bases conns)
+            tracked (datom.attr-marks/with-tracking (fn [] (render state)))
+            tree (:value tracked)
+            state2 (apply-read-subs state (:reads tracked) before-bases)]
+        [tree state2]))))
+
 (defn- mount-frame [tree]
   [:mount (hiccup/hiccup->html tree)
    {:input-ack true :settlement true :text-layout (diff/text-layout tree)}])
+
+(defn- hydrate-frame [text-layout]
+  [:hydrate {:input-ack true :settlement true :text-layout text-layout}])
+
+(defn hydrate
+  "Adopt a verified fresh SSR render without re-executing the view or replacing
+   DOM HTML. Reuses SSR's `:tree`, shipped CSS state, and deduced read footprint
+   to install narrow subscriptions and pushes a lightweight `[:hydrate]` frame."
+  [opts handoff]
+  (let [sink (:sink opts)
+        t0 (now-us)
+        tree (:tree handoff)
+        state (merge {:locals {} :attached? true}
+                     opts
+                     {:tree tree
+                      :shipped (or (:shipped handoff) #{})
+                      :base (:base handoff)}
+                     (when (some? sink)
+                       {:sink-mon (erlang/monitor :process sink)}))
+        state2 (apply-read-subs state (:reads handoff) (:bases handoff))
+        state3 (push! state2 (hydrate-frame (:text-layout handoff)))]
+    (tap! state3 {:kind :mount :ops [] :tree tree
+                  :ms (/ (- (now-us) t0) 1000.0)})))
 
 (defn mount
   "First paint. Render the view, push the full HTML, remember the tree.
@@ -334,8 +442,8 @@
                      (when (some? sink)
                        {:sink-mon (erlang/monitor :process sink)}))
         t0 (now-us)
-        tree (render state)
-        state2 (push! (ship-css! (assoc state :tree tree)) (mount-frame tree))]
+        [tree state1] (render-tracked state)
+        state2 (push! (ship-css! (assoc state1 :tree tree)) (mount-frame tree))]
     (tap! state2 {:kind :mount :ops [] :tree tree
                   :ms (/ (- (now-us) t0) 1000.0)})))
 
@@ -349,8 +457,8 @@
   (if (not (get state :attached? true))
     state
     (let [t0 (now-us)
-          tree (render state)
-          state2 (push! (ship-css! (assoc state :tree tree)) (mount-frame tree))]
+          [tree state1] (render-tracked state)
+          state2 (push! (ship-css! (assoc state1 :tree tree)) (mount-frame tree))]
       (tap! state2 {:kind :mount :ops [] :tree tree
                     :ms (/ (- (now-us) t0) 1000.0)}))))
 
@@ -387,12 +495,12 @@
           state (if-let [g (:grace state)] (do (erlang/cancel_timer g) state) state)
           state (assoc state :attached? true :sink sink :grace nil
                              :sink-mon (erlang/monitor :process sink))
-          next (render state)
-          ops (measure/phase :diff (diff/diff (:tree state) next))
+          [next state1] (render-tracked state)
+          ops (measure/phase :diff (diff/diff (:tree state1) next))
           ;; No initial delivery is known: do not reuse the old transport's
           ;; style receipt any more than its supposed client tree.
           state2 (measure/phase :styles
-                   (ship-css! (assoc (if (= false mounted?) (dissoc state :shipped :base) state) :tree next)))]
+                   (ship-css! (assoc (if (= false mounted?) (dissoc state1 :shipped :base) state1) :tree next)))]
       (if (= false mounted?)
         (push! state2 (mount-frame next))
         (when (seq ops) (push! state2 [:patch ops])))
@@ -496,10 +604,10 @@
           (and coalesce? (projection-queued? [:commit])))
     state
     (let [t0 (now-us)
-          next (render state)
-          ops (measure/phase :diff (diff/diff (:tree state) next))
+          [next state1] (render-tracked state)
+          ops (measure/phase :diff (diff/diff (:tree state1) next))
           ms (/ (- (now-us) t0) 1000.0)
-          state2 (measure/phase :styles (ship-css! (assoc state :tree next)))]
+          state2 (measure/phase :styles (ship-css! (assoc state1 :tree next)))]
       (when (seq ops) (push! state2 [:patch ops]))
       (tap! state2 {:kind :commit :ops (into [] ops) :tree next :ms ms})))))
 

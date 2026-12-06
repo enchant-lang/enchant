@@ -50,6 +50,8 @@
         (ir/ann-put :footprint f)
         (ir/ann-put :pure (:state-independent contract))
         (ir/ann-put :read-only (:read-only contract))
+        (ir/ann-put :datom-reads (:datom-reads contract))
+        (ir/ann-put :memo-safe (:memo-safe contract))
         (ir/ann-put :terminates (:terminates s)))))
 
 ; ── descriptor-level pass ──────────────────────────────────────────────
@@ -85,7 +87,10 @@
   "A human-readable verdict for a proof-annotated node: {:pure :terminates
    :eligible :footprint}. The 'why' a fragment did or did not earn native code."
   [node]
-  {:pure       (ir/ann-get node :pure)
-   :terminates (ir/ann-get node :terminates)
-   :footprint  (ir/ann-get node :footprint)
-   :eligible   (native-eligible? node)})
+  {:pure        (ir/ann-get node :pure)
+   :read-only   (ir/ann-get node :read-only)
+   :datom-reads (ir/ann-get node :datom-reads)
+   :memo-safe   (ir/ann-get node :memo-safe)
+   :terminates  (ir/ann-get node :terminates)
+   :footprint   (ir/ann-get node :footprint)
+   :eligible    (native-eligible? node)})

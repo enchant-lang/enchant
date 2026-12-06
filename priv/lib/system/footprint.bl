@@ -32,7 +32,8 @@
 ; surface node: it compiles to ANF, then walks.
 
 (ns system.footprint
-  (:require [system.ir :as ir] [compiler :as c]))
+  (:require [system.ir :as ir] [compiler :as c]
+            [datom.query.parse :as qparse] [datom.query.read-plan :as qplan]))
 
 ; ── the mode lattice ────────────────────────────────────────────────────
 (def mode-rank {:R 0 :A 1 :W 2 :S 3 :K 3 :X 3})
@@ -52,7 +53,8 @@
 ; routes stateful ops through:
 (def refs  :Elixir.BeamLisp.Refs)         ; atoms: swap!/reset!/deref/atom
 (def rt    :Elixir.BeamLisp.Ns.Rt)           ; invoke / println / collection ops
-(def datom :Elixir.BeamLisp.Ns.Datom)     ; datom conn ops (RESOLVED module atom)
+(def datom :Elixir.BeamLisp.Ns.Datom)
+(def auth-mod :Elixir.BeamLisp.Ns.Auth)     ; datom conn ops (RESOLVED module atom)
 
 ; A datom call resolves to the interned module atom when `datom` is loaded, and
 ; to the bare namespace atom `:datom` when it is not (e.g. a pre-datom compile).
@@ -61,19 +63,222 @@
 ; enumerate both forms.
 (def op-mode
   {[refs :swap!] :W  [refs :reset!] :W  [refs :deref] :R  [refs :atom] :R
-   [datom :transact!] :W [datom :listen!] :W [datom :db] :R [datom :q] :R
-   [:datom :transact!] :W [:datom :listen!] :W [:datom :db] :R [:datom :q] :R
+   [datom :transact!] :W [datom :listen!] :W [datom :db] :R
+   [datom :q] :R [datom :q__bl_v] :R
+   [datom :pull] :R [datom :pull-many] :R
+   [datom :datoms] :R [datom :datoms__bl_v] :R
+   [datom :count-datoms] :R [datom :count-datoms__bl_v] :R
+   [datom :eids-by] :R [datom :attribute-page] :R
+   [datom :entity] :R [datom :basis-t] :R [datom :memo] :R
+   [:datom :transact!] :W [:datom :listen!] :W [:datom :db] :R
+   [:datom :q] :R [:datom :q__bl_v] :R
+   [:datom :pull] :R [:datom :pull-many] :R
+   [:datom :datoms] :R [:datom :datoms__bl_v] :R
+   [:datom :count-datoms] :R [:datom :count-datoms__bl_v] :R
+   [:datom :eids-by] :R [:datom :attribute-page] :R
+   [:datom :entity] :R [:datom :basis-t] :R [:datom :memo] :R
+   [auth-mod :prepare] :R [:auth :prepare] :R
    [:erlang :send] :S [:erlang :spawn] :X
    [rt :println] :W [:Elixir.File :read] :R [:Elixir.File :write] :W
    [:Elixir.BeamLisp.Ns.Vm.Observation :query] :R [:vm.observation :query] :R
    [:Elixir.BeamLisp.Ns.Vm.Observation :snapshot] :W [:vm.observation :snapshot] :W})
 
 ; General transactions replace/retract facts and may execute transaction
-; functions. Query forms may execute caller-resolved predicates/functions.
-; Neither earns closed-world effect evidence merely from the datom API name.
-(def query-ops #{[datom :q] [:datom :q]})
+; functions. Open query forms may execute caller-resolved predicates/functions.
+; Closed literal Datalog queries verified by `datom.query.read-plan` refine to
+; exact `[:datom/attr a] :R` resources without `:opaque-world`.
+(def query-ops #{[datom :q] [:datom :q] [datom :q__bl_v] [:datom :q__bl_v]})
+(def datom-transact-ops #{[datom :transact!] [:datom :transact!]})
+(def datom-memo-ops #{[datom :memo] [:datom :memo]})
+(def datom-pull-ops #{[datom :pull] [:datom :pull] [datom :pull-many] [:datom :pull-many]})
+(def datom-scan-ops #{[datom :datoms] [:datom :datoms] [datom :datoms__bl_v] [:datom :datoms__bl_v]
+                      [datom :count-datoms] [:datom :count-datoms]
+                      [datom :count-datoms__bl_v] [:datom :count-datoms__bl_v]})
+(def datom-attr1-ops #{[datom :eids-by] [:datom :eids-by]
+                       [datom :attribute-page] [:datom :attribute-page]})
+(def datom-wildcard-ops #{[datom :entity] [:datom :entity] [datom :basis-t] [:datom :basis-t]})
 (def callback-database-ops
-  #{[datom :q] [:datom :q] [datom :transact!] [:datom :transact!]})
+  #{[datom :q] [:datom :q] [datom :q__bl_v] [:datom :q__bl_v]
+    [datom :transact!] [:datom :transact!]})
+
+; ── static ANF extraction of Datom attribute resources ───────────────────
+
+(defn- anf-lit-val [node]
+  (when (and (map? node) (= :lit (:op node)))
+    (if (contains? node :val) (:val node) (:value node))))
+
+(defn- anf-vector-elems
+  "Element ANF nodes of a compiled vector literal, or nil if dynamic."
+  [node]
+  (when (and (map? node) (= :struct (:op node)) (= :Elixir.BeamLisp.Vector (:mod node)))
+    (some (fn [pair]
+            (let [k (first pair) v (second pair)]
+              (when (and (= :items (anf-lit-val k)) (= :tuple (:op v)))
+                (into [] (:elems v)))))
+          (:fields node))))
+
+(defn- anf-cons->vec
+  "Convert a compiled variadic rest cons-chain into a vector of ANF nodes."
+  [node]
+  (loop [cur node acc []]
+    (cond
+      (or (nil? cur) (= :enil (:op cur))) acc
+      (= :cons (:op cur)) (recur (:tail cur) (conj acc (:head cur)))
+      :else acc)))
+
+(defn- anf-map-key-kw [knode]
+  (cond
+    (keyword? (anf-lit-val knode)) (anf-lit-val knode)
+    (and (= :remote (:op knode)) (= rt (:mod knode)) (= :hash_key (:fun knode)))
+      (let [v (anf-lit-val (first (:args knode)))]
+        (when (keyword? v) v))
+    :else nil))
+
+(defn- reverse-kw? [kw]
+  (and (keyword? kw)
+       (let [n (name kw)] (and (> (count n) 1) (= "_" (subs n 0 1))))))
+
+(defn- forward-kw [kw]
+  (let [ns (namespace kw) base (subs (name kw) 1)]
+    (if (nil? ns) (keyword base) (keyword (str ns "/" base)))))
+
+(defn- pull-pattern-anf-attrs
+  "Extract exact read attributes from a compiled pull pattern ANF node, or `:all`."
+  [node]
+  (let [elems (cond
+                (vector? (anf-lit-val node)) (mapv (fn [v] {:op :lit :val v}) (anf-lit-val node))
+                :else (anf-vector-elems node))]
+    (if (nil? elems)
+      :all
+      (reduce
+        (fn [acc el]
+          (if (= acc :all)
+            :all
+            (let [lv (anf-lit-val el)]
+              (cond
+                (and (symbol? lv) (= "*" (name lv))) :all
+                (= lv :db/id) acc
+                (keyword? lv) (conj acc (if (reverse-kw? lv) (forward-kw lv) lv))
+                (= :map (:op el))
+                  (reduce
+                    (fn [a2 pair]
+                      (if (= a2 :all)
+                        :all
+                        (let [k (anf-map-key-kw (first pair))
+                              sub (second pair)]
+                          (if (nil? k)
+                            :all
+                            (let [a3 (conj a2 (if (reverse-kw? k) (forward-kw k) k))
+                                  sv (anf-lit-val sub)]
+                              (cond
+                                (or (int? sv) (= sv (quote ...))) a3
+                                :else
+                                  (let [sa (pull-pattern-anf-attrs sub)]
+                                    (if (= sa :all) :all (into a3 sa)))))))))
+                    acc
+                    (:pairs el))
+                :else :all))))
+        #{}
+        elems))))
+
+(defn- tx-data-anf-attrs
+  "Extract statically visible written attributes from a literal tx-data vector, or nil."
+  [node]
+  (when-let [elems (anf-vector-elems node)]
+    (let [attrs
+          (reduce
+            (fn [acc el]
+              (if (nil? acc)
+                nil
+                (cond
+                  (= :map (:op el))
+                    (reduce (fn [a2 pair]
+                              (if (nil? a2) nil
+                                (let [k (anf-map-key-kw (first pair))]
+                                  (cond
+                                    (nil? k) nil
+                                    (= k :db/id) a2
+                                    :else (conj a2 k)))))
+                            acc (:pairs el))
+                  (some? (anf-vector-elems el))
+                    (let [vs (anf-vector-elems el)
+                          op (anf-lit-val (get vs 0))
+                          a (anf-lit-val (get vs 2))]
+                      (if (and (contains? #{:db/add :db/retract :db/cas} op) (keyword? a))
+                        (conj acc a)
+                        nil))
+                  :else nil)))
+            #{}
+            elems)]
+      (when (seq attrs) attrs))))
+
+(defn- attrs->fp [attrs mode]
+  (if (= attrs :all)
+    {:datom/all mode}
+    (reduce (fn [m a] (assoc m [:datom/attr a] mode)) {} attrs)))
+
+(defn unwrap-anf-fn
+  "Unwrap a compiled anonymous `(fn [...] ...)` node, including bl-ANF's
+   self-recursive `let fnself = (fn [fnself] (fn [args...] body)) in (fnself fnself)`."
+  [n]
+  (cond
+    (and (map? n) (= :fn (:op n))) n
+    (and (map? n) (= :let (:op n))
+         (map? (:init n)) (= :fn (:op (:init n)))
+         (= 1 (count (:clauses (:init n)))))
+      (let [inner (:body (first (:clauses (:init n))))]
+        (if (and (map? inner) (= :fn (:op inner))) inner (:init n)))
+    :else nil))
+
+(declare fp-clauses)
+
+(defn- datom-call-fp
+  "Fine-grained attribute footprint for a Datom call `[mod fun]` with ANF `args`."
+  [aliases resolve k args]
+  (let [resource (ir/resource-of aliases
+                   (if (or (contains? query-ops k) (contains? datom-memo-ops k)) (nth args 1 nil) (first args)))
+        base (if (and (= resource opaque-world) (= :R (get op-mode k)))
+               {}
+               {resource (get op-mode k)})]
+    (cond
+      (contains? query-ops k)
+        (let [qv (anf-lit-val (first args))
+              closed-attrs (when (vector? qv)
+                             (try (qplan/attributes (qparse/parse qv))
+                                  (catch _ nil)))]
+          (if (seq closed-attrs)
+            (join-fp base (attrs->fp closed-attrs :R))
+            (join-fp base {opaque-world :W})))
+      (contains? datom-pull-ops k)
+        (let [pat-attrs (pull-pattern-anf-attrs (nth args 1 nil))]
+          (join-fp base (attrs->fp pat-attrs :R)))
+      (contains? datom-scan-ops k)
+        (let [idx (anf-lit-val (nth args 1 nil))
+              comps (if (or (= :datoms__bl_v (second k)) (= :count-datoms__bl_v (second k)))
+                      (anf-cons->vec (nth args 2 nil))
+                      (into [] (drop 2 args)))
+              a (cond
+                  (or (= idx :aevt) (= idx :avet)) (anf-lit-val (get comps 0))
+                  (or (= idx :eavt) (= idx :vaet)) (anf-lit-val (get comps 1))
+                  :else nil)]
+          (join-fp base (if (keyword? a) {[:datom/attr a] :R} {:datom/all :R})))
+      (contains? datom-attr1-ops k)
+        (let [a (anf-lit-val (nth args 1 nil))]
+          (join-fp base (if (keyword? a) {[:datom/attr a] :R} {:datom/all :R})))
+      (contains? datom-wildcard-ops k)
+        (join-fp base {:datom/all :R})
+      (contains? datom-memo-ops k)
+        (if-let [fn-node (unwrap-anf-fn (nth args 2 nil))]
+          (join-fp base (fp-clauses ir/empty-aliases resolve (:clauses fn-node)))
+          (join-fp base {opaque-world :W}))
+      (contains? datom-transact-ops k)
+        (let [wattrs (tx-data-anf-attrs (nth args 1 nil))]
+          (cond-> (join-fp base {opaque-world :W})
+            (seq wattrs) (join-fp (attrs->fp wattrs :W))))
+      :else
+        (if (contains? callback-database-ops k)
+          (join-fp base {opaque-world :W})
+          base))))
 
 ; io ops act on the ambient :io resource, not on an argument.
 (def io-ops #{[rt :println] [:Elixir.File :read] [:Elixir.File :write]})
@@ -284,13 +489,26 @@
         (let [k [mod fun]]
           (cond
             (contains? io-ops k)  (join-fp {:io (get op-mode k)} (fp-all aliases resolve args))
+            ;; Fixed read-only SDK facade readiness for `datom` has no mutable
+            ;; runtime effect once loaded; keep all other ensure_ready opaque.
+            (and (= mod :Elixir.BeamLisp.Loader) (= fun :ensure_ready)
+                 (contains? #{"datom" "auth"} (anf-lit-val (first args))))
+              (fp-all aliases resolve args)
             (contains? op-mode k)
-              (let [resource (ir/resource-of aliases
-                               (if (contains? query-ops k) (nth args 1 nil) (first args)))
-                    own {resource (get op-mode k)}
-                    own (if (contains? callback-database-ops k)
-                          (join-fp own {opaque-world :W}) own)]
-                (join-fp own (fp-all aliases resolve args)))
+              (let [own (cond
+                          (or (= mod datom) (= mod :datom))
+                            (datom-call-fp aliases resolve k args)
+                          (and (or (= mod auth-mod) (= mod :auth)) (= fun :prepare))
+                            {:auth/verify :R}
+                          :else
+                            (let [resource (ir/resource-of aliases (first args))]
+                              {resource (get op-mode k)}))
+                    arg-nodes (if (and (or (= mod datom) (= mod :datom))
+                                       (contains? datom-memo-ops k)
+                                       (some? (unwrap-anf-fn (nth args 2 nil))))
+                                (take 2 args)
+                                args)]
+                (join-fp own (fp-all aliases resolve arg-nodes)))
             (or (contains? value-ops [mod fun (count args)])
                 (contains? rt-value-ops [mod fun (count args)]))
               (fp-all aliases resolve args)
@@ -466,3 +684,57 @@
   (or (empty? fp1) (empty? fp2)
       (and (not (contains? fp1 opaque-world)) (not (contains? fp2 opaque-world))
            (empty? (intersect (resources fp1) (resources fp2))))))
+
+
+(defn datom-reads
+  "The static Datom read footprint of `fp`: `:all` if any wildcard Datom read
+   (`:datom/all`) or `:opaque-world` is present, else the set of `[:datom/attr a]`
+   attributes read (`#{:a ...}`)."
+  [fp]
+  (if (or (contains? fp :datom/all) (contains? fp opaque-world))
+    :all
+    (reduce (fn [acc [r m]]
+              (if (and (vector? r) (= :datom/attr (first r)) (= m :R))
+                (conj acc (second r))
+                acc))
+            #{}
+            fp)))
+
+(defn datom-writes
+  "The static Datom write attribute set of `fp` (`#{:a ...}`), or `:all` if
+   no closed attribute set was statically observed on an opaque write."
+  [fp]
+  (let [attrs (reduce (fn [acc [r m]]
+                        (if (and (vector? r) (= :datom/attr (first r)) (not= m :R))
+                          (conj acc (second r))
+                          acc))
+                      #{}
+                      fp)]
+    (cond
+      (seq attrs) attrs
+      (contains? fp opaque-world) :all
+      :else #{})))
+
+(defn pure-datom-read?
+  "True iff `fp` performs ONLY reads (no `:W`/`:S`/`:K`/`:X`, no `:io`, no
+   `:opaque-world`, no `:datom/all`) and reads a concrete non-empty set of
+   Datom attributes."
+  [fp]
+  (and (map? fp)
+       (pure? fp)
+       (not (contains? fp :io))
+       (not (contains? fp opaque-world))
+       (not (contains? fp :datom/all))
+       (let [rs (datom-reads fp)]
+         (and (set? rs) (boolean (seq rs))))))
+
+(defn disjoint-datom-frame?
+  "Separation Logic frame theorem specialized to Datom attributes: true iff
+   `read-fp` is a closed read-only Datom footprint and `write-fp` writes a
+   closed set of attributes completely disjoint from `read-fp`'s read set."
+  [read-fp write-fp]
+  (let [rs (datom-reads read-fp)
+        ws (datom-writes write-fp)]
+    (and (pure-datom-read? read-fp)
+         (set? ws)
+         (empty? (intersect rs ws)))))

@@ -28,10 +28,17 @@
 ;      decides: an allow policy authorizes (given all checks passed), a
 ;      deny policy rejects. If none matches, reject.
 ;
-; This file implements exactly that order, and reports WHY — which check
-; failed, or which policy matched — because the datalog already knows and
-; throwing that away would waste the one audit trail the design gives for
-; free.
+; ── Transparent token preparation cache ─────────────────────────────
+;
+; Steps 1 and 2 (Ed25519 signature verification + protobuf block decoding +
+; predicate-indexed fact table) are a pure function of `[root-pub token]`.
+; Authorizing the same session token across 50 resources in one screen
+; render used to re-verify Ed25519 and re-decode protobuf 50 times.
+;
+; `prepare` caches ONLY cryptographically valid verified+decoded token
+; structures in a bounded ETS table (invalid tokens are never cached).
+; Revocation, authorizer facts (including current time / TTL checks),
+; rules, checks, and policies ALWAYS run fresh on every `authorize` call.
 
 (ns auth.authorizer
   (:require [auth.biscuit.crypto :as crypto]
@@ -40,6 +47,29 @@
             [auth.engine.origin :as o]
             [auth.engine.expr :as ex]
             [auth.revocation :as revocation]))
+
+;; ── bounded verified-token cache ────────────────────────────────────
+
+(def ^:private CACHE-TABLE :auth_verified_tokens)
+(def ^:private CACHE-MAX 512)
+
+(defn- t2 [a b] (erlang/list_to_tuple (to-list [a b])))
+
+(defn- cache-table []
+  (when (= :undefined (ets/info CACHE-TABLE))
+    (try
+      (ets/new CACHE-TABLE (to-list [:set :public :named_table
+                                     (t2 :read_concurrency true)
+                                     (t2 :write_concurrency true)]))
+      (catch _ :ok)))
+  CACHE-TABLE)
+
+(defn clear-cache!
+  "Drop all cached prepared tokens. Intended for tests and benchmarks."
+  []
+  (when (not= :undefined (ets/info CACHE-TABLE))
+    (ets/delete_all_objects CACHE-TABLE))
+  :ok)
 
 ;; ── the expression hook ─────────────────────────────────────────────
 ;;
@@ -64,11 +94,14 @@
    plain predicate check. Expressions resolve their variables through the
    binding the rule body produced, using the rule's block symbols."
   [rule binding]
-  (ex/all-hold? (or (:exprs rule) [])
-                (:symbols rule)
-                binding
-                term-decoder
-                var->val))
+  (let [exprs (:exprs rule)]
+    (if (empty? exprs)
+      true
+      (ex/all-hold? exprs
+                    (:symbols rule)
+                    binding
+                    term-decoder
+                    var->val))))
 
 ;; ── fact assembly ───────────────────────────────────────────────────
 
@@ -84,52 +117,56 @@
   [block origin]
   (mapv (fn [r] {:rule r :block origin}) (:rules block)))
 
-(defn- gather
-  "Decode every block of `token` and the `authorizer`, returning the full
-   `{:facts :rules :checks}` with correct origins.
-
-   Block ids: authority = 0, appended blocks = 1..N in order, authorizer =
-   the dedicated AUTHORIZER id. Every fact and rule is tagged so the scope
-   filter can do its job; checks carry the block they came from because a
-   check runs in its own block's scope."
-  [token authorizer]
+(defn- decode-token
+  "Decode every block of a verified `token` into pre-indexed facts, rules,
+   checks, and raw authority-block tuples."
+  [token]
   (let [auth-block (dl/decode-block (:data (:authority token)))
         extra (mapv (fn [b] (dl/decode-block (:data b))) (:blocks token))
         ;; authority is block 0; extra blocks are 1..N
         indexed (map-indexed (fn [i b] [(+ i 1) b]) extra)
         all-blocks (cons [o/AUTHORITY auth-block] indexed)
+        auth-tuples (mapv dl/predicate->tuple (:facts auth-block))
         facts (into [] (mapcat (fn [pair] (block-facts (second pair) (first pair)))
                                all-blocks))
         rules (into [] (mapcat (fn [pair] (block-rules (second pair) (first pair)))
                                all-blocks))
-        ;; checks, each with the block id it runs in
         checks (into [] (mapcat
                           (fn [pair]
                             (mapv (fn [c] {:check c :block (first pair)})
                                   (:checks (second pair))))
-                          all-blocks))
-        ;; authorizer facts/rules/checks (origin AUTHORIZER)
-        az-facts (mapv (fn [t] (o/fact t o/AUTHORIZER)) (:facts authorizer))
-        az-rules (mapv (fn [r] {:rule r :block o/AUTHORIZER}) (:rules authorizer))
-        az-checks (mapv (fn [c] {:check c :block o/AUTHORIZER}) (:checks authorizer))]
-    {:facts (into facts az-facts)
-     :rules (into rules az-rules)
-     :checks (into checks az-checks)
-     :policies (:policies authorizer)}))
+                          all-blocks))]
+    {:token token
+     :authority-tuples auth-tuples
+     :facts facts
+     :indexed (o/index-facts facts)
+     :rules rules
+     :checks checks}))
+
+(defn prepare
+  "Verify `token` under `root-pub` and return a reusable prepared token
+   carrying its pre-decoded, predicate-indexed facts, rules, and checks —
+   or nil if the signature chain is invalid.
+
+   Cached transparently in a bounded ETS table keyed by `[root-pub token]`.
+   Forged or malformed tokens are never cached. Pair with `authorize-prepared`
+   for zero-overhead repeated authorization, or just call `authorize` (which
+   automatically uses this cache)."
+  [root-pub token]
+  (when (and (some? root-pub) (some? token))
+    (let [tbl (cache-table)
+          k [root-pub token]
+          hit (ets/lookup tbl k)]
+      (if (not (empty? hit))
+        (erlang/element 2 (first (to-list hit)))
+        (when (crypto/verify root-pub token)
+          (let [prepared (decode-token token)]
+            (when (>= (ets/info tbl :size) CACHE-MAX)
+              (ets/delete_all_objects tbl))
+            (ets/insert tbl (t2 k prepared))
+            prepared))))))
 
 ;; ── saturation over all rules ───────────────────────────────────────
-
-(defn- saturate-all
-  "Close `facts` under every rule, respecting each rule's block scope.
-
-   Wraps the origin engine's `saturate`, supplying the block-of-rule and
-   expression-eval callbacks. After this returns, every derivable fact is
-   present with its correct origin, so checks and policies see the full
-   picture the way the reference authorizer does."
-  [facts rules]
-  (let [rule-list (mapv :rule rules)
-        rule-block (fn [r] (block-of r rules))]
-    (o/saturate facts rule-list rule-block expr-eval)))
 
 (defn- block-of
   "The block id a rule belongs to, looked up in the `rules` pairing.
@@ -138,6 +175,19 @@
    once, so the first match is it."
   [rule rules]
   (:block (first (filterv (fn [p] (= (:rule p) rule)) rules))))
+
+(defn- saturate-all
+  "Close `facts` under every rule, respecting each rule's block scope.
+
+   Wraps the origin engine's `saturate`, supplying the block-of-rule and
+   expression-eval callbacks. Short-circuits immediately when `rules` is
+   empty."
+  [facts rules]
+  (if (empty? rules)
+    facts
+    (let [rule-list (mapv :rule rules)
+          rule-block (fn [r] (block-of r rules))]
+      (o/saturate facts rule-list rule-block expr-eval))))
 
 ;; ── checks ──────────────────────────────────────────────────────────
 
@@ -152,12 +202,33 @@
   (let [check (:check checkpair)
         block (:block checkpair)
         kind (:kind check)
-        matches (mapv (fn [q] (o/query-matches? facts q block expr-eval))
-                      (:queries check))]
+        queries (:queries check)
+        n (count queries)]
     (cond
-      (= kind 2) (not (some? (some (fn [m] m) matches)))     ; Reject
-      (= kind 1) (every? (fn [m] m) matches)                 ; All
-      :else (some? (some (fn [m] m) matches)))))             ; One (default)
+      ;; Reject: fails as soon as ANY query matches
+      (= kind 2)
+        (loop [i 0]
+          (if (>= i n)
+            true
+            (if (o/query-matches? facts (nth queries i) block expr-eval)
+              false
+              (recur (+ i 1)))))
+      ;; All: fails as soon as ANY query misses
+      (= kind 1)
+        (loop [i 0]
+          (if (>= i n)
+            true
+            (if (o/query-matches? facts (nth queries i) block expr-eval)
+              (recur (+ i 1))
+              false)))
+      ;; One (default): passes as soon as ANY query matches
+      :else
+        (loop [i 0]
+          (if (>= i n)
+            false
+            (if (o/query-matches? facts (nth queries i) block expr-eval)
+              true
+              (recur (+ i 1))))))))
 
 (defn- failing-check
   "The first check that does NOT pass, or nil if all pass.
@@ -166,12 +237,13 @@
    that sank the authorization — the audit trail the spec's error type
    also carries (block id + check id)."
   [facts checks]
-  (loop [i 0]
-    (if (>= i (count checks))
-      nil
-      (if (check-passes? facts (nth checks i))
-        (recur (+ i 1))
-        {:index i :check (nth checks i)}))))
+  (let [n (count checks)]
+    (loop [i 0]
+      (if (>= i n)
+        nil
+        (if (check-passes? facts (nth checks i))
+          (recur (+ i 1))
+          {:index i :check (nth checks i)})))))
 
 ;; ── policies ────────────────────────────────────────────────────────
 
@@ -184,15 +256,52 @@
    spec's ordered evaluation — so a deny placed before an allow takes
    precedence, which is how deny-overrides is expressed."
   [facts policies]
-  (loop [i 0]
-    (if (>= i (count policies))
-      nil
-      (let [p (nth policies i)]
-        (if (o/query-matches? facts (:query p) o/AUTHORIZER expr-eval)
-          {:kind (:kind p) :index i}
-          (recur (+ i 1)))))))
+  (let [n (count policies)]
+    (loop [i 0]
+      (if (>= i n)
+        nil
+        (let [p (nth policies i)]
+          (if (o/query-matches? facts (:query p) o/AUTHORIZER expr-eval)
+            {:kind (:kind p) :index i}
+            (recur (+ i 1))))))))
 
-;; ── the entry point ─────────────────────────────────────────────────
+;; ── the entry points ────────────────────────────────────────────────
+
+(defn authorize-prepared
+  "Authorize a `prepared` token (from `prepare`) against `authorizer`.
+
+   Revocation, authorizer facts (including current time / TTL checks),
+   rules, checks, and policies ALWAYS run fresh on every call."
+  [prepared authorizer]
+  (cond
+    (nil? prepared)
+      {:verdict :deny :reason :invalid-signature}
+    ;; optional revocation: nil oracle => pure offline (no check). A
+    ;; revoked block turns an otherwise-valid token into a denial, BEFORE
+    ;; any logic runs — a revoked capability grants nothing.
+    (revocation/revoked? (:revocation authorizer) (:token prepared))
+      {:verdict :deny :reason :revoked}
+    :else
+    (let [az-facts (mapv (fn [t] (o/fact t o/AUTHORIZER)) (:facts authorizer))
+          az-rules (mapv (fn [r] {:rule r :block o/AUTHORIZER}) (:rules authorizer))
+          az-checks (mapv (fn [c] {:check c :block o/AUTHORIZER}) (:checks authorizer))
+          indexed-facts (o/add-facts (:indexed prepared) az-facts)
+          rules (if (empty? az-rules)
+                  (:rules prepared)
+                  (into (:rules prepared) az-rules))
+          facts (saturate-all indexed-facts rules)
+          checks (if (empty? az-checks)
+                   (:checks prepared)
+                   (into (:checks prepared) az-checks))
+          bad-check (failing-check facts checks)]
+      (if (some? bad-check)
+        {:verdict :deny :reason :failed-check :check-index (:index bad-check)}
+        (let [decision (policy-decision facts (:policies authorizer))]
+          (cond
+            (nil? decision) {:verdict :deny :reason :no-matching-policy}
+            (= (:kind decision) :deny) {:verdict :deny :reason :deny-policy
+                                        :policy (:index decision)}
+            :else {:verdict :allow :policy (:index decision)}))))))
 
 (defn authorize
   "Authorize `token` against `authorizer`, verifying under `root-pub`.
@@ -206,27 +315,11 @@
      {:verdict :deny   :reason …}            otherwise, with the cause
 
    The order is the spec's: signature first (a forged token never reaches
-   the logic), then checks (all must pass), then policies (first match
-   decides). `:why` distinguishes the causes so a denial is explainable,
-   never a bare false."
+   the logic), then revocation, then checks (all must pass), then policies
+   (first match decides). `:why` distinguishes the causes so a denial is
+   explainable, never a bare false."
   [root-pub token authorizer]
-  (cond
-    (not (crypto/verify root-pub token))
+  (let [prepared (prepare root-pub token)]
+    (if (nil? prepared)
       {:verdict :deny :reason :invalid-signature}
-    ;; optional revocation: nil oracle => pure offline (no check). A
-    ;; revoked block turns an otherwise-valid token into a denial, BEFORE
-    ;; any logic runs — a revoked capability grants nothing.
-    (revocation/revoked? (:revocation authorizer) token)
-      {:verdict :deny :reason :revoked}
-    :else
-    (let [gathered (gather token authorizer)
-          facts (saturate-all (:facts gathered) (:rules gathered))
-          bad-check (failing-check facts (:checks gathered))]
-      (if (some? bad-check)
-        {:verdict :deny :reason :failed-check :check-index (:index bad-check)}
-        (let [decision (policy-decision facts (:policies gathered))]
-          (cond
-            (nil? decision) {:verdict :deny :reason :no-matching-policy}
-            (= (:kind decision) :deny) {:verdict :deny :reason :deny-policy
-                                        :policy (:index decision)}
-            :else {:verdict :allow :policy (:index decision)}))))))
+      (authorize-prepared prepared authorizer))))
