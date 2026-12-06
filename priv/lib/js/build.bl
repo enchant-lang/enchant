@@ -569,21 +569,27 @@
         ctx (assoc (link-ctx cns table host missing leaves stubs used)
                    :sync-proofs (:proofs report)
                    :direct-fns local-direct)
-        body (doall
-               (mapcat (fn [d]
-                         (let [r (e/emit (:node d) (assoc ctx :fn-label (:name d)))]
-                           (cond
-                             (= :fn (:kind d))
-                               (let [jname (str "d_" (e/mangle (:name d)))
-                                     ar (when (empty? (:lines r)) (sfn-arity (:val r)))]
-                                 (when (some? ar)
-                                   (swap! local-direct assoc jname ar)
-                                   (swap! exported-direct assoc (:name d) ar))
-                                 (concat (:lines r) (list (str "export const " jname " = " (:val r) ";"))))
-                             (= :val (:kind d))
-                               (concat (:lines r) (list (str "export const d_" (e/mangle (:name d)) " = " (:val r) ";")))
-                             :else (concat (:lines r) (if (nil? (:val r)) (list) (list (str (:val r) ";")))))))
-                       (:defs cns)))
+        def-chunks (mapv (fn [d]
+                           (let [r (e/emit (:node d) (assoc ctx :fn-label (:name d)))
+                                 lines (cond
+                                         (= :fn (:kind d))
+                                           (let [jname (str "d_" (e/mangle (:name d)))
+                                                 ar (when (empty? (:lines r)) (sfn-arity (:val r)))]
+                                             (when (some? ar)
+                                               (swap! local-direct assoc jname ar)
+                                               (swap! exported-direct assoc (:name d) ar))
+                                             (concat (:lines r) (list (str "export const " jname " = " (:val r) ";"))))
+                                         (= :val (:kind d))
+                                           (concat (:lines r) (list (str "export const d_" (e/mangle (:name d)) " = " (:val r) ";")))
+                                         :else (concat (:lines r) (if (nil? (:val r)) (list) (list (str (:val r) ";")))))]
+                             {:name (:name d)
+                              :jname (when (:name d) (str "d_" (e/mangle (:name d))))
+                              :kind (:kind d)
+                              :private? (:private? d)
+                              :text (join "\n" lines)
+                              :lines lines}))
+                         (:defs cns))
+        body (mapcat :lines def-chunks)
         ; Function values retain the common actor ABI. Their const bindings
         ; initialize in module order, so the dependency graph must be acyclic.
         kws (e/kw-decls)
@@ -629,7 +635,8 @@
          (join ", " (map (fn [d] (str "[" (e/js-str (:name d)) "]: () => SELF_[" (e/js-str (str "d_" (e/mangle (:name d)))) "]"))
                           (filter (fn [d] (and (:name d) (not (:private? d)))) (:defs cns)))) "});\n"
          "L.registerNamespace(" (e/js-str (:ns cns)) ", " (e/js-str (name (BeamLisp.Link/module_for (:ns cns)))) ", SELF_);\n")
-     :direct @exported-direct}))
+     :direct @exported-direct
+     :chunks def-chunks}))
 
 (defn emit-ns
   "One compiled namespace → ES module text. `order` is the build's load order
@@ -693,6 +700,140 @@
     (let [ns (lower-case (subs mod (count "Elixir.BeamLisp.Ns.")))]
       (when (= mod (erlang/atom_to_binary (BeamLisp.Link/module_for ns))) ns))))
 
+(defn- scan-matches [re text]
+  (let [all (Regex/scan re text)]
+    (mapv (fn [m] (vec (rest m))) all)))
+
+(def ^:private re-local-ref (Regex/compile! "\\b(d_[A-Za-z0-9_$]+)\\b"))
+(def ^:private re-mod-ref (Regex/compile! "\\bN_([A-Za-z0-9_$]+)\\.(d_[A-Za-z0-9_$]+)\\b"))
+(def ^:private re-fetch-ref (Regex/compile! "E_\\[\"fetch[^\"]*\"\\]\\(\"([^\"]+)\", \"([^\"]+)\"\\)"))
+
+(defn- rt-row-targets
+  "Extract {:core {name #{rt-fun-names}} :cpp {name #{rt-fun-names}}} from rt's compiled seed-rows/seed-cpp-rows."
+  [rt-unit]
+  (let [extract-rows
+        (fn [def-name]
+          (let [d (first (filter (fn [x] (= def-name (:name x))) (:defs rt-unit)))
+                walk (fn walk [node]
+                       (cond
+                         (map? node)
+                           (if (and (= :lit (:op node)) (list? (:val node)) (seq (:val node)) (list? (first (:val node))))
+                             (:val node)
+                             (some walk (vals node)))
+                         (or (vector? node) (list? node))
+                           (some walk node)
+                         :else nil))]
+            (or (when d (walk (:node d))) (list))))
+        index-rows
+        (fn [rows]
+          (reduce (fn [acc row]
+                    (let [nm (nth row 0)
+                          mod (nth row 1)
+                          fixed (nth row 2)
+                          variadic (nth row 3)]
+                      (if (= mod :rt)
+                        (let [funs (set (concat (map e/atom-text (vals fixed))
+                                                (when (and (list? variadic) (>= (count variadic) 2))
+                                                  [(e/atom-text (nth variadic 1))])))]
+                          (update acc nm (fn [old] (into (or old #{}) funs))))
+                        acc)))
+                  {} rows))]
+    {:core (index-rows (extract-rows "seed-rows"))
+     :cpp (index-rows (extract-rows "seed-cpp-rows"))}))
+
+(defn- tree-shake-plan
+  "Compute {:keep {ns #{def-names}} :core-keep #{names} :cpp-keep #{names}} by
+   BFS from entry public exports, runtime ABI hooks, and dynamic ENV fetches."
+  [order compiled emitted entry]
+  (let [mangle->ns (into {} (map (fn [ns] [(e/mangle ns) ns]) order))
+        jname->name (into {} (map (fn [ns]
+                                    [ns (into {} (keep (fn [c] (when (:jname c) [(:jname c) (:name c)]))
+                                                       (:chunks (get emitted ns))))])
+                                  order))
+        chunk-map (into {} (map (fn [ns]
+                                  [ns (into {} (keep (fn [c] (when (:name c) [(:name c) (:text c)]))
+                                                     (:chunks (get emitted ns))))])
+                                order))
+        rt-targets (if-let [rt-u (get compiled "rt")] (rt-row-targets rt-u) {:core {} :cpp {}})
+        rt-fun->name (fn [fname]
+                       (let [jm (get jname->name "rt" {})
+                             direct (str "d_" (e/mangle fname))
+                             hyphen (str "d_" (e/mangle (String/replace fname "_" "-")))]
+                         (or (get jm direct) (get jm hyphen))))
+        entry-roots (keep (fn [c] (when (and (:name c) (not (:private? c))) [entry (:name c)]))
+                          (:chunks (get emitted entry)))
+        abi-roots (concat
+                    (filter (fn [[ns nm]] (contains? (get chunk-map ns {}) nm))
+                            [["rt" "call-invoke"] ["rt" "k-to-list"] ["rt" "get"]
+                             ["rt" "seed-core-only"]])
+                    (mapcat (fn [ns]
+                              (keep (fn [c]
+                                      (when (and (= :val (:kind c)) (:name c) (starts-with? (:name c) "_"))
+                                        [ns (:name c)]))
+                                    (:chunks (get emitted ns))))
+                            order))
+        init-texts (mapcat (fn [ns]
+                             (map (fn [c] [ns (:text c)])
+                                  (filter (fn [c] (nil? (:name c))) (:chunks (get emitted ns)))))
+                           order)
+        refs-of (fn [ns text]
+                  (let [local-jm (get jname->name ns {})
+                        locals (keep (fn [[jn]] (when-let [nm (get local-jm jn)] [ns nm]))
+                                     (scan-matches re-local-ref text))
+                        mods (keep (fn [[mns jn]]
+                                     (when-let [tns (get mangle->ns mns)]
+                                       (when-let [nm (get (get jname->name tns {}) jn)]
+                                         [tns nm])))
+                                   (scan-matches re-mod-ref text))
+                        fetches (scan-matches re-fetch-ref text)]
+                    {:defs (concat locals mods) :fetches fetches}))
+        init-scanned (reduce (fn [[q ck pk] [ns txt]]
+                               (let [{:keys [defs fetches]} (refs-of ns txt)]
+                                 [(into q defs)
+                                  (into ck (keep (fn [[fns fnm]] (when (= fns "core") fnm)) fetches))
+                                  (into pk (keep (fn [[fns fnm]] (when (= fns "cpp") fnm)) fetches))]))
+                             [(vec (concat entry-roots abi-roots)) #{} #{}]
+                             init-texts)]
+    (loop [queue (nth init-scanned 0)
+           seen #{}
+           core-keep (nth init-scanned 1)
+           cpp-keep (nth init-scanned 2)
+           expanded-core #{}
+           expanded-cpp #{}]
+      (let [new-core (remove expanded-core core-keep)
+            new-cpp (remove expanded-cpp cpp-keep)]
+        (cond
+          (seq new-core)
+            (let [extra (mapcat (fn [nm]
+                                  (concat
+                                    (when (contains? (get chunk-map "core" {}) nm) [["core" nm]])
+                                    (keep (fn [fnm] (when-let [rnm (rt-fun->name fnm)] ["rt" rnm]))
+                                          (get-in rt-targets [:core nm]))))
+                                new-core)]
+              (recur (into queue extra) seen core-keep cpp-keep (into expanded-core new-core) expanded-cpp))
+          (seq new-cpp)
+            (let [extra (mapcat (fn [nm]
+                                  (keep (fn [fnm] (when-let [rnm (rt-fun->name fnm)] ["rt" rnm]))
+                                        (get-in rt-targets [:cpp nm])))
+                                new-cpp)]
+              (recur (into queue extra) seen core-keep cpp-keep expanded-core (into expanded-cpp new-cpp)))
+          (empty? queue)
+            {:keep (reduce (fn [acc [ns nm]] (update acc ns (fn [s] (conj (or s #{}) nm)))) {} seen)
+             :core-keep core-keep
+             :cpp-keep cpp-keep}
+          :else
+            (let [[ns nm] (first queue)
+                  rest-q (subvec queue 1)]
+              (if (contains? seen [ns nm])
+                (recur rest-q seen core-keep cpp-keep expanded-core expanded-cpp)
+                (let [txt (get-in chunk-map [ns nm] "")
+                      {:keys [defs fetches]} (refs-of ns txt)
+                      next-ck (into core-keep (keep (fn [[fns fnm]] (when (= fns "core") fnm)) fetches))
+                      next-pk (into cpp-keep (keep (fn [[fns fnm]] (when (= fns "cpp") fnm)) fetches))]
+                  (recur (into rest-q (remove seen defs))
+                         (conj seen [ns nm])
+                         next-ck next-pk expanded-core expanded-cpp)))))))))
+
 (defn build
   "Build `entry` and every namespace it requires under `roots` into `out`.
    opts: {:roots [dirs] :entry ns :out dir :core #{names} :leaves #{keys}
@@ -747,7 +888,7 @@
                                                 (let [unit (get compiled ns)
                                                       report (evidence/analyze ns (:defs unit) proofs-acc)
                                                       out-m (emit-module unit table host missing leaves stubs order report direct-acc)]
-                                                  [(assoc acc ns {:text (:text out-m) :report report})
+                                                  [(assoc acc ns {:text (:text out-m) :chunks (:chunks out-m) :report report})
                                                    (assoc proofs-acc ns (:proofs report))
                                                    (assoc direct-acc ns (:direct out-m))]))
                                               [{} {} {}] order))]
@@ -773,12 +914,49 @@
                            (join "\n" (map (fn [[in ns nm]] (str "  in " in ": " ns "/" nm)) (sort-by str (distinct @missing)))))
                       {:missing @missing})))
     (admission/check!)
+    (let [shake? (and (= true (:tree-shake? opts))
+                      (not (contains? (set order) "js.eval"))
+                      (not (contains? (set order) "compiler")))
+          plan (when shake? (tree-shake-plan order compiled emitted entry))
+          final-emitted
+          (if-not shake?
+            emitted
+            (let [pruned-compiled
+                  (into {} (map (fn [ns]
+                                  (let [u (get compiled ns)
+                                        kept (get-in plan [:keep ns] #{})]
+                                    [ns (assoc u :defs
+                                          (vec (filter (fn [d]
+                                                         (cond
+                                                           (nil? (:name d)) true
+                                                           (= ns "rt") (and (not= "seed-core" (:name d)) (contains? kept (:name d)))
+                                                           :else (contains? kept (:name d))))
+                                                       (:defs u))))]))
+                                order))
+                  pruned-table (into {} (map (fn [ns] [ns (set (keep :name (:defs (get pruned-compiled ns))))]) order))
+                  m2 (atom [])]
+              (first
+                (reduce (fn [[acc proofs-acc direct-acc] ns]
+                          (admission/check!)
+                          (let [unit (get pruned-compiled ns)
+                                report (evidence/analyze ns (:defs unit) proofs-acc)
+                                out-m (emit-module unit pruned-table host m2 leaves stubs order report direct-acc)]
+                            [(assoc acc ns {:text (:text out-m) :report report})
+                             (assoc proofs-acc ns (:proofs report))
+                             (assoc direct-acc ns (:direct out-m))]))
+                        [{} {} {}] order))))]
     (File/mkdir_p! out)
     (File/mkdir_p! (str out "/ns"))
     (File/write! (str out "/ns/seeded.mjs")
-                 (str "// GENERATED by priv/lib/js/build.bl — rt's seed-core, before core loads.\n"
-                      "import * as N_rt from \"./rt.mjs\";\n"
-                      "N_rt.d_seed_core();\n"))
+                 (if shake?
+                   (str "// GENERATED by priv/lib/js/build.bl — tree-shaken rt seed, before core loads.\n"
+                        "import * as N_rt from \"./rt.mjs\";\n"
+                        "import * as R from \"../rt.mjs\";\n"
+                        "N_rt.d_seed_core_only(R.hashSet(" (join ", " (map e/js-str (sort (:core-keep plan))))
+                        "), R.hashSet(" (join ", " (map e/js-str (sort (:cpp-keep plan)))) "));\n")
+                   (str "// GENERATED by priv/lib/js/build.bl — rt's seed-core, before core loads.\n"
+                        "import * as N_rt from \"./rt.mjs\";\n"
+                        "N_rt.d_seed_core();\n")))
     ; the base namespaces (`:with`: core, the clojure prelude …) are LOADED
     ; for their effects, as the BEAM boot loads them: clojure.core-ext
     ; interns `vector` into core when it loads. The entry imports this first.
@@ -791,7 +969,7 @@
     (File/write! (str out "/evidence.json")
       (json/encode {:schema "bl.js.evidence" :version 1 :compiler (BeamLisp.AOTCache/compiler_key)
         :namespaces (into {} (map (fn [ns]
-          [ns (evidence/provenance (get compiled ns) (:report (get emitted ns)))]) order))}))
+          [ns (evidence/provenance (get compiled ns) (:report (get final-emitted ns)))]) order))}))
     (File/write! (str out "/dependencies.json")
       (json/encode
        {:schema "bl.js.dependencies" :version 1
@@ -806,7 +984,7 @@
                 :requires (mapv first (:requires unit))
                 :linked (get (Process/get :bl_js_link_dependencies) ns [])
                 :cache-status (:cache-status unit) :cache-key (:cache-key unit)}])) order))}))
-    (doseq [ns order] (File/write! (str out "/" (ns-file ns)) (:text (get emitted ns))))
-    {:modules order :bytes (reduce + 0 (map (fn [ns] (count (:text (get emitted ns)))) order))
+    (doseq [ns order] (File/write! (str out "/" (ns-file ns)) (:text (get final-emitted ns))))
+    {:modules order :bytes (reduce + 0 (map (fn [ns] (count (:text (get final-emitted ns)))) order))
      :cache (cache/stats)
-     :sources (mapv (fn [ns] (:path (get compiled ns))) order)}))
+     :sources (mapv (fn [ns] (:path (get compiled ns))) order)})))

@@ -5684,6 +5684,22 @@
   (seed-closures)
   :ok)
 
+(defn seed-core-only
+  "Seed only the requested `core` and `cpp` names (for tree-shaken JS builds)."
+  [core-keep cpp-keep]
+  (lists/foreach
+    (fn [row]
+      (when (BeamLisp.Set/member? core-keep (lists/nth 1 row))
+        (seed-row "core" row :value)))
+    (seed-rows))
+  (lists/foreach
+    (fn [row]
+      (when (BeamLisp.Set/member? cpp-keep (lists/nth 1 row))
+        (seed-row "cpp" row :value)))
+    (seed-cpp-rows))
+  (seed-closures)
+  :ok)
+
 ;; ── the contract's spelling ───────────────────────────────────────────────
 ; `lib/beam_lisp.ex` calls `seed_core/0`: an underscore, like the rest of the
 ; contract. Both spellings are exports of this module.

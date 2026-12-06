@@ -128,6 +128,7 @@
                     :entry entry :out out
                     :core (core-names) :leaves (leaf-names) :host (host-of st)
                     :stub (csv (:stub st))
+                    :tree-shake? (= true (:tree-shake? st))
                     :with (into base-ns (concat (csv (:with st)) (:preload st)))})]
     (doseq [f ["rt.mjs" "abi.mjs" "lazy.mjs" "host-leaves.mjs" "portable-leaves.mjs" "leaves.mjs" "env.mjs" "interop.mjs" "native-values.mjs"]] (File/write! (str out "/" f) (File/read! (str runtime-dir "/" f))))
     ; One host engine in the frontend graph; package entrypoints re-export it.
