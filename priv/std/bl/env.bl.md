@@ -78,10 +78,12 @@ way from anywhere inside it.
  (if (or (nil? imports)
          (and (map? imports) (<= (count imports) 64)
               (every? (fn [[name spec]]
-                (and (keyword? name) (map? spec) (= #{:file :hash} (set (keys spec)))
+                (and (keyword? name) (map? spec)
+                     (= #{:file :hash} (disj (set (keys spec)) :prefer))
+                     (or (not (contains? spec :prefer)) (= :sdk (:prefer spec)))
                      (string? (:file spec)) (not (blank? (:file spec)))
                      (string? (:hash spec)) (Regex/match? #"^sha256:[0-9a-f]{64}$" (:hash spec)))) imports)))
-  [] ["invalid :source/imports: map of names to {:file bundle :hash sha256:<64 lowercase hex>} required"]))
+  [] ["invalid :source/imports: map of names to {:file bundle :hash sha256:<64 lowercase hex> (:prefer :sdk)} required"]))
 
 (def file-name "env.bl")
 

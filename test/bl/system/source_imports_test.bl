@@ -69,3 +69,23 @@
                          ["example.library" :source])))))
     (is (= :error (BeamLisp.Env/peek "example.library" "value")))
     (finally (vm/drain instance)))))))
+
+(deftest sdk-namespace-refuses-by-default-and-skips-with-prefer-sdk
+ (scratch (fn [root]
+  (write! root "provider/src/live/diff.bl" "(ns live.diff) (defn fake [] 1)")
+  (write! root "provider/src/example/extra.bl" "(ns example.extra) (defn value [] 7)")
+  (let [file (write! root "provider/mixed.bl"
+               (pr-str {:format imports/FORMAT
+                        :sources {"live.diff" "src/live/diff.bl"
+                                  "example.extra" "src/example/extra.bl"}}))
+        p (config root file)
+        p-sdk (assoc-in p [:source/imports :library :prefer] :sdk)
+        p-bad (assoc-in p [:source/imports :library :prefer] :unknown)]
+   (is (= :sdk-namespace (reason #(imports/prepare! p))))
+   (is (seq (project/source-import-errors (:source/imports p-bad))))
+   (is (empty? (project/source-import-errors (:source/imports p-sdk))))
+   (let [dirs (imports/prepare! p-sdk)
+         dir (first dirs)]
+    (is (= 1 (count dirs)))
+    (is (not (File/exists? (str dir "/live/diff.bl"))))
+    (is (= "(ns example.extra) (defn value [] 7)" (File/read! (str dir "/example/extra.bl")))))))))

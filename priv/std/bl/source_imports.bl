@@ -55,18 +55,26 @@
 (defn- relative-source [namespace]
  (str (String/replace (String/replace namespace "." "/") "-" "_") ".bl"))
 (defn- materialize! [root bundle]
- (let [directory (Path/join root (str ".bl/source-imports/" (subs (:hash bundle) 7)))
-       receipt (Path/join directory "source.edn")]
-  (doseq [{:keys [namespace source]} (:sources bundle)]
-   (when (BeamLisp.AOT/sdk_library_unit? namespace)
-    (fail :sdk-namespace {:namespace namespace}))
-   (let [file (Path/join directory (relative-source namespace))]
-    (File/mkdir_p! (Path/dirname file))
-    (when (and (File/exists? file) (not= source (File/read! file)))
-     (fail :snapshot-changed {:namespace namespace :file file}))
-    (when-not (File/exists? file) (File/write! file source))))
-  (File/write! receipt (pr-str (update bundle :sources #(mapv (fn [source] (dissoc source :source)) %))))
-  directory))
+ (let [prefer-sdk? (= :sdk (:prefer bundle))
+       directory (Path/join root (str ".bl/source-imports/" (subs (:hash bundle) 7)))
+       receipt (Path/join directory "source.edn")
+       materialized (atom [])]
+  (doseq [{:keys [namespace source] :as entry} (:sources bundle)]
+   (if (BeamLisp.AOT/sdk_library_unit? namespace)
+    (when-not prefer-sdk?
+     (throw (ex-info (str "Source import refused: namespace " namespace
+                          " is already provided by this SDK (remove the import from env.bl or add :prefer :sdk)")
+                     {:kind :source-import :reason :sdk-namespace :namespace namespace
+                      :hint "remove the import from env.bl or add :prefer :sdk"})))
+    (let [file (Path/join directory (relative-source namespace))]
+     (File/mkdir_p! (Path/dirname file))
+     (when (and (File/exists? file) (not= source (File/read! file)))
+      (fail :snapshot-changed {:namespace namespace :file file}))
+     (when-not (File/exists? file) (File/write! file source))
+     (swap! materialized conj (dissoc entry :source)))))
+  (when (seq @materialized)
+   (File/write! receipt (pr-str (assoc (dissoc bundle :prefer) :sources @materialized)))
+   directory)))
 (defn prepare!
  "Verify every pin and namespace collision before materializing dependency
   roots. No provider namespace, task, grant or initializer is executed."
@@ -77,7 +85,8 @@
                    (let [bundle (inspect (Path/expand (:file spec) (:root project)))]
                     (when-not (= (:hash spec) (:hash bundle))
                      (fail :hash-mismatch {:import name :expected (:hash spec) :actual (:hash bundle)}))
-                    bundle)) (sort-by first imports))
+                    (if (contains? spec :prefer) (assoc bundle :prefer (:prefer spec)) bundle)))
+                  (sort-by first imports))
         names (mapcat #(map :namespace (:sources %)) bundles)]
    (when-not (= (count names) (count (set names))) (fail :duplicate-namespace {}))
    (doseq [bundle bundles source (:sources bundle) dependency (:requires source)]
@@ -87,7 +96,7 @@
            :let [path (Path/join root (relative-source name))]
            :when (File/regular? path)]
     (fail :namespace-collision {:namespace name :file path}))
-   (mapv #(materialize! (:root project) %) bundles))))
+   (vec (keep #(materialize! (:root project) %) bundles)))))
 (defn activate! [project]
  (doseq [path (prepare! project)] (BeamLisp.Env/add_search_path path))
  :ok)
