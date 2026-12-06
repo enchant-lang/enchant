@@ -6,11 +6,15 @@ edition = "2021"
 [lib]
 name = "datom_vector"
 path = "src/lib.rs"
-crate-type = ["cdylib"]
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-rustler = "0.38"
-hnsw_rs = "0.3"
+rustler = { version = "0.38", optional = true }
+hnsw_rs = { version = "0.3", optional = true }
+
+[features]
+default = ["nif"]
+nif = ["dep:rustler", "dep:hnsw_rs"]
 
 [profile.release]
 # The vector kernel is the one place raw numeric throughput matters, and

@@ -399,6 +399,32 @@ pub fn load_or_update(
     Ok((idx, stats))
 }
 
+pub fn load_fast_readonly(cache_path: &Path) -> Result<(CodeSearchIndex, EcidxStats), String> {
+    let t0 = Instant::now();
+    let (model_active, files, bytes) = load_ecidx(cache_path)?;
+    let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let total_files = files.len();
+    let mut all_recs = Vec::with_capacity(total_files * 16);
+    for f in files {
+        all_recs.extend(f.fns);
+    }
+    let total_fns = all_recs.len();
+    let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let idx = CodeSearchIndex::from_records(all_recs, total_files, model_active, total_ms);
+    let st = EcidxStats {
+        total_files,
+        cached_files: total_files,
+        reindexed_files: 0,
+        total_fns,
+        load_ms,
+        reindex_ms: 0.0,
+        save_ms: 0.0,
+        index_bytes: bytes,
+        used_cache: true,
+    };
+    Ok((idx, st))
+}
+
 /// Load from an explicit `--index` path, OR auto-use `.enchant-cache/code.ecidx` if it exists and covers `paths`.
 pub fn build_or_load_for_tool(
     explicit_idx: Option<&Path>,
@@ -406,12 +432,16 @@ pub fn build_or_load_for_tool(
     repo_root: &Path,
 ) -> Result<(CodeSearchIndex, Option<EcidxStats>), String> {
     if let Some(p) = explicit_idx {
+        if paths.is_empty() && p.is_file() {
+            let (idx, st) = load_fast_readonly(p)?;
+            return Ok((idx, Some(st)));
+        }
         let (idx, st) = load_or_update(p, paths, repo_root, true)?;
         return Ok((idx, Some(st)));
     }
     let default_p = Path::new(DEFAULT_ECIDX_PATH);
     if paths.is_empty() && default_p.is_file() {
-        let (idx, st) = load_or_update(default_p, paths, repo_root, true)?;
+        let (idx, st) = load_fast_readonly(default_p)?;
         return Ok((idx, Some(st)));
     }
     let files = collect_target_files(paths);

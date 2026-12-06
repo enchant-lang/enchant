@@ -441,7 +441,7 @@ pub fn cmd_search(query: &str, paths: &[String], repo_root: &Path, pure_only: bo
     let q_ms = q0.elapsed().as_secs_f64() * 1000.0;
     let mem = MemStats::read_self();
     println!(
-        "[enchant-native search \"{}\"] {} fns in {} files | model2vec={} | index={:.1} ms | query={:.2} ms | VmHWM={:.2} MB",
+        "[enchant-native ask \"{}\"] {} fns in {} files | model2vec={} | index={:.1} ms | query={:.2} ms | VmHWM={:.2} MB",
         query,
         idx.records.len(),
         idx.files_indexed,

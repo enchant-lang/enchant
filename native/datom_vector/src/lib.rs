@@ -53,10 +53,13 @@
 //! keeps the layering honest: `datom.vector` depends on this, not on any store
 //! backend.
 
+#[cfg(feature = "nif")]
 use rustler::{Binary, Env, Error, NifResult, OwnedBinary, ResourceArc};
+#[cfg(feature = "nif")]
 use std::io::Write;
 
 /// Wrap a message as a BEAM-raisable error term.
+#[cfg(feature = "nif")]
 pub(crate) fn err(msg: impl std::fmt::Display) -> Error {
     Error::Term(Box::new(format!("{}", msg)))
 }
@@ -232,7 +235,7 @@ fn top_k_by_score(hits: &mut Vec<Hit>, k: usize) {
 
 /// Read `dim` little-endian f32s out of a byte slice into an f64 vector (the
 /// BEAM's only float type). Returns None if the length is wrong.
-pub(crate) fn unpack_f32(bytes: &[u8], dim: usize) -> Option<Vec<f32>> {
+pub fn unpack_f32(bytes: &[u8], dim: usize) -> Option<Vec<f32>> {
     if bytes.len() != dim * 4 {
         return None;
     }
@@ -245,7 +248,7 @@ pub(crate) fn unpack_f32(bytes: &[u8], dim: usize) -> Option<Vec<f32>> {
     Some(v)
 }
 
-pub(crate) fn pack_f32(v: &[f32]) -> Vec<u8> {
+pub fn pack_f32(v: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(v.len() * 4);
     for &x in v {
         out.extend_from_slice(&x.to_le_bytes());
@@ -253,6 +256,9 @@ pub(crate) fn pack_f32(v: &[f32]) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "nif")]
+mod nif_bridge {
+    use super::*;
 fn bin<'a>(env: Env<'a>, bytes: &[u8]) -> NifResult<Binary<'a>> {
     let mut owned = OwnedBinary::new(bytes.len()).ok_or_else(|| err("alloc"))?;
     owned.as_mut_slice().write_all(bytes).map_err(err)?;
@@ -760,6 +766,11 @@ fn __nif_loaded__() -> bool {
 // from the `datom.vector` namespace: `BeamLisp.Native.Datom.Vector`.
 mod hnsw;
 rustler::init!("Elixir.BeamLisp.Native.Datom.Vector", load = hnsw::load);
+
+
+}
+#[cfg(feature = "nif")]
+pub use nif_bridge::*;
 
 #[cfg(test)]
 mod bench {

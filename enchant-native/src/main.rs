@@ -10,6 +10,7 @@
 
 mod actor;
 mod anf;
+mod aot_cmp;
 mod boot_rt;
 mod ecidx;
 mod etf_cerl;
@@ -17,6 +18,7 @@ mod facts;
 mod gpu_ptx;
 mod horizons;
 mod image;
+mod jit_cnp;
 mod jit_x64;
 mod literate;
 mod lower_core;
@@ -25,10 +27,12 @@ mod macro_eval;
 mod mem;
 mod native_store;
 mod numeric;
+mod reactor;
 mod reader;
 mod realm;
 mod semantic;
 mod tools;
+mod track3a;
 mod value;
 mod vm;
 
@@ -712,14 +716,15 @@ fn main() {
         eprintln!("  enchant-native bench-memory <priv/boot/reader.bl>");
         eprintln!("  enchant-native check <paths...>");
         eprintln!("  enchant-native lint <paths...>");
-        eprintln!("  enchant-native ask <callers|impact|reachable|symbols|dead-code> [target] <paths...>");
-        eprintln!("  enchant-native search [--pure] [-k N] <query> <paths...>");
+        eprintln!("  enchant-native ask [--index <.ecidx>] [--pure] [-k N] <question | callers|impact|reachable|symbols|dead-code> [target] [paths...]");
         eprintln!("  enchant-native similar <fn> <paths...>");
         eprintln!("  enchant-native clones <paths...>");
         eprintln!("  enchant-native index [--out <code.ecidx>] <paths...>");
         eprintln!("  enchant-native radar [--threshold 0.72] [--index <code.ecidx>] [--json] <file> [paths...]");
         eprintln!("  enchant-native drift [--json] (<old> <new> | --git <rev> <file>)");
         eprintln!("  enchant-native boot-core <priv/boot/core.bl>");
+        eprintln!("  enchant-native track3a");
+        eprintln!("  enchant-native track3b");
         std::process::exit(1);
     }
 
@@ -743,24 +748,40 @@ fn main() {
         "radar" => ecidx::cmd_radar(&args[2..], Path::new(".")),
         "drift" => ecidx::cmd_drift(&args[2..], Path::new(".")),
         "ask" => {
-            let (idx_p, rest_all) = split_index_flag(&args[2..]);
+            let (idx_p, filtered) = split_index_flag(&args[2..]);
+            let mut pure_only = false;
+            let mut top_k = 8usize;
+            let mut rest_all = Vec::new();
+            let mut i = 0;
+            while i < filtered.len() {
+                if filtered[i] == "--pure" { pure_only = true; i += 1; }
+                else if filtered[i] == "-k" && i + 1 < filtered.len() { top_k = filtered[i+1].parse().unwrap_or(8); i += 2; }
+                else { rest_all.push(filtered[i].clone()); i += 1; }
+            }
             if rest_all.is_empty() {
-                Err("usage: enchant-native ask [--index <.ecidx>] <callers|impact|reachable|symbols|dead-code> [target] [paths...]".into())
+                Err("usage: enchant-native ask [--index <.ecidx>] [--pure] [-k N] <question | callers|impact|reachable|symbols|dead-code> [target] [paths...]".into())
             } else {
                 let q = rest_all[0].as_str();
-                let needs_target = matches!(q, "callers" | "impact" | "reachable");
-                if needs_target && rest_all.len() < 2 {
-                    Err("usage: enchant-native ask <callers|impact|reachable> <target> [paths...]".into())
-                } else {
-                    let (tgt, rest) = if needs_target {
-                        (Some(rest_all[1].as_str()), &rest_all[2..])
+                if matches!(q, "callers" | "impact" | "reachable" | "symbols" | "dead-code") {
+                    let needs_target = matches!(q, "callers" | "impact" | "reachable");
+                    if needs_target && rest_all.len() < 2 {
+                        Err("usage: enchant-native ask <callers|impact|reachable> <target> [paths...]".into())
                     } else {
-                        (None, &rest_all[1..])
-                    };
-                    tools::cmd_ask(q, tgt, rest, Path::new("."), idx_p.as_deref())
+                        let (tgt, rest) = if needs_target {
+                            (Some(rest_all[1].as_str()), &rest_all[2..])
+                        } else {
+                            (None, &rest_all[1..])
+                        };
+                        tools::cmd_ask(q, tgt, rest, Path::new("."), idx_p.as_deref())
+                    }
+                } else {
+                    // Unified natural-language ANF-TriHybrid query under `ask`!
+                    tools::cmd_search(q, &rest_all[1..], Path::new("."), pure_only, top_k, idx_p.as_deref())
                 }
             }
         }
+        "track3a" => track3a::cmd_track3a(Path::new(".")),
+        "track3b" => aot_cmp::cmd_track3b(Path::new(".")),
         "search" => {
             let (idx_p, filtered) = split_index_flag(&args[2..]);
             let mut pure_only = false;

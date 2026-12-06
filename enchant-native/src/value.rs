@@ -431,6 +431,11 @@ unsafe impl Sync for Value {}
 impl Value {
     #[inline(always)]
     pub fn raw_bits(&self) -> u64 { self.0 }
+
+    #[inline(always)]
+    pub unsafe fn from_raw_bits_borrowed(bits: u64) -> std::mem::ManuallyDrop<Self> {
+        std::mem::ManuallyDrop::new(Self(bits))
+    }
     #[inline]
     pub const fn nil() -> Self {
         Self(SPECIAL_NIL)
