@@ -195,3 +195,15 @@
     (is (not (nil? err)))
     (is (= :artifact-refused (:kind (ex-data err))))
     (is (String/contains? (ex-message err) "BL_ARTIFACT_PLATFORM"))))))
+
+
+(deftest android-ordinary-target-drops-host-native-libraries
+ (let [host {:sdk {:inventory "abc"}
+             :floor "def"
+             :native {"lazy_memo.so" "host-lazy"
+                      "datom_nif.so" "host-datom"
+                      "onnx_runtime.so" "host-onnx"}}
+       projected (invoke "android-ordinary-target" [host "arm64-lazy"])]
+  (is (= {:inventory "abc"} (:sdk projected)))
+  (is (= "def" (:floor projected)))
+  (is (= {"lazy_memo.so" "arm64-lazy"} (:native projected)))))

@@ -876,6 +876,13 @@ dependencies are missing.
     "wx" "debugger" "eunit" "eldap" "ftp" "tftp" "reltool" "odbc" "jinterface"
     "erl_interface" "os_mon" "tools"})
 
+(defn android-ordinary-target
+  "Project the host ordinary runtime target to the Android device's native
+   surface: `runtime-owned-file?` strips all host x86_64 `.so` libraries from
+   `beam_lisp-*/priv/native/`, leaving only the cross-compiled `lazy_memo.so`."
+  [host-target native-sha]
+  (assoc host-target :native {"lazy_memo.so" native-sha}))
+
 (defn runtime-owned-file?
   "Only shipped Android runtime files enter the projection receipt. Excludes:
    - static libs/objects and macOS AppleDouble (._*) metadata files
@@ -927,9 +934,9 @@ dependencies are missing.
               [(str (String/replace n "." "/") ".bl") destination]))
             (get-in compiled [:receipt :result "units"])))
         _ (BeamLisp.Loader/ensure_loaded "application.package")
-        target (assoc-in ((BeamLisp.Env/fetch! "application.package" "ordinary-runtime-target"))
-                        [:native "lazy_memo.so"]
-                        (String/downcase (Base/encode16 (crypto/hash :sha256 (File/read! native)))))
+        target (android-ordinary-target
+                 ((BeamLisp.Env/fetch! "application.package" "ordinary-runtime-target"))
+                 (String/downcase (Base/encode16 (crypto/hash :sha256 (File/read! native)))))
         unit-tag (str product ":" (count witness-files))
         _ (boot-module! t erl-out target unit-tag)
         _ (erl-compile! "bl_android_nif stub" (Path/join (priv) "android/erl/bl_android_nif.erl") erl-out)
