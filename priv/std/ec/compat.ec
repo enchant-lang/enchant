@@ -548,8 +548,16 @@
 (defn split
   ([re s] (ec.re/split re s))
   ([re s opts]
-   (let [parts (when (map? opts) (:parts opts))]
-     (if parts (ec.re/split re s parts) (ec.re/split re s)))))
+   (let [m (cond
+             (map? opts) opts
+             (or (list? opts) (vector? opts) (seq? opts))
+             (reduce (fn [acc item]
+                       (if (tuple? item)
+                         (assoc acc (elem item 0) (elem item 1))
+                         acc))
+                     {} opts)
+             :else {})]
+     (ec.re/split re s m))))
 
 (ns System)
 (defn get_env
@@ -1301,27 +1309,35 @@
 
 (ns web)
 
-(defn method [conn] (keyword (ec.str/downcase (or (:method conn) "get"))))
+(defn method [conn] (ec.str/downcase (or (:method conn) "get")))
 (defn path [conn] (or (:path conn) "/"))
-(defn query [conn] (or (:query conn) {}))
+(defn query [conn] (or (:query-string conn) ""))
+(defn query-params [conn] (or (:query conn) {}))
 (defn req-header [conn k] (get (:headers conn) (ec.str/downcase (str k))))
 (defn req-cookie [conn k] (get (:cookies conn) (str k)))
 (defn bearer-token [conn]
   (when-let [auth (req-header conn "authorization")]
-    (when (ec.str/starts-with? auth "Bearer ")
+    (when (ec.str/starts-with? (ec.str/downcase auth) "bearer ")
       (ec.str/subs auth 7))))
 (defn read-body [conn] (or (:body conn) ""))
-(defn read-body* [conn] [:ok (read-body conn) conn])
-(defn form-params [conn]
-  (let [raw (read-body conn)]
-    (if (empty? raw)
-      {}
-      (reduce (fn [m pair]
-                (let [parts (ec.str/split pair "=")]
-                  (assoc m (ec.http/url-decode (first parts))
-                           (ec.http/url-decode (or (second parts) "")))))
-              {}
-              (ec.str/split raw "&")))))
+(defn read-body* [conn] [(read-body conn) conn])
+(defn read-body-limited* [conn limit _timeout-ms]
+  (let [b (read-body conn)]
+    (if (> (ec.str/byte-size b) limit)
+      {:error :body-too-large :conn conn}
+      {:body b :conn conn})))
+(defn form-params* [conn]
+  (let [[raw c] (read-body* conn)]
+    [(if (empty? raw)
+       {}
+       (reduce (fn [m pair]
+                 (let [parts (ec.str/split pair "=")]
+                   (assoc m (ec.http/url-decode (first parts))
+                            (ec.http/url-decode (or (second parts) "")))))
+               {}
+               (ec.str/split raw "&")))
+     c]))
+(defn form-params [conn] (first (form-params* conn)))
 
 (defn status [conn code] (assoc conn :status code))
 (defn resp-header [conn k v]
@@ -1351,17 +1367,43 @@
 (defn json
   ([conn data] (json conn 200 data))
   ([conn code data]
-   (-> conn (status code) (resp-header "content-type" "application/json; charset=utf-8") (assoc :resp-body (ec.json/encode data)))))
+   (-> conn (status code)
+       (resp-header "content-type" "application/json; charset=utf-8")
+       (assoc :resp-body (if (string? data) data (ec.json/encode data))))))
 
 (defn bytes
   ([conn ct data] (bytes conn 200 ct data))
   ([conn code ct data]
    (-> conn (status code) (resp-header "content-type" ct) (assoc :resp-body data))))
 
+(defn bytes-cached
+  ([conn ct data] (bytes-cached conn ct data nil))
+  ([conn ct data _pre-gzipped]
+   (-> conn
+       (resp-header "cache-control" "public, max-age=31536000, immutable")
+       (bytes 200 ct data))))
+
 (defn redirect
   ([conn loc] (redirect conn 302 loc))
   ([conn code loc]
    (-> conn (status code) (resp-header "location" loc) (assoc :resp-body ""))))
+
+(defmacro route [conn & clauses]
+  (let [c (gensym "conn")
+        pairs (partition 2 clauses)
+        cond-clauses
+        (mapcat
+          (fn [pair]
+            (let [pat (first pair) expr (second pair)]
+              (if (= pat :else)
+                (list :else expr)
+                (let [m (ec.str/downcase (name (first pat)))
+                      p (second pat)]
+                  (list (list 'and (list '= (list 'web/method c) m) (list '= (list 'web/path c) p))
+                        expr)))))
+          pairs)]
+    (list 'let [c conn]
+      (cons 'cond cond-clauses))))
 
 (defn sse-open [conn] (ec.http/sse-open! conn))
 (defn sse-event
@@ -1373,7 +1415,9 @@
 (defn sse-comment [conn text]
   (ec.http/sse-write! conn (str ": " text "\n\n")))
 
-(defn upgrade [conn handlers] (ec.ws/upgrade conn handlers))
+(defn upgrade
+  ([conn handlers] (ec.ws/upgrade conn handlers))
+  ([conn handlers _init-state] (ec.ws/upgrade conn handlers)))
 (defn send!
   ([target payload] (ec.ws/send! target payload :text))
   ([target opcode payload] (ec.ws/send! target payload opcode)))
@@ -1381,45 +1425,101 @@
 (defn url-encode [s] (ec.http/url-encode s))
 (defn url-decode [s] (ec.http/url-decode s))
 
+(defn priv-dir []
+  (or (ec.sys/env "ENCHANT_PRIV_DIR")
+      (let [paths (ec.sys/load-paths)]
+        (or (some (fn [p] (when (ec.str/ends-with? p "/lib") (ec.path/dirname p))) paths)
+            (ec.sys/cwd)))))
+
+(defn asset [rel-path]
+  (let [p (ec.path/join (priv-dir) rel-path)]
+    (when (ec.fs/exists? p) (ec.fs/read p))))
+
 (defn serve
-  ([handler] (serve handler {}))
+  ([arg]
+   (if (map? arg)
+     (serve (or (:plug arg) (:handler arg)) arg)
+     (serve arg {})))
   ([handler opts]
    (let [host (let [ip (:ip opts)]
                 (cond
                   (string? ip) ip
                   (tuple? ip) (str (elem ip 0) "." (elem ip 1) "." (elem ip 2) "." (elem ip 3))
-                  :else "127.0.0.1"))
+                  :else (or (ec.sys/env "HOST") "127.0.0.1")))
          port (or (:port opts) (bl.serve/port 4000))]
      (ec.http/serve! host port handler))))
 
 (defn stop [server] (ec.http/stop! server))
 
-;; ── Native `live.app` Adapter (SSR Hiccup + Live RFC 6455 WebSocket) ──────
+;; ── Native `live.app` Adapter (SSR Hiccup + Loom Stylesheet + RFC 6455 WS) ─
 
 (ns live.app)
 
 (def ^:private LIVE-CLIENT-JS
-  "(function(){var p=location.protocol==='https:'?'wss:':'ws:';var ws=new WebSocket(p+'//'+location.host+'/__live/ws?path='+encodeURIComponent(location.pathname));ws.onmessage=function(e){var m=JSON.parse(e.data);if(m.kind==='html'){var r=document.getElementById('ec-live-root');if(r)r.innerHTML=m.html;}};document.addEventListener('click',function(e){var el=e.target.closest('[data-ec-click]');if(el&&ws.readyState===1){ws.send(JSON.stringify({kind:'click',ev:el.getAttribute('data-ec-click')}));}});})();")
+  "(function(){var p=location.protocol==='https:'?'wss:':'ws:';var ws=new WebSocket(p+'//'+location.host+'/__live/ws?path='+encodeURIComponent(location.pathname));function applyMsg(m){if(m.kind==='html'){var r=document.getElementById('ec-live-root');if(r){var act=document.activeElement;var aid=act&&act.id;var ss=act&&act.selectionStart;var se=act&&act.selectionEnd;r.innerHTML=m.html;if(aid){var el=document.getElementById(aid);if(el&&el.focus){el.focus();try{if(ss!=null)el.setSelectionRange(ss,se);}catch(_){}}}}if(m.style!=null){var st=document.getElementById('ec-live-style');if(st)st.textContent=m.style;}}}ws.onmessage=function(e){applyMsg(JSON.parse(e.data));};function sendTerm(term,el){if(ws.readyState!==1)return;ws.send(JSON.stringify({kind:'event',term:term,value:el&&'value' in el?el.value:null}));}document.addEventListener('click',function(e){var el=e.target.closest('[data-ev-click],[data-ec-click]');if(!el)return;var raw=el.getAttribute('data-ev-click')||el.getAttribute('data-ec-click');try{sendTerm(JSON.parse(raw),el);}catch(_){sendTerm(['click',raw],el);}});document.addEventListener('input',function(e){var el=e.target.closest('[data-ev-input]');if(!el)return;var raw=el.getAttribute('data-ev-input');try{sendTerm(JSON.parse(raw),el);}catch(_){}});document.addEventListener('change',function(e){var el=e.target.closest('[data-ev-change]');if(!el)return;var raw=el.getAttribute('data-ev-change');try{sendTerm(JSON.parse(raw),el);}catch(_){}});})();")
 
 (defn- find-route [routes req-path]
   (or (some (fn [[rpath view-fn]] (when (= rpath req-path) view-fn)) routes)
       (second (first routes))))
 
-(defn- render-page [app-spec view-fn locals me]
+(defn- keywordize-keys [x]
+  (cond
+    (map? x) (reduce (fn [m [k v]]
+                       (assoc m (if (string? k) (keyword k) k) (keywordize-keys v)))
+                     {} (seq x))
+    (vector? x) (mapv keywordize-keys x)
+    :else x))
+
+(defn- resolve-from-val [v elem-val]
+  (if (and (vector? v) (= 2 (count v)) (= "from" (str (first v))) (= "value" (str (second v))))
+    elem-val
+    v))
+
+(defn- render-page-with-style [app-spec view-fn locals me]
   (let [worlds-fn (:worlds app-spec)
         worlds (if worlds-fn (worlds-fn {} me) {})
-        tree (view-fn {:locals locals :worlds worlds :me me})]
-    (live.hiccup/hiccup->html tree)))
+        has-token? (and (ec.sys/loaded-ns? "loom.token")
+                        (ec.ns/has-var? "loom.token" "with-sheet"))]
+    (if has-token?
+      (let [with-sheet (ec.ns/fetch "loom.token" "with-sheet")
+            res (with-sheet (fn [] (view-fn {:locals locals :worlds worlds :me me})))
+            style-node (:style res)
+            style-css (if (and (vector? style-node) (>= (count style-node) 2))
+                        (str (second style-node))
+                        "")]
+        {:html (live.hiccup/hiccup->html (:tree res))
+         :style style-css})
+      {:html (live.hiccup/hiccup->html (view-fn {:locals locals :worlds worlds :me me}))
+       :style ""})))
+
+(defn- apply-event-term [intents term elem-val st]
+  (let [locals (:locals st)
+        op (when (vector? term) (str (first term)))]
+    (cond
+      (= op "assign")
+      (let [k (keyword (str (second term)))
+            v (resolve-from-val (nth term 2 nil) elem-val)]
+        (assoc st :locals (assoc locals k v)))
+
+      (= op "intent")
+      (let [iname (keyword (str (second term)))
+            payload (keywordize-keys (nth term 2 {}))
+            ifn (get intents iname)
+            res (when ifn (try (ifn {} payload (:me st)) (catch _ nil)))]
+        (assoc st :last-intent {:name iname :result res}))
+
+      :else st)))
 
 (defn serve
   "Serve an Enchant `live.app` specification (`{:principal :worlds :home :routes :intents}`)
-   natively over `ec.http` (SSR HTML + RFC 6455 WebSocket live state updates)."
+   natively over `ec.http` (SSR Hiccup + Loom CSS + RFC 6455 WebSocket + `/__enchant` inspector)."
   ([app-spec] (serve app-spec {}))
   ([app-spec opts]
    (require '[live.hiccup])
    (let [routes (or (:routes app-spec) [])
          intents (or (:intents app-spec) {})
          principal-fn (or (:principal app-spec) (fn [_] :anonymous))
+         devtools (:devtools opts)
          handler
          (fn [conn]
            (let [p (web/path conn)
@@ -1428,8 +1528,18 @@
                (= p "/__live/client.js")
                (web/js conn LIVE-CLIENT-JS)
 
+               (or (= p "/__enchant") (= p "/__enchant/"))
+               (let [auth-fn (when (map? devtools) (:authorize devtools))
+                     allowed? (if auth-fn (boolean (auth-fn me)) true)]
+                 (if allowed?
+                   (web/json conn 200
+                     {:ok true :runtime "enchant-native" :principal (name me)
+                      :routes (mapv first routes)
+                      :intents (mapv name (keys intents))})
+                   (web/redirect conn "/")))
+
                (= p "/__live/ws")
-               (let [route-path (or (get (web/query conn) "path") (:home app-spec) "/")
+               (let [route-path (or (get (web/query-params conn) "path") (:home app-spec) "/")
                      view-fn (find-route routes route-path)]
                  (web/upgrade conn
                    {:init (fn [_ws] {:locals {} :me me :view view-fn})
@@ -1437,26 +1547,36 @@
                     (fn [_op raw st]
                       (let [msg (try (ec.json/decode raw) (catch _ {}))
                             kind (get msg "kind")
-                            locals (:locals st)
-                            next-locals
+                            next-st
                             (cond
+                              (= kind "event")
+                              (apply-event-term intents (get msg "term") (get msg "value") st)
+
                               (= kind "assign")
-                              (assoc locals (keyword (get msg "key")) (get msg "val"))
+                              (assoc st :locals (assoc (:locals st) (keyword (get msg "key")) (get msg "val")))
+
                               (= kind "intent")
                               (let [iname (keyword (get msg "name"))
+                                    payload (keywordize-keys (get msg "payload"))
                                     ifn (get intents iname)]
-                                (when ifn (ifn {} (get msg "payload") (:me st)))
-                                locals)
-                              :else locals)
-                            html (render-page app-spec (:view st) next-locals (:me st))]
-                        [:push :text (ec.json/encode {:kind "html" :html html})
-                         (assoc st :locals next-locals)]))}))
+                                (when ifn (try (ifn {} payload (:me st)) (catch _ nil)))
+                                st)
+
+                              :else st)
+                            rendered (render-page-with-style app-spec (:view next-st) (:locals next-st) (:me next-st))]
+                        [:push :text (ec.json/encode {:kind "html" :html (:html rendered) :style (:style rendered)})
+                         next-st]))}))
 
                :else
                (let [view-fn (find-route routes p)
-                     body (if view-fn (render-page app-spec view-fn {} me) "<h1>Not Found</h1>")
-                     doc (str "<!doctype html><html><head><meta charset=\"utf-8\"><title>Enchant Live</title></head>"
-                              "<body><div id=\"ec-live-root\">" body "</div>"
+                     rendered (if view-fn
+                                (render-page-with-style app-spec view-fn {} me)
+                                {:html "<h1>Not Found</h1>" :style ""})
+                     doc (str "<!doctype html><html><head><meta charset=\"utf-8\">"
+                              "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                              "<title>Enchant Live</title>"
+                              "<style id=\"ec-live-style\">" (:style rendered) "</style></head>"
+                              "<body><div id=\"ec-live-root\">" (:html rendered) "</div>"
                               "<script src=\"/__live/client.js\"></script></body></html>")]
                  (web/html conn doc)))))]
      (web/serve handler opts))))
@@ -1591,3 +1711,243 @@
       (tuple :conflict (:ver c) (:val c)))))
 (defn id [cell] (if (map? @cell) (:id @cell) 0))
 (defn stats [] {:refs 0})
+
+;; ============================================================================
+;; 8. Wave 2 — Native Code Tools + Full Dossier/Observatory Host Adapters
+;; ============================================================================
+
+(ns String)
+(defn to_integer
+  ([s] (to_integer s 10))
+  ([s base]
+   (let [r (ec.str/parse-int (ec.str/trim (str s)) base)]
+     (if (tuple? r)
+       (elem r 0)
+       (throw (ex-info (str "invalid integer: " s) {:value s :base base}))))))
+(defn pad_leading
+  ([s cnt] (ec.str/pad-leading (str s) cnt " "))
+  ([s cnt pad] (ec.str/pad-leading (str s) cnt (str pad))))
+
+(ns URI)
+(defn encode_www_form [s] (ec.http/url-encode (str s)))
+(defn decode_www_form [s] (ec.http/url-decode (str s)))
+(defn decode_query
+  ([qs] (decode_query qs {}))
+  ([qs acc]
+   (let [raw (str (or qs ""))]
+     (if (empty? raw)
+       acc
+       (reduce (fn [m pair]
+                 (if (empty? pair)
+                   m
+                   (let [idx (ec.str/index-of pair "=")]
+                     (if (some? idx)
+                       (assoc m (ec.http/url-decode (ec.str/subs pair 0 idx))
+                                (ec.http/url-decode (ec.str/subs pair (inc idx))))
+                       (assoc m (ec.http/url-decode pair) "")))))
+               acc
+               (ec.str/split raw "&"))))))
+(defn encode_query [m]
+  (ec.str/join "&"
+    (map (fn [[k v]] (str (encode_www_form (name k)) "=" (encode_www_form v)))
+         (seq m))))
+
+(ns Base)
+(defn url_encode64
+  ([data] (ec.crypto/b64url-encode data true))
+  ([data opts]
+   (let [pad? (cond
+                (map? opts) (if (contains? opts :padding) (:padding opts) true)
+                (or (list? opts) (vector? opts) (seq? opts))
+                (not (some (fn [o] (and (tuple? o) (= :padding (elem o 0)) (= false (elem o 1)))) opts))
+                :else true)]
+     (ec.crypto/b64url-encode data pad?))))
+
+(ns binary)
+(defn encode_hex
+  ([data] (ec.crypto/hex-encode data :upper))
+  ([data case-opt] (ec.crypto/hex-encode data case-opt)))
+(defn match [subject pattern] (ec.str/binary-match subject pattern))
+
+(ns crypto)
+(defn strong_rand_bytes [n] (ec.crypto/rand-bytes n))
+
+(ns DateTime)
+(defn utc_now []
+  (let [inst (ec.time/instant)]
+    (ec.time/iso8601 inst)))
+
+(ns File)
+(defn mkdir! [p] (ec.fs/mkdir p))
+(defn rm_rf [p] (ec.fs/rm-rf p))
+(defn rm_rf! [p]
+  (let [r (ec.fs/rm-rf p)]
+    (if (and (vector? r) (= :ok (first r)))
+      (second r)
+      (throw (ex-info (str "rm_rf! failed: " p) {:result r})))))
+
+(ns System)
+(defn pid [] (ec.sys/pid))
+(defn put_env
+  ([k v] (ec.sys/set-env! k v))
+  ([m] (doseq [[k v] (seq m)] (ec.sys/set-env! k v)) :ok))
+(defn tmp_dir! [] (ec.sys/tmp-dir))
+(defn unique_integer
+  ([] (ec.sys/unique-id))
+  ([_mods] (ec.sys/unique-id)))
+
+(ns Application)
+(ec.table/new :__ec_app_env__)
+(defn get_env
+  ([app k] (ec.table/get :__ec_app_env__ [app k] nil))
+  ([app k default] (ec.table/get :__ec_app_env__ [app k] default)))
+(defn put_env
+  ([app k v] (ec.table/put :__ec_app_env__ [app k] v) :ok)
+  ([app k v _opts] (ec.table/put :__ec_app_env__ [app k] v) :ok))
+(defn ensure_all_started [app] [:ok [app]])
+
+(ns Map)
+(defn get
+  ([m k] (clojure.core/get m k nil))
+  ([m k default] (clojure.core/get m k default)))
+(defn put [m k v] (assoc (or m {}) k v))
+
+(ns Plug.Conn)
+(defn get_peer_data [_conn]
+  {:address (tuple 127 0 0 1) :port 0 :ssl_cert nil})
+
+(ns Plug.Static)
+(defn init [opts]
+  (let [m (reduce (fn [acc item]
+                    (if (tuple? item)
+                      (assoc acc (elem item 0) (elem item 1))
+                      acc))
+                  {} opts)]
+    m))
+(defn call [conn opts]
+  (let [root (or (:from opts) ".")
+        parts (or (:path_info conn) [])
+        rel (ec.str/join "/" parts)
+        full (ec.path/join root rel)]
+    (if (and (not (empty? rel))
+             (not (ec.str/contains? rel ".."))
+             (ec.fs/file? full))
+      (let [ct (cond
+                 (ec.str/ends-with? full ".html") "text/html; charset=utf-8"
+                 (ec.str/ends-with? full ".css") "text/css; charset=utf-8"
+                 (ec.str/ends-with? full ".js") "application/javascript; charset=utf-8"
+                 (ec.str/ends-with? full ".json") "application/json; charset=utf-8"
+                 (ec.str/ends-with? full ".svg") "image/svg+xml"
+                 (ec.str/ends-with? full ".png") "image/png"
+                 (ec.str/ends-with? full ".pdf") "application/pdf"
+                 :else "application/octet-stream")]
+        (-> conn (web/bytes 200 ct (ec.fs/read full)) (assoc :halted true)))
+      conn)))
+
+(ns List)
+(defn myers_difference [xs ys]
+  (let [a (vec (or xs []))
+        b (vec (or ys []))]
+    (cond
+      (= a b) (if (empty? a) '() (list (tuple :eq (apply list a))))
+      (empty? a) (list (tuple :ins (apply list b)))
+      (empty? b) (list (tuple :del (apply list a)))
+      :else
+      (let [n (count a) m (count b)
+            pref (loop [i 0]
+                   (if (and (< i n) (< i m) (= (nth a i) (nth b i)))
+                     (recur (inc i))
+                     i))
+            suff (loop [k 0]
+                   (if (and (< (+ pref k) n) (< (+ pref k) m)
+                            (= (nth a (- n 1 k)) (nth b (- m 1 k))))
+                     (recur (inc k))
+                     k))
+            mid-a (subvec a pref (- n suff))
+            mid-b (subvec b pref (- m suff))
+            ops []
+            ops (if (> pref 0) (conj ops (tuple :eq (apply list (subvec a 0 pref)))) ops)
+            ops (if (> (count mid-a) 0) (conj ops (tuple :del (apply list mid-a))) ops)
+            ops (if (> (count mid-b) 0) (conj ops (tuple :ins (apply list mid-b))) ops)
+            ops (if (> suff 0) (conj ops (tuple :eq (apply list (subvec a (- n suff) n)))) ops)]
+        (apply list ops)))))
+
+(ns erlang)
+(defn binary_part [b start len] (ec.str/binary-part b start len))
+(defn binary_to_float [s] (ec.str/parse-float (str s)))
+(defn ceil [x]
+  (let [t (erlang/trunc x)]
+    (if (> x t) (inc t) t)))
+(defn floor [x]
+  (let [t (erlang/trunc x)]
+    (if (< x t) (dec t) t)))
+(defn is_process_alive [pid] (ec.proc/alive? pid))
+(defn integer_to_binary
+  ([n] (ec.str/int-to-str n 10))
+  ([n base] (ec.str/int-to-str n base)))
+
+(ns BeamLisp)
+(defn eval [code] (ec.sys/eval-string (str code)))
+
+(ns BeamLisp.Env)
+(defn add_search_path [dir] (ec.sys/add-load-path (str dir)))
+
+(ns BeamLisp.Loader)
+(defn doc_source [path]
+  (if (ec.fs/exists? path) (ec.fs/read path) ""))
+
+;; ── Native Enchant Code Analysis Namespaces (`lsp`, `bl.check`, `codebase`, `bl.dev-source`) ─
+
+(ns lsp)
+(defn analyzed
+  ([src] (ec.code/analyze-source "buffer.bl" (str src)))
+  ([path src] (ec.code/analyze-source (str path) (str src))))
+
+(ns bl.check)
+(defn analyze-source
+  ([src] (ec.code/analyze-source "source.bl" (str src)))
+  ([path src] (ec.code/analyze-source (str path) (str src))))
+
+(ns codebase)
+(defn index-source
+  ([idx ns-name src] (index-source idx ns-name src {}))
+  ([idx ns-name src _opts]
+   (let [info (ec.code/analyze-source (str ns-name ".bl") (str src))]
+     (assoc (or idx {}) (str ns-name) info))))
+
+(ns bl.dev-source)
+(defn inspect-source [mode _opts src]
+  (let [info (ec.code/analyze-source "playground.bl" (str src))]
+    (case mode
+      :quick-check {:ok (:ok info) :diagnostics (:diagnostics info) :forms (:forms info)}
+      :outline {:ok (:ok info) :ns (:ns info) :outline (:outline info)}
+      info)))
+
+(ns ec.core)
+(defn take-while [pred coll]
+  (loop [xs (seq coll) acc []]
+    (if (and (seq xs) (pred (first xs)))
+      (recur (rest xs) (conj acc (first xs)))
+      (apply list acc))))
+
+(defn drop-while [pred coll]
+  (loop [xs (seq coll)]
+    (if (and (seq xs) (pred (first xs)))
+      (recur (rest xs))
+      (or xs '()))))
+
+(defn take-last [n coll]
+  (let [v (vec (or coll []))
+        cnt (count v)
+        start (max 0 (- cnt (max 0 n)))]
+    (apply list (subvec v start cnt))))
+
+(defn drop-last
+  ([coll] (drop-last 1 coll))
+  ([n coll]
+   (let [v (vec (or coll []))
+         cnt (count v)
+         end (max 0 (- cnt (max 0 n)))]
+     (apply list (subvec v 0 end)))))
+
+(defn not-any? [pred coll] (not (some pred coll)))

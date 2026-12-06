@@ -241,6 +241,8 @@ pub enum HeapPayload {
         arity: u8,
         captures: Box<[Value]>,
     },
+    /// Reference-counted dynamic closure (freed automatically when dropped — zero arena leak!).
+    BoxedClosure(Arc<dyn std::any::Any + Send + Sync>),
     /// Exact arbitrary-precision BigInt (promotes transparently from i48).
     BigInt(BigInt),
     /// Exact Decimal with Q3 canonical equality (`1 == 1.0 == 1.00M`).
@@ -266,7 +268,7 @@ pub enum HeapPayload {
 }
 
 pub enum LazyState {
-    Thunk(u32), // user_fn id in EvalRuntime
+    Thunk(Value), // callable closure value, dropped immediately upon realization!
     Realized(Value),
 }
 
@@ -590,6 +592,10 @@ impl Value {
         })
     }
 
+    pub fn boxed_closure(obj: Arc<dyn std::any::Any + Send + Sync>) -> Self {
+        Self::alloc(HeapPayload::BoxedClosure(obj))
+    }
+
     pub fn bigint(b: BigInt) -> Self {
         if let Some(n) = b.to_i64() {
             return Self::int(n);
@@ -605,8 +611,8 @@ impl Value {
         Self::alloc(HeapPayload::AtomCell(Arc::new(Mutex::new(init))))
     }
 
-    pub fn lazy_seq(thunk_fn_id: u32) -> Self {
-        Self::alloc(HeapPayload::LazySeq(Arc::new(Mutex::new(LazyState::Thunk(thunk_fn_id)))))
+    pub fn lazy_seq(thunk: Value) -> Self {
+        Self::alloc(HeapPayload::LazySeq(Arc::new(Mutex::new(LazyState::Thunk(thunk)))))
     }
 
     pub fn reduced(v: Value) -> Self {
@@ -1083,6 +1089,7 @@ impl PartialEq for Value {
                     a.len() == b.len() && a.iter().all(|x| b.contains(x))
                 }
                 (HeapPayload::Pid(a), HeapPayload::Pid(b)) => a == b,
+                (HeapPayload::BoxedClosure(a), HeapPayload::BoxedClosure(b)) => Arc::ptr_eq(a, b),
                 (HeapPayload::Ref(a), HeapPayload::Ref(b)) => a == b,
                 (HeapPayload::Port(a), HeapPayload::Port(b)) => a == b,
                 (HeapPayload::Socket(a), HeapPayload::Socket(b)) => a == b,
@@ -1163,6 +1170,10 @@ impl Hash for Value {
                 HeapPayload::Closure { func_id, .. } => {
                     9u8.hash(state);
                     func_id.hash(state);
+                }
+                HeapPayload::BoxedClosure(arc) => {
+                    41u8.hash(state);
+                    (Arc::as_ptr(arc) as *const () as usize).hash(state);
                 }
                 HeapPayload::BigInt(b) => {
                     10u8.hash(state);
@@ -1307,6 +1318,7 @@ impl fmt::Display for Value {
                 HeapPayload::Closure { func_id, arity, .. } => {
                     write!(f, "#fn<{}/{}>", func_id, arity)
                 }
+                HeapPayload::BoxedClosure(_) => write!(f, "#fn"),
                 HeapPayload::Int64(n) => write!(f, "{}", n),
                 HeapPayload::BigInt(b) => write!(f, "{}", b),
                 HeapPayload::Decimal(d) => write!(f, "{}", d),

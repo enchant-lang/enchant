@@ -669,7 +669,7 @@ impl EvalRuntime {
     pub fn force_lazy(&mut self, val: &Value) -> Result<Value, String> {
         let mut cur = val.clone();
         loop {
-            let thunk_id = if let Some(h) = cur.as_heap() {
+            let thunk_val = if let Some(h) = cur.as_heap() {
                 if let HeapPayload::LazySeq(cell) = &h.payload {
                     let g = cell.lock().unwrap();
                     match &*g {
@@ -679,7 +679,7 @@ impl EvalRuntime {
                             cur = realized;
                             continue;
                         }
-                        LazyState::Thunk(fid) => Some((Arc::clone(cell), *fid)),
+                        LazyState::Thunk(tv) => Some((Arc::clone(cell), tv.clone())),
                     }
                 } else {
                     None
@@ -687,9 +687,8 @@ impl EvalRuntime {
             } else {
                 None
             };
-            if let Some((cell, fid)) = thunk_id {
-                let uf = self.get_user_fn(fid as usize);
-                let res = self.call_user_fn(&uf, &[])?;
+            if let Some((cell, tv)) = thunk_val {
+                let res = self.apply_value(&tv, &[])?;
                 *cell.lock().unwrap() = LazyState::Realized(res.clone());
                 cur = res;
             } else {
@@ -882,8 +881,7 @@ impl EvalRuntime {
                     }
                     let rewritten = rewrite_anon_body(&body_list);
                     let uf = self.make_user_fn(None, &[Value::vec(params), rewritten], env, false)?;
-                    let idx = self.push_user_fn(uf);
-                    return Ok(EvalFlow::Val(Value::closure(idx as u32, max_arg as u8, vec![])));
+                    return Ok(EvalFlow::Val(Value::boxed_closure(Arc::new(uf))));
                 }
                 "receive" => {
                     return self.eval_receive(args, env);
@@ -1090,8 +1088,7 @@ impl EvalRuntime {
                         env: env.clone(),
                         is_macro: false,
                     };
-                    let fid = self.push_user_fn(uf) as u32;
-                    return Ok(EvalFlow::Val(Value::lazy_seq(fid)));
+                    return Ok(EvalFlow::Val(Value::lazy_seq(Value::boxed_closure(Arc::new(uf)))));
                 }
                 "try" => {
                     let mut body_forms = Vec::new();
@@ -1185,8 +1182,7 @@ impl EvalRuntime {
                 }
                 "fn" | "fn*" => {
                     let uf = self.make_user_fn(None, args, env, false)?;
-                    let idx = self.push_user_fn(uf);
-                    return Ok(EvalFlow::Val(Value::closure(idx as u32, 0, vec![])));
+                    return Ok(EvalFlow::Val(Value::boxed_closure(Arc::new(uf))));
                 }
                 "def" => {
                     let n = args[0].as_symbol().ok_or("def expects symbol")?;
@@ -1453,6 +1449,18 @@ impl EvalRuntime {
                         }
                     });
                 }
+                HeapPayload::BoxedClosure(arc) => {
+                    if let Some(uf) = arc.downcast_ref::<UserFn>() {
+                        return uf.clauses.iter().any(|c| {
+                            if c.variadic.is_some() {
+                                argc >= c.params.len()
+                            } else {
+                                argc == c.params.len()
+                            }
+                        });
+                    }
+                    return false;
+                }
                 HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } | HeapPayload::Set(_) => {
                     return argc == 1 || argc == 2;
                 }
@@ -1606,14 +1614,14 @@ impl EvalRuntime {
         }
     }
 
-    fn call_user_fn_flow(&mut self, uf: &UserFn, args: &[Value], self_fid: Option<u32>) -> Result<EvalFlow, String> {
+    fn call_user_fn_flow(&mut self, uf: &UserFn, args: &[Value], self_val: Option<Value>) -> Result<EvalFlow, String> {
         let saved_ns = std::mem::replace(&mut self.current_ns, uf.def_ns.clone());
-        let result = self.call_user_fn_inner(uf, args, self_fid);
+        let result = self.call_user_fn_inner(uf, args, self_val);
         self.current_ns = saved_ns;
         result
     }
 
-    fn call_user_fn_inner(&mut self, uf: &UserFn, args: &[Value], self_fid: Option<u32>) -> Result<EvalFlow, String> {
+    fn call_user_fn_inner(&mut self, uf: &UserFn, args: &[Value], self_val: Option<Value>) -> Result<EvalFlow, String> {
         let multi = uf.clauses.len() > 1;
         let mut chosen_clause = None;
         let mut chosen_frame = None;
@@ -1627,8 +1635,8 @@ impl EvalRuntime {
                 continue;
             }
             let mut frame = uf.env.clone();
-            if let (Some(nm), Some(fid)) = (uf.name, self_fid) {
-                frame.locals.entry(nm).or_insert_with(|| Value::closure(fid, 0, vec![]));
+            if let (Some(nm), Some(ref sv)) = (uf.name, &self_val) {
+                frame.locals.entry(nm).or_insert_with(|| sv.clone());
             }
             let mut matched = true;
             for (i, pat) in cl.params.iter().enumerate() {
@@ -1708,7 +1716,14 @@ impl EvalRuntime {
             match &h.payload {
                 HeapPayload::Closure { func_id, .. } => {
                     let uf = self.get_user_fn(*func_id as usize);
-                    return self.call_user_fn_flow(&uf, args, Some(*func_id));
+                    return self.call_user_fn_flow(&uf, args, Some(callee.clone()));
+                }
+                HeapPayload::BoxedClosure(arc) => {
+                    let arc_cl = Arc::clone(arc);
+                    if let Some(uf) = arc_cl.downcast_ref::<UserFn>() {
+                        return self.call_user_fn_flow(uf, args, Some(callee.clone()));
+                    }
+                    return Err("invalid boxed closure".into());
                 }
                 HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
                     if let Some(k) = args.first() {
@@ -1954,7 +1969,11 @@ impl EvalRuntime {
             "nil?" => Ok(Value::bool(args[0].is_nil())),
             "some?" => Ok(Value::bool(!args[0].is_nil())),
             "boolean?" | "erlang/is_boolean" => Ok(Value::bool(args[0].as_bool().is_some())),
-            "seq?" | "list?" | "erlang/is_list" => Ok(Value::bool(
+            "seq?" => Ok(Value::bool(
+                args[0].is_empty_list()
+                    || matches!(args[0].as_heap().map(|h| &h.payload), Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_))),
+            )),
+            "list?" | "erlang/is_list" => Ok(Value::bool(
                 args[0].is_empty_list()
                     || matches!(args[0].as_heap().map(|h| &h.payload), Some(HeapPayload::Cons(_, _))),
             )),
@@ -1987,7 +2006,7 @@ impl EvalRuntime {
             )),
             "fn?" | "erlang/is_function" => Ok(Value::bool(matches!(
                 args[0].as_heap().map(|h| &h.payload),
-                Some(HeapPayload::Closure { .. })
+                Some(HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_))
             ))),
             "BeamLisp.LazySeq/lazy?" => Ok(Value::bool(matches!(
                 args[0].as_heap().map(|h| &h.payload),
@@ -2243,8 +2262,7 @@ impl EvalRuntime {
                     env,
                     is_macro: false,
                 };
-                let fid = self.push_user_fn(uf) as u32;
-                Ok(Value::lazy_seq(fid))
+                Ok(Value::lazy_seq(Value::boxed_closure(Arc::new(uf))))
             }
             "range" => {
                 let (start, end, step) = match args.len() {
@@ -2678,8 +2696,8 @@ impl EvalRuntime {
             "erlang/make_ref" => Ok(self.gensym("ref")),
             "BeamLisp.LazySeq/from_fun" | "BeamLisp.LazySeq/new" => {
                 if let Some(h) = args[0].as_heap() {
-                    if let HeapPayload::Closure { func_id, .. } = h.payload {
-                        return Ok(Value::lazy_seq(func_id));
+                    if matches!(h.payload, HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_)) {
+                        return Ok(Value::lazy_seq(args[0].clone()));
                     }
                 }
                 Ok(Value::nil())
@@ -2708,8 +2726,8 @@ impl EvalRuntime {
                 let elems = self.seq_to_vec_forced(&args[0])?;
                 let raw_tail = args.get(1).cloned().unwrap_or_else(Value::nil);
                 let tail = if let Some(h) = raw_tail.as_heap() {
-                    if let HeapPayload::Closure { func_id, .. } = h.payload {
-                        Value::lazy_seq(func_id)
+                    if matches!(h.payload, HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_)) {
+                        Value::lazy_seq(raw_tail.clone())
                     } else {
                         raw_tail
                     }
@@ -2837,11 +2855,115 @@ impl EvalRuntime {
                 self.load_namespace_file(&ns, None, &[], false)?;
                 Ok(Value::keyword("ok"))
             }
+            "ec.sys/add-load-path" => {
+                let dir = crate::host_ec::value_to_string_loose(&args[0]);
+                self.add_load_path(std::path::PathBuf::from(dir));
+                Ok(Value::keyword("ok"))
+            }
+            "ec.sys/eval-string" => {
+                let code = crate::host_ec::value_to_string_loose(&args[0]);
+                self.eval_source(code.as_bytes())
+            }
+            "ec.code/analyze-source" => {
+                let filename = args.get(0).map(crate::host_ec::value_to_string_loose).unwrap_or_else(|| "source.bl".to_string());
+                let src_str = args.get(1).map(crate::host_ec::value_to_string_loose).unwrap_or_default();
+                let mut ra = crate::reader::ReaderArena::new();
+                match crate::reader::Reader::read_all(src_str.as_bytes(), &mut ra) {
+                    Ok(forms) => {
+                        let mut ns_name = String::from("user");
+                        let mut defs: Vec<Value> = Vec::new();
+                        let mut calls: Vec<Value> = Vec::new();
+                        let mut outline: Vec<Value> = Vec::new();
+                        fn list_items(v: &Value) -> Option<Vec<Value>> {
+                            let mut cur = v.clone();
+                            let mut out = Vec::new();
+                            while let Some(h) = cur.as_heap() {
+                                if let crate::value::HeapPayload::Cons(hd, tl) = &h.payload {
+                                    out.push(hd.clone());
+                                    cur = tl.clone();
+                                } else {
+                                    return None;
+                                }
+                            }
+                            if out.is_empty() { None } else { Some(out) }
+                        }
+                        fn walk_calls(v: &Value, out: &mut Vec<Value>) {
+                            if let Some(xs) = list_items(v) {
+                                if let Some(head) = xs.first() {
+                                    if let Some(sym) = head.as_symbol() {
+                                        let name = crate::value::atom_name(sym);
+                                        if !matches!(name.as_str(), "ns" | "defn" | "defn-" | "def" | "defmacro" | "let" | "fn" | "if" | "do" | "cond" | "when") {
+                                            out.push(Value::string(&name));
+                                        }
+                                    }
+                                }
+                                for x in &xs { walk_calls(x, out); }
+                            } else if let Some(h) = v.as_heap() {
+                                if let crate::value::HeapPayload::Vec(xs) = &h.payload {
+                                    for x in xs { walk_calls(x, out); }
+                                }
+                            }
+                        }
+                        for fid in &forms {
+                            let val = EvalRuntime::form_to_value(src_str.as_bytes(), &ra, *fid);
+                            if let Some(xs) = list_items(&val) {
+                                if let Some(head) = xs.first().and_then(|v| v.as_symbol()).map(crate::value::atom_name) {
+                                    if head == "ns" && xs.len() >= 2 {
+                                        ns_name = crate::host_ec::value_to_string_loose(&xs[1]);
+                                    } else if matches!(head.as_str(), "defn" | "defn-" | "def" | "defmacro") && xs.len() >= 2 {
+                                        let def_name = crate::host_ec::value_to_string_loose(&xs[1]);
+                                        let mut item = Value::empty_map();
+                                        item = item.map_assoc(Value::keyword("kind"), Value::keyword(&head));
+                                        item = item.map_assoc(Value::keyword("name"), Value::string(&def_name));
+                                        item = item.map_assoc(Value::keyword("ns"), Value::string(&ns_name));
+                                        defs.push(item.clone());
+                                        outline.push(item);
+                                    }
+                                }
+                            }
+                            walk_calls(&val, &mut calls);
+                        }
+                        let mut res = Value::empty_map();
+                        res = res.map_assoc(Value::keyword("ok"), Value::bool(true));
+                        res = res.map_assoc(Value::keyword("file"), Value::string(&filename));
+                        res = res.map_assoc(Value::keyword("ns"), Value::string(&ns_name));
+                        res = res.map_assoc(Value::keyword("forms"), Value::int(forms.len() as i64));
+                        res = res.map_assoc(Value::keyword("defs"), Value::vec(defs));
+                        res = res.map_assoc(Value::keyword("outline"), Value::vec(outline));
+                        res = res.map_assoc(Value::keyword("calls"), Value::vec(calls));
+                        res = res.map_assoc(Value::keyword("diagnostics"), Value::vec(vec![]));
+                        Ok(res)
+                    }
+                    Err(e) => {
+                        let mut diag = Value::empty_map();
+                        diag = diag.map_assoc(Value::keyword("severity"), Value::keyword("error"));
+                        diag = diag.map_assoc(Value::keyword("message"), Value::string(&e.msg));
+                        let mut res = Value::empty_map();
+                        res = res.map_assoc(Value::keyword("ok"), Value::bool(false));
+                        res = res.map_assoc(Value::keyword("file"), Value::string(&filename));
+                        res = res.map_assoc(Value::keyword("defs"), Value::vec(vec![]));
+                        res = res.map_assoc(Value::keyword("outline"), Value::vec(vec![]));
+                        res = res.map_assoc(Value::keyword("calls"), Value::vec(vec![]));
+                        res = res.map_assoc(Value::keyword("diagnostics"), Value::vec(vec![diag]));
+                        Ok(res)
+                    }
+                }
+            }
             "BeamLisp.Ns.Rt/lazy-cat" => {
                 let mut out = Vec::new();
-                for a in args {
-                    if !a.is_nil() {
-                        out.extend(self.seq_to_vec_forced(a)?);
+                if args.len() == 1 {
+                    if !args[0].is_nil() {
+                        for inner in self.seq_to_vec_forced(&args[0])? {
+                            if !inner.is_nil() {
+                                out.extend(self.seq_to_vec_forced(&inner)?);
+                            }
+                        }
+                    }
+                } else {
+                    for a in args {
+                        if !a.is_nil() {
+                            out.extend(self.seq_to_vec_forced(a)?);
+                        }
                     }
                 }
                 Ok(Value::list_from_slice(&out))

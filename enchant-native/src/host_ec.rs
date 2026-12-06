@@ -829,6 +829,8 @@ enum ReNode {
     Alt(Vec<ReNode>),
     Repeat { inner: Box<ReNode>, min: usize, max: Option<usize>, lazy: bool },
     Group { index: Option<usize>, inner: Box<ReNode>, case_insensitive: Option<bool>, dot_all: Option<bool>, multi_line: Option<bool> },
+    LookAhead { positive: bool, inner: Box<ReNode> },
+    LookBehind { positive: bool, inner: Box<ReNode> },
 }
 
 #[derive(Clone, Debug)]
@@ -902,8 +904,22 @@ struct ReParser {
 
 impl ReParser {
     fn new(pat: &str) -> Self {
+        let mut p = pat;
+        loop {
+            if let Some(rest) = p.strip_prefix("(*UTF8)")
+                .or_else(|| p.strip_prefix("(*UTF)"))
+                .or_else(|| p.strip_prefix("(*UCP)"))
+                .or_else(|| p.strip_prefix("(*CRLF)"))
+                .or_else(|| p.strip_prefix("(*LF)"))
+                .or_else(|| p.strip_prefix("(*ANYCRLF)"))
+            {
+                p = rest;
+            } else {
+                break;
+            }
+        }
         Self {
-            chars: pat.chars().collect(),
+            chars: p.chars().collect(),
             pos: 0,
             groups: 0,
             flags: ReFlags { ci: false, ml: false, dot_all: false },
@@ -1145,6 +1161,31 @@ impl ReParser {
                 self.pos += 1;
                 if self.peek() == Some('?') {
                     self.pos += 1;
+                    if self.peek() == Some('=') || self.peek() == Some('!') {
+                        let positive = self.next() == Some('=');
+                        let inner = self.parse_alt()?;
+                        if self.next() != Some(')') {
+                            return Err("unterminated lookahead group".into());
+                        }
+                        return Ok(Some(ReNode::LookAhead {
+                            positive,
+                            inner: Box::new(inner),
+                        }));
+                    }
+                    if self.peek() == Some('<')
+                        && matches!(self.chars.get(self.pos + 1), Some('=') | Some('!'))
+                    {
+                        self.pos += 1;
+                        let positive = self.next() == Some('=');
+                        let inner = self.parse_alt()?;
+                        if self.next() != Some(')') {
+                            return Err("unterminated lookbehind group".into());
+                        }
+                        return Ok(Some(ReNode::LookBehind {
+                            positive,
+                            inner: Box::new(inner),
+                        }));
+                    }
                     if self.peek() == Some(':') {
                         self.pos += 1;
                         let inner = self.parse_alt()?;
@@ -1354,6 +1395,41 @@ impl EcRegex {
             ReNode::Repeat { inner, min, max, lazy } => {
                 Self::eval_repeat(inner, *min, *max, *lazy, 0, chars, pos, flags, caps, steps, cont)
             }
+            ReNode::LookAhead { positive, inner } => {
+                let saved = caps.clone();
+                let matched = Self::eval_node(inner, chars, pos, flags, caps, steps, &mut |end_pos, _, _| Some(end_pos)).is_some();
+                if !*positive {
+                    *caps = saved.clone();
+                }
+                if matched == *positive {
+                    cont(pos, caps, steps)
+                } else {
+                    *caps = saved;
+                    None
+                }
+            }
+            ReNode::LookBehind { positive, inner } => {
+                let saved = caps.clone();
+                let mut matched = false;
+                let min_start = pos.saturating_sub(32);
+                for start in (min_start..=pos).rev() {
+                    let mut tmp_caps = saved.clone();
+                    let ok = Self::eval_node(inner, chars, start, flags, &mut tmp_caps, steps, &mut |end_pos, _, _| {
+                        if end_pos == pos { Some(end_pos) } else { None }
+                    }).is_some();
+                    if ok {
+                        matched = true;
+                        if *positive { *caps = tmp_caps; }
+                        break;
+                    }
+                }
+                if matched == *positive {
+                    cont(pos, caps, steps)
+                } else {
+                    *caps = saved;
+                    None
+                }
+            }
         }
     }
 
@@ -1520,25 +1596,53 @@ impl EcRegex {
     }
 
     pub fn split(&self, text: &str, parts: Option<usize>) -> Vec<String> {
+        self.split_opts(text, parts, false, false)
+    }
+
+    pub fn split_opts(
+        &self,
+        text: &str,
+        parts: Option<usize>,
+        include_captures: bool,
+        trim: bool,
+    ) -> Vec<String> {
         let chars: Vec<char> = text.chars().collect();
         let mut out = Vec::new();
         let mut last = 0;
         let mut i = 0;
+        let mut splits = 0usize;
         while i <= chars.len() {
             if let Some(limit) = parts {
-                if out.len() + 1 >= limit {
+                if splits + 1 >= limit {
                     break;
                 }
             }
-            if let Some((end, _)) = self.exec_at(&chars, i) {
-                out.push(chars[last..i].iter().collect());
+            if let Some((end, caps)) = self.exec_at(&chars, i) {
+                let seg: String = chars[last..i].iter().collect();
+                if !trim || !seg.is_empty() {
+                    out.push(seg);
+                }
+                if include_captures {
+                    for g in caps.iter().skip(1) {
+                        if let Some((gs, ge)) = g {
+                            let cseg: String = chars[*gs..*ge].iter().collect();
+                            if !trim || !cseg.is_empty() {
+                                out.push(cseg);
+                            }
+                        }
+                    }
+                }
+                splits += 1;
                 last = end;
                 i = if end > i { end } else { i + 1 };
             } else {
                 i += 1;
             }
         }
-        out.push(chars[last..].iter().collect());
+        let tail: String = chars[last..].iter().collect();
+        if !trim || !tail.is_empty() {
+            out.push(tail);
+        }
         out
     }
 }
@@ -2632,6 +2736,17 @@ pub fn dispatch_ec_native(
             Value::keyword("ok")
         }
         "ec.sys/unique-id" => Value::int(next_unique_int()),
+        "ec.sys/pid" => Value::string(&std::process::id().to_string()),
+        "ec.sys/tmp-dir" => Value::string(&std::env::temp_dir().to_string_lossy()),
+        "ec.sys/set-env!" => {
+            let k = value_to_string_loose(&args[0]);
+            if args.get(1).map(|v| v.is_nil()).unwrap_or(true) {
+                std::env::remove_var(&k);
+            } else {
+                std::env::set_var(&k, value_to_string_loose(&args[1]));
+            }
+            Value::keyword("ok")
+        }
 
         // ── ec.fs/* ──────────────────────────────────────────────────
         "ec.fs/read" => {
@@ -2672,6 +2787,11 @@ pub fn dispatch_ec_native(
             names.sort();
             Value::vec(names.into_iter().map(|s| Value::string(&s)).collect())
         }
+        "ec.fs/mkdir" => {
+            let p = value_to_string_loose(&args[0]);
+            fs::create_dir(&p).map_err(|e| format!("ec.fs/mkdir({}): {}", p, e))?;
+            Value::keyword("ok")
+        }
         "ec.fs/mkdir-p" => {
             let p = value_to_string_loose(&args[0]);
             fs::create_dir_all(&p).map_err(|e| format!("ec.fs/mkdir-p({}): {}", p, e))?;
@@ -2682,6 +2802,23 @@ pub fn dispatch_ec_native(
             match fs::remove_file(&p) {
                 Ok(()) => Value::keyword("ok"),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            }
+        }
+        "ec.fs/rm-rf" => {
+            let p = value_to_string_loose(&args[0]);
+            let path = Path::new(&p);
+            if !path.exists() {
+                Value::vec(vec![Value::keyword("ok"), Value::vec(vec![])])
+            } else if path.is_dir() {
+                match fs::remove_dir_all(path) {
+                    Ok(()) => Value::vec(vec![Value::keyword("ok"), Value::vec(vec![Value::string(&p)])]),
+                    Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+                }
+            } else {
+                match fs::remove_file(path) {
+                    Ok(()) => Value::vec(vec![Value::keyword("ok"), Value::vec(vec![Value::string(&p)])]),
+                    Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+                }
             }
         }
         "ec.fs/rename" => {
@@ -2914,6 +3051,52 @@ pub fn dispatch_ec_native(
                 Err(_) => Value::nil(),
             }
         }
+        "ec.str/pad-leading" => {
+            let s = value_to_string_loose(&args[0]);
+            let count = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let pad = args.get(2).map(value_to_string_loose).unwrap_or_else(|| " ".to_string());
+            let cur_len = s.chars().count();
+            if cur_len >= count || pad.is_empty() {
+                Value::string(&s)
+            } else {
+                let need = count - cur_len;
+                let mut out = String::with_capacity(s.len() + need * pad.len());
+                let pad_chars: Vec<char> = pad.chars().collect();
+                for i in 0..need {
+                    out.push(pad_chars[i % pad_chars.len()]);
+                }
+                out.push_str(&s);
+                Value::string(&out)
+            }
+        }
+        "ec.str/binary-part" => {
+            let raw = value_bytes(&args[0]);
+            let start = args.get(1).and_then(|v| v.as_int()).unwrap_or(0);
+            let len = args.get(2).and_then(|v| v.as_int()).unwrap_or(0);
+            let (s_idx, e_idx) = if len >= 0 {
+                (start.max(0) as usize, (start + len).max(0) as usize)
+            } else {
+                ((start + len).max(0) as usize, start.max(0) as usize)
+            };
+            let s_clamped = s_idx.min(raw.len());
+            let e_clamped = e_idx.min(raw.len()).max(s_clamped);
+            let slice = &raw[s_clamped..e_clamped];
+            match std::str::from_utf8(slice) {
+                Ok(txt) => Value::string(txt),
+                Err(_) => Value::bytes(slice),
+            }
+        }
+        "ec.str/binary-match" => {
+            let hay = value_bytes(&args[0]);
+            let pat = value_bytes(&args[1]);
+            if pat.is_empty() {
+                Value::tuple(vec![Value::int(0), Value::int(0)])
+            } else if let Some(pos) = hay.windows(pat.len()).position(|w| w == pat.as_slice()) {
+                Value::tuple(vec![Value::int(pos as i64), Value::int(pat.len() as i64)])
+            } else {
+                Value::keyword("nomatch")
+            }
+        }
 
         // ── ec.re/* ──────────────────────────────────────────────────
         "ec.re/compile" => {
@@ -2989,9 +3172,34 @@ pub fn dispatch_ec_native(
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| value_to_string_loose(&args[0]));
             let text = value_to_string_loose(&args[1]);
-            let limit = args.get(2).and_then(|v| v.as_int()).map(|n| n as usize);
+            let mut limit: Option<usize> = None;
+            let mut include_captures = false;
+            let mut trim = false;
+            if let Some(opt) = args.get(2) {
+                if let Some(n) = opt.as_int() {
+                    limit = Some(n.max(1) as usize);
+                } else {
+                    let pv = opt.map_get(&Value::keyword("parts"));
+                    if let Some(n) = pv.as_int() {
+                        limit = Some(n.max(1) as usize);
+                    }
+                    if opt.map_get(&Value::keyword("include-captures")).is_truthy()
+                        || opt.map_get(&Value::keyword("include_captures")).is_truthy()
+                    {
+                        include_captures = true;
+                    }
+                    if opt.map_get(&Value::keyword("trim")).is_truthy() {
+                        trim = true;
+                    }
+                }
+            }
             let re = get_or_compile_regex(&pat, "")?;
-            Value::vec(re.split(&text, limit).into_iter().map(|s| Value::string(&s)).collect())
+            Value::vec(
+                re.split_opts(&text, limit, include_captures, trim)
+                    .into_iter()
+                    .map(|s| Value::string(&s))
+                    .collect(),
+            )
         }
 
         // ── ec.json/* ────────────────────────────────────────────────
@@ -3039,6 +3247,25 @@ pub fn dispatch_ec_native(
             Value::string(&hex_encode(&value_bytes(&args[0]), lower))
         }
         "ec.crypto/b64-encode" => Value::string(&b64_encode(&value_bytes(&args[0]))),
+        "ec.crypto/b64url-encode" => {
+            let pad = args.get(1).map(|v| v.is_truthy()).unwrap_or(true);
+            let mut enc = b64_encode(&value_bytes(&args[0]))
+                .replace('+', "-")
+                .replace('/', "_");
+            if !pad {
+                enc = enc.trim_end_matches('=').to_string();
+            }
+            Value::string(&enc)
+        }
+        "ec.crypto/rand-bytes" => {
+            let n = args.first().and_then(|v| v.as_int()).unwrap_or(32).clamp(0, 1024 * 1024) as usize;
+            let mut buf = vec![0u8; n];
+            if n > 0 {
+                let mut f = fs::File::open("/dev/urandom").map_err(|e| format!("ec.crypto/rand-bytes: {}", e))?;
+                f.read_exact(&mut buf).map_err(|e| format!("ec.crypto/rand-bytes: {}", e))?;
+            }
+            Value::bytes(&buf)
+        }
         "ec.crypto/b64-decode" => {
             let bytes = b64_decode(&value_to_string_loose(&args[0]))?;
             match String::from_utf8(bytes) {

@@ -233,15 +233,17 @@ pub fn cmd_eval(expr: &str, core_path: &Path, image_path: Option<&Path>) -> Resu
     };
 
     let mut rt = EvalRuntime::new(false);
-    if core_path.is_file() {
-        let src = load_source_bytes(core_path)?;
-        let mut ra = ReaderArena::new();
-        let forms = Reader::read_all(&src, &mut ra).map_err(|e| e.msg)?;
-        let env = EnvFrame::default();
-        for fid in &forms {
-            let v = EvalRuntime::form_to_value(&src, &ra, *fid);
-            let _ = rt.eval_val(&v, &env);
+    if let Some(priv_dir) = core_path.parent().and_then(|p| p.parent()) {
+        rt.add_load_path(priv_dir.join("compat"));
+        rt.add_load_path(priv_dir.join("build"));
+        rt.add_load_path(priv_dir.join("lib"));
+        rt.add_load_path(priv_dir.join("std"));
+        if let Some(repo) = priv_dir.parent() {
+            rt.add_load_path(repo.to_path_buf());
         }
+    }
+    if core_path.is_file() {
+        rt.boot_standard_env(core_path)?;
     }
     let val = rt.eval_source(expr.as_bytes())?;
     println!("{}", val);
