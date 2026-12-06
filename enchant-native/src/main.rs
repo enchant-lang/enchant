@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Enchant Native Core — Vertical Slice (`bl-native`)
 //!
 //! Proves all four pillars of the proposed native architecture end-to-end:
@@ -12,6 +13,7 @@ mod anf;
 mod facts;
 mod image;
 mod jit_x64;
+mod literate;
 mod lower_core;
 mod mem;
 mod reader;
@@ -44,8 +46,12 @@ fn collect_bl_files(dir: &Path, out: &mut Vec<PathBuf>) {
                     }
                 }
                 collect_bl_files(&p, out);
-            } else if p.extension().and_then(|s| s.to_str()) == Some("bl") {
-                out.push(p);
+            } else if literate::is_source_file(&p) {
+                // In corpus bench, load .ec, .ec.org, .bl, .bl.org (skip .bl.md docs with prose fences if not needed)
+                let s = p.to_str().unwrap_or("");
+                if s.ends_with(".ec") || s.ends_with(".ec.org") || s.ends_with(".bl") || s.ends_with(".bl.org") {
+                    out.push(p);
+                }
             }
         }
     }
@@ -95,7 +101,14 @@ fn cmd_run(image_path: Option<&Path>, expr: &str) -> Result<(), String> {
         None
     };
 
-    let src = expr.as_bytes();
+    let maybe_path = Path::new(expr);
+    let owned_src: Vec<u8>;
+    let src: &[u8] = if maybe_path.is_file() {
+        owned_src = literate::load_source_bytes(maybe_path)?;
+        &owned_src
+    } else {
+        expr.as_bytes()
+    };
     let mut r_arena = ReaderArena::new();
     let forms = Reader::read_all(src, &mut r_arena).map_err(|e| e.msg)?;
     let mut a_arena = AnfArena::new();
@@ -109,7 +122,7 @@ fn cmd_run(image_path: Option<&Path>, expr: &str) -> Result<(), String> {
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let mem = MemStats::read_self();
     eprintln!(
-        "[bl-native run] {} | wall={:.3} ms | VmHWM={:.2} MB | VmRSS={:.2} MB (anon={:.2} MB, shared-file={:.2} MB)",
+        "[enchant-native run] {} | wall={:.3} ms | VmHWM={:.2} MB | VmRSS={:.2} MB (anon={:.2} MB, shared-file={:.2} MB)",
         mapped_info,
         elapsed_ms,
         mem.hwm_mb(),
@@ -121,7 +134,7 @@ fn cmd_run(image_path: Option<&Path>, expr: &str) -> Result<(), String> {
 }
 
 fn cmd_bench_reader(path: &Path) -> Result<(), String> {
-    let src = fs::read(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
+    let src = literate::load_source_bytes(path)?;
     let mut r_arena = ReaderArena::new();
     let mut a_arena = AnfArena::new();
     let mut core = CoreEmitter::new();
@@ -225,10 +238,10 @@ fn cmd_bench_corpus(root: &Path) -> Result<(), String> {
     let mut emit_total_ms = 0.0f64;
 
     for path in &files {
-        let src = match fs::read(path) {
+        let src = match literate::load_source_bytes(path) {
             Ok(b) => b,
             Err(e) => {
-                err_files.push((path.clone(), e.to_string()));
+                err_files.push((path.clone(), e));
                 continue;
             }
         };
@@ -658,12 +671,12 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!("Usage:");
-        eprintln!("  bl-native build-image <out.blimg>");
-        eprintln!("  bl-native run [--image <file.blimg>] <expr>");
-        eprintln!("  bl-native bench-reader <priv/boot/reader.bl>");
-        eprintln!("  bl-native bench-corpus <priv/>");
-        eprintln!("  bl-native bench-kernels <kernels.bl> <priv/boot/compiler.bl>");
-        eprintln!("  bl-native bench-memory <priv/boot/reader.bl>");
+        eprintln!("  enchant-native build-image <out.ecimg>");
+        eprintln!("  enchant-native run [--image <file.ecimg>] <file.ec|file.ec.org|expr>");
+        eprintln!("  enchant-native bench-reader <priv/boot/reader.bl>");
+        eprintln!("  enchant-native bench-corpus <priv/>");
+        eprintln!("  enchant-native bench-kernels <kernels.bl> <priv/boot/compiler.bl>");
+        eprintln!("  enchant-native bench-memory <priv/boot/reader.bl>");
         std::process::exit(1);
     }
 

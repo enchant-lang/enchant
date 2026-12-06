@@ -524,7 +524,7 @@
   [target]
   (cond
     (File/regular? target)
-    (if (or (ends-with? target ".bl.md") (ends-with? target ".bl.org"))
+    (if (or (ends-with? target ".ec.org") (ends-with? target ".bl.md") (ends-with? target ".bl.org"))
       [target]
       [])
 

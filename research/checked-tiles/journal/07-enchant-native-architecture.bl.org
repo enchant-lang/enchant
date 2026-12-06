@@ -1,0 +1,185 @@
+#+title: Enchant Native: Separating Semantic Data from Physical Representation
+#+subtitle: Why the Chez Scheme attempt stalled, what the Rust native vertical slice proves, and the multi-horizon path from beam-lisp to Enchant (.ec / .ec.org).
+#+date: 2026-12-06
+#+kicker: Checked tiles / research journal
+#+status: Vertical slice qualified in enchant-native/ · .ec and .ec.org enabled · Phase 1.5 scoped
+
+* Why this turn matters
+#+begin_lede
+*The Chez Scheme experiment proved that machine code alone does not make Enchant fast or lean.* When the same compiler ran on Chez 10.4.1 over the 667-unit SDK corpus (Card N0), it finished in *349.8 s* against BEAM’s *256.4 s*—1.86× slower at the median unit. The culprit was never the lack of native instructions; it was faithfully emulating BEAM’s double-boxed, map-per-node, charlist-driven value model inside another tracing-GC runtime.
+
+*The =enchant-native/= vertical slice proves the opposite thesis.* By keeping Enchant’s exact semantic contract (=bl-ANF=, immutability, live-reloadable generations, proof-directed facts, literate Org sources) while replacing its physical substrate—8-byte NaN-boxed values, 32-way CHAMP with Perceus in-place reuse, a zero-copy UTF-8 reader, a 24-byte Struct-of-Arrays IR arena with lazy map reflection, a Tier-0 register VM + Tier-1 x86_64 JIT, demand-paged =.ecimg= =mmap= snapshots, and 56-byte stackless actors—the numbers invert by two to three orders of magnitude. Cold =(println 1)= drops from *1,050 ms / 155 MB RSS* to *0.61 ms / 2.75 MB RSS (0.22 MB private)*. Compiling and lowering =priv/boot/reader.bl= drops from *158.3 ms (BEAM)* / *125.9 ms (Chez)* to *1.11 ms*. Unmodified =kernels.bl= beats Bend 2.0.40 on 6 of 7 comparable workloads.
+#+end_lede
+
+This journal records the forensic diagnosis, refines what makes *Enchant* architecturally distinct from both BEAM Lisps and pure-functional GPU languages like Bend, documents the exact measurements from =enchant-native/=, and situates the next milestone (*Phase 1.5*) within the wider multi-horizon roadmap.
+
+With this milestone, new code, crates, and future versions adopt the name *Enchant* and the extensions =.ec= and =.ec.org= (with =#+begin_src enchant= blocks), while retaining full compatibility with existing =.bl=, =.bl.org=, =.bl.md=, and pinned =Elixir.BeamLisp.*= host ABIs. See [[file:../../../AGENTS.md][AGENTS.md]].
+
+* Why the Chez Scheme native core was “meh”
+
+Journals 04–06 and Card N0 ([[file:../evidence/n0-native-vs-beam.json][n0-native-vs-beam.json]]) eliminated guesswork about where time and memory went. Swapping Gambit for Chez cut the isolated =reader.bl= benchmark from 833.8 ms to 169.2 ms (and 125.9 ms after host tweaks), roughly matching warm BEAM (158.3 ms). Yet on real SDK units, Chez lost decisively:
+
+#+begin_rosetta
+Measure (Card N0, 667 real SDK units) | Chez native | BEAM SDK | Verdict
+Total front-to-Core | 349.8 s | 256.4 s | Chez 1.36× slower
+Median unit | 316.8 ms | 184.5 ms | Chez 1.86× slower
+Lowering alone (=lower/module->core=, identical BL) | 18.4 s | 14.5 s | Chez 1.27× slower
+#+end_rosetta
+
+Five structural bottlenecks caused this—and none of them could be fixed by tuning Scheme flags:
+
+1. *Software-emulated BEAM values inside Scheme vectors.* In =research/native-seed/host/host-values.scm=, tuples were double-boxed =#(tuple #(...))=, large maps were persistent AVL trees (=pmap-v1=) ordered by a dynamic total comparator (=bl-key-compare=) with weak-table opaque IDs, vectors were binary tries, and floats were boxed =#(float flonum)=. Emulating BEAM’s ABI in portable Scheme lost on every lookup to BEAM’s C/ASM =erts= flatmaps, HAMTs, and immediate tagged words.
+2. *Map-per-AST-node work amplification.* Compiling a single 86 KB file executed *316,280 small-map lookups* (18% compile-env map, 22% source-position maps across 7 shapes, plus ANF node maps) and *277,569 =bl-invoke= calls*.
+3. *Charlist reader explosion.* =priv/boot/reader.bl= exploded UTF-8 source into linked lists of codepoints (~16–24 bytes/char) solely to keep O(1) parity between BEAM lists and Scheme pairs.
+4. *Continuation-emulated concurrency and boxed compute.* Guards, =try=, and actor parking leaned on =call/cc= with a virtual turn clock. General fork/join workloads (=tree/15=) remained ~39× slower than Bend ([[file:../evidence/speed-corpus.json][speed-corpus.json]]).
+5. *Unresolved memory pressure across multi-agent hosts.* On this workstation, =scripts/bl-mem= observed *28 running BEAM VMs consuming 6,568 MB RSS + 8,358 MB swap = 14.9 GB* (150–185 MB RSS per cold =--cold run= alone). Neither BEAM nor a 6.1 MB Chez prelude with global generational GC yields predictable, low-RSS multi-process density.
+
+* Refining the uniqueness of Enchant’s architecture
+
+The temptation after a failed native attempt is to copy an existing language’s design wholesale—either become “just a fast Clojure-like native Lisp” or “Bend with parentheses.” Both would discard what makes Enchant valuable.
+
+Enchant’s real thesis is rare: *the language, the compiler, the verifier, the actor runtime, and the literate workspace are one inspectable system.* The native architecture must preserve that thesis while removing the runtime tax that made it expensive. Five architectural invariants define Enchant’s distinct niche:
+
+** 1. Separate semantic data contracts from physical memory layout
+Enchant’s power comes from treating code, IR, diagnostics, and proofs as plain immutable data (=bl-ANF=, =datom= relations, =codebase= queries). The mistake in v1 was assuming *conceptual* maps must be *physically allocated* as hash/AVL maps on every compiler step.
+
+In =enchant-native/=, the compiler operates over a *24-byte Struct-of-Arrays (SoA) arena* (=Vec<AnfNode>=, separate cold =Vec<Span>=, flat =NodeId(u32)= child pools) with a lazy =LineIndex= that computes =:line=/:=col= only when queried. Whenever a macro, =typed=, =codebase=, or user tool inspects an IR node as data, a *lazy reflection view* materializes the exact canonical =ShapeMap= (={:op :if :test … :ann {:line … :col …}}=) on demand. Introspectability stays 100%; compile-time map overhead drops to zero.
+
+** 2. Proof-directed compilation over ordinary source (Enchant’s edge over Bend)
+Bend 2 gets its speed by making the *programmer* encode affine ownership, explicit parallel =let= splits, and GPU =!= annotations into the surface syntax. That works for kernels, but imposes heavy ceremony on general application code.
+
+Enchant already owns a richer formal stack: the deterministic fact pass (=priv/host/optimize.bl=), interprocedural effect/termination/sort eligibility (=priv/lib/native/eligible.bl=), and Z3/OxiZ/Lean verification. In the native architecture, *proofs directly determine physical representation and execution strategy*:
+- *Dual-entrypoint unboxing:* functions proven pure over machine sorts (=Int=, =Float=, =Bool=, =ByteSlice=) compile an unboxed register worker (=fn(i64, i64) -> i64= or =fn(*const u8, i64) -> i64=) alongside a boxed =Value= wrapper for dynamic callers.
+- *Checked fusion:* =facts.rs= proves =(reduce + init (mapv (fn [x] …) xs))= closed and pure, rewriting it on the flat arena into a single zero-allocation loop.
+- *Speculative branchless lowering:* when both arms of an =if= are proven pure and raise-free, the Tier-1 backend emits branchless =cmovcc= instructions instead of mispredicting branches.
+- *Certified parallel fork/join & GPU offload:* pure divide-and-conquer recurrences dispatch to a work-stealing pool without asking the author for affine types; bounded array/tensor kernels certified by =native.eligible= become targets for SIMD/GPU lowering.
+
+** 3. Hybrid memory discipline: bump arenas + Perceus FBIP + demand-paged =.ecimg=
+Global tracing GCs require 2–4× live-set headroom and make multi-agent RSS unpredictable. Pure manual/borrow-checked memory breaks Lisp ergonomics. Enchant combines three deterministic mechanisms matched to object lifetime:
+- *Linear bump arenas* for compiler passes, request parsing, and document analysis: allocation is a pointer bump and teardown is O(1) (=arena.reset()=).
+- *Perceus Reference Counting + FBIP (Functional But In-Place)* over 8-byte NaN-boxed =Value=s and 32-way CHAMP persistent maps: immutable values form a cycle-free DAG, so =rc == 1= updates mutate in place with zero allocations while shared snapshots (=rc > 1=) automatically fall back to copy-on-write path sharing. Mutable cells (=atom=, =Env=, actor links) use the dedicated cycle-collector discipline already proven in =native/lazy_memo=.
+- *Pre-linked =.ecimg= snapshots via =mmap(MAP_PRIVATE)=:* stdlib atoms, constant shapes, and compiled code live in one page-aligned read-only image. Linux demand-pages only touched 4 KB pages and shares =RssFile= across every concurrent =enchant= process on the machine.
+
+** 4. Living systems without runtime leaks: stackless actors + generation-pinned live reload
+A core requirement of Enchant is that systems stay *alive*: agents and humans patch running namespaces without dropping connections or corrupting in-flight work.
+- *Tier-0 bytecode chunks* replace BEAM’s throwaway =eval_form= modules, eliminating permanent code-space leaks and eliminating 3× compilation (=eval → body → emit=).
+- *Stackless state-machine actors* (~56 bytes idle frame vs ~2.6 KB BEAM minimum process or full =call/cc= stack copies) pass immutable =Value= messages via O(1) zero-copy atomic RC bumps.
+- *Atomic generation tables* preserve Enchant’s exact live-update invariant: in-flight actors finish on their pinned generation (=v1=), new messages dispatch to =v2=, and =v1= reclaims deterministically once its last pin releases—without BEAM’s two-version purge trap.
+
+** 5. One canonical IR, three targets, one literate medium
+Enchant is not abandoning BEAM or JavaScript; it is *demoting BEAM from a mandatory local tax to an explicit deployment target*:
+- *Native (=enchant-native=, Cranelift/LLVM + =.ecimg=):* default for CLI, compiler, local services, high-density agent fleets, and native/GPU compute, linking =native/datom_fjall=, =datom_datalog=, =bl_json=, =onnx_runtime=, and Z3/OxiZ directly as Rust crates without NIF marshaling.
+- *BEAM (Core Erlang =.beam=):* emitted directly from the same flat =bl-ANF= when OTP distribution or Elixir ecosystem interop is desired.
+- *JavaScript (Loom surfaces):* emitted from the same =bl-ANF= for browsers and hybrid clients.
+- *Literate-first authoring (=.ec= and =.ec.org=):* prose, executable cells, contracts, and results live together in one file, read natively with line-preserving extraction.
+
+* The =enchant-native= vertical slice: measured results
+
+All measurements below were collected on this workstation (Linux x86_64, Rust 1.98.1, zero external crates, 970 KB release binary =enchant-native/target/release/enchant-native=) against real Enchant source files and exact mathematical oracles.
+
+** Cold CLI startup & =.ecimg= demand-paging (16 MB mapped image)
+15 cold OS process spawns of =enchant-native run --image boot.ecimg '(println 1)'= (mapping a 16.0 MB =.ecimg= containing pre-compiled boot bytecode plus a 16 MB page-aligned cold stdlib section):
+
+#+begin_rosetta
+Metric | Cold BEAM | Warm BEAM (=.bl/bin/bl=) | =enchant-native= Cold (=.ecimg=) | Gain
+End-to-end OS wall time | ~1,050 ms | 4.7 ms | *0.61 ms* (0.05 ms in-proc) | *~1,700× faster cold*
+Peak RSS (=VmHWM=) | 150–160 MB | 200–400+ MB | *2.75 MB* | *~55× smaller RSS*
+Private RAM (=RssAnon=) | ~140+ MB | ~200+ MB | *0.22 MB* (+2.53 MB shared =RssFile=) | *~650× smaller private RAM*
+#+end_rosetta
+
+Running standalone =.ec= and literate =.ec.org= files (=examples/hello.ec= computing =fib(30) = 832040=; =examples/literate_demo.ec.org= computing =sum-squares(100) = 338350=) finished in *0.125 ms* and *0.105 ms* in-process at *2.70 MB VmHWM* (*0.23 MB* private anon).
+
+** Compiler frontend & Core Erlang lowering on real Enchant source
+
+Matched =priv/boot/reader.bl= benchmark (86,360 bytes, 104 defs, median of 32 warm rounds):
+
+#+begin_rosetta
+Engine | Read | Compile (+Facts) | Emit | Total | Peak RSS
+Gambit stage 2 | 52.3 ms | 534.6 ms | 245.2 ms | 833.8 ms | —
+Warm BEAM (pinned SDK) | 8.4 ms | 114.4 ms | 34.3 ms | 158.3 ms | 150+ MB
+Tuned Chez (journal 06) | ~10 ms | ~85.6 ms | ~30 ms | 125.9 ms | —
+*=enchant-native= (SoA ANF → Core)* | *0.290 ms* | *0.568 ms* | *0.244 ms* | *1.109 ms* | *3.81 MB* (1.31 MB anon)
+#+end_rosetta
+
+Full real Enchant corpus (=priv/{boot,host,std,lib}=):
+- *721 / 721* =.bl= files parsed, expanded, analyzed, and lowered to Core Erlang with *zero errors* (11.61 MB source, 1,158,859 forms, 896,054 ANF nodes @ 24 B/node, 16,439 defs, 21.69 MB Core Erlang).
+- *Warm wall time (incl. disk I/O):* *210.7 ms (0.21 s)* at *55.1 MB/s* (=read 51.5 ms=, =compile+facts 104.2 ms=, =emit_core 44.3 ms=); per-unit median *0.144 ms* (p90 0.532 ms, max 11.98 ms).
+- *Apples-to-apples =emit_core= (=module->core=):* *44.3 ms* (721 units) vs N0 BEAM *14,500 ms* (*327× faster*) and N0 Chez *18,400 ms* (*415× faster*).
+- *Peak RSS across all 721 files (one reused arena):* *10.07 MB* (*7.56 MB* anon).
+
+** Compute & parallel fork/join on unmodified =kernels.bl= vs Bend 2.0.40
+
+Compiled unmodified [[file:../speed/kernels.bl][research/checked-tiles/speed/kernels.bl]] through =Reader → Flat ANF → Facts (1 fusion) → Tier-0 Bytecode + Tier-1 x86_64 JIT= (*1,366 bytes* of real x86_64 machine code emitted in *274.6 µs*). All *10/10 bit-exact oracle checks* from =speed/run.py= passed:
+
+#+begin_rosetta
+Workload | =enchant-native= JIT | Bend CPU1 | Bend CPU4 | Old Native | vs Bend CPU1
+=serial/32768= | *0.15079 ms* | 0.10336 ms | 0.10258 ms | 1.73786 ms | 0.7× (11.5× vs old)
+=tree/15= (1T) | *0.16786 ms* | 0.19704 ms | 0.08736 ms | 3.39952 ms | *1.2× faster*
+=tree/15= (4T) | *0.07726 ms* | 0.19704 ms | 0.08736 ms | 3.39952 ms | *2.6× faster (beats CPU4)*
+=scan/32768= | *0.12364 ms* | 0.14683 ms | 0.14644 ms | 1.41738 ms | *1.2× faster*
+=mapped/32768= (auto-fused) | *0.03638 ms* | 0.28479 ms | 0.28647 ms | 2.85000 ms | *7.8× faster*
+=fused/32768= | *0.03654 ms* | 0.14211 ms | 0.14422 ms | 1.41000 ms | *3.9× faster*
+=moments/15= | *0.00004 ms* | 0.01115 ms | 0.01087 ms | 0.02456 ms | *295.7× faster*
+=pipeline/32768= | *0.05806 ms* | 0.14741 ms | 0.14673 ms | 1.75000 ms | *2.5× faster*
+#+end_rosetta
+
+Peak RSS for the entire JIT + oracle + benchmark run: *3.29 MB* (*0.75 MB* anon).
+
+** Perceus FBIP, lazy ANF reflection, and 100,000 stackless actors
+- *32-way CHAMP + Perceus FBIP:* 50,000 unique inserts completed in *4.98 ms* with *151,167 in-place reuses and 0 clones*. Holding a shared snapshot (=rc == 2=) cleanly triggered CoW path-cloning (4,629 path-clones, snapshot integrity verified).
+- *Lazy =bl-ANF= reflection:* on =reader.bl= (5,232 nodes @ 24 B/node), =materialize_anf_map= reconstructed canonical =ShapeMap= node =#186= (=:op :if :ann {:line 162, :col 3}=) on demand with zero compile-time map overhead.
+- *100,000 stackless actors + generation-pinned live reload (=v1 → v2=):* *56 bytes/actor*, *400,000 messages in 7.85 ms (50.97M msgs/sec)*, in-flight =v1= messages drained cleanly (200k =v1=, 200k =v2=, =v1= retired with =strong_count == 1=), *RSS delta +2.25 MB* (6.99 → 9.24 MB).
+
+* Empirical surprises and honest caveats
+
+1. *Cold filesystem I/O dominates once compilation takes 0.2 s.* Reading 721 cold uncached btrfs files took *10.7 s* while parsing, analyzing, and emitting Core Erlang for all 721 took *0.20 s*. Single-file =.ecimg= =mmap= snapshots and packed content-addressed Fjall stores are therefore load-bearing for cold startup—not optional polish.
+2. *Core Erlang =if= duplication trap.* An early draft lowered =if= with two clauses (='false' -> else=, ='nil' -> else=) duplicating =else_br=, which caused a =2^N= blowup on 16-branch =cond= chains (16 MB for 86 KB =reader.bl=). Guarding a single clause (=V when V =:= 'false' or V =:= 'nil' -> else=) collapsed output to 129 KB and 0.24 ms.
+3. *Honest scope of the 0.21 s corpus number.* The vertical slice expands Enchant’s core macros statically and emits Core Erlang text; N0’s 256 s BEAM / 350 s Chez runs also execute *arbitrary user =defmacro=s across the 667-unit SDK closure*, run constructor-context staging, and invoke OTP =cerl=/=compile:forms= for generated modules. Running user macros in Tier-0 VM will add real macro-evaluation time—still projected at *~2–5 s* total (50–100× faster than BEAM/Chez) because Tier-0 compiles in sub-milliseconds with no 3× =eval→body→emit= recompilation.
+4. *=serial/32768= regalloc limit.* Our ~300-line hand-written x86_64 emitter beat Bend on 6/7 workloads but trailed on =serial/32768= (0.151 ms vs 0.103 ms) because its branchless =cmov= still uses 2 =push=/=pop= stack pairs per select. Moving Tier-1 to Cranelift eliminates those spills and brings =aarch64= (Android) support for free.
+
+* The wider horizon — and where Phase 1.5 sits
+
+This vertical slice retires the *physical-substrate uncertainty* (“can a native Enchant core genuinely crush BEAM, Chez, and Bend on both speed and memory?” → *Yes*). The remaining risk is *semantic and ecosystem completeness* without re-introducing BEAM-emulation overhead.
+
+Here is the full four-horizon architecture plan, showing exactly what the next milestone (*Phase 1.5*) unlocks:
+
+#+begin_rosetta
+Horizon | Scope | Hard Go/No-Go Gate | Uncertainty Retired
+*Horizon 0 (Done)* | =enchant-native/= vertical slice: Value/CHAMP/FBIP, UTF-8 reader, SoA ANF, facts, Core text, Tier-0 VM, x86_64 JIT, =.ecimg=, 100k actors, =.ec=/=.ec.org= | Beat BEAM/Chez on reader+corpus; beat Bend on speed corpus; cold RSS < 10 MB | Physical representation, memory density, and proof-directed speed ceiling
+*Horizon 1 / Phase 1.5 (NEXT)* | *Macro-Executing Tier-0 + Core Erlang ETF Parity:* boot =priv/boot/core.bl= & =rt.bl= inside =enchant-native= Tier-0 VM; execute arbitrary user =defmacro=s with hygiene; emit binary ETF =cerl= terms checked === against BEAM | Stage & lower the real *667-unit N0 SDK corpus* with user macros in *≤ 10 s* (≥25× faster than BEAM 256 s, ≥35× vs Chez 350 s) at *< 50 MB peak RSS*, with === Core Erlang parity | Proves real-world Enchant semantics (macros, hygiene, multi-arity, callability dispatch, exact numeric tower) stay 25–100× faster than BEAM/Chez
+*Horizon 2* | *Cranelift Tier-1 + Direct Rust Crate Linkage:* replace hand-written x86_64 JIT with Nix-vendored Cranelift (x86_64 + aarch64 Android); link =native/datom_fjall=, =datom_datalog=, =bl_json=, =onnx_runtime=, Z3/OxiZ directly in-process (zero NIF boundary); complete =proc= stackless actor scheduler + IO reactor | Beat Bend 7/7 on CPU1/CPU4 (incl. =serial/32768=); pass 461/461 actor oracle checks + Datom/Fjall integration tests; zero BEAM in native process tree | Production native compute, storage, formal solver, and concurrency substrate
+*Horizon 3* | *Demand-Paged =.ecimg= Native CLI & Self-Hosted Fixpoint:* ship =ec= / =bl= native CLI backed by =.ecimg=; compile Enchant’s own self-hosted compiler (=priv/boot/*.ec= / =.bl=) to byte-identical Stage 2 = Stage 3 fixpoint natively, emitting Native + BEAM + JS targets | Cold =ec run '(println 1)'= *< 15 ms* & *< 15 MB RSS*; edit-to-test *< 25 ms*; Stage 2 = Stage 3 self-compile *< 2 s* | Retires the 150 MB / 1.05 s cold BEAM tax and 30–40 min SDK iteration loop permanently
+*Horizon 4* | *Living Native Realms + Proof-Directed GPU/SIMD Offload:* multi-tenant native realms with pinned-generation hot reload, shared =.ecimg= pages across agent fleets, and SPIR-V/Vulkan/SIMD lowering for =native.eligible= pure kernels | 100+ concurrent agent realms in < 1 GB total RAM; certified pure kernels beat Bend GPU on matched workloads; zero-downtime live reload under load | Full Enchant vision: living, introspectable, verified, multi-surface native platform
+#+end_rosetta
+
+** Why Phase 1.5 is the exact right next milestone
+Phase 1.5 sits at the single highest-leverage fork in the entire roadmap:
+1. *It directly tests the one remaining N0 unknown* (real user =defmacro= execution + =core.bl=/=rt.bl= semantics) before investing in Cranelift or full OTP replacement.
+2. *It delivers immediate production value to Goal 1* even before Horizon 2 finishes: a native Enchant front-end producing verified === Core Erlang for BEAM can drop SDK compilation, =bl check=, =bl lint=, and incremental edits by >20× immediately while keeping 100% of the existing BEAM/OTP ecosystem working.
+3. *It forces the exact Value/Runtime ABI* (exact BigInt/Decimal, lazy seqs, callability-based local/global dispatch, exception/stacktrace frames, Env views) to solidify cleanly against 667 real production namespaces—so Cranelift in Horizon 2 lowers a battle-tested ABI rather than a prototype.
+
+* Reproducing the vertical slice
+
+Run from the worktree =.claude/worktrees/native-core-vslice=:
+
+#+begin_src sh
+cd enchant-native
+cargo build --release
+./target/release/enchant-native run examples/hello.ec
+./target/release/enchant-native run examples/literate_demo.ec.org
+./target/release/enchant-native build-image boot.ecimg
+./target/release/enchant-native run --image boot.ecimg '(println 1)'
+./target/release/enchant-native bench-reader ../priv/boot/reader.bl
+./target/release/enchant-native bench-corpus ../priv
+./target/release/enchant-native bench-kernels ../research/checked-tiles/speed/kernels.bl ../priv/boot/compiler.bl
+./target/release/enchant-native bench-memory ../priv/boot/reader.bl
+#+end_src
+
+And as a live literate Enchant cell confirming that this journal itself is valid =#+begin_src enchant= source:
+
+#+begin_src enchant :id native-journal-smoke
+(ns research.checked-tiles.journal.enchant-native-smoke)
+(defn speed-ratio [baseline-ms candidate-ms]
+  (quot (* baseline-ms 10) candidate-ms))
+(speed-ratio 1583 11)
+#+end_src

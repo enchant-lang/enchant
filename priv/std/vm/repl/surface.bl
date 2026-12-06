@@ -28,7 +28,9 @@
 ;; ── the namespaces a prompt can require ─────────────────────────────────────
 
 (defn- strip-ext [rel]
-  (cond (ends-with? rel ".bl.org") (subs rel 0 (- (count rel) 7))
+  (cond (ends-with? rel ".ec.org") (subs rel 0 (- (count rel) 7))
+        (ends-with? rel ".ec") (subs rel 0 (- (count rel) 3))
+        (ends-with? rel ".bl.org") (subs rel 0 (- (count rel) 7))
         (ends-with? rel ".bl.md") (subs rel 0 (- (count rel) 6))
         (ends-with? rel ".bl") (subs rel 0 (- (count rel) 3))
         :else rel))

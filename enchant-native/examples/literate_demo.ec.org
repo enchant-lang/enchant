@@ -1,0 +1,23 @@
+#+title: Literate Enchant Demo (.ec.org)
+#+date: 2026-12-06
+
+* A literate Enchant program
+
+In Enchant, prose and code live in the same =.ec.org= file. Cells tagged
+=enchant= (or legacy =beam-lisp=) are extracted with exact line preservation
+and executed directly by =enchant-native=.
+
+#+begin_src enchant
+(ns examples.literate-demo)
+
+(defn sum-squares [n]
+  (loop [i n acc 0]
+    (if (< i 1) acc
+      (recur (- i 1) (+ acc (* i i))))))
+#+end_src
+
+And a second cell in the same document calls the first:
+
+#+begin_src enchant
+(println "Hello from literate Enchant (.ec.org)! sum-squares(100) =" (sum-squares 100))
+#+end_src

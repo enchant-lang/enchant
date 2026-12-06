@@ -111,7 +111,7 @@
 (defn- plain-ext-list
   "`@plain_extensions`: extensions whose bytes ARE the program."
   []
-  (list ".bl" ".clj" ".cljc"))
+  (list ".ec" ".bl" ".clj" ".cljc"))
 
 (defn- clojure-prelude-list
   "`@clojure_prelude`: the compat namespaces a `.clj`/`.cljc` source needs
@@ -1442,8 +1442,11 @@
           rest-lines (rest lines)
           trimmed (String/trim line)
           open? (if (erlang/== format :md)
-                  (String/starts_with? trimmed "```beam-lisp")
-                  (String/starts_with? trimmed "#+begin_src beam-lisp"))]
+                  (or (String/starts_with? trimmed "```enchant")
+                      (String/starts_with? trimmed "```beam-lisp"))
+                  (or (String/starts_with? trimmed "#+begin_src enchant")
+                      (String/starts_with? trimmed "#+begin_src ec")
+                      (String/starts_with? trimmed "#+begin_src beam-lisp")))]
       (cond
         open?
         (let [closer (if (erlang/== format :md)
