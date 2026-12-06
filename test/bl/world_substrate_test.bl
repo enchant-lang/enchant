@@ -95,3 +95,17 @@
     (is (fn? (:wrap th)))
     (is (fn? (:blocked th)))
     (is (fn? (:item th)))))
+
+(deftest datom-schedule-valid-time-window-transitions
+  (require '[datom.schedule :as sched])
+  (let [conn (datom/connect [{:db/ident :ev/id :db/valueType :db.type/string :db/unique :db.unique/identity}
+                             {:db/ident :ev/from :db/valueType :db.type/long}
+                             {:db/ident :ev/to :db/valueType :db.type/long}])
+        spec {:id-attr :ev/id :from-attr :ev/from :to-attr :ev/to}]
+    (datom/transact! conn [{:db/id -1 :ev/id "g1" :ev/from 1000 :ev/to 2000}])
+    (let [s0 (sched/evaluate (datom/db conn) {} spec 500)
+          s1 (sched/evaluate (datom/db conn) (:states s0) spec 1500)
+          s2 (sched/evaluate (datom/db conn) (:states s1) spec 2500)]
+      (is (= [] (:entered s0)))
+      (is (= ["g1"] (mapv :id (:entered s1))))
+      (is (= ["g1"] (mapv :id (:exited s2)))))))
