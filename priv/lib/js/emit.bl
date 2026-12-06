@@ -422,7 +422,9 @@
     [:persistent_term :get 2] [:erlang :function_exported 3]
     [:Elixir.BeamLisp.LazySeq :lazy? 1]
     [:Elixir.BeamLisp.Set :new 1] [:Elixir.BeamLisp.Set :count 1]
-    [:Elixir.BeamLisp.Set :member? 2] [:Elixir.BeamLisp.Set :conj 2] [:Elixir.BeamLisp.Set :disj 2]})
+    [:Elixir.BeamLisp.Set :member? 2] [:Elixir.BeamLisp.Set :conj 2] [:Elixir.BeamLisp.Set :disj 2]
+    [:Elixir.Exception :normalize 3] [:erlang :raise 3]
+    [:Elixir.BeamLisp.Refs :atom 1]})
 
 (defn- intrinsic-js
   "The inline JS for remote [m f] over argument expressions `vals`, or nil."
@@ -472,6 +474,17 @@
               [a b] (:vals all)
               op (if (contains? #{:== :=:=} f) " === " " !== ")]
           (finish {:lines (:lines all) :val (str "(" a op b ")")} ctx))
+      ; `(rt/hash_key lit)` on int/string/keyword/boolean/nil is proven identity in rt.bl
+      (and (= m rt-mod) (or (= f :hash_key) (= f :hash-key)) (= 1 (count args))
+           (let [n (first args)]
+             (and (= :lit (:op n))
+                  (let [v (:val n)]
+                    (or (erlang/is_integer v) (erlang/is_binary v) (keyword? v) (= v true) (= v false) (nil? v))))))
+        (emit (first args) ctx)
+      ; `(BeamLisp.Set/new ())` is the singleton empty set constant
+      (and (= m :Elixir.BeamLisp.Set) (= f :new) (= 1 (count args))
+           (= :enil (:op (first args))))
+        (finish {:lines (list) :val "R.EMPTY_SET"} ctx)
       ; `(rt/eqv x "foo")` / `(rt/eqv x true)` / `(rt/eqv x :kw)`: scalar literals only
       ; equal identical JS values (never a LazySeq or collection), so direct === is exact.
       (and (= m rt-mod) (= f :eqv) (= 2 (count args))
@@ -739,24 +752,48 @@
       {:lines (line-parts (:lines init) (list (str "const " (local-name (:name node)) " = " (:val init) ";")) (:lines body))
        :val (:val body)})))
 
+(defn- bool-anf?
+  "True when ANF node `n` is guaranteed to produce a JS boolean (true/false),
+   so `R.truthy(...)` is redundant."
+  [n]
+  (let [op (:op n)]
+    (cond
+      (= op :lit) (or (= true (:val n)) (= false (:val n)))
+      (= op :arith) (contains? #{:lt :gt :le :ge :num_eq} (:fun n))
+      (= op :remote)
+        (let [m (:mod n) f (:fun n)]
+          (or (and (= m :erlang)
+                   (contains? #{:== :=:= :/= :=/= :< :> :=< :>= :not
+                                :is_atom :is_binary :is_boolean :is_float :is_function
+                                :is_integer :is_list :is_map :is_number :is_tuple} f))
+              (and (= m rt-mod) (= f :eqv))))
+      :else false)))
+
 (defn- emit-if [node ctx]
-  (let [t (emit (:test node) (expr-ctx ctx))]
-    (if (nil? (:dest ctx))
-      ; value position: a ternary when both arms are pure expressions
-      (let [th (emit (:then node) ctx) el (emit (:else node) ctx)]
-        (if (and (empty? (:lines th)) (empty? (:lines el)))
-          {:lines (:lines t) :val (str "(R.truthy(" (:val t) ") ? " (:val th) " : " (:val el) ")")}
-          (let [o (open-dest ctx)
-                c2 (to ctx (:dest o))
-                th (emit (:then node) c2) el (emit (:else node) c2)]
-            {:lines (line-parts (:lines t) (:pre o)
-                            (list (str "if (R.truthy(" (:val t) ")) {")) (:lines th) (list "} else {") (:lines el) (list "}")
-                            (:close o))
-             :val (:val o)})))
-      (let [th (emit (:then node) ctx) el (emit (:else node) ctx)]
-        {:lines (line-parts (:lines t)
-                        (list (str "if (R.truthy(" (:val t) ")) {")) (:lines th) (list "} else {") (:lines el) (list "}"))
-         :val nil}))))
+  (let [test-node (:test node)]
+    (if (= :lit (:op test-node))
+      (let [v (:val test-node)]
+        (if (and (some? v) (not= false v))
+          (emit (:then node) ctx)
+          (emit (:else node) ctx)))
+      (let [t (emit test-node (expr-ctx ctx))
+            cond-js (if (bool-anf? test-node) (:val t) (str "R.truthy(" (:val t) ")"))]
+        (if (nil? (:dest ctx))
+          ; value position: a ternary when both arms are pure expressions
+          (let [th (emit (:then node) ctx) el (emit (:else node) ctx)]
+            (if (and (empty? (:lines th)) (empty? (:lines el)))
+              {:lines (:lines t) :val (str "(" cond-js " ? " (:val th) " : " (:val el) ")")}
+              (let [o (open-dest ctx)
+                    c2 (to ctx (:dest o))
+                    th (emit (:then node) c2) el (emit (:else node) c2)]
+                {:lines (line-parts (:lines t) (:pre o)
+                                (list (str "if (" cond-js ") {")) (:lines th) (list "} else {") (:lines el) (list "}")
+                                (:close o))
+                 :val (:val o)})))
+          (let [th (emit (:then node) ctx) el (emit (:else node) ctx)]
+            {:lines (line-parts (:lines t)
+                            (list (str "if (" cond-js ") {")) (:lines th) (list "} else {") (:lines el) (list "}"))
+             :val nil}))))))
 
 (defn- emit-do [node ctx]
   (let [stmts (:stmts node) n (count stmts)
@@ -907,7 +944,9 @@
         (if (ir/blfn-value? node) (emit-blfn node ctx)
           (let [r (emit-all (:elems node) ctx)] (finish {:lines (:lines r) :val (str "R.tup([" (join ", " (:vals r)) "])")} ctx)))
       (= op :map)
-        (call-js "R.hashMap" (emit-all (flat-lines (fn [p] [(first p) (second p)]) (:pairs node)) ctx) ctx)
+        (if (empty? (:pairs node))
+          (finish {:lines (list) :val "R.EMPTY_MAP"} ctx)
+          (call-js "R.hashMap" (emit-all (flat-lines (fn [p] [(first p) (second p)]) (:pairs node)) ctx) ctx))
       (= op :cons)
         (let [items (ir/cons-args node)
               tail (loop [n node] (if (= :cons (:op n)) (recur (:tail n)) n))]
@@ -917,7 +956,10 @@
       (= op :enil) (finish {:lines (list) :val "R.EMPTY"} ctx)
       (= op :struct)
         (if (= :Elixir.BeamLisp.Vector (:mod node))
-          (call-js "R.vec" (emit-all (:elems (second (first (:fields node)))) ctx) ctx)
+          (let [elems (:elems (second (first (:fields node))))]
+            (if (empty? elems)
+              (finish {:lines (list) :val "R.EMPTY_VEC"} ctx)
+              (call-js "R.vec" (emit-all elems ctx) ctx)))
           (throw (ex-info (str "js.emit: struct " (:mod node) " is not in the sync profile") {:node node}))))))
 
 ; Selection returns only a branch index and its bindings. Execute the body in

@@ -5,7 +5,7 @@
     :is_boolean :is_float :is_function :is_integer :is_list :is_map :is_number
     :is_tuple :tuple_size :element :map_size :byte_size :length :hd :tl
     :== :=== :/= :=/= :< :> :=< :>= :not :and :or :xor
-    :iolist_to_binary :tuple_to_list :integer_to_binary :++ :list_to_tuple :function_exported})
+    :iolist_to_binary :tuple_to_list :integer_to_binary :++ :list_to_tuple :function_exported :raise})
 (def nonblocking-leaves
   #{[:maps :new] [:maps :put] [:maps :remove] [:maps :get]
     [:lists :reverse]
@@ -17,7 +17,11 @@
     [:Elixir.BeamLisp.Vector :count] [:Elixir.BeamLisp.Vector :nth]
     [:Elixir.BeamLisp.Vector :new] [:Elixir.BeamLisp.Vector :to_list]
     [:Elixir.BeamLisp.Vector :conj] [:Elixir.BeamLisp.Vector :assoc]
-    [:Elixir.BeamLisp.Set :to_list]
+    [:Elixir.BeamLisp.Set :to_list] [:Elixir.BeamLisp.Set :new] [:Elixir.BeamLisp.Set :count]
+    [:Elixir.BeamLisp.Set :member?] [:Elixir.BeamLisp.Set :conj] [:Elixir.BeamLisp.Set :disj]
+    [:Elixir.BeamLisp.LazySeq :lazy?]
+    [:Elixir.BeamLisp.Refs :atom]
+    [:Elixir.Exception :normalize]
     [:Elixir.BeamLisp.LazySeq :chunk_size]
     [:Elixir.String :trim] [:Elixir.String :split] [:Elixir.String :downcase]
     [:Elixir.String :upcase] [:Elixir.String :starts_with?] [:Elixir.String :ends_with?]

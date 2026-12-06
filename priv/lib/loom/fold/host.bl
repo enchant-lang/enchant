@@ -100,7 +100,7 @@
          :tone (carry/kw-name (or (:tone res) :accent))
          :count (or (:count res) 0)
          :accepted (bl->js (mapv (fn [c] (if (set? (:traits c)) (update c :traits vec) c)) (or (:accepted res) [])))
-         :modifiers (or mods-js #js {})}))
+         :modifiers (bl->js mods)}))
 
 (defn install-carry-resolver!
   "Publish `loom.motif.carry.match` onto `globalThis.__loomCarryResolve`."
@@ -284,6 +284,138 @@
                       :else            (str "in " (js/Math.round (/ diff-m 1440)) "d"))]
             (set! (.-textContent el) txt)))))))
 
+
+;; ── Range selection (shift-click across [data-range]) ───────────────
+
+(defn- commit-value! [scope value]
+  (when-let [input (.querySelector scope "input[data-commit]")]
+    (set! (.-value input) value)
+    (try (.dispatchEvent input (js/Event. "change" #js {:bubbles true})) (catch _ nil))
+    true))
+
+(def ^:private range-anchor (atom nil))
+
+(defn- handle-range-click! [e]
+  (let [t (.-target e)
+        box (when (and t (.-closest t)) (.closest t "[data-range]"))]
+    (when box
+      (when-let [root (or (.closest box "[data-fold]") (.closest box "[data-ranges]"))]
+        (let [nodes (.querySelectorAll root "[data-range]")
+              boxes (let [v (atom [])]
+                      (dotimes [i (.-length nodes)] (swap! v conj (aget nodes i)))
+                      @v)
+              ak @range-anchor
+              anchor-idx (when ak
+                           (loop [i 0]
+                             (cond
+                               (>= i (count boxes)) -1
+                               (= ak (.getAttribute (nth boxes i) "data-range")) i
+                               :else (recur (inc i)))))
+              cur-idx (loop [i 0]
+                        (cond
+                          (>= i (count boxes)) -1
+                          (= box (nth boxes i)) i
+                          :else (recur (inc i))))]
+          (when (and (= true (.-shiftKey e)) (some? anchor-idx) (>= anchor-idx 0) (>= cur-idx 0))
+            (.preventDefault e)
+            (.stopPropagation e)
+            (let [lo (min anchor-idx cur-idx)
+                  hi (max anchor-idx cur-idx)
+                  on? (not= "true" (.getAttribute box "aria-checked"))
+                  span (set (map (fn [i] (.getAttribute (nth boxes i) "data-range")) (range lo (+ hi 1))))
+                  now (filterv (fn [el] (= "true" (.getAttribute el "aria-checked"))) boxes)
+                  now-keys (mapv (fn [el] (.getAttribute el "data-range")) now)
+                  next-keys (if on?
+                              (vec (distinct (concat now-keys (map (fn [i] (.getAttribute (nth boxes i) "data-range")) (range lo (+ hi 1))))))
+                              (filterv (fn [k] (not (contains? span k))) now-keys))]
+              (commit-value! root (join "," next-keys))))
+          (reset! range-anchor (.getAttribute box "data-range")))))))
+
+;; ── Toast auto-dismiss (hover/focus pause) & live:fault banner ───────
+
+(defn- time-toast! [el]
+  (when (and el (not= true (.-__timed el)))
+    (set! (.-__timed el) true)
+    (let [ttl-attr (.getAttribute el "data-ttl")
+          ttl (if (and ttl-attr (not= "" ttl-attr)) (js/Number ttl-attr) 6000)
+          left (atom (if (or (js/Number.isNaN ttl) (<= ttl 0)) 6000 ttl))
+          since (atom (js/Date.now))
+          timer (atom nil)
+          run! (fn []
+                 (reset! since (js/Date.now))
+                 (.removeAttribute el "data-paused")
+                 (reset! timer (js/setTimeout (fn [] (.setAttribute el "data-gone" "")) @left)))
+          hold! (fn []
+                  (when @timer (js/clearTimeout @timer))
+                  (reset! left (max 0 (- @left (- (js/Date.now) @since))))
+                  (.setAttribute el "data-paused" ""))]
+      (.addEventListener el "pointerenter" hold!)
+      (.addEventListener el "pointerleave" run!)
+      (.addEventListener el "focusin" hold!)
+      (.addEventListener el "focusout" run!)
+      (run!))))
+
+(defn- scan-toasts! [doc]
+  (when (and doc (.-querySelectorAll doc))
+    (let [els (.querySelectorAll doc "[data-toast]:not([data-gone])")]
+      (dotimes [i (.-length els)]
+        (time-toast! (aget els i))))))
+
+(defn- handle-live-fault! [doc e]
+  (let [detail (.-detail e)
+        phase (when detail (.-phase detail))
+        existing (.getElementById doc "loom-fault")]
+    (if (not phase)
+      (when existing (.remove existing))
+      (when-not existing
+        (let [stack (.createElement doc "section")
+              toast (.createElement doc "div")
+              msg (.createElement doc "span")]
+          (set! (.-id stack) "loom-fault")
+          (.setAttribute stack "data-part" "toast-stack")
+          (.setAttribute stack "aria-label" "Messages")
+          (.setAttribute toast "data-part" "toast")
+          (.setAttribute toast "role" "alert")
+          (.setAttribute toast "data-tone" "danger")
+          (.setAttribute msg "data-part" "hint")
+          (set! (.-color (.-style msg)) "inherit")
+          (set! (.-textContent msg)
+                (if (= phase "mount")
+                  "This page could not be drawn. Change what you just did, or reload."
+                  "That change could not be shown. The page keeps what it last showed; change what you just did to continue."))
+          (.appendChild toast msg)
+          (.appendChild stack toast)
+          (when (.-body doc) (.appendChild (.-body doc) stack)))))))
+
+;; ── [data-enter] inline suggestion navigation (IME-safe) ─────────────
+
+(defn- handle-enter-keydown! [e]
+  (let [t (.-target e)]
+    (when (and t (.-closest t) (.closest t "[data-enter]"))
+      (let [composing? (or (= true (.-isComposing e)) (= 229 (.-keyCode e)))
+            k (.-key e)
+            root (.closest t "[data-enter]")]
+        (when-not composing?
+          (let [sugs (.querySelectorAll root "[data-suggestion]")
+                n (.-length sugs)]
+            (when (> n 0)
+              (let [els (let [v (atom [])] (dotimes [i n] (swap! v conj (aget sugs i))) @v)
+                    cur (cursor-index els)]
+                (cond
+                  (= k "ArrowDown")
+                    (do (.preventDefault e)
+                        (set-cursor! els (if (< cur 0) 0 (mod (+ cur 1) n))))
+                  (= k "ArrowUp")
+                    (do (.preventDefault e)
+                        (set-cursor! els (if (<= cur 0) (- n 1) (- cur 1))))
+                  (= k "Tab")
+                    (when (>= cur 0)
+                      (.preventDefault e)
+                      (let [picked (nth els cur)
+                            v (or (.getAttribute picked "data-value") (.-textContent picked) "")]
+                        (set! (.-value t) v)
+                        (try (.dispatchEvent t (js/Event. "input" #js {:bubbles true})) (catch _ nil)))))))))))))
+
 ;; ── Entry point ──────────────────────────────────────────────────────
 
 (defn boot!
@@ -295,11 +427,15 @@
      (set! (.-__loomFoldHost doc) true)
      (.addEventListener doc "keydown" (fn [e] (handle-fold-keydown! doc e)))
      (.addEventListener doc "keydown" (fn [e] (handle-shortcut-and-keys! doc e)))
+     (.addEventListener doc "keydown" (fn [e] (handle-enter-keydown! e)))
+     (.addEventListener doc "click" (fn [e] (handle-range-click! e)) true)
      (.addEventListener doc "click" (fn [e] (handle-click! doc e)))
      (.addEventListener doc "input" (fn [e] (handle-input! e)))
-     (.addEventListener doc "live:mount" (fn [] (tick-deadlines! doc)))
-     (.addEventListener doc "live:patch" (fn [] (tick-deadlines! doc)))
+     (.addEventListener doc "live:fault" (fn [e] (handle-live-fault! doc e)))
+     (.addEventListener doc "live:mount" (fn [] (tick-deadlines! doc) (scan-toasts! doc)))
+     (.addEventListener doc "live:patch" (fn [] (tick-deadlines! doc) (scan-toasts! doc)))
      (tick-deadlines! doc)
+     (scan-toasts! doc)
      (try (js/setInterval (fn [] (tick-deadlines! doc)) 30000) (catch _ nil)))
    :loom-fold-host-booted))
 
