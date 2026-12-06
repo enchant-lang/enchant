@@ -1,0 +1,690 @@
+//! Enchant Native Core — Vertical Slice (`bl-native`)
+//!
+//! Proves all four pillars of the proposed native architecture end-to-end:
+//!   1. 64-bit NaN-boxed Value + ShapeMap + 32-way CHAMP + Perceus FBIP reuse
+//!   2. Zero-copy UTF-8 Reader + Flat SoA bl-ANF Arena + Lazy Canonical Map View + Core Erlang emitter
+//!   3. Proof-directed Fact Pass + Map/Fold Fusion + Tier-0 Bytecode VM + Tier-1 x86_64 Native JIT
+//!      with Work-Stealing Fork/Join on unmodified `research/checked-tiles/speed/kernels.bl`
+//!   4. Pre-linked demand-paged `.blimg` mmap snapshot + 64-byte Stackless Actors with Live Reload
+
+mod actor;
+mod anf;
+mod facts;
+mod image;
+mod jit_x64;
+mod lower_core;
+mod mem;
+mod reader;
+mod value;
+mod vm;
+
+use anf::{materialize_anf_map, AnfArena, AnfShapes, Compiler};
+use facts::FactTable;
+use image::{write_image, MappedImage};
+use jit_x64::jit_compile_fn;
+use lower_core::CoreEmitter;
+use mem::MemStats;
+use reader::{LineIndex, Reader, ReaderArena};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use value::{fbip_stats, reset_fbip_counters, Value};
+use vm::{compile_bytecode, Vm};
+
+fn collect_bl_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut items: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        items.sort();
+        for p in items {
+            if p.is_dir() {
+                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                    if name == "seed" || name.starts_with('.') {
+                        continue;
+                    }
+                }
+                collect_bl_files(&p, out);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("bl") {
+                out.push(p);
+            }
+        }
+    }
+}
+
+fn cmd_build_image(out_path: &Path) -> Result<(), String> {
+    let t0 = Instant::now();
+    // Minimal boot prelude compiled into Tier-0 bytecode
+    let boot_src = br#"
+(ns boot.core)
+(defn add1 [x] (+ x 1))
+(defn square [x] (* x x))
+"#;
+    let mut r_arena = ReaderArena::new();
+    let forms = Reader::read_all(boot_src, &mut r_arena).map_err(|e| e.msg)?;
+    let mut a_arena = AnfArena::new();
+    let unit = Compiler::compile_unit(boot_src, &r_arena, &forms, &mut a_arena);
+    let bc = compile_bytecode(&a_arena, &unit);
+
+    // Append a 16 MB page-aligned cold stdlib payload (simulating the full 667-unit stdlib
+    // in a real `.blimg`) so we can empirically prove Linux demand-paging keeps cold RSS tiny!
+    let cold_stdlib = vec![0xA5u8; 16 * 1024 * 1024];
+    let bytes = write_image(out_path, &[bc], &cold_stdlib)?;
+    println!(
+        "Built .blimg at {} ({:.2} MB incl. 16 MB cold stdlib payload) in {:.2} ms",
+        out_path.display(),
+        bytes as f64 / (1024.0 * 1024.0),
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(())
+}
+
+fn cmd_run(image_path: Option<&Path>, expr: &str) -> Result<(), String> {
+    let t0 = Instant::now();
+    let mut mapped_info = String::from("no-image");
+    let _img = if let Some(p) = image_path {
+        let img = MappedImage::open(p)?;
+        let (atoms, mods) = img.load_boot()?;
+        mapped_info = format!(
+            "mmap {:.1} MB ({} atoms, {} boot mods)",
+            img.size_bytes() as f64 / (1024.0 * 1024.0),
+            atoms,
+            mods.len()
+        );
+        Some(img)
+    } else {
+        None
+    };
+
+    let src = expr.as_bytes();
+    let mut r_arena = ReaderArena::new();
+    let forms = Reader::read_all(src, &mut r_arena).map_err(|e| e.msg)?;
+    let mut a_arena = AnfArena::new();
+    let unit = Compiler::compile_unit(src, &r_arena, &forms, &mut a_arena);
+    let bc = compile_bytecode(&a_arena, &unit);
+
+    let mut vm = Vm::new(false);
+    if let Some(init_id) = bc.init_fn {
+        let _ = vm.call(&bc, init_id, &[]);
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let mem = MemStats::read_self();
+    eprintln!(
+        "[bl-native run] {} | wall={:.3} ms | VmHWM={:.2} MB | VmRSS={:.2} MB (anon={:.2} MB, shared-file={:.2} MB)",
+        mapped_info,
+        elapsed_ms,
+        mem.hwm_mb(),
+        mem.rss_mb(),
+        mem.anon_mb(),
+        mem.file_mb()
+    );
+    Ok(())
+}
+
+fn cmd_bench_reader(path: &Path) -> Result<(), String> {
+    let src = fs::read(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
+    let mut r_arena = ReaderArena::new();
+    let mut a_arena = AnfArena::new();
+    let mut core = CoreEmitter::new();
+
+    // Warmup
+    for _ in 0..5 {
+        r_arena.reset();
+        a_arena.reset();
+        let forms = Reader::read_all(&src, &mut r_arena).map_err(|e| e.msg)?;
+        let unit = Compiler::compile_unit(&src, &r_arena, &forms, &mut a_arena);
+        let _facts = FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
+        let _ = core.emit_unit(&a_arena, &unit);
+    }
+
+    let rounds = 32;
+    let mut read_ms = Vec::with_capacity(rounds);
+    let mut compile_ms = Vec::with_capacity(rounds);
+    let mut emit_ms = Vec::with_capacity(rounds);
+    let mut total_ms = Vec::with_capacity(rounds);
+    let mut last_forms = 0;
+    let mut last_nodes = 0;
+    let mut last_defs = 0;
+    let mut last_core_bytes = 0;
+
+    for _ in 0..rounds {
+        r_arena.reset();
+        a_arena.reset();
+
+        let t0 = Instant::now();
+        let forms = Reader::read_all(&src, &mut r_arena).map_err(|e| e.msg)?;
+        let t1 = Instant::now();
+        let unit = Compiler::compile_unit(&src, &r_arena, &forms, &mut a_arena);
+        let _facts = FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
+        let t2 = Instant::now();
+        let bytes = core.emit_unit(&a_arena, &unit);
+        let t3 = Instant::now();
+
+        read_ms.push((t1 - t0).as_secs_f64() * 1000.0);
+        compile_ms.push((t2 - t1).as_secs_f64() * 1000.0);
+        emit_ms.push((t3 - t2).as_secs_f64() * 1000.0);
+        total_ms.push((t3 - t0).as_secs_f64() * 1000.0);
+
+        last_forms = unit.forms_read;
+        last_nodes = unit.nodes_emitted;
+        last_defs = unit.defs.len();
+        last_core_bytes = bytes;
+    }
+
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let mr = median(&mut read_ms);
+    let mc = median(&mut compile_ms);
+    let me = median(&mut emit_ms);
+    let mt = median(&mut total_ms);
+    let mem = MemStats::read_self();
+
+    println!("=== Matched Reader Benchmark ({}, {} bytes, {} defs) ===", path.display(), src.len(), last_defs);
+    println!("Forms read: {} | Flat ANF nodes: {} ({} B/node) | Core Erlang emitted: {} bytes",
+        last_forms, last_nodes, std::mem::size_of::<anf::AnfNode>(), last_core_bytes);
+    println!("Median over {} rounds: read={:.3} ms | compile+facts={:.3} ms | emit_core={:.3} ms | TOTAL={:.3} ms",
+        rounds, mr, mc, me, mt);
+    println!("Speedup vs recorded baselines on priv/boot/reader.bl:");
+    println!("  vs Gambit (833.8 ms):     {:.1}x faster", 833.8 / mt);
+    println!("  vs Warm BEAM (158.3 ms):  {:.1}x faster", 158.3 / mt);
+    println!("  vs Chez tuned (125.9 ms): {:.1}x faster", 125.9 / mt);
+    println!("Memory: VmHWM={:.2} MB | VmRSS={:.2} MB (anon={:.2} MB)",
+        mem.hwm_mb(), mem.rss_mb(), mem.anon_mb());
+    Ok(())
+}
+
+fn cmd_bench_corpus(root: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    for sub in ["boot", "host", "std", "lib"] {
+        let p = root.join(sub);
+        if p.exists() {
+            collect_bl_files(&p, &mut files);
+        }
+    }
+    if files.is_empty() {
+        collect_bl_files(root, &mut files);
+    }
+
+    // Pre-read file contents into memory (or read on the fly—let's measure BOTH disk+compile!)
+    let mut r_arena = ReaderArena::new();
+    let mut a_arena = AnfArena::new();
+    let mut core = CoreEmitter::new();
+
+    let t_wall = Instant::now();
+    let mut ok_count = 0usize;
+    let mut err_files: Vec<(PathBuf, String)> = Vec::new();
+    let mut total_src_bytes = 0usize;
+    let mut total_forms = 0usize;
+    let mut total_nodes = 0usize;
+    let mut total_defs = 0usize;
+    let mut total_core_bytes = 0usize;
+    let mut per_unit_ms = Vec::with_capacity(files.len());
+    let mut read_total_ms = 0.0f64;
+    let mut compile_total_ms = 0.0f64;
+    let mut emit_total_ms = 0.0f64;
+
+    for path in &files {
+        let src = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                err_files.push((path.clone(), e.to_string()));
+                continue;
+            }
+        };
+        total_src_bytes += src.len();
+        r_arena.reset();
+        a_arena.reset();
+
+        let u0 = Instant::now();
+        let forms = match Reader::read_all(&src, &mut r_arena) {
+            Ok(f) => f,
+            Err(e) => {
+                let li = LineIndex::build(&src);
+                let (ln, col) = li.line_col(e.offset);
+                err_files.push((path.clone(), format!("{}:{}: {}", ln, col, e.msg)));
+                continue;
+            }
+        };
+        let u1 = Instant::now();
+        let unit = Compiler::compile_unit(&src, &r_arena, &forms, &mut a_arena);
+        let _facts = FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
+        let u2 = Instant::now();
+        let cbytes = core.emit_unit(&a_arena, &unit);
+        let u3 = Instant::now();
+
+        let rms = (u1 - u0).as_secs_f64() * 1000.0;
+        let cms = (u2 - u1).as_secs_f64() * 1000.0;
+        let ems = (u3 - u2).as_secs_f64() * 1000.0;
+        read_total_ms += rms;
+        compile_total_ms += cms;
+        emit_total_ms += ems;
+        per_unit_ms.push(rms + cms + ems);
+
+        total_forms += unit.forms_read;
+        total_nodes += unit.nodes_emitted;
+        total_defs += unit.defs.len();
+        total_core_bytes += cbytes;
+        ok_count += 1;
+    }
+
+    let wall_ms = t_wall.elapsed().as_secs_f64() * 1000.0;
+    per_unit_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let med_ms = per_unit_ms.get(per_unit_ms.len() / 2).copied().unwrap_or(0.0);
+    let p90_ms = per_unit_ms
+        .get((per_unit_ms.len() * 9) / 10)
+        .copied()
+        .unwrap_or(0.0);
+    let max_ms = per_unit_ms.last().copied().unwrap_or(0.0);
+    let mem = MemStats::read_self();
+
+    println!("=== Real Enchant Corpus Front-to-Core Benchmark ({}) ===", root.display());
+    println!(
+        "Files parsed & lowered: {}/{} ({:.2} MB source, {} forms, {} ANF nodes, {} defs, {:.2} MB Core Erlang)",
+        ok_count,
+        files.len(),
+        total_src_bytes as f64 / (1024.0 * 1024.0),
+        total_forms,
+        total_nodes,
+        total_defs,
+        total_core_bytes as f64 / (1024.0 * 1024.0),
+    );
+    if !err_files.is_empty() {
+        println!("Parse errors ({}):", err_files.len());
+        for (p, m) in err_files.iter().take(10) {
+            println!("  {}: {}", p.display(), m);
+        }
+    }
+    println!(
+        "Total wall (incl. disk I/O): {:.1} ms ({:.2} s) | throughput: {:.1} MB/s",
+        wall_ms,
+        wall_ms / 1000.0,
+        (total_src_bytes as f64 / (1024.0 * 1024.0)) / (wall_ms / 1000.0)
+    );
+    println!(
+        "Phase breakdown: read={:.1} ms | compile+facts={:.1} ms | emit_core={:.1} ms",
+        read_total_ms, compile_total_ms, emit_total_ms
+    );
+    println!(
+        "Per-unit latency: median={:.3} ms | p90={:.3} ms | max={:.3} ms",
+        med_ms, p90_ms, max_ms
+    );
+    println!("Reference N0 comparison (note: N0 also runs full SDK staging/macro closure; this measures pure front-to-Core):");
+    println!("  N0 BEAM lower alone (module->core, 667 units): 14,500 ms -> native emit_core: {:.1} ms ({:.1}x faster)",
+        emit_total_ms, 14500.0 / emit_total_ms.max(0.001));
+    println!("  N0 Chez lower alone (module->core, 667 units): 18,400 ms -> native emit_core: {:.1} ms ({:.1}x faster)",
+        emit_total_ms, 18400.0 / emit_total_ms.max(0.001));
+    println!("  N0 BEAM total front-to-Core (667 units): 256,400 ms (median 184.5 ms/unit)");
+    println!("  N0 Chez total front-to-Core (667 units): 349,800 ms (median 316.8 ms/unit)");
+    println!(
+        "Memory (ALL {} files reused ONE arena!): VmHWM={:.2} MB | VmRSS={:.2} MB (anon={:.2} MB)",
+        ok_count,
+        mem.hwm_mb(),
+        mem.rss_mb(),
+        mem.anon_mb()
+    );
+    Ok(())
+}
+
+// ============================================================================
+// Speed Corpus Oracle & Tier-0 / Tier-1 Native JIT Benchmark (vs Bend!)
+// ============================================================================
+
+fn comb(n: usize, k: usize) -> i64 {
+    let k = k.min(n - k);
+    let mut res = 1i128;
+    for i in 0..k {
+        res = res * ((n - i) as i128) / ((i + 1) as i128);
+    }
+    res as i64
+}
+
+fn oracle_serial(n: i64, seed: i64) -> i64 {
+    let mut v = seed;
+    for _ in 0..n {
+        v = (3 * v + 1) % 65521;
+    }
+    v
+}
+
+fn oracle_tree(depth: usize, seed: i64) -> i64 {
+    (0..=depth)
+        .map(|i| comb(depth, i) * ((seed + i as i64).pow(2) + 1))
+        .sum()
+}
+
+fn oracle_scan(data: &[u8]) -> i64 {
+    let mut runs = 0i64;
+    let mut inside = false;
+    for &b in data {
+        let digit = b >= b'0' && b <= b'9';
+        if digit && !inside {
+            runs += 1;
+        }
+        inside = digit;
+    }
+    runs
+}
+
+fn oracle_mapped(data: &[u8]) -> i64 {
+    data.iter().map(|&x| (x as i64 + 255) / 2).sum()
+}
+
+fn oracle_pipeline(data: &[u8], seed: i64) -> i64 {
+    let mut acc = seed;
+    for &x in data {
+        let y = (3 * (x as i64) + 7) % 256;
+        if y < 128 {
+            acc += y;
+        }
+    }
+    acc
+}
+
+fn cmd_bench_kernels(kernels_path: &Path, compiler_bl_path: &Path) -> Result<(), String> {
+    let src = fs::read(kernels_path)
+        .map_err(|e| format!("read {}: {}", kernels_path.display(), e))?;
+    let corpus = fs::read(compiler_bl_path)
+        .map_err(|e| format!("read {}: {}", compiler_bl_path.display(), e))?;
+
+    let t_comp = Instant::now();
+    let mut r_arena = ReaderArena::new();
+    let forms = Reader::read_all(&src, &mut r_arena).map_err(|e| e.msg)?;
+    let mut a_arena = AnfArena::new();
+    let unit = Compiler::compile_unit(&src, &r_arena, &forms, &mut a_arena);
+    let fact_table = FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
+    let bc_mod = compile_bytecode(&a_arena, &unit);
+
+    let mut jits = std::collections::HashMap::new();
+    let mut total_code_bytes = 0usize;
+    for s in &fact_table.summaries {
+        match jit_compile_fn(&a_arena, s) {
+            Ok(jf) => {
+                total_code_bytes += jf.code_bytes;
+                jits.insert(s.name.clone(), jf);
+            }
+            Err(e) => {
+                println!("  [note] {} stayed on Tier-0 VM: {}", s.name, e);
+            }
+        }
+    }
+    let compile_us = t_comp.elapsed().as_secs_f64() * 1e6;
+
+    println!(
+        "=== Speed Corpus on UNMODIFIED {} (vs Bend 2.0.40 & Enchant BEAM/Gambit) ===",
+        kernels_path.display()
+    );
+    println!(
+        "Read -> Flat ANF -> Facts ({} fusion(s)) -> Tier-0 Bytecode + Tier-1 x86_64 JIT ({} fns, {} B machine code): {:.1} us",
+        fact_table.fusions_applied,
+        jits.len(),
+        total_code_bytes,
+        compile_us
+    );
+    for s in &fact_table.summaries {
+        println!(
+            "  fn {:<10} params={:<28} ret={:?} pure={} unbox={} fork_join={} fused={}",
+            s.name,
+            format!("{:?}", s.param_tags),
+            s.ret_tag,
+            s.pure,
+            s.unbox_eligible,
+            s.parallel_fork_join,
+            s.fused_map_fold
+        );
+    }
+
+    // Exact inputs from research/checked-tiles/speed/run.py
+    let seed = 17i64;
+    let n_bytes = 32768usize;
+    let scan_start = (seed as usize) * 43;
+    let scan_data = &corpus[scan_start..scan_start + n_bytes];
+    let byte_data: Vec<u8> = (0..n_bytes)
+        .map(|i| (((i % 256) * 37 + seed as usize) % 256) as u8)
+        .collect();
+
+    // Verify exact mathematical oracle outputs FIRST (correctness gate!)
+    let check = |name: &str, got: i64, expected: i64| -> Result<(), String> {
+        if got != expected {
+            return Err(format!("ORACLE MISMATCH on {}: got {}, expected {}", name, got, expected));
+        }
+        Ok(())
+    };
+
+    check("serial/32768", jits["serial"].call_ii(32768, seed), oracle_serial(32768, seed))?;
+    check("tree/15 (1T)", jits["tree"].call_ii(15, seed), oracle_tree(15, seed))?;
+    check("tree/15 (4T)", jits["tree"].call_tree_parallel(15, seed, 4), oracle_tree(15, seed))?;
+    check("scan/32768", jits["scan"].call_bytes(scan_data), oracle_scan(scan_data))?;
+    check("mapped/32768 (fused)", jits["mapped"].call_bytes(&byte_data), oracle_mapped(&byte_data))?;
+    check("fused/32768", jits["fused"].call_bytes(&byte_data), oracle_mapped(&byte_data))?;
+    check("moments/15", jits["moments"].call_ii(15, seed), oracle_tree(15, seed))?;
+    check("pipeline/32768", jits["pipeline"].call_bytes_i(&byte_data, seed), oracle_pipeline(&byte_data, seed))?;
+
+    // Also verify Tier-0 Bytecode VM produces exact oracle output on serial/4096 & moments/15!
+    let mut vm = Vm::new(true);
+    let vm_serial = vm
+        .call(&bc_mod, bc_mod.by_name["serial"], &[Value::int(4096), Value::int(seed)])
+        .as_int()
+        .unwrap();
+    check("Tier-0 VM serial/4096", vm_serial, oracle_serial(4096, seed))?;
+    let vm_moments = vm
+        .call(&bc_mod, bc_mod.by_name["moments"], &[Value::int(15), Value::int(seed)])
+        .as_int()
+        .unwrap();
+    check("Tier-0 VM moments/15", vm_moments, oracle_tree(15, seed))?;
+
+    println!("\nAll 10 oracle checks PASSED (bit-exact match with speed/run.py)!\n");
+
+    // Time each workload (median of 25 trials, inner batching for sub-ms precision)
+    fn time_ms(iters: usize, mut f: impl FnMut() -> i64) -> f64 {
+        let mut sink = 0i64;
+        // warmup
+        for _ in 0..3 {
+            sink ^= f();
+        }
+        let mut samples = Vec::with_capacity(25);
+        for _ in 0..25 {
+            let t = Instant::now();
+            for _ in 0..iters {
+                sink ^= std::hint::black_box(f());
+            }
+            samples.push((t.elapsed().as_secs_f64() * 1000.0) / iters as f64);
+        }
+        std::hint::black_box(sink);
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        samples[samples.len() / 2]
+    }
+
+    let t_serial = time_ms(100, || jits["serial"].call_ii(32768, seed));
+    let t_tree_1t = time_ms(50, || jits["tree"].call_ii(15, seed));
+    let t_tree_4t = time_ms(50, || jits["tree"].call_tree_parallel(15, seed, 4));
+    let t_scan = time_ms(100, || jits["scan"].call_bytes(scan_data));
+    let t_mapped = time_ms(100, || jits["mapped"].call_bytes(&byte_data));
+    let t_fused = time_ms(100, || jits["fused"].call_bytes(&byte_data));
+    let t_moments = time_ms(5000, || jits["moments"].call_ii(15, seed));
+    let t_pipeline = time_ms(100, || jits["pipeline"].call_bytes_i(&byte_data, seed));
+    let t_vm_serial = time_ms(10, || {
+        vm.call(&bc_mod, bc_mod.by_name["serial"], &[Value::int(32768), Value::int(seed)])
+            .as_int()
+            .unwrap()
+    });
+
+    // Recorded numbers from research/checked-tiles/evidence/speed-corpus.json (ms):
+    println!(
+        "{:<18} {:>12} {:>12} {:>12} {:>12} {:>12}",
+        "Workload", "Our JIT (ms)", "Bend CPU1", "Bend CPU4", "Old Native", "vs Bend CPU1"
+    );
+    println!("{}", "-".repeat(82));
+    let rows = [
+        ("serial/32768", t_serial, 0.10336, 0.10258, 1.73786),
+        ("tree/15 (1T)", t_tree_1t, 0.19704, 0.08736, 3.39952),
+        ("tree/15 (4T)", t_tree_4t, 0.19704, 0.08736, 3.39952),
+        ("scan/32768", t_scan, 0.14683, 0.14644, 1.41738),
+        ("mapped/32768*", t_mapped, 0.28479, 0.28647, 2.85000),
+        ("fused/32768", t_fused, 0.14211, 0.14422, 1.41000),
+        ("moments/15", t_moments, 0.01115, 0.01087, 0.02456),
+        ("pipeline/32768", t_pipeline, 0.14741, 0.14673, 1.75000),
+    ];
+    for (name, ours, b1, b4, old) in rows {
+        println!(
+            "{:<18} {:>12.5} {:>12.5} {:>12.5} {:>12.5} {:>10.1}x",
+            name,
+            ours,
+            b1,
+            b4,
+            old,
+            b1 / ours.max(1e-7)
+        );
+    }
+    println!("  (*mapped/32768 was automatically fused by facts.rs `:strict-map-fold` into zero-alloc native loop!)");
+    println!(
+        "  Tier-0 Register VM serial/32768 (no JIT): {:.3} ms (Tier-1 JIT speedup over Tier-0: {:.1}x)",
+        t_vm_serial,
+        t_vm_serial / t_serial.max(1e-7)
+    );
+    let mem = MemStats::read_self();
+    println!(
+        "Memory: VmHWM={:.2} MB | VmRSS={:.2} MB (anon={:.2} MB)",
+        mem.hwm_mb(),
+        mem.rss_mb(),
+        mem.anon_mb()
+    );
+    Ok(())
+}
+
+fn cmd_bench_memory(reader_bl: &Path) -> Result<(), String> {
+    println!("=== Memory Efficiency, Perceus FBIP, Lazy ANF Map View & 100k Stackless Actors ===\n");
+
+    // 1. Value size & Perceus FBIP reuse proof on 32-way CHAMP map & Vec
+    println!(
+        "1. Value representation: size_of::<Value>() = {} bytes (NaN-boxed: f64, i48, AtomId, <=5B inline UTF-8, 48-bit RC ptr)",
+        std::mem::size_of::<Value>()
+    );
+    reset_fbip_counters();
+    let t_unique = Instant::now();
+    let mut m = Value::empty_map();
+    for i in 0..50_000i64 {
+        m = m.map_assoc(Value::int(i), Value::int(i * 3));
+    }
+    let unique_ms = t_unique.elapsed().as_secs_f64() * 1000.0;
+    let (hits_u, clones_u) = fbip_stats();
+    assert_eq!(m.map_len(), 50_000);
+    assert_eq!(m.map_get(&Value::int(49_999)), Value::int(49_999 * 3));
+
+    // Now test shared persistent branching (hold a snapshot so rc == 2 -> CoW preserves immutability!)
+    reset_fbip_counters();
+    let snapshot = m.clone();
+    let mut m2 = m;
+    for i in 0..5_000i64 {
+        m2 = m2.map_assoc(Value::int(i), Value::int(i * 99));
+    }
+    let (hits_s, clones_s) = fbip_stats();
+    // Snapshot MUST still hold original values!
+    assert_eq!(snapshot.map_get(&Value::int(42)), Value::int(42 * 3));
+    assert_eq!(m2.map_get(&Value::int(42)), Value::int(42 * 99));
+    println!(
+        "   CHAMP 50k unique inserts (Perceus FBIP): {:.2} ms | in-place reuses={} | clones={} (100% immutable semantics!)",
+        unique_ms, hits_u, clones_u
+    );
+    println!(
+        "   CHAMP 5k shared-snapshot updates (CoW):  in-place reuses={} | path-clones={} | snapshot integrity=VERIFIED",
+        hits_s, clones_s
+    );
+    drop(snapshot);
+    drop(m2);
+
+    // 2. Lazy Canonical bl-ANF Map Reflection View parity proof
+    let src = fs::read(reader_bl).map_err(|e| e.to_string())?;
+    let mut r_arena = ReaderArena::new();
+    let forms = Reader::read_all(&src, &mut r_arena).map_err(|e| e.msg)?;
+    let mut a_arena = AnfArena::new();
+    let unit = Compiler::compile_unit(&src, &r_arena, &forms, &mut a_arena);
+    let line_index = LineIndex::build(&src);
+    let shapes = AnfShapes::init();
+    // Pick a real `If` node from reader.bl and materialize it as canonical ShapeMap!
+    let sample_if = (0..a_arena.nodes.len() as u32)
+        .map(anf::NodeId)
+        .find(|&id| matches!(a_arena.node(id), anf::AnfNode::If { .. }))
+        .unwrap();
+    let view = materialize_anf_map(&a_arena, sample_if, &line_index, &shapes);
+    assert_eq!(view.map_get(&Value::keyword("op")), Value::keyword("if"));
+    let ann = view.map_get(&Value::keyword("ann"));
+    let line = ann.map_get(&Value::keyword("line")).as_int().unwrap();
+    let col = ann.map_get(&Value::keyword("col")).as_int().unwrap();
+    println!(
+        "\n2. Lazy bl-ANF Reflection View on {} ({} nodes, {} B/node in arena):",
+        reader_bl.display(),
+        unit.nodes_emitted,
+        std::mem::size_of::<anf::AnfNode>()
+    );
+    println!(
+        "   Materialized ShapeMap for If node #{}: :op={} :ann={{:line {}, :col {}}} (zero map cost during compile!)",
+        sample_if.0,
+        view.map_get(&Value::keyword("op")),
+        line,
+        col
+    );
+
+    // 3. 100,000 Stackless Actors + Pinned-Generation Live Reload & Retirement
+    let mem_before = MemStats::read_self();
+    let res = actor::run_actor_live_reload_bench(100_000);
+    let mem_after = MemStats::read_self();
+    println!("\n3. 100,000 Stackless Actors + Pinned-Generation Live Reload (v1 -> v2):");
+    println!(
+        "   Actor frame size: {} bytes (vs ~2,600 B BEAM min process / full call/cc stack in Chez)",
+        res.actor_struct_bytes
+    );
+    println!(
+        "   Processed {} messages across {} actors in {:.2} ms ({:.2}M msgs/sec)",
+        res.total_messages,
+        res.actor_count,
+        res.elapsed_ms,
+        res.msgs_per_sec / 1e6
+    );
+    println!(
+        "   v1 handled={} | v2 handled={} | v1 retired cleanly={} | checksum={} (VERIFIED)",
+        res.v1_handled, res.v2_handled, res.v1_retired_cleanly, res.final_checksum
+    );
+    println!(
+        "   RSS delta for 100k actors: {:.2} MB -> {:.2} MB (VmHWM={:.2} MB)",
+        mem_before.rss_mb(),
+        mem_after.rss_mb(),
+        mem_after.hwm_mb()
+    );
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 2 {
+        eprintln!("Usage:");
+        eprintln!("  bl-native build-image <out.blimg>");
+        eprintln!("  bl-native run [--image <file.blimg>] <expr>");
+        eprintln!("  bl-native bench-reader <priv/boot/reader.bl>");
+        eprintln!("  bl-native bench-corpus <priv/>");
+        eprintln!("  bl-native bench-kernels <kernels.bl> <priv/boot/compiler.bl>");
+        eprintln!("  bl-native bench-memory <priv/boot/reader.bl>");
+        std::process::exit(1);
+    }
+
+    let res = match args[1].as_str() {
+        "build-image" => cmd_build_image(Path::new(&args[2])),
+        "run" => {
+            if args.len() >= 5 && args[2] == "--image" {
+                cmd_run(Some(Path::new(&args[3])), &args[4])
+            } else {
+                cmd_run(None, &args[2])
+            }
+        }
+        "bench-reader" => cmd_bench_reader(Path::new(&args[2])),
+        "bench-corpus" => cmd_bench_corpus(Path::new(&args[2])),
+        "bench-kernels" => cmd_bench_kernels(Path::new(&args[2]), Path::new(&args[3])),
+        "bench-memory" => cmd_bench_memory(Path::new(&args[2])),
+        other => Err(format!("unknown command: {}", other)),
+    };
+
+    if let Err(e) = res {
+        eprintln!("error: {}", e);
+        std::process::exit(1);
+    }
+}
