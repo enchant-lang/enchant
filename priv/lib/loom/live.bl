@@ -284,7 +284,9 @@
          mode (name (get sys :mode :dark))
          theme (name (get sys :id :loom))
          head-extra (:head opts)
-         client-ns (get-in opts [:client :ns])]
+         client-ns (get-in opts [:client :ns])
+         fold-host? (not= false (:fold-host? opts))
+         reader? (not= false (:reader? opts))]
      (fn [title body-html style-html]
        (let [extra (cond (fn? head-extra) (head-extra)
                          (string? head-extra) head-extra
@@ -299,8 +301,8 @@
               "</head><body>"
               "<div id=\"live-root\">" body-html "</div>"
               "<script src=\"/client.js\"></script>"
-              "<script src=\"" host-path "\"></script>"
-              (reader-tag)
+              (if fold-host? (str "<script src=\"" host-path "\"></script>") "")
+              (if reader? (reader-tag) "")
               (client-tag client-ns)
               "<script>Live.connect({url:(location.protocol==='https:'?'wss://':'ws://')"
               "+location.host+'/ws'+location.pathname+location.search,"
@@ -326,15 +328,17 @@
         own-theme (get app :theme)
         client-spec (get opts :client)
         client-ns (get client-spec :ns)
-        js (page-host)]
-    (start-reader!)
+        fold-host? (not= false (:fold-host? opts))
+        reader? (not= false (:reader? opts))
+        js (when fold-host? (page-host))]
+    (when reader? (start-reader!))
     (start-client! client-spec)
     (assoc app
            :shell (shell systems opts)
            :theme (fn [] (t/install-theme! theme) (when (some? own-theme) (own-theme)))
            :assets (fn [conn path]
-                     (cond (= path host-path) (web/js conn js)
-                           (String/starts_with? path page-prefix) (reader-asset conn path)
+                     (cond (and fold-host? (= path host-path)) (web/js conn js)
+                           (and reader? (String/starts_with? path page-prefix)) (reader-asset conn path)
                            (and (some? client-ns) (String/starts_with? path client-prefix))
                            (client-asset conn path client-ns)
                            (some? own-assets) (own-assets conn path)
