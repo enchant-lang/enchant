@@ -1396,37 +1396,64 @@ impl EcRegex {
                 Self::eval_repeat(inner, *min, *max, *lazy, 0, chars, pos, flags, caps, steps, cont)
             }
             ReNode::LookAhead { positive, inner } => {
-                let saved = caps.clone();
-                let matched = Self::eval_node(inner, chars, pos, flags, caps, steps, &mut |end_pos, _, _| Some(end_pos)).is_some();
-                if !*positive {
-                    *caps = saved.clone();
-                }
+                let matched = match inner.as_ref() {
+                    ReNode::Class { negated, items } => {
+                        pos < chars.len() && match_class(chars[pos], *negated, items, flags.ci)
+                    }
+                    ReNode::Literal(c) => {
+                        pos < chars.len() && match_char_ci(chars[pos], *c, flags.ci)
+                    }
+                    ReNode::Any => {
+                        pos < chars.len() && (flags.dot_all || chars[pos] != '\n')
+                    }
+                    _ => {
+                        let saved = caps.clone();
+                        let m = Self::eval_node(inner, chars, pos, flags, caps, steps, &mut |end_pos, _, _| Some(end_pos)).is_some();
+                        if !*positive || !m {
+                            *caps = saved;
+                        }
+                        m
+                    }
+                };
                 if matched == *positive {
                     cont(pos, caps, steps)
                 } else {
-                    *caps = saved;
                     None
                 }
             }
             ReNode::LookBehind { positive, inner } => {
-                let saved = caps.clone();
-                let mut matched = false;
-                let min_start = pos.saturating_sub(32);
-                for start in (min_start..=pos).rev() {
-                    let mut tmp_caps = saved.clone();
-                    let ok = Self::eval_node(inner, chars, start, flags, &mut tmp_caps, steps, &mut |end_pos, _, _| {
-                        if end_pos == pos { Some(end_pos) } else { None }
-                    }).is_some();
-                    if ok {
-                        matched = true;
-                        if *positive { *caps = tmp_caps; }
-                        break;
+                let matched = match inner.as_ref() {
+                    ReNode::Class { negated, items } => {
+                        pos > 0 && match_class(chars[pos - 1], *negated, items, flags.ci)
                     }
-                }
+                    ReNode::Literal(c) => {
+                        pos > 0 && match_char_ci(chars[pos - 1], *c, flags.ci)
+                    }
+                    ReNode::Any => {
+                        pos > 0 && (flags.dot_all || chars[pos - 1] != '\n')
+                    }
+                    _ => {
+                        let saved = caps.clone();
+                        let mut m = false;
+                        let min_start = pos.saturating_sub(16);
+                        for start in (min_start..=pos).rev() {
+                            let mut tmp_caps = saved.clone();
+                            let ok = Self::eval_node(inner, chars, start, flags, &mut tmp_caps, steps, &mut |end_pos, _, _| {
+                                if end_pos == pos { Some(end_pos) } else { None }
+                            }).is_some();
+                            if ok {
+                                m = true;
+                                if *positive { *caps = tmp_caps; }
+                                break;
+                            }
+                        }
+                        if !m { *caps = saved; }
+                        m
+                    }
+                };
                 if matched == *positive {
                     cont(pos, caps, steps)
                 } else {
-                    *caps = saved;
                     None
                 }
             }

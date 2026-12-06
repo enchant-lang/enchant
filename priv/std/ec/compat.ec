@@ -1812,6 +1812,7 @@
 (defn put_env
   ([k v] (ec.sys/set-env! k v))
   ([m] (doseq [[k v] (seq m)] (ec.sys/set-env! k v)) :ok))
+(defn delete_env [k] (ec.sys/set-env! k nil))
 (defn tmp_dir! [] (ec.sys/tmp-dir))
 (defn unique_integer
   ([] (ec.sys/unique-id))
@@ -1836,6 +1837,8 @@
 (ns Plug.Conn)
 (defn get_peer_data [_conn]
   {:address (tuple 127 0 0 1) :port 0 :ssl_cert nil})
+(defn delete_req_header [conn k]
+  (update conn :headers dissoc (ec.str/downcase (str k))))
 
 (ns Plug.Static)
 (defn init [opts]
@@ -1930,6 +1933,25 @@
   ([path src] (ec.code/analyze-source (str path) (str src))))
 
 (ns codebase)
+(defn node-form [n] n)
+(defn node-items [n]
+  (cond
+    (or (list? n) (vector? n) (seq? n)) (vec n)
+    :else []))
+(defn defn-form [form]
+  (when (and (or (list? form) (seq? form))
+             (>= (count form) 2)
+             (contains? #{"defn" "defn-"} (str (first form))))
+    (str (second form))))
+(defn name-annotation [_node] nil)
+(defn line-of [_form default-line] (or default-line 1))
+(defn node-data [n]
+  (cond
+    (map? n) (reduce (fn [m [k v]] (assoc m (node-data k) (node-data v))) {} (seq n))
+    (vector? n) (mapv node-data n)
+    (or (list? n) (seq? n)) (apply list (map node-data n))
+    (symbol? n) (str n)
+    :else n))
 (defn index-source
   ([idx ns-name src] (index-source idx ns-name src {}))
   ([idx ns-name src _opts]
@@ -1972,3 +1994,102 @@
      (apply list (subvec v 0 end)))))
 
 (defn not-any? [pred coll] (not (some pred coll)))
+
+;; ============================================================================
+;; 9. Wave 2b — Reader, Erlang Calendar & Global `defserver` Dispatch
+;; ============================================================================
+
+(ns ec.core)
+(defmacro defserver [name & clauses]
+  (list* 'proc.server/defserver name clauses))
+
+(ns BeamLisp.Reader)
+(defn read_string [s] (ec.edn/read-string (str s)))
+
+(ns erlang)
+(defn tuple_to_list [t]
+  (let [n (erlang/tuple_size t)]
+    (loop [i 0 acc []]
+      (if (< i n)
+        (recur (inc i) (conj acc (elem t i)))
+        (apply list acc)))))
+
+(ns calendar)
+;; Exact proleptic Gregorian calendar matching Erlang `:calendar` (`{0,1,1} => 0`, `{1970,1,1} => 719528`).
+(defn- civil->unix-days [y m d]
+  (let [yy (if (<= m 2) (dec y) y)
+        era (let [q (quot yy 400)] (if (and (< yy 0) (not= 0 (rem yy 400))) (dec q) q))
+        yoe (- yy (* era 400))
+        doy (+ (quot (+ (* 153 (+ m (if (> m 2) -3 9))) 2) 5) d -1)
+        doe (+ (* yoe 365) (quot yoe 4) (- (quot yoe 100)) doy)]
+    (+ (* era 146097) doe -719468)))
+
+(defn date_to_gregorian_days
+  ([tup] (date_to_gregorian_days (elem tup 0) (elem tup 1) (elem tup 2)))
+  ([y m d] (+ 719528 (civil->unix-days y m d))))
+
+(defn gregorian_days_to_date [gdays]
+  (let [z (+ (- gdays 719528) 719468)
+        era (let [q (quot z 146097)] (if (and (< z 0) (not= 0 (rem z 146097))) (dec q) q))
+        doe (- z (* era 146097))
+        yoe (quot (- (+ doe (- (quot doe 1460)) (quot doe 36524)) (quot doe 146096)) 365)
+        y (+ yoe (* era 400))
+        doy (- doe (+ (* 365 yoe) (quot yoe 4) (- (quot yoe 100))))
+        mp (quot (+ (* 5 doy) 2) 153)
+        d (+ doy (- (quot (+ (* 153 mp) 2) 5)) 1)
+        m (+ mp (if (< mp 10) 3 -9))
+        y (if (<= m 2) (inc y) y)]
+    (tuple y m d)))
+
+(defn day_of_the_week
+  ([tup] (day_of_the_week (elem tup 0) (elem tup 1) (elem tup 2)))
+  ([y m d]
+   ;; {1970,1,1} (gdays=719528) was Thursday (4); Erlang returns 1=Mon..7=Sun
+   (let [gd (date_to_gregorian_days y m d)
+         r (rem (+ (- gd 719528) 3) 7)
+         r (if (< r 0) (+ r 7) r)]
+     (inc r))))
+
+(defn universal_time []
+  (let [c (ec.time/civil (ec.time/instant))]
+    (tuple (tuple (:year c) (:month c) (:day c))
+           (tuple (:hour c) (:minute c) (:second c)))))
+
+(ns ec.core)
+(defn symbol
+  ([x]
+   (cond
+     (symbol? x) x
+     (keyword? x) (ec.str/to-symbol (name x))
+     :else (ec.str/to-symbol (str x))))
+  ([ns-part nm]
+   (if (or (nil? ns-part) (= "" ns-part))
+     (ec.str/to-symbol (str nm))
+     (ec.str/to-symbol (str (name ns-part) "/" (name nm))))))
+
+(ns counters)
+(defn new [size _opts] (atom (vec (repeat size 0))))
+(defn get [ref ix] (nth @ref (dec ix) 0))
+(defn put [ref ix val] (swap! ref assoc (dec ix) val) :ok)
+(defn add [ref ix incr] (swap! ref update (dec ix) + incr) :ok)
+(defn sub [ref ix decr] (swap! ref update (dec ix) - decr) :ok)
+(defn info [ref] {:size (count @ref) :memory (* 8 (count @ref))})
+
+(ns BeamLisp.Env)
+(defn assert_execution_context! [& _args] :ok)
+(defn intern
+  ([ns-name var-name val] (ec.table/put :__ec_persistent_term__ [:intern (str ns-name) (str var-name)] val) val))
+(defn convey [f] (fn [thunk] (f thunk)))
+(defn callback_modules [_f] '())
+
+(ns ec.core)
+(defn subvec
+  ([v start] (ec.vec/subvec v start))
+  ([v start end] (ec.vec/subvec v start end)))
+
+(ns BeamLisp.Env)
+(defn sdk_callable! [ns-name fn-name _arity]
+  (let [ns-s (str ns-name) fn-s (str fn-name)]
+    (fn [& args]
+      (let [f (ec.ns/peek ns-s fn-s)]
+        (if (fn? f) (apply f args) nil)))))

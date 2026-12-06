@@ -732,6 +732,57 @@ fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
     PathBuf::from("priv/boot/core.bl")
 }
 
+fn discover_env_bl(start: &Path) -> Option<PathBuf> {
+    let mut cur = if start.is_file() {
+        start.parent().map(|p| p.to_path_buf())
+    } else {
+        Some(start.to_path_buf())
+    };
+    while let Some(dir) = cur {
+        let cand = dir.join("env.bl");
+        if cand.is_file() {
+            return Some(cand);
+        }
+        cur = dir.parent().map(|p| p.to_path_buf());
+    }
+    None
+}
+
+fn apply_env_bl(rt: &mut macro_eval::EvalRuntime, env_bl: &Path) {
+    let Ok(bytes) = std::fs::read(env_bl) else { return; };
+    let mut ra = reader::ReaderArena::new();
+    let Ok(forms) = reader::Reader::read_all(&bytes, &mut ra) else { return; };
+    let Some(fid) = forms.first() else { return; };
+    let val = macro_eval::EvalRuntime::form_to_value(&bytes, &ra, *fid);
+    let base = env_bl.parent().unwrap_or_else(|| Path::new("."));
+    let paths_val = val.map_get(&value::Value::keyword("paths"));
+    if let Some(h) = paths_val.as_heap() {
+        if let value::HeapPayload::Vec(xs) = &h.payload {
+            for item in xs.iter().rev() {
+                let s = host_ec::value_to_string_loose(item);
+                if !s.is_empty() {
+                    let expanded = if s.starts_with("~/") {
+                        let home = std::env::var("HOME").unwrap_or_default();
+                        PathBuf::from(home).join(&s[2..])
+                    } else if Path::new(&s).is_absolute() {
+                        PathBuf::from(&s)
+                    } else {
+                        base.join(&s)
+                    };
+                    rt.add_load_path(expanded);
+                }
+            }
+        }
+    }
+    let env_val = val.map_get(&value::Value::keyword("env"));
+    for (k, v) in env_val.map_entries() {
+        let ks = host_ec::value_to_string_loose(&k);
+        if !ks.is_empty() && std::env::var_os(&ks).is_none() && !v.is_nil() {
+            std::env::set_var(&ks, host_ec::value_to_string_loose(&v));
+        }
+    }
+}
+
 fn cmd_run_source(
     script: &Path,
     extra_paths: &[PathBuf],
@@ -747,6 +798,11 @@ fn cmd_run_source(
         rt.add_load_path(priv_dir.join("lib"));
         rt.add_load_path(priv_dir.join("std"));
         rt.add_load_path(priv_dir.join("boot"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Some(eb) = discover_env_bl(&cwd) {
+            apply_env_bl(&mut rt, &eb);
+        }
     }
     if let Some(sp) = script.parent() {
         if !sp.as_os_str().is_empty() {
@@ -858,8 +914,11 @@ fn main() {
                 } else if args[i] == "--core" && i + 1 < args.len() {
                     core_override = Some(PathBuf::from(&args[i + 1]));
                     i += 2;
-                } else if args[i] == "--cold" {
+                } else if args[i] == "--cold" || args[i] == "--no-dev" {
                     i += 1;
+                } else if args[i] == "--root" && i + 1 < args.len() {
+                    let _ = std::env::set_current_dir(&args[i + 1]);
+                    i += 2;
                 } else if target.is_none() {
                     target = Some(args[i].clone());
                     i += 1;

@@ -1198,7 +1198,7 @@ impl EvalRuntime {
                 }
                 "defn" | "defn-" | "defmacro" => {
                     let is_macro = head == "defmacro";
-                    let n = args[0].as_symbol().ok_or("defn/defmacro expects symbol")?;
+                    let n = args[0].as_symbol().ok_or_else(|| format!("defn/defmacro expects symbol, got: {}", args[0]))?;
                     let mut idx = 1;
                     if idx < args.len() && args[idx].as_str_owned().is_some() {
                         idx += 1;
@@ -1956,6 +1956,12 @@ impl EvalRuntime {
                 let b = args[1].as_int().unwrap_or(1);
                 Ok(Value::int(if b != 0 { a % b } else { 0 }))
             }
+            "erlang/bxor" | "bit-xor" => Ok(Value::int(args[0].as_int().unwrap_or(0) ^ args[1].as_int().unwrap_or(0))),
+            "erlang/bnot" | "bit-not" => Ok(Value::int(!args[0].as_int().unwrap_or(0))),
+            "bit-and" => Ok(Value::int(args[0].as_int().unwrap_or(0) & args[1].as_int().unwrap_or(0))),
+            "bit-or" => Ok(Value::int(args[0].as_int().unwrap_or(0) | args[1].as_int().unwrap_or(0))),
+            "bit-shift-left" => Ok(Value::int(args[0].as_int().unwrap_or(0).wrapping_shl(args[1].as_int().unwrap_or(0) as u32))),
+            "bit-shift-right" => Ok(Value::int(args[0].as_int().unwrap_or(0).wrapping_shr(args[1].as_int().unwrap_or(0) as u32))),
             "inc" => Ok(Value::int(args[0].as_int().unwrap_or(0) + 1)),
             "dec" => Ok(Value::int(args[0].as_int().unwrap_or(0) - 1)),
             "<" | "erlang/<" => Ok(Value::bool(cmp_vals(&args[0], &args[1]) == std::cmp::Ordering::Less)),
@@ -2184,6 +2190,21 @@ impl EvalRuntime {
                     }
                 }
                 Ok(Value::bool(false))
+            }
+            "ec.vec/subvec" | "subvec" => {
+                if let Some(h) = args[0].as_heap() {
+                    if let HeapPayload::Vec(xs) = &h.payload {
+                        let len = xs.len();
+                        let s = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).clamp(0, len as i64) as usize;
+                        let e = args.get(2).and_then(|v| v.as_int()).map(|n| n.clamp(s as i64, len as i64) as usize).unwrap_or(len);
+                        return Ok(Value::vec(xs[s..e].to_vec()));
+                    }
+                }
+                let xs = self.seq_to_vec_forced(&args[0])?;
+                let len = xs.len();
+                let s = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).clamp(0, len as i64) as usize;
+                let e = args.get(2).and_then(|v| v.as_int()).map(|n| n.clamp(s as i64, len as i64) as usize).unwrap_or(len);
+                Ok(Value::vec(xs[s..e].to_vec()))
             }
             "nth" => {
                 let i = args[1].as_int().unwrap_or(0) as usize;
@@ -3017,6 +3038,10 @@ impl EvalRuntime {
                 let y = args[0].as_float().or_else(|| args[0].as_int().map(|i| i as f64)).unwrap_or(0.0);
                 let x = args[1].as_float().or_else(|| args[1].as_int().map(|i| i as f64)).unwrap_or(1.0);
                 Ok(Value::float(y.atan2(x)))
+            }
+            "ec.str/to-symbol" => {
+                let s = crate::host_ec::value_to_string_loose(&args[0]);
+                Ok(Value::symbol(&s))
             }
             "ec.str/to-keyword" => {
                 let s = crate::host_ec::value_to_string_loose(&args[0]);
