@@ -115,7 +115,7 @@
 (def ^:private st-key :js_emit_state)
 
 (defn reset-state! []
-  (erlang/put st-key {:n 0 :kws {} :kw-order [] :sites {} :site-order []}))
+  (erlang/put st-key {:n 0 :kws {} :kw-order [] :strs {} :str-order [] :sites {} :site-order []}))
 
 (defn- st [] (erlang/get st-key))
 (defn- st! [m] (erlang/put st-key m))
@@ -139,11 +139,33 @@
         (st! (assoc s :kws (assoc (:kws s) fq id) :kw-order (conj (:kw-order s) [id fq])))
         id))))
 
+(defn- str-ref
+  "Intern a repeated metadata string (file path or fn name) once per module."
+  [s]
+  (if (nil? s)
+    "null"
+    (let [cur (st)]
+      (if-let [id (get (:strs cur) s)]
+        id
+        (let [id (str "_T" (count (:strs cur)))]
+          (st! (assoc cur :strs (assoc (:strs cur) s id) :str-order (conj (:str-order cur) [id s])))
+          id)))))
+
 (defn kw-decls
-  "The const declarations for every keyword the module interned, in first-use order."
+  "The const declarations for every keyword and call-site metadata the module interned."
   []
-  (line-parts (mapv (fn [[id fq]] (str "const " id " = R.kw(" (js-str fq) ");")) (:kw-order (st)))
-          (mapv (fn [[id value]] (str "const " id " = Object.freeze(" value ");")) (:site-order (st)))))
+  (let [s (st)
+        sites (:site-order s)
+        site-helpers (if (empty? sites)
+                       []
+                       (line-parts
+                         (mapv (fn [[id text]] (str "const " id "=" (js-str text) ";")) (:str-order s))
+                         (list "const _S=(f,l,c,el,ec,n,a,t,i)=>Object.freeze({file:f,line:l,col:c,endLine:el,endCol:ec,fn:n,arity:a,call:t?'tail':'direct',internal:!!i});"
+                               "const _N=(n,a,t)=>_S(null,null,null,null,null,n,a,t);")))]
+    (line-parts
+      (mapv (fn [[id fq]] (str "const " id " = R.kw(" (js-str fq) ");")) (:kw-order s))
+      site-helpers
+      (mapv (fn [[id value]] (str "const " id "=" value ";")) sites))))
 
 ; ─── literals ───────────────────────────────────────────────────────────────
 
@@ -250,12 +272,22 @@
 (defn- call-source-value [ctx]
   (let [a (:call-source ctx)
         scalar (fn [value] (if (nil? value) "null" (str value)))
-        string (fn [value] (if (nil? value) "null" (js-str value)))]
-    (str "{file:" (string (:file a)) ",line:" (scalar (:line a)) ",col:" (scalar (:col a))
-         ",endLine:" (scalar (:end-line a)) ",endCol:" (scalar (:end-col a))
-         ",fn:" (string (:source-fn ctx)) ",arity:" (scalar (:source-arity ctx))
-         ",call:" (js-str (if (= [:return] (:dest ctx)) "tail" "direct"))
-         ",internal:" (if (and (:file a) (ends-with? (:file a) "/actor/runtime.bl")) "true" "false") "}")))
+        file (:file a)
+        line (:line a)
+        col (:col a)
+        end-line (:end-line a)
+        end-col (:end-col a)
+        fn-ref (str-ref (:source-fn ctx))
+        arity (scalar (:source-arity ctx))
+        tail? (= [:return] (:dest ctx))
+        internal? (and file (ends-with? file "/actor/runtime.bl"))]
+    (if (and (nil? file) (nil? line) (nil? col) (nil? end-line) (nil? end-col) (not internal?))
+      (str "_N(" fn-ref "," arity (if tail? ",1" "") ")")
+      (str "_S(" (str-ref file) "," (scalar line) "," (scalar col) "," (scalar end-line) "," (scalar end-col)
+           "," fn-ref "," arity
+           (cond internal? (if tail? ",1,1" ",0,1")
+                 tail? ",1"
+                 :else "") ")"))))
 (defn- call-source [ctx]
   (let [value (call-source-value ctx) s (st)]
     (if-let [id (get (:sites s) value)] id
@@ -266,11 +298,19 @@
 (defn- call-evidence [ctx]
   (str ", " (call-source ctx) (if (= [:return] (:dest ctx)) ", true" "")))
 
+(def ^:private direct-raw-ctors #{"R.consRaw" "R.tuple2" "R.tuple3" "R.emptyList"})
+
 (defn- call-callable [callee args ctx]
-  (if (:actor ctx)
-    (finish {:lines (:lines args)
-             :val (str "(yield* C.call(" callee ", [" (join ", " (:vals args)) "], " (:invoke ctx) (call-evidence ctx) "))")} ctx)
-    (call-js callee args ctx)))
+  (cond
+    (and (= callee "R.emptyList") (empty? (:vals args)))
+      (finish {:lines (:lines args) :val "R.EMPTY"} ctx)
+    (contains? direct-raw-ctors callee)
+      (call-js callee args ctx)
+    (:actor ctx)
+      (finish {:lines (:lines args)
+               :val (str "(yield C.call(" callee ", [" (join ", " (:vals args)) "], " (:invoke ctx) (call-evidence ctx) "))")} ctx)
+    :else
+      (call-js callee args ctx)))
 
 (defn- self-of
   "If `n` is a self-scaffold knot `(s s)` for a known self, its JS name."
@@ -299,7 +339,7 @@
               vals (:vals all)
               heads (butlast (rest vals))]
           (finish {:lines (:lines all)
-                   :val (str (if (:actor ctx) "(yield* C.callList(" "R.callList(") (first vals) ", R.listStar([" (join ", " heads) "], " (last vals) "), " (:invoke ctx) (if (:actor ctx) (str (call-evidence ctx) "))") ")"))}
+                   :val (str (if (:actor ctx) "(yield C.callList(" "R.callList(") (first vals) ", R.listStar([" (join ", " heads) "], " (last vals) "), " (:invoke ctx) (if (:actor ctx) (str (call-evidence ctx) "))") ")"))}
                   ctx))
       (= :global (:op callee)) (call-callable (global-js callee ctx (count (:args cs))) (emit-all (:args cs) ctx) ctx)
       (some? self) (call-callable self (emit-all (:args cs) ctx) ctx)
@@ -307,7 +347,7 @@
         (let [all (emit-all (cons callee (:args cs)) ctx)
               [f & args] (:vals all)]
           (finish {:lines (:lines all)
-                   :val (if (:actor ctx) (str "(yield* C.call(" f ", [" (join ", " args) "], " (:invoke ctx) (call-evidence ctx) "))") (call-expr f (:invoke ctx) args))}
+                   :val (if (:actor ctx) (str "(yield C.call(" f ", [" (join ", " args) "], " (:invoke ctx) (call-evidence ctx) "))") (call-expr f (:invoke ctx) args))}
                   ctx)))))
 
 ; ─── BIF intrinsics ─────────────────────────────────────────────────────────
@@ -352,7 +392,23 @@
    ; EXACT term equality, as on the BEAM: (=:= 1 1.0) is false. keyEq is the
    ; value-equal relation of collection keys (rt.mjs exactEq)
    [:erlang :=:= 2] (fn [[a b]] (str "R.exactEq(" a ", " b ")"))
-   [:erlang :=/= 2] (fn [[a b]] (str "!R.exactEq(" a ", " b ")"))})
+   [:erlang :=/= 2] (fn [[a b]] (str "!R.exactEq(" a ", " b ")"))
+   [:maps :new 0] (fn [_] "R.EMPTY_MAP")})
+
+(def ^:private direct-leaves
+  "Pure, non-suspending, non-callback native leaves that can be invoked directly
+   through the context's remote resolver without an actor frame round-trip."
+  #{[:maps :put 3] [:maps :remove 2] [:erlang :map_size 1] [:erlang :byte_size 1]
+    [:erlang :* 2] [:erlang :div 2] [:erlang :rem 2] [:erlang :iolist_to_binary 1]
+    [:erlang :tuple_to_list 1] [:erlang :integer_to_binary 1] [:erlang :++ 2]
+    [:Elixir.BeamLisp.Num :add 2] [:Elixir.BeamLisp.Num :sub 2] [:Elixir.BeamLisp.Num :mul 2]
+    [:Elixir.BeamLisp.Vector :count 1] [:Elixir.BeamLisp.Vector :nth 2]
+    [:Elixir.BeamLisp.Vector :new 1] [:Elixir.BeamLisp.Vector :to_list 1]
+    [:Elixir.BeamLisp.Vector :conj 2] [:Elixir.BeamLisp.Vector :assoc 3]
+    [:Elixir.BeamLisp.Set :to_list 1] [:Elixir.BeamLisp.LazySeq :chunk_size 0]
+    [:Elixir.String :trim 1] [:Elixir.String :split 2] [:Elixir.String :split 3]
+    [:Elixir.String :downcase 1] [:Elixir.String :upcase 1]
+    [:Elixir.String :starts_with? 2] [:Elixir.String :ends_with? 2] [:Elixir.String :contains? 2]})
 
 (defn- intrinsic-js
   "The inline JS for remote [m f] over argument expressions `vals`, or nil."
@@ -404,7 +460,7 @@
           (finish {:lines (:lines all) :val (str "(" a op b ")")} ctx))
       (and (:actor ctx) (= m :erlang) (= f :apply) (= 2 (count args)))
         (let [all (emit-all args ctx) [fv av] (:vals all)]
-          (finish {:lines (:lines all) :val (str "(yield* C.callList(" fv ", " av ", " (:invoke ctx) (call-evidence ctx) "))")} ctx))
+          (finish {:lines (:lines all) :val (str "(yield C.callList(" fv ", " av ", " (:invoke ctx) (call-evidence ctx) "))")} ctx))
       (some? (get intrinsics [m f (count args)]))
         (let [all (emit-all args ctx)]
           (finish {:lines (:lines all) :val (intrinsic-js m f (:vals all))} ctx))
@@ -432,7 +488,7 @@
       (and (= m rt-mod) (= f :apply_to) (some? (:seq-to-args ctx)))
         (let [all (emit-all args ctx) [fv lst] (:vals all)]
           (finish {:lines (:lines all) :val (if (:actor ctx)
-            (str "(yield* C.callList(" fv ", (yield* C.call(" (:seq-to-args ctx) ", [" lst "], " (:invoke ctx) ")), " (:invoke ctx) (call-evidence ctx) "))")
+            (str "(yield C.callList(" fv ", (yield C.call(" (:seq-to-args ctx) ", [" lst "], " (:invoke ctx) ")), " (:invoke ctx) (call-evidence ctx) "))")
             (str "R.callList(" fv ", " (:seq-to-args ctx) "(" lst "), " (:invoke ctx) ")"))} ctx))
       :else
         (let [target ((:remote ctx) m f (count args))]
@@ -441,10 +497,11 @@
                                  m "/" (atom-text f) "/" (count args)
                                  (let [a (:ann node)] (if (some? (get a :line)) (str " at line " (get a :line)) "")))
                             {:mod m :fun f :arity (count args)}))
-            ; the callee is a compiled BL function or a BEAM-shaped leaf, and
-            ; BOTH take their rest args as ONE trailing list, exactly as on the
-            ; BEAM (the compiler already packed it) — nothing is spread
-            (call-callable target (emit-all args ctx) ctx))))))
+            ; Pure non-suspending leaves call directly without yielding a frame;
+            ; all other callees go through the canonical actor call boundary.
+            (if (contains? direct-leaves [m f (count args)])
+              (call-js target (emit-all args ctx) ctx)
+              (call-callable target (emit-all args ctx) ctx)))))))
 
 (defn set-rest-fns!
   "Declare #{[mod-name fname arity]} — the core link table's variadic
@@ -478,7 +535,7 @@
       (some? (self-of f ctx)) (call-callable (self-of f ctx) (emit-all args ctx) ctx)
       :else
         (let [all (emit-all (cons f args) ctx) [fv & avs] (:vals all)]
-          (finish {:lines (:lines all) :val (if (:actor ctx) (str "(yield* C.call(" fv ", [" (join ", " avs) "], " (:invoke ctx) (call-evidence ctx) "))") (call-expr fv (:invoke ctx) avs))} ctx)))))
+          (finish {:lines (:lines all) :val (if (:actor ctx) (str "(yield C.call(" fv ", [" (join ", " avs) "], " (:invoke ctx) (call-evidence ctx) "))") (call-expr fv (:invoke ctx) avs))} ctx)))))
 
 ; ─── patterns ───────────────────────────────────────────────────────────────
 
@@ -492,20 +549,34 @@
       [(str "if(!R.truthy(" (:val guard) "))break " label ";")
        (str "}catch(_guardError){break " label ";}")])))
 
+(defn- irrefutable-clause? [cl]
+  (and (nil? (:guard cl))
+       (every? (fn [p] (= :pvar (:pop p))) (:pats cl))))
+
 (defn- clause-lines
   "One clause: pattern tests, guard, body delivered to ctx's destination.
    Falls through (to the next clause) on a mismatch."
   [cl vals ctx]
-  (let [lbl (label "C")
-        pats (:pats cl)
-        binds (flat-lines (fn [i] (pattern-lines (nth pats i) (nth vals i) lbl)) (range (count pats)))
-        g (if (nil? (:guard cl)) nil (emit (:guard cl) (assoc (expr-ctx ctx) :actor false)))
-        body (emit (:body cl) ctx)]
-    (line-parts (list (str lbl ": {"))
-            binds
-            (guard-lines g lbl)
-            (:lines body)
-            (list "}"))))
+  (if (irrefutable-clause? cl)
+    (let [pats (:pats cl)
+          binds (flat-lines (fn [i]
+                              (let [p (nth pats i)]
+                                (if (= "_" (:name p))
+                                  (list)
+                                  (list (str "const " (local-name (:name p)) " = " (nth vals i) ";")))))
+                            (range (count pats)))
+          body (emit (:body cl) ctx)]
+      (line-parts binds (:lines body)))
+    (let [lbl (label "C")
+          pats (:pats cl)
+          binds (flat-lines (fn [i] (pattern-lines (nth pats i) (nth vals i) lbl)) (range (count pats)))
+          g (if (nil? (:guard cl)) nil (emit (:guard cl) (assoc (expr-ctx ctx) :actor false)))
+          body (emit (:body cl) ctx)]
+      (line-parts (list (str lbl ": {"))
+              binds
+              (guard-lines g lbl)
+              (:lines body)
+              (list "}")))))
 
 ; ─── functions ──────────────────────────────────────────────────────────────
 ;
@@ -522,19 +593,34 @@
   [fnode self jsname ctx]
   (let [cls (:clauses fnode)
         arity (count (:pats (first cls)))
-        params (vec (mapv (fn [i] (str "a" i)) (range arity)))
+        single-irref? (and (= 1 (count cls)) (irrefutable-clause? (first cls)))
+        exhaustive? (irrefutable-clause? (last cls))
+        params (if single-irref?
+                 (vec (mapv (fn [i] (str "args[" i "]")) (range arity)))
+                 (vec (mapv (fn [i] (str "a" i)) (range arity))))
         target (or (:self-target ctx) jsname)
         ctx2 (assoc ctx :source-fn (:fn-label ctx) :source-arity arity :fn-label nil :sync-proofs {}
                     :actor true :dest [:return] :loop nil :self-target nil
                     :self-arities (if (some? (:self-target ctx)) (:self-arities ctx) #{arity})
                     :self-js target
                     :selves (if (nil? self) (:selves ctx) (assoc (or (:selves ctx) {}) self target)))
-        body (line-parts (flat-lines (fn [cl] (clause-lines cl params ctx2)) cls)
-                     (list (str "throw new R.BLError(\"no matching clause for " (js-escape (or (:fn-label ctx) jsname))
-                                " with \" + [" (join ", " (mapv (fn [p] (str "R.printStr(" p ")")) params)) "].join(\" \"));")))]
-    (str "(()=>{const " jsname " = C.fn(" (js-str (or (:fn-label ctx) jsname)) ", " arity
-           ", function*(rt, args){" (join "" (mapv (fn [i] (str "const " (nth params i) "=args[" i "];")) (range arity)))
-           (join "\n" body) "}, " (if (= true (get (:sync-proofs ctx) (:fn-label ctx))) "true" "false") ");return " jsname ";})()")))
+        clause-body (flat-lines (fn [cl] (clause-lines cl params ctx2)) cls)
+        body (if exhaustive?
+               clause-body
+               (line-parts clause-body
+                           (list (str "throw new R.BLError(\"no matching clause for " (js-escape (or (:fn-label ctx) jsname))
+                                      " with \" + [" (join ", " (mapv (fn [p] (str "R.printStr(" p ")")) params)) "].join(\" \"));"))))
+        param-init (if single-irref?
+                     ""
+                     (join "" (mapv (fn [i] (str "const a" i "=args[" i "];")) (range arity))))
+        body-str (join "\n" body)
+        yield-free? (not (String/contains? body-str "yield"))
+        fn-expr (str (if yield-free? "C.sfn(" "C.fn(") (js-str (or (:fn-label ctx) jsname)) ", " arity
+                     (if yield-free? ", function(rt, args){" ", function*(rt, args){") param-init body-str "}, "
+                     (if (= true (get (:sync-proofs ctx) (:fn-label ctx))) "true" "false") ")")]
+    (if (and (some? self) (nil? (:self-target ctx)) (String/contains? body-str jsname))
+      (str "(()=>{const " jsname " = " fn-expr ";return " jsname ";})()")
+      fn-expr)))
 
 (defn- fn-value
   "A bare fn value (a scaffold or a raw :fn): {:lines :val} where :val names
@@ -544,9 +630,9 @@
     (ir/self-scaffold? node)
       (let [self (:name node)
             jsname (str "f_" (mangle self))]
-        {:lines (list) :val (str "(" (fn-js (ir/scaffold-inner node) self jsname ctx) ")")})
+        {:lines (list) :val (fn-js (ir/scaffold-inner node) self jsname ctx)})
     (= :fn (:op node))
-      {:lines (list) :val (str "(" (fn-js node nil (label "anon") ctx) ")")}
+      {:lines (list) :val (fn-js node nil (label "anon") ctx)}
     :else (throw (ex-info "js.emit: not a fn" {:node node}))))
 
 
@@ -694,12 +780,29 @@
        :val res}
       ctx)))
 
+(defn- js-native-lit? [node]
+  (when (= :lit (:op node))
+    (let [v (:val node)]
+      (or (nil? v) (= v true) (= v false) (erlang/is_binary v)
+          (and (erlang/is_integer v) (<= v safe-max) (>= v (- 0 safe-max)))))))
+
+(defn- default-native-argument [v node]
+  (cond
+    (js-native-lit? node) v
+    (and (= :lit (:op node)) (erlang/is_float (:val node)))
+      (erlang/float_to_binary (:val node) (list :short))
+    :else (str "J.argument(" v ")")))
+
 (defn- emit-js-args [nodes ctx]
-  ; Snapshot even globals and locals: later arguments can mutate their values.
+  ; Snapshot non-literal arguments: later arguments can mutate globals or host objects.
+  ; Immutable literals need no temporary binding.
   (reduce (fn [acc n]
-            (let [r (emit n (expr-ctx ctx)) t (tmp)]
-              {:lines (line-parts (:lines acc) (:lines r) (list (str "const " t " = " (:val r) ";")))
-               :vals (conj (:vals acc) t)}))
+            (let [r (emit n (expr-ctx ctx))]
+              (if (and (= :lit (:op n)) (empty? (:lines r)))
+                {:lines (:lines acc) :vals (conj (:vals acc) (:val r))}
+                (let [t (tmp)]
+                  {:lines (line-parts (:lines acc) (:lines r) (list (str "const " t " = " (:val r) ";")))
+                   :vals (conj (:vals acc) t)}))))
           {:lines (list) :vals []} nodes))
 
 (defn emit-native
@@ -708,20 +811,29 @@
   [node ctx]
   (let [emit-js-args (or (:native-args ctx) emit-js-args)
         tmp (or (:native-tmp ctx) tmp)
-        argument (or (:native-argument ctx) (fn [v node] (str "J.argument(" v ")")))
+        custom-arg? (some? (:native-argument ctx))
+        argument (or (:native-argument ctx) default-native-argument)
         result (or (:native-result ctx) (fn [v] (str "J.result(" v ")")))
         kind (:kind node) args (:args node) property (:property node)
         path (when (:path node)
                (str "globalThis" (join "" (mapv (fn [p] (str "[" (js-str p) "]")) (split (:path node) ".")))))
-        ; Capture callees before argument side effects, preserving JS order.
+        ; Capture receivers & callees before argument side effects, preserving JS order.
         recv (when (= kind :method) (emit-js-args (list (first args)) ctx))
+        recv-arg (when (= kind :method)
+                   (if (and (not custom-arg?) (js-native-lit? (first args)))
+                     (first (:vals recv))
+                     (tmp)))
         call-receiver (when (= kind :call) (tmp))
         path-parts (when (:path node) (split (:path node) "."))
         receiver-path (when (= kind :call)
                         (str "globalThis" (join "" (mapv (fn [p] (str "[" (js-str p) "]")) (butlast path-parts)))))
         callee (when (contains? #{:method :call :new} kind) (tmp))
         prefix (cond
-                 (= kind :method) (line-parts (:lines recv) (list (str "const " callee " = " (argument (first (:vals recv)) (first args)) "[" (js-str property) "];")))
+                 (= kind :method)
+                   (line-parts (:lines recv)
+                     (when (not= recv-arg (first (:vals recv)))
+                       (list (str "const " recv-arg " = " (argument (first (:vals recv)) (first args)) ";")))
+                     (list (str "const " callee " = " recv-arg "[" (js-str property) "];")))
                  (= kind :call) (list (str "const " call-receiver " = " receiver-path ";")
                                          (str "const " callee " = " call-receiver "[" (js-str (last path-parts)) "];"))
                  (= kind :new) (list (str "const " callee " = " path ";"))
@@ -743,7 +855,7 @@
               (= kind :global) path
               (= kind :new) (str "new " callee "(" argv ")")
               (= kind :call) (str "Reflect.apply(" callee ", " call-receiver ", [" argv "])")
-              (= kind :method) (str "Reflect.apply(" callee ", " (argument (first (:vals recv)) (first args)) ", [" argv "])")
+              (= kind :method) (str "Reflect.apply(" callee ", " recv-arg ", [" argv "])")
               (= kind :get) (str (argument (first vs) (first args)) "[" (js-str property) "]")
               (= kind :index) (str (argument (first vs) (first args)) "[" (argument (second vs) (second args)) "]")
               (= kind :set) (str "(" (argument (first (:vals assignment-prefix)) (first args)) "["
@@ -755,7 +867,8 @@
               (= kind :to-bl) (str "J.jsToBL(" (join ", " vs) ")")
               (= kind :undefined?) (str "(" (first vs) " === undefined)")
               :else (throw (ex-info "unknown native JS operation" {:node node})))]
-    (finish {:lines (line-parts prefix assignment-lines (:lines all)) :val (if (= kind :helper) raw (result raw))} ctx)))
+    (finish {:lines (line-parts prefix assignment-lines (:lines all))
+             :val (if (contains? #{:helper :array :object :undefined? :to-bl} kind) raw (result raw))} ctx)))
 
 (defn- emit-coll [node ctx]
   (let [op (:op node)]
@@ -805,7 +918,7 @@
     {:lines (line-parts (:lines timeout) (:pre o)
       [(str "const " scan " = C.fn(\"receive-scan\", 1, function*(rt,args){const " message "=args[0];")]
       scan-lines ["return R.kw(\"nomatch\");});"
-       (str "const " selected " = yield* C.call(" (:receive ctx) ", [" scan ", null, " (:val timeout) "], " (:invoke ctx) ", " (call-source ctx) ");")
+       (str "const " selected " = yield C.call(" (:receive ctx) ", [" scan ", null, " (:val timeout) "], " (:invoke ctx) ", " (call-source ctx) ");")
        (str "if(" selected ".nth(0)===R.kw(\"timeout\")){")]
       (:lines after) [(str "}else{switch(" selected ".nth(1)){")] bodies ["}}"] (:close o))
      :val (:val o)}))

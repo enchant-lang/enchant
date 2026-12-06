@@ -5,6 +5,7 @@ export function createBoundary(R, invoke, toArray, assertCallback = () => {}) {
   const nativeFunctions = new WeakMap();
   const nativeOriginals = new WeakMap();
   function argument(value) {
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return value;
     if (typeof value === 'function' && nativeOriginals.has(value)) return nativeOriginals.get(value);
     if (value instanceof R.Flt) return value.v;
     if (value instanceof R.Vec || value instanceof R.HMap || value instanceof R.HSet || value instanceof R.Lazy || value instanceof R.Cons || value === R.EMPTY)
@@ -22,6 +23,7 @@ export function createBoundary(R, invoke, toArray, assertCallback = () => {}) {
     return value;
   }
   function result(value) {
+    if (typeof value !== 'function' && typeof value !== 'number') return value;
     if (typeof value === 'function' && nativeOriginals.has(value)) return value;
     if (typeof value === 'function') {
       if (!nativeFunctions.has(value)) {

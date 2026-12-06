@@ -248,20 +248,36 @@ export function mangle(name) {
 
 // ─── lists / maps ────────────────────────────────────────────────────────────
 
-const call = (f, ...a) => (typeof f === "function" ? f(...a) : A.invoke(f, ...a));
+const call1 = (f, x) => (typeof f === "function" ? f(x) : A.invoke(f, x));
+const call2 = (f, x, y) => (typeof f === "function" ? f(x, y) : A.invoke(f, x, y));
 export const LISTS = {
-  "lists/map/2": (f, l) => L(arr(l).map((x) => call(f, x))),
-  "lists/filter/2": (f, l) => L(arr(l).filter((x) => call(f, x) === true)),
-  "lists/flatmap/2": (f, l) => L(arr(l).flatMap((x) => arr(call(f, x)))),
-  "lists/foreach/2": (f, l) => { for (const x of arr(l)) call(f, x); return kw("ok"); },
-  "lists/foldl/3": (f, acc, l) => { let a = acc; for (const x of arr(l)) a = call(f, x, a); return a; },
-  "lists/foldr/3": (f, acc, l) => { const xs = arr(l); let a = acc; for (let i = xs.length - 1; i >= 0; i--) a = call(f, xs[i], a); return a; },
-  "lists/any/2": (f, l) => arr(l).some((x) => call(f, x) === true),
+  "lists/map/2": (f, l) => L(arr(l).map((x) => call1(f, x))),
+  "lists/filter/2": (f, l) => L(arr(l).filter((x) => call1(f, x) === true)),
+  "lists/flatmap/2": (f, l) => L(arr(l).flatMap((x) => arr(call1(f, x)))),
+  "lists/foreach/2": (f, l) => {
+    if (l === EMPTY) return kw("ok");
+    if (l instanceof Cons) { let p = l; for (; p instanceof Cons; p = p.t) call1(f, p.h); if (p !== EMPTY) badarg("lists/foreach"); return kw("ok"); }
+    for (const x of arr(l)) call1(f, x);
+    return kw("ok");
+  },
+  "lists/foldl/3": (f, acc, l) => {
+    let a = acc;
+    if (l === EMPTY) return a;
+    if (l instanceof Cons) { let p = l; for (; p instanceof Cons; p = p.t) a = call2(f, p.h, a); if (p !== EMPTY) badarg("lists/foldl"); return a; }
+    for (const x of arr(l)) a = call2(f, x, a);
+    return a;
+  },
+  "lists/foldr/3": (f, acc, l) => { const xs = arr(l); let a = acc; for (let i = xs.length - 1; i >= 0; i--) a = call2(f, xs[i], a); return a; },
+  "lists/any/2": (f, l) => {
+    if (l === EMPTY) return false;
+    if (l instanceof Cons) { let p = l; for (; p instanceof Cons; p = p.t) if (call1(f, p.h) === true) return true; if (p !== EMPTY) badarg("lists/any"); return false; }
+    return arr(l).some((x) => call1(f, x) === true);
+  },
   "lists/duplicate/2": (n, x) => L(new Array(n).fill(x)),
   "lists/nthtail/2": (n, l) => { let p = l; for (let i = 0; i < n; i++) { if (!(p instanceof Cons)) badarg("nthtail"); p = p.t; } return p; },
   "lists/join/2": (sep, l) => { const xs = arr(l), o = []; xs.forEach((x, i) => { if (i) o.push(sep); o.push(x); }); return L(o); },
   "lists/droplast/1": (l) => { const xs = arr(l); if (!xs.length) badarg("droplast"); return L(xs.slice(0, -1)); },
-  "maps/map/2": (f, m) => { let o = R.EMPTY_MAP; for (const [k, v] of m.entries()) o = o.assoc(k, call(f, k, v)); return o; },
+  "maps/map/2": (f, m) => { let o = R.EMPTY_MAP; for (const [k, v] of m.entries()) o = o.assoc(k, call2(f, k, v)); return o; },
   // an iterator is the remaining entry list; `next` answers {k, v, it'} | :none
   "maps/iterator/1": (m) => T(kw("bl_map_iter"), L(m.entries().map(([k, v]) => T(k, v)))),
   "maps/next/1": (it) => { const l = it.items[1]; if (!(l instanceof Cons)) return kw("none"); return T(l.h.items[0], l.h.items[1], T(kw("bl_map_iter"), l.t)); },

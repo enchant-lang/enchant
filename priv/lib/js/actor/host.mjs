@@ -414,7 +414,7 @@ export function describe(x) {
   if (x instanceof BMap) return "{" + listToArray(mapKeys(x)).map(k => describe(k) + " " + describe(mapGet(x, k))).join(", ") + "}";
   if (typeof x === "string") return JSON.stringify(x);
   if (typeof x === "function") return "#<fn>";
-  if (isFn(x)) return "#<fn " + x.name + ">";
+  if (isFn(x)) return "#<fn " + (x.__name || x.name) + ">";
   if (x instanceof TableHandle) return "#<table " + x.id + ">";
   return String(x);
 }
@@ -583,10 +583,10 @@ function describeReason(reason) {
 
 /** Resolve a callee to a generator factory, or null when it is a native fn. */
 export function resolveCallee(f, args) {
-  f = V.callableTarget(f);
   const arity = args.length;
   if (f && f.__blfn === true) {
-    const a = f.arities.get(arity);
+    if (f.__arity === arity) return f.__body;
+    const a = f.arities && f.arities.get(arity);
     if (a) return a;
     if (f.variadic) {
       const [min, fn] = f.variadic;
@@ -594,7 +594,20 @@ export function resolveCallee(f, args) {
         return (rt, as) => fn(rt, as.slice(0, min).concat([listFromArray(as.slice(min))]));
       }
     }
-    throw new Error("no arity " + arity + " on fn " + (f.name || "?"));
+    throw new Error("no arity " + arity + " on fn " + (f.__name || f.name || "?"));
+  }
+  f = V.callableTarget(f);
+  if (f && f.__blfn === true) {
+    if (f.__arity === arity) return f.__body;
+    const a = f.arities && f.arities.get(arity);
+    if (a) return a;
+    if (f.variadic) {
+      const [min, fn] = f.variadic;
+      if (arity >= min) {
+        return (rt, as) => fn(rt, as.slice(0, min).concat([listFromArray(as.slice(min))]));
+      }
+    }
+    throw new Error("no arity " + arity + " on fn " + (f.__name || f.name || "?"));
   }
   const selected = V.selectCallable(f, args);
   if (selected) {
@@ -612,6 +625,15 @@ export function resolveCallee(f, args) {
 }
 
 export function invokeNative(rt, f, args) {
+  if (typeof f === "function") {
+    switch (args.length) {
+      case 0: return f();
+      case 1: return f(args[0]);
+      case 2: return f(args[0], args[1]);
+      case 3: return f(args[0], args[1], args[2]);
+      default: return f.apply(null, args);
+    }
+  }
   if (f === null || f === undefined) throw new Error("cannot call nil");
   if (f instanceof KW) {
     if (args.length === 1) return mapGet(args[0], f);
@@ -621,7 +643,6 @@ export function invokeNative(rt, f, args) {
   if (isVec(f)) return vecEl(f, args[0]);
   if (isBMap(f)) return mapGet(f, args[0], args[1]);
   if (isSet(f)) return setHas(f, args[0]) ? args[0] : null;
-  if (typeof f === "function") return f.apply(null, args);
   throw new Error("cannot call " + describe(f));
 }
 
@@ -632,7 +653,7 @@ export function invokeNative(rt, f, args) {
  *
  *  The frame array is mutated in place and handed back so a suspended
  *  process is a value the BL scheduler can store in its registry. */
-export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false) {
+export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false, preStep = undefined) {
   let steps = 0;
   // Callback completion stays inside the host. Build a BL result map only
   // when returning to the BL scheduler; execution remains this same machine.
@@ -645,7 +666,8 @@ export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false
   // a thrown value is still climbing the stack — and a completion dropped there
   // would silently become nil. It rides on the frame stack (the one object a
   // suspended process already is).
-  let pending = frames.__pending === undefined ? { t: "value", v: null } : frames.__pending;
+  let pendingThrow = frames.__pending !== undefined && frames.__pending.t === "throw";
+  let pendingVal = frames.__pending === undefined ? null : frames.__pending.v;
   // Per-frame critical depth at entry. A frame that unwinds — normally OR by a
   // throw — restores the depth it started with, so an unpaired
   // `critical-enter` inside the frame cannot defer every future slice forever.
@@ -657,13 +679,21 @@ export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false
   // stack suspended, and the metadata must survive with it.
   let srcs = frames.__srcs;
   if (!Array.isArray(srcs)) { srcs = []; frames.__srcs = srcs; }
+  while (cds.length < frames.length) cds.push(cd0);
+  while (srcs.length < frames.length) srcs.push(null);
   // `liveFrames` is the module-level pointer a NEW raise reads to capture its
   // own trace. It is saved so a nested turn restores its caller's stack, and it
   // is refreshed at every resume below.
   const prevLive = liveFrames;
   let capturedFrames = null;
   const capture = () => { if (capturedFrames === null) capturedFrames = frameValues(frames); };
-  const finish = (r) => { frames.__pending = pending; frames.__cds = cds; frames.__srcs = srcs; liveFrames = prevLive; return r; };
+  const finish = (r) => {
+    frames.__pending = { t: pendingThrow ? "throw" : "value", v: pendingVal };
+    frames.__cds = cds;
+    frames.__srcs = srcs;
+    liveFrames = prevLive;
+    return r;
+  };
   // A turn that dies reports the WHOLE thrown value, not only its text: the
   // class and the reason are what `runtime.bl` turns into a process's exit
   // reason, and it is the only exit-signal input the host supplies. What that
@@ -671,7 +701,8 @@ export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false
   // and is not even visible from here.
   const die = (thrown) => {
     rt.criticalDepth = cd0;
-    pending = { t: "value", v: null };
+    pendingThrow = false;
+    pendingVal = null;
     // A raise that already carries a raw trace (a re-raise, a finalizer throw)
     // keeps IT — that is the preserved location. A raw JavaScript error has
     // none, so the stack captured at the first escaping throw is used.
@@ -684,20 +715,25 @@ export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false
       frames: framesOut,
     }));
   };
+
   while (true) {
-    while (cds.length < frames.length) cds.push(cd0);
-    while (srcs.length < frames.length) srcs.push(null);
     if (frames.length > (rt.maxFrames || 0)) rt.maxFrames = frames.length;
     // A bounded slice normally ends here. While a critical section is open the
     // boundary is DEFERRED: splitting a read-modify-write of `rt.state` across
     // a slice would let another process mutate the same root underneath it.
     if (steps >= budget && (hardLimit || (rt.criticalDepth || 0) === 0)) return finish(resultFor("yield", frames, {}));
     if (frames.length === 0) {
-      if (pending.t === "throw") return die(pending.v);
-      return finish(resultFor("done", frames, { value: pending.v }));
+      if (pendingThrow) return die(pendingVal);
+      return finish(resultFor("done", frames, { value: pendingVal }));
     }
-    const g = frames[frames.length - 1];
-    let res;
+    let step;
+    if (preStep !== undefined) {
+      step = preStep;
+      preStep = undefined;
+      steps++;
+    } else {
+      const g = frames[frames.length - 1];
+      let res;
     try {
       // The logical stack must be current at every resume: a new raise reads it
       // to capture its trace, and `host/logical-stack` reads it to answer the
@@ -706,8 +742,8 @@ export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false
       // A pending THROW is delivered at the frame's suspension point, so a
       // compiled `try` — a real JavaScript try/catch inside the generator —
       // catches it exactly where the language says it should.
-      const deliveringThrow = pending.t === "throw";
-      res = deliveringThrow ? g.throw(pending.v) : g.next(pending.v);
+      const deliveringThrow = pendingThrow;
+      res = deliveringThrow ? g.throw(pendingVal) : g.next(pendingVal);
       // A handled error is no longer the active exception. A later raw host
       // failure must capture its own site, not reuse that earlier snapshot.
       if (deliveringThrow) capturedFrames = null;
@@ -716,27 +752,30 @@ export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false
       // logical stack the FIRST time a throw ESCAPES a generator, pop the
       // frame, and hand the SAME value to its caller, where an enclosing `try`
       // may yet catch it.
-      if (pending.t === "throw" && e !== pending.v) capturedFrames = null;
+      if (pendingThrow && e !== pendingVal) capturedFrames = null;
       capture();
-      pending = { t: "throw", v: e };
+      pendingThrow = true;
+      pendingVal = e;
       frames.pop();
       rt.criticalDepth = cds.length > 0 ? cds.pop() : cd0;
       srcs.pop();
       steps++;
       continue;
     }
-    pending = { t: "value", v: null };
+    pendingThrow = false;
+    pendingVal = null;
     steps++;
-    if (res.done) {
-      frames.pop();
-      rt.criticalDepth = cds.length > 0 ? cds.pop() : cd0;
-      srcs.pop();
-      pending = { t: "value", v: res.value };
-      continue;
+      if (res.done) {
+        frames.pop();
+        rt.criticalDepth = cds.length > 0 ? cds.pop() : cd0;
+        srcs.pop();
+        pendingVal = res.value;
+        continue;
+      }
+      step = res.value;
     }
-    let step = res.value;
     while (true) {
-      if (!isStep(step)) { pending = { t: "value", v: step }; break; }
+      if (!isStep(step)) { pendingVal = step; break; }
       if (step.k === "park") return finish(resultFor("park", frames, {}));
       if (step.k === "host-wait") return finish(resultFor("host-wait", frames, { ms: step.ms, inputEnabled: step.inputEnabled }));
       if (step.k === "call" || step.k === "tail") {
@@ -753,13 +792,28 @@ export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false
         // Point the live frame at THIS call during invocation, then restore
         // the caller's entry site on successful non-tail completion.
         if (callSrc) srcs[srcs.length - 1] = callSrc;
+        const sf = step.f;
+        if (sf && sf.__blfn === true && sf.__direct !== null && sf.__arity === step.args.length) {
+          let v;
+          try { v = sf.__direct(rt, step.args); }
+          catch (e) { capture(); pendingThrow = true; pendingVal = e; break; }
+          steps++;
+          if (step.k === "tail") {
+            frames.pop();
+            rt.criticalDepth = cds.length > 0 ? cds.pop() : cd0;
+            srcs.pop();
+          } else {
+            srcs[srcs.length - 1] = callerSrc;
+          }
+          pendingVal = v; break;
+        }
         let factory = null;
         try { factory = resolveCallee(step.f, step.args); }
-        catch (e) { capture(); pending = { t: "throw", v: e }; break; }
+        catch (e) { capture(); pendingThrow = true; pendingVal = e; break; }
         if (factory) {
           let ng;
           try { ng = factory(rt, step.args); }
-          catch (e) { capture(); pending = { t: "throw", v: e }; break; }
+          catch (e) { capture(); pendingThrow = true; pendingVal = e; break; }
           if (step.k === "tail") {
             frames[frames.length - 1] = ng;
             cds[cds.length - 1] = rt.criticalDepth || 0;
@@ -774,7 +828,7 @@ export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false
         }
         let v;
         try { v = invokeNative(rt, step.f, step.args); }
-        catch (e) { capture(); pending = { t: "throw", v: e }; break; }
+        catch (e) { capture(); pendingThrow = true; pendingVal = e; break; }
         steps++;
         if (step.k === "tail") {
           frames.pop();
@@ -783,11 +837,11 @@ export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false
         } else {
           srcs[srcs.length - 1] = callerSrc;
         }
-        if (frames.length === 0) { pending = { t: "value", v: isStep(v) ? null : v }; break; }
+        if (frames.length === 0) { pendingVal = isStep(v) ? null : v; break; }
         if (isStep(v)) { step = v; continue; }
-        pending = { t: "value", v }; break;
+        pendingVal = v; break;
       }
-      pending = { t: "throw", v: new Error("unknown control step " + step.k) }; break;
+      pendingThrow = true; pendingVal = new Error("unknown control step " + step.k); break;
     }
   }
 }
@@ -995,10 +1049,72 @@ export function ref(rt, ns, name) {
 const synchronousCallables = new WeakMap();
 export function blFn(name, arities, variadic, rt = null, synchronous = false, entry = null) {
   const fn = function (...args) { return entry ? entry(fn, args) : invokeSynchronous(fn, args); };
-  Object.defineProperties(fn, {
-    name: {value: name}, __blfn: {value: true},
-    arities: {value: arities}, variadic: {value: variadic || null},
-  });
+  let singleArity = -1, singleBody = null;
+  if (!variadic && arities && arities.size === 1) {
+    const first = arities.entries().next().value;
+    singleArity = first[0]; singleBody = first[1];
+  }
+  fn.__blfn = true;
+  fn.__name = name;
+  fn.arities = arities;
+  fn.variadic = variadic || null;
+  fn.__arity = singleArity;
+  fn.__body = singleBody;
+  fn.__direct = null;
+  if (rt && synchronous === true) synchronousCallables.set(fn, rt);
+  return fn;
+}
+export function blFn1(name, arity, body, rt = null, synchronous = false) {
+  let fn;
+  if (rt) {
+    switch (arity) {
+      case 0: fn = function () { return invokeImmediate(fn, [], rt, 50000000); }; break;
+      case 1: fn = function (a) { return invokeImmediate(fn, [a], rt, 50000000); }; break;
+      case 2: fn = function (a, b) { return invokeImmediate(fn, [a, b], rt, 50000000); }; break;
+      case 3: fn = function (a, b, c) { return invokeImmediate(fn, [a, b, c], rt, 50000000); }; break;
+      case 4: fn = function (a, b, c, d) { return invokeImmediate(fn, [a, b, c, d], rt, 50000000); }; break;
+      default:
+        fn = function (...args) { return invokeImmediate(fn, args.length > arity ? args.slice(0, arity) : args, rt, 50000000); };
+        Object.defineProperty(fn, "length", { value: arity });
+    }
+  } else {
+    fn = function (...args) { return invokeSynchronous(fn, args); };
+    Object.defineProperty(fn, "length", { value: arity });
+  }
+  fn.__blfn = true;
+  fn.__name = name;
+  fn.__arity = arity;
+  fn.__body = body;
+  fn.__direct = null;
+  fn.arities = null;
+  fn.variadic = null;
+  if (rt && synchronous === true) synchronousCallables.set(fn, rt);
+  return fn;
+}
+export function blDirectFn(name, arity, directBody, rt = null, synchronous = false) {
+  let fn;
+  if (rt) {
+    switch (arity) {
+      case 0: fn = function () { return directBody(rt, []); }; break;
+      case 1: fn = function (a) { return directBody(rt, [a]); }; break;
+      case 2: fn = function (a, b) { return directBody(rt, [a, b]); }; break;
+      case 3: fn = function (a, b, c) { return directBody(rt, [a, b, c]); }; break;
+      case 4: fn = function (a, b, c, d) { return directBody(rt, [a, b, c, d]); }; break;
+      default:
+        fn = function (...args) { return directBody(rt, args.length > arity ? args.slice(0, arity) : args); };
+        Object.defineProperty(fn, "length", { value: arity });
+    }
+  } else {
+    fn = function (...args) { return invokeSynchronous(fn, args); };
+    Object.defineProperty(fn, "length", { value: arity });
+  }
+  fn.__blfn = true;
+  fn.__name = name;
+  fn.__arity = arity;
+  fn.__direct = directBody;
+  fn.__body = function* (r, as) { return directBody(r, as); };
+  fn.arities = null;
+  fn.variadic = null;
   if (rt && synchronous === true) synchronousCallables.set(fn, rt);
   return fn;
 }
@@ -1029,11 +1145,21 @@ export function invokeSynchronous(fn, args, budget = 100000) {
 // proven callback API, ordinary module entries may contain dynamic callees:
 // actual suspension is refused, never relabelled as compiler evidence.
 export function invokeImmediate(fn, args, rt, budget = 100000) {
-  const factory = resolveCallee(fn, args);
+  const factory = (fn && fn.__blfn === true && fn.__arity === args.length) ? fn.__body : resolveCallee(fn, args);
   const depth = rt.criticalDepth || 0;
   try {
-    const frames = [factory(rt, args)];
-    const result = runTurn(rt, frames, budget, true, true);
+    const g = factory(rt, args);
+    const frames = [g];
+    const prevLive = liveFrames;
+    let first;
+    try {
+      liveFrames = frames;
+      first = g.next(null);
+    } finally {
+      liveFrames = prevLive;
+    }
+    if (first.done) return first.value;
+    const result = runTurn(rt, frames, budget, true, true, first.value);
     const status = result.status;
     if (status === "done") return result.value;
     if (status === "error") throw result.exception[0];
