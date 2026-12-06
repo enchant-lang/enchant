@@ -577,3 +577,120 @@
 .lp-status.ok { color: var(--lp-done); }
 
 [hidden] { display: none !important; }
+
+/* ── History Drawer & Status Pills ── */
+.lp-hist-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: var(--lp-surface);
+  border: 1px solid var(--lp-border-subtle);
+}
+
+.lp-hist-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lp-hist-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--lp-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lp-hist-meta {
+  font: 500 10.5px/1.2 var(--lp-mono);
+  color: var(--lp-muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 700 10.5px/1 var(--lp-mono);
+  padding: 4px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.lp-badge.submitted {
+  background: rgba(155, 193, 255, 0.16);
+  color: #9bc1ff;
+  border: 1px solid rgba(155, 193, 255, 0.32);
+}
+
+.lp-badge.in_review {
+  background: rgba(255, 190, 122, 0.16);
+  color: var(--lp-amber);
+  border: 1px solid rgba(255, 190, 122, 0.36);
+}
+
+.lp-badge.in_progress {
+  background: rgba(110, 225, 204, 0.18);
+  color: var(--lp-accent);
+  border: 1px solid rgba(110, 225, 204, 0.42);
+}
+
+.lp-badge.done {
+  background: rgba(162, 213, 149, 0.16);
+  color: var(--lp-done);
+  border: 1px solid rgba(162, 213, 149, 0.36);
+}
+
+.lp-hist-pins {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 8px;
+  border-left: 2px solid var(--lp-border-subtle);
+  font-size: 11.5px;
+  color: #c8d6e2;
+}
+
+.lp-hist-replies {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(10, 15, 21, 0.72);
+  border: 1px solid var(--lp-border-subtle);
+  font-size: 11.5px;
+}
+
+.lp-reply-sender {
+  font: 700 10.5px/1 var(--lp-mono);
+  color: var(--lp-accent);
+  margin-right: 6px;
+}
+
+.lp-reply-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.lp-reply-input {
+  flex: 1;
+  min-width: 0;
+  border-radius: 8px;
+  border: 1px solid var(--lp-border-subtle);
+  background: rgba(10, 15, 21, 0.85);
+  color: var(--lp-text);
+  font: 400 12px/1.3 inherit;
+  padding: 6px 9px;
+  outline: none;
+}
+.lp-reply-input:focus { border-color: var(--lp-accent); }

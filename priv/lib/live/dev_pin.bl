@@ -136,7 +136,17 @@
                            "agy")
                tailnet-users (or (parse-tailnet-env (System/get_env "BL_DEV_PIN_TAILNET_USERS"))
                                  (when (seq (:tailnet-users dp)) (:tailnet-users dp))
-                                 [user])]
+                                 [user])
+               fb-dp (when (or (nil? (:tailnet-reporters dp)) (nil? (:tailnet-aliases dp)))
+                       (read-user-dev-pin-fallback))
+               tailnet-reporters (or (parse-tailnet-env (System/get_env "BL_DEV_PIN_TAILNET_REPORTERS"))
+                                     (when (vector? (:tailnet-reporters dp)) (:tailnet-reporters dp))
+                                     (when (and (map? fb-dp) (vector? (:tailnet-reporters fb-dp))) (:tailnet-reporters fb-dp))
+                                     [])
+               raw-aliases (or (when (map? (:tailnet-aliases dp)) (:tailnet-aliases dp))
+                               (when (and (map? fb-dp) (map? (:tailnet-aliases fb-dp))) (:tailnet-aliases fb-dp))
+                               {})
+               tailnet-aliases (into {} (map (fn [[k v]] [(String/downcase (str k)) (str v)]) raw-aliases))]
            {:enabled? true
             :source-map? (not= false (:source-map? dp))
             :allow-direct-launch? (not= false (:allow-direct-launch? dp))
@@ -147,6 +157,8 @@
             :messages-socket (or (not-empty (:messages-socket dp)) (default-messages-socket))
             :loom-socket (or (not-empty (:loom-socket dp)) (default-loom-socket))
             :tailnet-users (vec (distinct (map String/downcase tailnet-users)))
+            :tailnet-reporters (vec (distinct (map String/downcase tailnet-reporters)))
+            :tailnet-aliases tailnet-aliases
             :project-root project-root
             :project-name project-name
             :project-slug (slugify project-name)
@@ -165,42 +177,75 @@
   (when (and (string? raw) (seq (String/trim raw)))
     (String/downcase (String/trim raw))))
 
-(defn- identity-allowed? [raw allowlist]
+(defn- resolve-alias [raw-login aliases]
+  (let [id (normalize-identity raw-login)
+        local-part (when id (first (String/split id "@")))]
+    (or (get aliases id)
+        (get aliases local-part)
+        local-part
+        id)))
+
+(defn- identity-allowed? [raw allowlist aliases]
   (when-let [id (normalize-identity raw)]
-    (let [local-part (first (String/split id "@"))]
+    (let [local-part (first (String/split id "@"))
+          aliased (normalize-identity (resolve-alias id aliases))]
       (boolean (some (fn [allowed]
                        (let [a (String/downcase allowed)
                              a-local (first (String/split a "@"))]
-                         (or (= id a) (= local-part a) (= id a-local) (= local-part a-local))))
+                         (or (= a "*")
+                             (= id a) (= local-part a) (= id a-local) (= local-part a-local)
+                             (and aliased (or (= aliased a) (= aliased a-local))))))
                      allowlist)))))
 
 (defn authorize-viewer
-  "Verify whether the HTTP request belongs to an authorized dev viewer via
-   Tailnet identity headers or loopback ownership."
+  "Verify whether the HTTP request belongs to the dev owner or an authorized
+   Tailnet collaborator (reporter) via Tailnet identity headers or loopback."
   [conn cfg]
   (let [ts-login (or (web/req-header conn "tailscale-user-login")
+                     (web/req-header conn "work-user-id")
                      (web/req-header conn "x-station-viewer")
                      (web/req-header conn "x-webauth-user"))
         ts-name  (web/req-header conn "tailscale-user-name")
+        aliases  (:tailnet-aliases cfg {})
         remote   (maps/get :remote_ip conn nil)]
     (cond
       (and (string? ts-login) (seq (String/trim ts-login)))
-      (if (identity-allowed? ts-login (:tailnet-users cfg))
-        {:authorized? true
-         :viewer (first (String/split (String/downcase (String/trim ts-login)) "@"))
-         :login (String/trim ts-login)
-         :display-name (or (not-empty ts-name) (String/trim ts-login))
-         :via "tailnet"
-         :can-launch? (:allow-direct-launch? cfg)}
-        {:authorized? false :reason "tailnet user not authorized"})
+      (let [clean-login (String/trim ts-login)
+            viewer-name (resolve-alias clean-login aliases)
+            display (or (not-empty ts-name) viewer-name clean-login)]
+        (cond
+          (identity-allowed? clean-login (:tailnet-users cfg) aliases)
+          {:authorized? true
+           :role "owner"
+           :viewer viewer-name
+           :login (String/downcase clean-login)
+           :display-name display
+           :via "tailnet"
+           :can-launch? (:allow-direct-launch? cfg)
+           :can-view-source? true}
+
+          (identity-allowed? clean-login (:tailnet-reporters cfg) aliases)
+          {:authorized? true
+           :role "reporter"
+           :viewer viewer-name
+           :login (String/downcase clean-login)
+           :display-name display
+           :via "tailnet"
+           :can-launch? false
+           :can-view-source? false}
+
+          :else
+          {:authorized? false :reason "tailnet user not authorized"}))
 
       (loopback-ip? remote)
       {:authorized? true
+       :role "owner"
        :viewer (:user cfg)
-       :login (:user cfg)
+       :login (String/downcase (:user cfg))
        :display-name (:user cfg)
        :via "loopback"
-       :can-launch? (:allow-direct-launch? cfg)}
+       :can-launch? (:allow-direct-launch? cfg)
+       :can-view-source? true}
 
       :else
       {:authorized? false :reason "remote viewer requires verified tailnet identity"})))
@@ -512,29 +557,42 @@
 
 (defn- build-message-body [cfg viewer pins]
   (let [meta-pins (mapv (fn [p] (dissoc p :png)) pins)
+        reporter? (= "reporter" (:role viewer))
         metadata {:version 1
                   :project (:project-name cfg)
                   :project_slug (:project-slug cfg)
                   :project_root (:project-root cfg)
                   :branch (:branch cfg)
                   :viewer (:viewer viewer)
+                  :reporter (:viewer viewer)
+                  :reporter_login (:login viewer)
+                  :role (:role viewer)
+                  :via (:via viewer)
                   :harness (:harness cfg)
                   :pins meta-pins}
+        who-tag (when (seq (:viewer viewer))
+                  (str " · reported by @" (:viewer viewer)
+                       (when (and reporter? (seq (:login viewer)) (not= (:login viewer) (:viewer viewer)))
+                         (str " (" (:login viewer) ")"))))
         header (if (= 1 (count pins))
                  (str "**Visual Pin** on `" (:project-name cfg) "`"
-                      (when (:branch cfg) (str " (`" (:branch cfg) "`)")))
+                      (when (:branch cfg) (str " (`" (:branch cfg) "`)"))
+                      who-tag)
                  (str "**Batch of " (count pins) " Visual Pins** on `" (:project-name cfg) "`"
-                      (when (:branch cfg) (str " (`" (:branch cfg) "`)"))))
+                      (when (:branch cfg) (str " (`" (:branch cfg) "`)"))
+                      who-tag))
         sections (join "\n\n" (map format-pin-section pins))]
     (str header "\n\n" sections "\n\n<!-- loom-pin:v1 " (json/encode metadata) " -->")))
 
-(defn- build-thread-title [cfg pins]
+(defn- build-thread-title [cfg viewer pins]
   (let [first-pin (first pins)
         first-note (first (String/split (or (not-empty (:note first-pin)) (:element first-pin) "UI review") "\n"))
-        short-note (if (> (count first-note) 72) (str (subs first-note 0 71) "…") first-note)]
+        short-note (if (> (count first-note) 64) (str (subs first-note 0 63) "…") first-note)
+        who (when (and (= "reporter" (:role viewer)) (seq (:viewer viewer)))
+              (str " · @" (:viewer viewer)))]
     (if (= 1 (count pins))
-      (str "[" (:project-name cfg) " · " (:tag first-pin) "] " short-note)
-      (str "[" (:project-name cfg) " · " (count pins) " pins] " short-note))))
+      (str "[" (:project-name cfg) " · " (:tag first-pin) who "] " short-note)
+      (str "[" (:project-name cfg) " · " (count pins) " pins" who "] " short-note))))
 
 (defn- build-session-prompt [cfg pins saved-paths thread-id]
   (let [intro (if (= 1 (count pins))
@@ -573,27 +631,194 @@
       (web/resp-header "cache-control" "no-store")
       (web/json status data)))
 
-(defn- handle-config [conn cfg viewer]
-  (json-resp conn 200
-    {:ok true
-     :project (:project-name cfg)
-     :project_slug (:project-slug cfg)
-     :project_root (:project-root cfg)
-     :branch (:branch cfg)
-     :topic (str (:topic-prefix cfg) "/" (:project-slug cfg))
-     :viewer (:viewer viewer)
-     :via (:via viewer)
-     :can_launch (:can-launch? viewer)
-     :auto_launch (:auto-launch? cfg)
-     :harness (canonical-harness (:harness cfg))
-     :harnesses ["Agy" "Claude" "Codex"]
-     :source_map (:source-map? cfg)}))
+(def ^:private PIN-MARKER-PREFIX "<!-- loom-pin:v1 ")
+(def ^:private PIN-MARKER-SUFFIX " -->")
 
-(defn- handle-source [conn cfg]
+(defn- parse-pin-marker [body]
+  (when (string? body)
+    (when-let [start (index-of body PIN-MARKER-PREFIX)]
+      (let [rest-str (subs body (+ start (count PIN-MARKER-PREFIX)))
+            end (index-of rest-str PIN-MARKER-SUFFIX)]
+        (when (some? end)
+          (try
+            (let [v (json/decode (subs rest-str 0 end))]
+              (when (map? v) v))
+            (catch _ nil)))))))
+
+(defn- strip-pin-marker [body]
+  (if-not (string? body)
+    ""
+    (if-let [idx (index-of body PIN-MARKER-PREFIX)]
+      (String/trim (subs body 0 idx))
+      (String/trim body))))
+
+(defn- viewer-owns-pin? [meta viewer]
+  (let [v-name (normalize-identity (:viewer viewer))
+        v-login (normalize-identity (:login viewer))
+        m-rep (normalize-identity (or (get meta "reporter") (get meta "viewer")))
+        m-login (normalize-identity (get meta "reporter_login"))]
+    (boolean
+      (or (and v-login m-login (= v-login m-login))
+          (and v-name m-rep (= v-name m-rep))))))
+
+(defn- derive-batch-status [state replies owner-user]
+  (let [st-name (get state "status")
+        pending? (= true (get state "pending"))
+        new? (= true (get state "new"))
+        claimed? (= true (get state "claimed"))
+        agent (get state "agent")
+        handled-reply? (some (fn [r]
+                               (let [b (String/downcase (str (get r "body" "")))]
+                                 (or (includes? b "✓ handled")
+                                     (includes? b "✓ marked handled")
+                                     (includes? b "<!-- loom-pin-status:done -->"))))
+                             replies)
+        owner-replied? (some (fn [r]
+                               (let [b (str (get r "body" ""))]
+                                 (and (= owner-user (get r "sender"))
+                                      (not (String/starts_with? b "[@")))))
+                             replies)]
+    (cond
+      (or (= st-name "handled") handled-reply?)
+      {:status "done" :status_label "Done" :agent nil}
+
+      claimed?
+      {:status "in_progress" :status_label (if (seq agent) (str "In Progress · " agent) "In Progress") :agent agent}
+
+      (or (and pending? (not new?)) (= st-name "open") owner-replied?)
+      {:status "in_review" :status_label "In Review" :agent nil}
+
+      :else
+      {:status "submitted" :status_label "Submitted" :agent nil})))
+
+(defn- project-history-items [cfg viewer]
+  (let [data (messages-rpc! (:messages-socket cfg) {:operation "list"})
+        msgs (get data "messages" [])
+        states (get data "states" {})
+        wanted-topic (str (:topic-prefix cfg) "/" (:project-slug cfg))
+        owner? (= "owner" (:role viewer))
+        grouped (group-by #(get % "thread") msgs)]
+    (->> (vals grouped)
+         (keep (fn [posts]
+                 (let [ordered (sort-by #(get % "created" 0) posts)
+                       root (or (first (filter #(= (get % "id") (get % "thread")) ordered))
+                                (first ordered))
+                       topics (get root "inferredTopics" (get root "topics" [(get root "topic")]))
+                       meta (parse-pin-marker (get root "body"))]
+                   (when (and meta
+                              (or (= (get meta "project_slug") (:project-slug cfg))
+                                  (some #(= wanted-topic %) topics))
+                              (or owner? (viewer-owns-pin? meta viewer)))
+                     (let [tid (get root "thread")
+                           st (get states tid {})
+                           replies (vec (rest ordered))
+                           status-info (derive-batch-status st replies (:user cfg))
+                           raw-pins (get meta "pins" [])
+                           safe-pins (mapv (fn [p]
+                                             (let [base {:index (get p "index" 1)
+                                                         :tag (get p "tag" "fix")
+                                                         :element (get p "element" "")
+                                                         :note (get p "note" "")
+                                                         :url (get p "url" "")
+                                                         :screenshot (get p "screenshot")}]
+                                               (if (:can-view-source? viewer)
+                                                 (assoc base :source (get p "source"))
+                                                 base)))
+                                           raw-pins)
+                           clean-replies (mapv (fn [r]
+                                                 {:id (get r "id")
+                                                  :sender (get r "sender")
+                                                  :body (strip-pin-marker (get r "body" ""))
+                                                  :created (get r "created" 0)})
+                                               replies)]
+                       (merge status-info
+                         {:thread_id tid
+                          :title (get root "title" "")
+                          :topic (get root "topic" wanted-topic)
+                          :created (get root "created" 0)
+                          :updated (get (last ordered) "created" (get root "created" 0))
+                          :reporter (or (get meta "reporter") (get meta "viewer") (get root "sender"))
+                          :pin_count (count safe-pins)
+                          :pins safe-pins
+                          :replies clean-replies
+                          :reply_count (count clean-replies)}))))))
+         (sort-by #(- (or (:updated %) 0)))
+         (take 30)
+         vec)))
+
+(defn- handle-config [conn cfg viewer]
+  (let [owner? (= "owner" (:role viewer))]
+    (json-resp conn 200
+      {:ok true
+       :project (:project-name cfg)
+       :project_slug (:project-slug cfg)
+       :project_root (when owner? (:project-root cfg))
+       :branch (when owner? (:branch cfg))
+       :topic (str (:topic-prefix cfg) "/" (:project-slug cfg))
+       :owner (:user cfg)
+       :role (:role viewer)
+       :viewer (:viewer viewer)
+       :display_name (:display-name viewer)
+       :via (:via viewer)
+       :can_launch (:can-launch? viewer)
+       :can_view_source (:can-view-source? viewer)
+       :auto_launch (and owner? (:auto-launch? cfg))
+       :harness (canonical-harness (:harness cfg))
+       :harnesses (if owner? ["Agy" "Claude" "Codex"] [])
+       :source_map (and owner? (:source-map? cfg))})))
+
+(defn- handle-source [conn cfg viewer]
+  (let [[body conn] (web/read-body* conn)]
+    (if-not (:can-view-source? viewer)
+      (json-resp conn 200 {:ok true :found false})
+      (let [payload (try (json/decode body) (catch _ {}))
+            resolved (resolve-source (:project-root cfg) (if (map? payload) payload {}))]
+        (json-resp conn 200 (assoc resolved :ok true))))))
+
+(defn- handle-history [conn cfg viewer]
+  (try
+    (let [items (project-history-items cfg viewer)]
+      (json-resp conn 200
+        {:ok true
+         :role (:role viewer)
+         :viewer (:viewer viewer)
+         :project (:project-name cfg)
+         :items items}))
+    (catch e
+      (json-resp conn 502 {:ok false :error (ex-message e) :items []}))))
+
+(defn- handle-reply [conn cfg viewer]
   (let [[body conn] (web/read-body* conn)
-        payload (try (json/decode body) (catch _ {}))
-        resolved (resolve-source (:project-root cfg) (if (map? payload) payload {}))]
-    (json-resp conn 200 (assoc resolved :ok true))))
+        payload (try (json/decode body) (catch _ nil))
+        tid (when (map? payload) (not-empty (String/trim (str (get payload "thread_id" "")))))
+        text (when (map? payload) (not-empty (String/trim (str (get payload "message" "")))))]
+    (cond
+      (or (nil? tid) (nil? text))
+      (json-resp conn 400 {:ok false :error "thread_id and message are required"})
+
+      :else
+      (try
+        (let [items (project-history-items cfg viewer)
+              allowed? (some #(= tid (:thread_id %)) items)]
+          (if-not allowed?
+            (json-resp conn 403 {:ok false :error "You can only reply to your own pin requests on this project"})
+            (let [reply-body (if (= "reporter" (:role viewer))
+                               (str "[@" (:viewer viewer) "] " text)
+                               text)
+                  sent (messages-rpc! (:messages-socket cfg)
+                         {:operation "send" :reply tid :body reply-body})]
+              (json-resp conn 200 {:ok true :id (get sent "id") :thread_id tid}))))
+        (catch e
+          (json-resp conn 502 {:ok false :error (ex-message e)}))))))
+
+(defn- resolve-recipients [cfg viewer]
+  (let [owner (:user cfg)
+        rep (:viewer viewer)]
+    (if (and (= "reporter" (:role viewer)) (seq rep) (not= rep owner))
+      (let [known (try (set (get (messages-rpc! (:messages-socket cfg) {:operation "people"}) "users" []))
+                       (catch _ #{}))]
+        (if (contains? known rep) [owner rep] [owner]))
+      [owner])))
 
 (defn- handle-send [conn cfg viewer]
   (let [[body conn] (web/read-body* conn)
@@ -614,23 +839,28 @@
           (> total-png MAX-TOTAL-PNG-BYTES)
           (json-resp conn 413 {:ok false :error "Screenshots exceed 7.5 MiB total limit"})
 
+          (and (= true (get payload "launch")) (not (:can-launch? viewer)))
+          (json-resp conn 403 {:ok false :error "Direct session launch is owner-only; send to inbox instead"})
+
           :else
           (let [send-inbox? (not= false (get payload "send_inbox"))
-                launch? (boolean (or (get payload "launch") (:auto-launch? cfg)))
+                launch? (and (:can-launch? viewer)
+                             (boolean (or (get payload "launch") (:auto-launch? cfg))))
                 harness (canonical-harness (or (not-empty (get payload "harness")) (:harness cfg)))
                 title (or (not-empty (String/trim (str (get payload "title" ""))))
-                          (build-thread-title cfg pins))
+                          (build-thread-title cfg viewer pins))
                 msg-body (build-message-body cfg viewer pins)
                 files (vec (keep (fn [p]
                                    (when-let [png (:png p)]
                                      {:name (:screenshot p) :content (:b64 png)}))
                                  pins))
                 topics [(str (:topic-prefix cfg) "/" (:project-slug cfg)) (:project-slug cfg)]
+                recipients (resolve-recipients cfg viewer)
                 inbox-res (when send-inbox?
                             (try
                               (let [sent (messages-rpc! (:messages-socket cfg)
                                            {:operation "send"
-                                            :to [(:user cfg)]
+                                            :to recipients
                                             :topics topics
                                             :title title
                                             :body msg-body
@@ -649,36 +879,41 @@
                              (str "pin-" (erlang/system_time :millisecond)))
                 saved-paths (save-screenshots-local! (:project-root cfg) batch-id pins)
                 launch-res (when launch?
-                             (if-not (:can-launch? viewer)
-                               {:ok false :error "Direct session launch is disabled for this viewer"}
-                               (try
-                                 (let [prompt (build-session-prompt cfg pins saved-paths thread-id)
-                                       meta-pins (mapv #(dissoc % :png) pins)]
-                                   (loom-control! (:loom-socket cfg)
-                                     {:kind "control"
-                                      :op "launch_pin_session"
-                                      :harness harness
-                                      :cwd (:project-root cfg)
-                                      :project (:project-name cfg)
-                                      :thread_id thread-id
-                                      :title title
-                                      :pins meta-pins
-                                      :screenshots saved-paths
-                                      :prompt prompt}))
-                                 (catch e {:ok false :error (ex-message e)}))))
+                             (try
+                               (let [prompt (build-session-prompt cfg pins saved-paths thread-id)
+                                     meta-pins (mapv #(dissoc % :png) pins)]
+                                 (loom-control! (:loom-socket cfg)
+                                   {:kind "control"
+                                    :op "launch_pin_session"
+                                    :harness harness
+                                    :cwd (:project-root cfg)
+                                    :project (:project-name cfg)
+                                    :thread_id thread-id
+                                    :title title
+                                    :pins meta-pins
+                                    :screenshots saved-paths
+                                    :prompt prompt}))
+                               (catch e {:ok false :error (ex-message e)})))
                 ok? (cond
                       (and send-inbox? launch?) (or (:ok inbox-res) (= true (get launch-res "ok")))
                       send-inbox? (boolean (:ok inbox-res))
                       launch? (= true (get launch-res "ok"))
-                      :else true)]
+                      :else true)
+                out-pins (mapv (fn [p]
+                                 (let [base (select-keys (dissoc p :png) [:index :tag :element :screenshot])]
+                                   (if (:can-view-source? viewer)
+                                     (assoc base :source (:source p))
+                                     base)))
+                               pins)]
             (json-resp conn (if ok? 200 502)
               {:ok ok?
                :thread_id thread-id
                :topics topics
-               :saved_screenshots saved-paths
+               :reporter (:viewer viewer)
+               :saved_screenshots (when (:can-view-source? viewer) saved-paths)
                :inbox inbox-res
                :launch launch-res
-               :pins (mapv (fn [p] (select-keys (dissoc p :png) [:index :tag :element :source :screenshot])) pins)})))))))
+               :pins out-pins})))))))
 
 (defn- handle-pin-request [conn path cfg viewer]
   (let [method (web/method conn)]
@@ -695,13 +930,17 @@
       (and (= method "get") (= path "/__loom-pin/config"))
       (handle-config conn cfg viewer)
 
+      (and (= method "get") (= path "/__loom-pin/history"))
+      (handle-history conn cfg viewer)
+
       (= method "post")
       (if (not= "1" (web/req-header conn "x-loom-pin"))
         (json-resp conn 403 {:ok false :error "Missing X-Loom-Pin header"})
         (case path
-          "/__loom-pin/source" (handle-source conn cfg)
+          "/__loom-pin/source" (handle-source conn cfg viewer)
           "/__loom-pin/send"   (handle-send conn cfg viewer)
           "/__loom-pin/launch" (handle-send conn cfg viewer)
+          "/__loom-pin/reply"  (handle-reply conn cfg viewer)
           (json-resp conn 404 {:ok false :error "Unknown dev-pin endpoint"})))
 
       :else

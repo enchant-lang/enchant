@@ -18,7 +18,7 @@
   const state = {
     config: null,
     picking: false,
-    panel: null, // null | 'compose' | 'batch'
+    panel: null, // null | 'compose' | 'batch' | 'history'
     hovered: null,
     selected: null,
     sourceInfo: null,
@@ -30,7 +30,10 @@
     busy: false,
     status: '',
     statusKind: '',
-    batch: [], // [{ id, element, selector, url, viewport, tag, note, sourceInfo, src, sourceHint, screenshot, rect }]
+    batch: [],
+    history: [],
+    historyLoading: false,
+    replyDrafts: {}, // thread_id -> string
     toastTimer: null
   };
 
@@ -122,6 +125,22 @@
     return 'No source map';
   };
 
+  const formatAge = (ms) => {
+    if (!ms) return '';
+    const diff = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diff < 60) return 'just now';
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return `${Math.floor(diff / 86400)}d ago`;
+  };
+
+  const statusGlyph = (st) => {
+    if (st === 'done') return '✓';
+    if (st === 'in_progress') return '⚡';
+    if (st === 'in_review') return '◉';
+    return '●';
+  };
+
   // ── Pure-Browser High-DPI PNG Screenshot Capture ──
   const cloneStyledSubtree = (node, depth = 0) => {
     if (depth > 18) return null;
@@ -147,8 +166,8 @@
     if (tag === 'img' && node.complete && node.naturalWidth > 0) {
       try {
         const c = document.createElement('canvas');
-        c.width = Math.min(node.naturalWidth, 640);
-        c.height = Math.min(node.naturalHeight, 480);
+        c.width = Math.min(node.naturalWidth, 480);
+        c.height = Math.min(node.naturalHeight, 360);
         c.getContext('2d').drawImage(node, 0, 0, c.width, c.height);
         clone.setAttribute('src', c.toDataURL('image/png'));
       } catch (_) {}
@@ -177,7 +196,6 @@
       ctx.fill();
       ctx.stroke();
 
-      // Numbered pin badge on top-left corner of target
       const bx = Math.max(16, Math.min(w - 16, rx));
       const by = Math.max(16, Math.min(h - 36, ry));
       ctx.fillStyle = '#ffbe7a';
@@ -195,19 +213,18 @@
       ctx.restore();
     }
 
-    // Crisp bottom source-map ribbon
     if (footerText) {
-      const barH = 28;
+      const barH = 26;
       ctx.save();
       ctx.fillStyle = 'rgba(14, 20, 27, 0.92)';
       ctx.fillRect(0, h - barH, w, barH);
       ctx.fillStyle = '#6ee1cc';
       ctx.fillRect(0, h - barH, w, 1.5);
       ctx.fillStyle = '#eaf0f5';
-      ctx.font = '600 12px monospace';
+      ctx.font = '600 11.5px monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(footerText.slice(0, 96), 10, h - barH / 2 + 0.5);
+      ctx.fillText(footerText.slice(0, 92), 10, h - barH / 2 + 0.5);
       ctx.restore();
     }
   };
@@ -241,7 +258,7 @@
         const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
         if (txt) {
           ctx.fillStyle = cs.color || '#e8eef3';
-          const fs = Math.max(10, Math.min(24, parseFloat(cs.fontSize || '14') * scale));
+          const fs = Math.max(10, Math.min(22, parseFloat(cs.fontSize || '14') * scale));
           ctx.font = `${cs.fontWeight || '400'} ${fs}px sans-serif`;
           ctx.textBaseline = 'top';
           ctx.fillText(txt.slice(0, 64), x + 4, y + 4, Math.max(20, rw - 8));
@@ -250,35 +267,35 @@
     }
   };
 
-  const captureScreenshot = async (targetEl, pinNumber, srcLabel) => {
+  const captureScreenshot = async (targetEl, pinNumber, footerLabel) => {
     const vw = Math.max(320, window.innerWidth || 1024);
     const vh = Math.max(240, window.innerHeight || 768);
     const rect = targetEl && targetEl !== document.body ? targetEl.getBoundingClientRect() : null;
 
-    // Frame a contextual region around the element (so surrounding UI is visible)
     let cropX = 0, cropY = 0, cropW = vw, cropH = vh;
     if (rect && rect.width > 0 && rect.height > 0) {
-      const padX = Math.max(120, rect.width * 0.45);
-      const padY = Math.max(96, rect.height * 0.65);
+      const padX = Math.max(110, rect.width * 0.45);
+      const padY = Math.max(88, rect.height * 0.65);
       cropX = Math.max(0, Math.floor(rect.left - padX));
       cropY = Math.max(0, Math.floor(rect.top - padY));
       cropW = Math.min(vw - cropX, Math.ceil(rect.width + padX * 2));
       cropH = Math.min(vh - cropY, Math.ceil(rect.height + padY * 2));
-      cropW = Math.max(Math.min(vw, 480), cropW);
-      cropH = Math.max(Math.min(vh, 300), cropH);
+      cropW = Math.max(Math.min(vw, 440), cropW);
+      cropH = Math.max(Math.min(vh, 280), cropH);
     }
 
-    const maxOutW = 920;
-    const maxOutH = 600;
-    const scale = Math.min(1.5, maxOutW / cropW, maxOutH / cropH);
+    // Keep screenshots crisp yet compact so 5-pin batches fit cleanly through station portal
+    const maxOutW = 760;
+    const maxOutH = 480;
+    const scale = Math.min(1.25, maxOutW / cropW, maxOutH / cropH);
     const outW = Math.max(240, Math.round(cropW * scale));
-    const outH = Math.max(160, Math.round(cropH * scale) + 28);
+    const outH = Math.max(160, Math.round(cropH * scale) + 26);
 
     const canvas = document.createElement('canvas');
     canvas.width = outW;
     canvas.height = outH;
     const ctx = canvas.getContext('2d');
-    const footer = `📍 #${pinNumber || 1}  ${elementLabel(targetEl)}  ·  ${srcLabel || window.location.pathname}`;
+    const footer = `📍 #${pinNumber || 1}  ${elementLabel(targetEl)}  ·  ${footerLabel || window.location.pathname}`;
 
     let svgRendered = false;
     try {
@@ -308,7 +325,6 @@
           setTimeout(() => reject(new Error('timeout')), 1200);
           img.src = dataUrl;
         });
-        // Verify testCanvas is untainted before copying onto main canvas
         testCanvas.toDataURL('image/png');
         ctx.drawImage(testCanvas, 0, 0);
         svgRendered = true;
@@ -318,11 +334,39 @@
     }
 
     if (!svgRendered) {
-      renderFallbackWireframe(ctx, outW, outH - 28, cropX, cropY, scale, targetEl);
+      renderFallbackWireframe(ctx, outW, outH - 26, cropX, cropY, scale, targetEl);
     }
 
     drawOverlayBadges(ctx, outW, outH, rect, cropX, cropY, scale, pinNumber, footer);
     return canvas.toDataURL('image/png');
+  };
+
+  const downscalePng = (dataUrl, factor) => new Promise((resolve) => {
+    if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) return resolve(dataUrl);
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = Math.max(200, Math.round(img.width * factor));
+      c.height = Math.max(130, Math.round(img.height * factor));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      resolve(c.toDataURL('image/png'));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+
+  const fitBatchBudget = async (pins) => {
+    const budget = 850 * 1024; // comfortably under 1 MiB station portal limit
+    const sizeOf = (ps) => ps.reduce((acc, p) => acc + (p.screenshot ? p.screenshot.length : 0), 0);
+    let current = pins.map((p) => ({ ...p }));
+    for (const factor of [0.75, 0.55]) {
+      if (sizeOf(current) <= budget) break;
+      current = await Promise.all(current.map(async (p) => ({
+        ...p,
+        screenshot: p.screenshot ? await downscalePng(p.screenshot, factor) : null
+      })));
+    }
+    return current;
   };
 
   const captureNativeScreen = async () => {
@@ -337,7 +381,7 @@
       await video.play();
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const canvas = document.createElement('canvas');
-      const scale = Math.min(1, 1080 / video.videoWidth);
+      const scale = Math.min(1, 900 / video.videoWidth);
       canvas.width = Math.round(video.videoWidth * scale);
       canvas.height = Math.round(video.videoHeight * scale);
       canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -359,7 +403,7 @@
       if (data && data.ok) {
         state.config = data;
         state.harness = data.harness || 'Agy';
-        state.autoLaunch = Boolean(data.auto_launch);
+        state.autoLaunch = Boolean(data.auto_launch && data.can_launch);
         return data;
       }
     } catch (_) {}
@@ -367,6 +411,7 @@
   };
 
   const fetchSource = async (hint) => {
+    if (!state.config || !state.config.can_view_source) return { found: false };
     try {
       const res = await fetch('/__loom-pin/source', {
         method: 'POST',
@@ -378,18 +423,70 @@
     return { found: false };
   };
 
-  const sendPinsPayload = async (pins, { launch = false, sendInbox = true, title = '' } = {}) => {
+  const fetchHistory = async (silent = false) => {
+    if (!silent) {
+      state.historyLoading = true;
+      render();
+    }
+    try {
+      const res = await fetch('/__loom-pin/history', { headers: { 'Accept': 'application/json' } });
+      const data = await res.json();
+      if (res.ok && data.ok && Array.isArray(data.items)) {
+        state.history = data.items;
+      }
+      return data;
+    } catch (_) {
+      return { ok: false, items: state.history };
+    } finally {
+      state.historyLoading = false;
+      render();
+    }
+  };
+
+  const replyToThread = async (threadId, message) => {
+    const text = String(message || '').trim();
+    if (!text) return { ok: false, error: 'Write a message first' };
     state.busy = true;
-    state.status = launch ? `Sending & launching ${state.harness}…` : 'Sending to Work Inbox…';
+    render();
+    try {
+      const res = await fetch('/__loom-pin/reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Loom-Pin': '1' },
+        body: JSON.stringify({ thread_id: threadId, message: text })
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        state.replyDrafts[threadId] = '';
+        showToast('Reply sent.');
+        await fetchHistory(true);
+      } else {
+        showToast(data.error || 'Could not send reply', true);
+      }
+      return data;
+    } catch (e) {
+      showToast(e.message || 'Network error', true);
+      return { ok: false, error: e.message };
+    } finally {
+      state.busy = false;
+      render();
+    }
+  };
+
+  const sendPinsPayload = async (pins, { launch = false, sendInbox = true, title = '' } = {}) => {
+    const canLaunch = Boolean(state.config && state.config.can_launch);
+    const doLaunch = Boolean(launch && canLaunch);
+    state.busy = true;
+    state.status = doLaunch ? `Sending & launching ${state.harness}…` : `Sending to ${state.config?.owner || 'inbox'}…`;
     state.statusKind = '';
     render();
     try {
-      const res = await fetch(launch && !sendInbox ? '/__loom-pin/launch' : '/__loom-pin/send', {
+      const fitted = await fitBatchBudget(pins);
+      const res = await fetch(doLaunch && !sendInbox ? '/__loom-pin/launch' : '/__loom-pin/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Loom-Pin': '1' },
         body: JSON.stringify({
-          pins,
-          launch,
+          pins: fitted,
+          launch: doLaunch,
           send_inbox: sendInbox,
           harness: state.harness,
           title
@@ -404,13 +501,14 @@
           ? `Pinned to #${data.topics[0]} & launched ${state.harness} session`
           : launchOk
           ? `Launched ${state.harness} session for ${state.config?.project || 'project'}`
-          : `Sent ${pins.length > 1 ? pins.length + ' pins' : 'pin'} to #${data.topics[0]}`;
+          : `Sent ${pins.length > 1 ? pins.length + ' pins' : 'pin'} to ${state.config?.owner || 'inbox'} (#${data.topics[0]})`;
         state.status = msg;
         state.statusKind = 'ok';
         state.panel = null;
         state.note = '';
         render();
         showToast(msg, false);
+        fetchHistory(true);
         return data;
       } else {
         const err = (data.inbox && data.inbox.error) || (data.launch && data.launch.error) || data.error || 'Failed to send pin';
@@ -461,13 +559,14 @@
 
     const hint = buildSourceHint(state.selected);
     const pinNum = state.batch.length + 1;
+    const canSrc = Boolean(state.config && state.config.can_view_source);
+    const footerLabel = canSrc ? formatSrcShort(null, hint.src) : window.location.pathname;
     const [srcInfo, shot] = await Promise.all([
       fetchSource(hint),
-      captureScreenshot(state.selected, pinNum, formatSrcShort(null, hint.src))
+      captureScreenshot(state.selected, pinNum, footerLabel)
     ]);
     state.sourceInfo = srcInfo;
-    // Re-stamp screenshot with resolved file:line if exact/indexed source was found
-    if (srcInfo && srcInfo.found && !hint.src) {
+    if (canSrc && srcInfo && srcInfo.found && !hint.src) {
       state.screenshot = await captureScreenshot(state.selected, pinNum, formatSrcShort(srcInfo, null));
     } else {
       state.screenshot = shot;
@@ -478,6 +577,12 @@
   };
 
   const addCurrentToBatch = () => {
+    if (state.batch.length >= 5) {
+      showToast('A batch holds up to 5 pins — send this batch first!', true);
+      state.panel = 'batch';
+      render();
+      return;
+    }
     const pin = buildCurrentPin();
     const el = state.selected;
     const r = el && el !== document.body ? el.getBoundingClientRect() : null;
@@ -526,7 +631,6 @@
     }, 4200);
   };
 
-  // ── Escape HTML Helper ──
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // ── Rendering ──
@@ -555,16 +659,17 @@
       hud.className = 'lp-hud';
       shadow.appendChild(hud);
     }
-    const { src } = findNearestSrc(target);
+    const canSrc = Boolean(state.config && state.config.can_view_source);
+    const { src } = canSrc ? findNearestSrc(target) : { src: null };
     hud.innerHTML = `
       <div class="lp-hud-top">
         <span>${esc(elementLabel(target))}</span>
         <span class="lp-hud-dims">${Math.round(r.width)}×${Math.round(r.height)}</span>
       </div>
-      <div class="lp-hud-src">${esc(src ? formatSrcShort(null, src) : 'Click to inspect & resolve .bl source')}</div>
-      <div class="lp-hud-hint">Click pin · [ / ] parent/child · Esc cancel</div>
+      ${canSrc ? `<div class="lp-hud-src">${esc(src ? formatSrcShort(null, src) : 'Click to inspect & resolve .bl source')}</div>` : ''}
+      <div class="lp-hud-hint">Click to pin · [ / ] parent/child · Esc cancel</div>
     `;
-    const hudH = 66;
+    const hudH = canSrc ? 66 : 48;
     const top = r.top > hudH + 12 ? r.top - hudH - 8 : Math.min(window.innerHeight - hudH - 8, r.bottom + 10);
     const left = Math.max(8, Math.min(window.innerWidth - 340, r.left));
     hud.style.left = `${left}px`;
@@ -595,14 +700,19 @@
     renderHighlight();
     renderMarkers();
 
-    const cfg = state.config || { project: 'Enchant', topic: 'pin/app', harnesses: ['Agy', 'Claude', 'Codex'], can_launch: true };
+    const cfg = state.config || {
+      project: 'Enchant', topic: 'pin/app', owner: 'othman', role: 'owner',
+      viewer: 'dev', harnesses: ['Agy', 'Claude', 'Codex'], can_launch: true, can_view_source: true
+    };
+    const ownerMode = cfg.role !== 'reporter';
     const batchCount = state.batch.length;
+    const activeHistCount = state.history.filter((h) => h.status !== 'done').length;
 
     let panelHtml = '';
     if (state.panel === 'compose') {
       const hint = buildSourceHint(state.selected || document.body);
-      const srcLine = formatSrcShort(state.sourceInfo, hint.src);
-      const snippet = state.sourceInfo && state.sourceInfo.found && Array.isArray(state.sourceInfo.snippet)
+      const srcLine = cfg.can_view_source ? formatSrcShort(state.sourceInfo, hint.src) : `Sending to @${cfg.owner || 'othman'} · as @${cfg.viewer}`;
+      const snippet = cfg.can_view_source && state.sourceInfo && state.sourceInfo.found && Array.isArray(state.sourceInfo.snippet)
         ? `<div class="lp-code">${state.sourceInfo.snippet.map((l) =>
             `<div class="lp-code-line${l.focus ? ' focus' : ''}"><span class="lp-code-ln">${l.line}</span><span>${esc(l.text)}</span></div>`
           ).join('')}</div>`
@@ -623,7 +733,7 @@
             <div class="lp-brand">
               <span class="lp-dot"></span>
               <span class="lp-proj">${esc(cfg.project)}</span>
-              <span class="lp-meta-pill">#${esc(cfg.topic)}</span>
+              <span class="lp-meta-pill">${ownerMode ? '#' + esc(cfg.topic) : '@' + esc(cfg.viewer)}</span>
             </div>
             <button type="button" class="lp-close" data-act="close" aria-label="Close">×</button>
           </div>
@@ -644,23 +754,27 @@
               <div class="lp-chips">
                 ${TAGS.map((t) => `<button type="button" class="lp-chip${state.tag === t ? ' active' : ''}" data-tag="${t}">${t}</button>`).join('')}
               </div>
-              <select class="lp-select" data-act="harness" aria-label="Session harness">
-                ${(cfg.harnesses || ['Agy', 'Claude', 'Codex']).map((h) => `<option value="${esc(h)}"${state.harness === h ? ' selected' : ''}>⚡ ${esc(h)}</option>`).join('')}
-              </select>
+              ${cfg.can_launch ? `
+                <select class="lp-select" data-act="harness" aria-label="Session harness">
+                  ${(cfg.harnesses || ['Agy', 'Claude', 'Codex']).map((h) => `<option value="${esc(h)}"${state.harness === h ? ' selected' : ''}>⚡ ${esc(h)}</option>`).join('')}
+                </select>` : ''}
             </div>
-            <textarea class="lp-textarea" placeholder="What should change here? (⌘↵ inbox · ⌘⇧↵ inbox + launch · ⌘B batch)">${esc(state.note)}</textarea>
+            <textarea class="lp-textarea" placeholder="${cfg.can_launch
+              ? 'What should change here? (⌘↵ inbox · ⌘⇧↵ inbox + launch · ⌘B batch)'
+              : 'Describe what should change here… (⌘B add to batch · ⌘↵ send to ' + esc(cfg.owner || 'othman') + ')'}">${esc(state.note)}</textarea>
             <div class="lp-row">
-              <label class="lp-toggle">
-                <input type="checkbox" data-act="auto-launch"${state.autoLaunch ? ' checked' : ''}/>
-                <span>Auto-launch ${esc(state.harness)} (${esc(cfg.via || 'dev')})</span>
-              </label>
+              ${cfg.can_launch ? `
+                <label class="lp-toggle">
+                  <input type="checkbox" data-act="auto-launch"${state.autoLaunch ? ' checked' : ''}/>
+                  <span>Auto-launch ${esc(state.harness)} (${esc(cfg.via || 'dev')})</span>
+                </label>` : `<span class="lp-status">Tip: queue multiple items with <strong>+ Batch</strong></span>`}
               ${state.status ? `<span class="lp-status ${state.statusKind}">${esc(state.status)}</span>` : ''}
             </div>
           </div>
           <div class="lp-foot">
-            <button type="button" class="lp-btn" data-act="add-batch" ${state.busy ? 'disabled' : ''}>+ Batch${batchCount ? ` (${batchCount})` : ''}</button>
+            <button type="button" class="lp-btn${!cfg.can_launch ? ' accent' : ''}" data-act="add-batch" ${state.busy ? 'disabled' : ''}>+ Batch${batchCount ? ` (${batchCount})` : ''}</button>
             <div style="display:flex;gap:6px;">
-              <button type="button" class="lp-btn accent" data-act="send" ${state.busy ? 'disabled' : ''}>Send to Inbox</button>
+              <button type="button" class="lp-btn ${cfg.can_launch ? 'accent' : 'launch'}" data-act="send" ${state.busy ? 'disabled' : ''}>${cfg.can_launch ? 'Send to Inbox' : 'Send to @' + esc(cfg.owner || 'othman')}</button>
               ${cfg.can_launch ? `<button type="button" class="lp-btn launch" data-act="send-launch" ${state.busy ? 'disabled' : ''}>⚡ Launch</button>` : ''}
             </div>
           </div>
@@ -671,45 +785,103 @@
           <div class="lp-head">
             <div class="lp-brand">
               <span class="lp-dot" style="background:var(--lp-amber);box-shadow:0 0 10px var(--lp-amber)"></span>
-              <span class="lp-proj">Batch Queue (${batchCount})</span>
+              <span class="lp-proj">Batch Queue (${batchCount}/5)</span>
               <span class="lp-meta-pill">${esc(cfg.project)}</span>
             </div>
             <button type="button" class="lp-close" data-act="close" aria-label="Close">×</button>
           </div>
           <div class="lp-body">
             ${batchCount === 0
-              ? `<div style="color:var(--lp-muted);font-size:12.5px;padding:12px 0;">No pins queued yet. Click <strong>Pin</strong> to pick elements and queue them into a single session.</div>`
+              ? `<div style="color:var(--lp-muted);font-size:12.5px;padding:12px 0;">No pins queued yet. Click <strong>Pin</strong> to pick elements and send them together as one request.</div>`
               : state.batch.map((item, i) => `
                   <div class="lp-batch-item">
                     <span class="lp-batch-num">${i + 1}</span>
                     ${item.screenshot ? `<img class="lp-batch-thumb" src="${item.screenshot}" alt="Pin ${i + 1}"/>` : ''}
                     <div class="lp-batch-text">
                       <div class="lp-batch-note">[${esc(item.tag)}] ${esc(item.note || item.element)}</div>
-                      <div class="lp-batch-src">${esc(formatSrcShort(item.sourceInfo, item.src))}</div>
+                      <div class="lp-batch-src">${esc(cfg.can_view_source ? formatSrcShort(item.sourceInfo, item.src) : item.element)}</div>
                     </div>
                     <button type="button" class="lp-close" data-remove="${i}" aria-label="Remove">×</button>
                   </div>`).join('')}
             <div class="lp-row">
               <button type="button" class="lp-mini-btn" data-act="repick">+ Pick another element</button>
-              <select class="lp-select" data-act="harness" aria-label="Session harness">
-                ${(cfg.harnesses || ['Agy', 'Claude', 'Codex']).map((h) => `<option value="${esc(h)}"${state.harness === h ? ' selected' : ''}>⚡ ${esc(h)}</option>`).join('')}
-              </select>
+              ${cfg.can_launch ? `
+                <select class="lp-select" data-act="harness" aria-label="Session harness">
+                  ${(cfg.harnesses || ['Agy', 'Claude', 'Codex']).map((h) => `<option value="${esc(h)}"${state.harness === h ? ' selected' : ''}>⚡ ${esc(h)}</option>`).join('')}
+                </select>` : ''}
             </div>
             ${state.status ? `<div class="lp-status ${state.statusKind}">${esc(state.status)}</div>` : ''}
           </div>
           <div class="lp-foot">
             <button type="button" class="lp-btn" data-act="clear-batch" ${batchCount === 0 || state.busy ? 'disabled' : ''}>Clear</button>
             <div style="display:flex;gap:6px;">
-              <button type="button" class="lp-btn accent" data-act="send-batch" ${batchCount === 0 || state.busy ? 'disabled' : ''}>Send Batch</button>
+              <button type="button" class="lp-btn accent" data-act="send-batch" ${batchCount === 0 || state.busy ? 'disabled' : ''}>${cfg.can_launch ? 'Send Batch' : `Send ${batchCount} to @${esc(cfg.owner || 'othman')}`}</button>
               ${cfg.can_launch ? `<button type="button" class="lp-btn launch" data-act="launch-batch" ${batchCount === 0 || state.busy ? 'disabled' : ''}>⚡ 1 Session (${batchCount})</button>` : ''}
             </div>
+          </div>
+        </div>`;
+    } else if (state.panel === 'history') {
+      panelHtml = `
+        <div class="lp-panel" role="dialog" aria-label="Past Pin Requests">
+          <div class="lp-head">
+            <div class="lp-brand">
+              <span class="lp-dot" style="background:#9bc1ff;box-shadow:0 0 10px #9bc1ff"></span>
+              <span class="lp-proj">${ownerMode ? 'Project Requests' : 'Your Requests'} (${state.history.length})</span>
+              <span class="lp-meta-pill">${esc(cfg.project)}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:4px;">
+              <button type="button" class="lp-mini-btn" data-act="refresh-history">${state.historyLoading ? '…' : '↻'}</button>
+              <button type="button" class="lp-close" data-act="close" aria-label="Close">×</button>
+            </div>
+          </div>
+          <div class="lp-body">
+            ${state.history.length === 0
+              ? `<div style="color:var(--lp-muted);font-size:12.5px;padding:12px 0;">${state.historyLoading ? 'Loading request history…' : 'No requests sent on this project yet.'}</div>`
+              : state.history.map((item) => {
+                  const tid = item.thread_id;
+                  const draft = state.replyDrafts[tid] || '';
+                  return `
+                    <div class="lp-hist-card" data-thread-id="${esc(tid)}">
+                      <div class="lp-hist-top">
+                        <div class="lp-hist-title" title="${esc(item.title)}">${esc(item.title || 'Visual Pin')}</div>
+                        <span class="lp-badge ${esc(item.status)}">${statusGlyph(item.status)} ${esc(item.status_label)}</span>
+                      </div>
+                      <div class="lp-hist-meta">
+                        <span>${item.pin_count} ${item.pin_count === 1 ? 'pin' : 'pins'}</span>
+                        <span>·</span>
+                        <span>@${esc(item.reporter)}</span>
+                        <span>·</span>
+                        <span>${esc(formatAge(item.updated || item.created))}</span>
+                      </div>
+                      ${Array.isArray(item.pins) && item.pins.length ? `
+                        <div class="lp-hist-pins">
+                          ${item.pins.slice(0, 5).map((p) =>
+                            `<div><strong>#${p.index} [${esc(p.tag)}]</strong> ${esc(p.note || p.element)}</div>`
+                          ).join('')}
+                        </div>` : ''}
+                      ${Array.isArray(item.replies) && item.replies.length ? `
+                        <div class="lp-hist-replies">
+                          ${item.replies.slice(-3).map((r) =>
+                            `<div><span class="lp-reply-sender">@${esc(r.sender)}</span><span>${esc(r.body)}</span></div>`
+                          ).join('')}
+                        </div>` : ''}
+                      <div class="lp-reply-row">
+                        <input type="text" class="lp-reply-input" data-reply-input="${esc(tid)}" value="${esc(draft)}" placeholder="Add follow-up note…"/>
+                        <button type="button" class="lp-mini-btn" data-reply-send="${esc(tid)}" ${state.busy ? 'disabled' : ''}>Reply</button>
+                      </div>
+                    </div>`;
+                }).join('')}
+          </div>
+          <div class="lp-foot">
+            <span class="lp-status">Synced live with Work Inbox</span>
+            <button type="button" class="lp-btn accent" data-act="repick">+ New Pin</button>
           </div>
         </div>`;
     }
 
     root.innerHTML = `
       ${panelHtml}
-      <div class="lp-dock" role="toolbar" aria-label="Loom Pin Dev Toolbar">
+      <div class="lp-dock" role="toolbar" aria-label="Loom Pin Toolbar">
         <button type="button" class="lp-dock-btn ${state.picking ? 'picking' : 'primary'}" data-act="pick">
           <span>${state.picking ? '◎ Picking…' : '📍 Pin'}</span>
           <span class="lp-kbd">⌥P</span>
@@ -719,8 +891,9 @@
             <span>Batch</span>
             <span class="lp-count-badge">${batchCount}</span>
           </button>` : ''}
-        <button type="button" class="lp-dock-btn" data-act="page-pin" title="Pin whole page">
-          <span>Page</span>
+        <button type="button" class="lp-dock-btn" data-act="toggle-history" title="Past requests & live status (Alt+H)">
+          <span>History</span>
+          ${activeHistCount > 0 ? `<span class="lp-count-badge" style="background:rgba(155,193,255,0.28);color:#eaf0f5;">${activeHistCount}</span>` : ''}
         </button>
       </div>
     `;
@@ -755,6 +928,22 @@
       });
     });
 
+    root.querySelectorAll('[data-reply-input]').forEach((inp) => {
+      const tid = inp.getAttribute('data-reply-input');
+      inp.addEventListener('input', (e) => { state.replyDrafts[tid] = e.target.value; });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          replyToThread(tid, state.replyDrafts[tid]);
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-reply-send]').forEach((btn) => {
+      const tid = btn.getAttribute('data-reply-send');
+      btn.addEventListener('click', () => replyToThread(tid, state.replyDrafts[tid]));
+    });
+
     const harnessSel = root.querySelector('[data-act="harness"]');
     if (harnessSel) {
       harnessSel.addEventListener('change', (e) => {
@@ -787,11 +976,16 @@
       state.hovered = null;
       render();
     });
-    onAct('page-pin', () => selectElement(document.body));
     onAct('toggle-batch', () => {
       state.panel = state.panel === 'batch' ? null : 'batch';
       render();
     });
+    onAct('toggle-history', () => {
+      state.panel = state.panel === 'history' ? null : 'history';
+      render();
+      if (state.panel === 'history') fetchHistory(false);
+    });
+    onAct('refresh-history', () => fetchHistory(false));
     onAct('close', () => {
       state.panel = null;
       state.picking = false;
@@ -804,7 +998,8 @@
     });
     onAct('recapture', async () => {
       const hint = buildSourceHint(state.selected || document.body);
-      state.screenshot = await captureScreenshot(state.selected || document.body, state.batch.length + 1, formatSrcShort(state.sourceInfo, hint.src));
+      const label = cfg.can_view_source ? formatSrcShort(state.sourceInfo, hint.src) : window.location.pathname;
+      state.screenshot = await captureScreenshot(state.selected || document.body, state.batch.length + 1, label);
       render();
     });
     onAct('native-shot', captureNativeScreen);
@@ -848,6 +1043,14 @@
       render();
       return;
     }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'h') {
+      e.preventDefault();
+      state.panel = state.panel === 'history' ? null : 'history';
+      state.picking = false;
+      render();
+      if (state.panel === 'history') fetchHistory(false);
+      return;
+    }
     if (state.picking) {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -872,7 +1075,7 @@
     }
   }, true);
 
-  // ── Programmatic Hook (useful for E2E tests & power users) ──
+  // ── Programmatic Hook ──
   window.__loomPin = {
     getState: () => ({
       config: state.config,
@@ -885,9 +1088,14 @@
       hasScreenshot: Boolean(state.screenshot && state.screenshot.startsWith('data:image/png;base64,')),
       screenshotBytes: state.screenshot ? state.screenshot.length : 0,
       batchCount: state.batch.length,
+      historyCount: state.history.length,
+      history: state.history,
       status: state.status
     }),
     pick: () => { state.picking = true; state.panel = null; render(); },
+    openHistory: () => { state.panel = 'history'; state.picking = false; render(); return fetchHistory(false); },
+    fetchHistory,
+    replyToThread,
     selectElement,
     setNote: (text) => { state.note = String(text || ''); render(); },
     setTag: (t) => { state.tag = t; render(); },
@@ -897,8 +1105,11 @@
     sendBatch: (opts = {}) => sendBatch(Boolean(opts.launch))
   };
 
-  // Boot once config confirms dev viewer authorization
+  // Boot once config confirms viewer authorization
   fetchConfig().then((cfg) => {
-    if (cfg && cfg.ok) render();
+    if (cfg && cfg.ok) {
+      render();
+      fetchHistory(true);
+    }
   });
 })();

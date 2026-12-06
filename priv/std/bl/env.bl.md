@@ -941,7 +941,7 @@ shape, whatever the file said.
 
 (def dev-pin-keys [:enabled? :source-map? :user :harness :topic-prefix
                    :messages-socket :loom-socket :allow-direct-launch?
-                   :auto-launch? :tailnet-users :project-root])
+                   :auto-launch? :tailnet-users :tailnet-reporters :tailnet-aliases :project-root])
 
 (defn- norm-dev-pin
   "User- or project-level dev visual pin / inbox / Loom workspace settings.
@@ -973,7 +973,14 @@ shape, whatever the file said.
                  (and (some? (:project-root v)) (not (string? (:project-root v)))) (conj ":dev-pin :project-root must be a string")
                  (and (some? (:tailnet-users v))
                       (not (and (vector? (:tailnet-users v)) (every? string? (:tailnet-users v)))))
-                 (conj ":dev-pin :tailnet-users must be a vector of strings"))]
+                 (conj ":dev-pin :tailnet-users must be a vector of strings")
+                 (and (some? (:tailnet-reporters v))
+                      (not (and (vector? (:tailnet-reporters v)) (every? string? (:tailnet-reporters v)))))
+                 (conj ":dev-pin :tailnet-reporters must be a vector of strings")
+                 (and (some? (:tailnet-aliases v))
+                      (not (and (map? (:tailnet-aliases v))
+                                (every? (fn [[k val]] (and (string? k) (string? val))) (:tailnet-aliases v)))))
+                 (conj ":dev-pin :tailnet-aliases must be a map of strings to strings"))]
       [(cond-> {:enabled? (= true enabled?)
                 :source-map? (= true smap?)
                 :allow-direct-launch? (= true launch?)
@@ -985,7 +992,12 @@ shape, whatever the file said.
          (string? (:loom-socket v)) (assoc :loom-socket (:loom-socket v))
          (string? (:project-root v)) (assoc :project-root (:project-root v))
          (and (vector? (:tailnet-users v)) (every? string? (:tailnet-users v)))
-         (assoc :tailnet-users (:tailnet-users v)))
+         (assoc :tailnet-users (:tailnet-users v))
+         (and (vector? (:tailnet-reporters v)) (every? string? (:tailnet-reporters v)))
+         (assoc :tailnet-reporters (:tailnet-reporters v))
+         (and (map? (:tailnet-aliases v))
+              (every? (fn [[k val]] (and (string? k) (string? val))) (:tailnet-aliases v)))
+         (assoc :tailnet-aliases (:tailnet-aliases v)))
        errs])
     :else [nil [":dev-pin must be a boolean or a map"]]))
 
