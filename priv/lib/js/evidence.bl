@@ -4,19 +4,43 @@
   #{:+ :- :* :/ :div :rem :abs :round :trunc :float :is_atom :is_binary
     :is_boolean :is_float :is_function :is_integer :is_list :is_map :is_number
     :is_tuple :tuple_size :element :map_size :byte_size :length :hd :tl
-    :== :=== :/= :=/= :< :> :=< :>= :not :and :or :xor})
+    :== :=== :/= :=/= :< :> :=< :>= :not :and :or :xor
+    :iolist_to_binary :tuple_to_list :integer_to_binary :++ :list_to_tuple :function_exported})
+(def nonblocking-leaves
+  #{[:maps :new] [:maps :put] [:maps :remove] [:maps :get]
+    [:lists :reverse]
+    [:persistent_term :get]
+    [:Elixir.BeamLisp.Num :add] [:Elixir.BeamLisp.Num :sub] [:Elixir.BeamLisp.Num :mul]
+    [:Elixir.BeamLisp.Num :div] [:Elixir.BeamLisp.Num :neg]
+    [:Elixir.BeamLisp.Num :lt] [:Elixir.BeamLisp.Num :gt] [:Elixir.BeamLisp.Num :le]
+    [:Elixir.BeamLisp.Num :ge] [:Elixir.BeamLisp.Num :num_eq]
+    [:Elixir.BeamLisp.Vector :count] [:Elixir.BeamLisp.Vector :nth]
+    [:Elixir.BeamLisp.Vector :new] [:Elixir.BeamLisp.Vector :to_list]
+    [:Elixir.BeamLisp.Vector :conj] [:Elixir.BeamLisp.Vector :assoc]
+    [:Elixir.BeamLisp.Set :to_list]
+    [:Elixir.BeamLisp.LazySeq :chunk_size]
+    [:Elixir.String :trim] [:Elixir.String :split] [:Elixir.String :downcase]
+    [:Elixir.String :upcase] [:Elixir.String :starts_with?] [:Elixir.String :ends_with?]
+    [:Elixir.String :contains?]})
 (defn analyze
-  "Infer non-suspension within one checked namespace. Foreign/dynamic/native
-   calls remain unknown; this proves neither purity, termination nor a deadline."
-  [namespace definitions]
-  (let [nodes (into {} (keep (fn [d] (when (= :fn (:kind d)) [(:name d) (:node d)])) definitions))]
-    (suspension/analyze nodes
-      (fn [proofs]
-        (fn [site]
-          (if (= :remote (:mode site))
-            (and (= :erlang (:mod site)) (contains? nonblocking-bifs (:fun site)))
-            (let [callee (:callee site)]
-              (and (= namespace (:ns callee)) (get proofs (:name callee) false)))))))))
+  "Infer non-suspension within one checked namespace, optionally reusing proven
+   non-suspension facts from already-analyzed dependency namespaces.
+   Foreign/dynamic/native calls remain unknown; proves neither purity nor termination."
+  ([namespace definitions] (analyze namespace definitions {}))
+  ([namespace definitions imported-proofs]
+   (let [nodes (into {} (keep (fn [d] (when (= :fn (:kind d)) [(:name d) (:node d)])) definitions))]
+     (suspension/analyze nodes
+       (fn [proofs]
+         (fn [site]
+           (if (= :remote (:mode site))
+             (or (and (= :erlang (:mod site)) (contains? nonblocking-bifs (:fun site)))
+                 (contains? nonblocking-leaves [(:mod site) (:fun site)]))
+             (let [callee (:callee site)
+                   cns (:ns callee)
+                   cname (:name callee)]
+               (if (= namespace cns)
+                 (get proofs cname false)
+                 (get-in imported-proofs [cns cname] false))))))))))
 (defn provenance [unit report]
   {:schema "bl.js.evidence" :version 1 :source (:path unit)
    :source-sha256 (:source-sha256 unit) :rounds (:rounds report)

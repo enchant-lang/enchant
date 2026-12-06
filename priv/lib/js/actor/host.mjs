@@ -795,7 +795,16 @@ export function runTurn(rt, frames, budget, hardLimit = false, rawResult = false
         const sf = step.f;
         if (sf && sf.__blfn === true && sf.__direct !== null && sf.__arity === step.args.length) {
           let v;
-          try { v = sf.__direct(rt, step.args); }
+          const sa = step.args;
+          try {
+            switch (sa.length) {
+              case 0: v = sf(); break;
+              case 1: v = sf(sa[0]); break;
+              case 2: v = sf(sa[0], sa[1]); break;
+              case 3: v = sf(sa[0], sa[1], sa[2]); break;
+              default: v = sf.apply(null, sa); break;
+            }
+          }
           catch (e) { capture(); pendingThrow = true; pendingVal = e; break; }
           steps++;
           if (step.k === "tail") {
@@ -1091,28 +1100,20 @@ export function blFn1(name, arity, body, rt = null, synchronous = false) {
   if (rt && synchronous === true) synchronousCallables.set(fn, rt);
   return fn;
 }
-export function blDirectFn(name, arity, directBody, rt = null, synchronous = false) {
-  let fn;
-  if (rt) {
-    switch (arity) {
-      case 0: fn = function () { return directBody(rt, []); }; break;
-      case 1: fn = function (a) { return directBody(rt, [a]); }; break;
-      case 2: fn = function (a, b) { return directBody(rt, [a, b]); }; break;
-      case 3: fn = function (a, b, c) { return directBody(rt, [a, b, c]); }; break;
-      case 4: fn = function (a, b, c, d) { return directBody(rt, [a, b, c, d]); }; break;
-      default:
-        fn = function (...args) { return directBody(rt, args.length > arity ? args.slice(0, arity) : args); };
-        Object.defineProperty(fn, "length", { value: arity });
-    }
-  } else {
-    fn = function (...args) { return invokeSynchronous(fn, args); };
-    Object.defineProperty(fn, "length", { value: arity });
-  }
+export function blDirectFn(name, arity, fn, rt = null, synchronous = false) {
   fn.__blfn = true;
   fn.__name = name;
   fn.__arity = arity;
-  fn.__direct = directBody;
-  fn.__body = function* (r, as) { return directBody(r, as); };
+  fn.__direct = fn;
+  fn.__body = function* (_r, as) {
+    switch (as.length) {
+      case 0: return fn();
+      case 1: return fn(as[0]);
+      case 2: return fn(as[0], as[1]);
+      case 3: return fn(as[0], as[1], as[2]);
+      default: return fn.apply(null, as);
+    }
+  };
   fn.arities = null;
   fn.variadic = null;
   if (rt && synchronous === true) synchronousCallables.set(fn, rt);

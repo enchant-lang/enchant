@@ -301,16 +301,20 @@
 (def ^:private direct-raw-ctors #{"R.consRaw" "R.tuple2" "R.tuple3" "R.emptyList"})
 
 (defn- call-callable [callee args ctx]
-  (cond
-    (and (= callee "R.emptyList") (empty? (:vals args)))
-      (finish {:lines (:lines args) :val "R.EMPTY"} ctx)
-    (contains? direct-raw-ctors callee)
-      (call-js callee args ctx)
-    (:actor ctx)
-      (finish {:lines (:lines args)
-               :val (str "(yield C.call(" callee ", [" (join ", " (:vals args)) "], " (:invoke ctx) (call-evidence ctx) "))")} ctx)
-    :else
-      (call-js callee args ctx)))
+  (let [direct-map (:direct-fns ctx)
+        direct-arity (when direct-map (get @direct-map callee))]
+    (cond
+      (and (= callee "R.emptyList") (empty? (:vals args)))
+        (finish {:lines (:lines args) :val "R.EMPTY"} ctx)
+      (contains? direct-raw-ctors callee)
+        (call-js callee args ctx)
+      (and (some? direct-arity) (= direct-arity (count (:vals args))))
+        (call-js callee args ctx)
+      (:actor ctx)
+        (finish {:lines (:lines args)
+                 :val (str "(yield C.call(" callee ", [" (join ", " (:vals args)) "], " (:invoke ctx) (call-evidence ctx) "))")} ctx)
+      :else
+        (call-js callee args ctx))))
 
 (defn- self-of
   "If `n` is a self-scaffold knot `(s s)` for a known self, its JS name."
@@ -341,6 +345,12 @@
           (finish {:lines (:lines all)
                    :val (str (if (:actor ctx) "(yield C.callList(" "R.callList(") (first vals) ", R.listStar([" (join ", " heads) "], " (last vals) "), " (:invoke ctx) (if (:actor ctx) (str (call-evidence ctx) "))") ")"))}
                   ctx))
+      (and (= :global (:op callee))
+           (= "rt" (:ns callee)) (= "eqv" (:name callee)) (= 2 (count (:args cs)))
+           (or (let [n (first (:args cs))] (and (= :lit (:op n)) (let [v (:val n)] (or (erlang/is_binary v) (= v true) (= v false) (keyword? v)))))
+               (let [n (second (:args cs))] (and (= :lit (:op n)) (let [v (:val n)] (or (erlang/is_binary v) (= v true) (= v false) (keyword? v)))))))
+        (let [all (emit-all (:args cs) ctx) [a b] (:vals all)]
+          (finish {:lines (:lines all) :val (str "(" a " === " b ")")} ctx))
       (= :global (:op callee)) (call-callable (global-js callee ctx (count (:args cs))) (emit-all (:args cs) ctx) ctx)
       (some? self) (call-callable self (emit-all (:args cs) ctx) ctx)
       :else
@@ -409,7 +419,10 @@
     [:Elixir.String :trim 1] [:Elixir.String :split 2] [:Elixir.String :split 3]
     [:Elixir.String :downcase 1] [:Elixir.String :upcase 1]
     [:Elixir.String :starts_with? 2] [:Elixir.String :ends_with? 2] [:Elixir.String :contains? 2]
-    [:persistent_term :get 2] [:erlang :function_exported 3]})
+    [:persistent_term :get 2] [:erlang :function_exported 3]
+    [:Elixir.BeamLisp.LazySeq :lazy? 1]
+    [:Elixir.BeamLisp.Set :new 1] [:Elixir.BeamLisp.Set :count 1]
+    [:Elixir.BeamLisp.Set :member? 2] [:Elixir.BeamLisp.Set :conj 2] [:Elixir.BeamLisp.Set :disj 2]})
 
 (defn- intrinsic-js
   "The inline JS for remote [m f] over argument expressions `vals`, or nil."
@@ -459,6 +472,13 @@
               [a b] (:vals all)
               op (if (contains? #{:== :=:=} f) " === " " !== ")]
           (finish {:lines (:lines all) :val (str "(" a op b ")")} ctx))
+      ; `(rt/eqv x "foo")` / `(rt/eqv x true)` / `(rt/eqv x :kw)`: scalar literals only
+      ; equal identical JS values (never a LazySeq or collection), so direct === is exact.
+      (and (= m rt-mod) (= f :eqv) (= 2 (count args))
+           (or (let [n (first args)] (and (= :lit (:op n)) (let [v (:val n)] (or (erlang/is_binary v) (= v true) (= v false) (keyword? v)))))
+               (let [n (second args)] (and (= :lit (:op n)) (let [v (:val n)] (or (erlang/is_binary v) (= v true) (= v false) (keyword? v)))))))
+        (let [all (emit-all args ctx) [a b] (:vals all)]
+          (finish {:lines (:lines all) :val (str "(" a " === " b ")")} ctx))
       (and (:actor ctx) (= m :erlang) (= f :apply) (= 2 (count args)))
         (let [all (emit-all args ctx) [fv av] (:vals all)]
           (finish {:lines (:lines all) :val (str "(yield C.callList(" fv ", " av ", " (:invoke ctx) (call-evidence ctx) "))")} ctx))
@@ -615,10 +635,19 @@
                      ""
                      (join "" (mapv (fn [i] (str "const a" i "=args[" i "];")) (range arity))))
         body-str (join "\n" body)
-        yield-free? (not (String/contains? body-str "yield"))
-        fn-expr (str (if yield-free? "C.sfn(" "C.fn(") (js-str (or (:fn-label ctx) jsname)) ", " arity
-                     (if yield-free? ", function(rt, args){" ", function*(rt, args){") param-init body-str "}, "
-                     (if (= true (get (:sync-proofs ctx) (:fn-label ctx))) "true" "false") ")")]
+        direct-params-ok? (and (not (String/contains? body-str "yield"))
+                               (not (String/contains? body-str "H.hostRef(rt")))
+        fn-expr (if direct-params-ok?
+                  (let [native-params (join ", " (mapv (fn [i] (str "a" i)) (range arity)))
+                        direct-body (if single-irref?
+                                      (reduce (fn [s i] (String/replace s (str "args[" i "]") (str "a" i))) body-str (range arity))
+                                      body-str)]
+                    (str "C.sfn(" (js-str (or (:fn-label ctx) jsname)) ", " arity
+                         ", function(" native-params "){" direct-body "}, "
+                         (if (= true (get (:sync-proofs ctx) (:fn-label ctx))) "true" "false") ")"))
+                  (str "C.fn(" (js-str (or (:fn-label ctx) jsname)) ", " arity
+                       ", function*(rt, args){" param-init body-str "}, "
+                       (if (= true (get (:sync-proofs ctx) (:fn-label ctx))) "true" "false") ")"))]
     (if (and (some? self) (nil? (:self-target ctx)) (String/contains? body-str jsname))
       (str "(()=>{const " jsname " = " fn-expr ";return " jsname ";})()")
       fn-expr)))
