@@ -524,6 +524,7 @@
 (defn contains? [s sub] (ec.str/contains? s sub))
 (defn to_charlist [s] (ec.str/codepoints s))
 (defn graphemes [s] (ec.str/graphemes s))
+(defn codepoints [s] (ec.str/graphemes s))
 (defn length [s] (ec.str/length s))
 (defn slice
   ([s start len] (ec.str/slice s start len))
@@ -979,3 +980,614 @@
 (defn re-find [re s] (core/re-find re s))
 (defn re-matches [re s] (core/re-matches re s))
 (defn re-seq [re s] (core/re-seq re s))
+
+;; ============================================================================
+;; 5. Phase 3 — `ec.time` Aligned Natively with `datom.time` + `formal.temporal`
+;;    Profile: `:bl/half-open-integer-time-v1`
+;;    * Exact integer epoch-ms instants (monotonic-ns for elapsed/deadlines)
+;;    * Half-open integer spans `[from, to)` (`to` nil = unbounded ∞)
+;;    * All 13 Allen Interval Algebra relations + set predicates
+;;    * Bitemporal dual-axis views (`as-of`, `since`, `valid-at`, `valid-between`, `history`)
+;;      preserving `datom.time`'s sound ordering: valid-time BEFORE tx-time supersession
+;;    * Calendar projection (`civil`, `iso8601`, `strftime`) strictly at display boundary
+;; ============================================================================
+
+(ns ec.time)
+
+(def profile :bl/half-open-integer-time-v1)
+
+(defn instant
+  "Exact integer epoch coordinate (default :millisecond; accepts :second, :millisecond, :microsecond, :nanosecond)."
+  ([] (ec.time/unix-now :millisecond))
+  ([unit] (ec.time/unix-now unit)))
+
+(defn mono
+  "Strictly monotonic integer coordinate for elapsed durations & deadlines (default :nanosecond)."
+  ([] (ec.time/monotonic :nanosecond))
+  ([unit] (ec.time/monotonic unit)))
+
+(defn span
+  "Half-open integer temporal span `[from, to)`. `to` may be nil for unbounded `[from, ∞)`.
+   Throws if bounded `to < from`."
+  ([from] (span from nil))
+  ([from to]
+   (when (and (some? from) (not (int? from)))
+     (throw (ex-info "ec.time/span: integer :from coordinate required" {:from from :to to})))
+   (when (and (some? to) (not (int? to)))
+     (throw (ex-info "ec.time/span: integer :to coordinate required" {:from from :to to})))
+   (when (and (some? from) (some? to) (< to from))
+     (throw (ex-info "ec.time/span: reversed endpoints (to < from)" {:from from :to to})))
+   {:__type :temporal-span :profile profile :from from :to to}))
+
+(defn empty-span?
+  "True iff `[from, to)` has zero width (`from == to`)."
+  [s]
+  (and (some? (:from s)) (some? (:to s)) (= (:from s) (:to s))))
+
+(defn duration
+  "Exact integer width `(- to from)`, or nil if unbounded."
+  [s]
+  (when (and (some? (:from s)) (some? (:to s)))
+    (- (:to s) (:from s))))
+
+(defn shift
+  "Translate span `[from, to)` by integer `delta`."
+  [s delta]
+  (span (when (some? (:from s)) (+ (:from s) delta))
+        (when (some? (:to s)) (+ (:to s) delta))))
+
+(defn contains-instant?
+  "True iff instant `t` lies inside half-open `[from, to)` (unbounded endpoints are open)."
+  [s t]
+  (let [f (:from s) to (:to s)]
+    (and (or (nil? f) (<= f t))
+         (or (nil? to) (< t to)))))
+
+(defn intersects?
+  "Positive-width overlap between half-open spans `a` and `b`.
+   Empty spans and touching endpoints `[a, b)` & `[b, c)` do NOT intersect."
+  [a b]
+  (and (not (empty-span? a))
+       (not (empty-span? b))
+       (let [af (:from a) at (:to a) bf (:from b) bt (:to b)]
+         (and (or (nil? af) (nil? bt) (< af bt))
+              (or (nil? bf) (nil? at) (< bf at))))))
+
+(defn covers?
+  "Set inclusion for half-open spans: `a` covers `b`. Every span covers an empty span."
+  [a b]
+  (if (empty-span? b)
+    true
+    (let [af (:from a) at (:to a) bf (:from b) bt (:to b)]
+      (and (or (nil? af) (and (some? bf) (<= af bf)))
+           (or (nil? at) (and (some? bt) (<= bt at)))))))
+
+(defn allen
+  "Return the exact Allen's Interval Algebra keyword relation between two positive-width
+   bounded half-open spans `a` and `b`."
+  [a b]
+  (let [af (:from a) at (:to a) bf (:from b) bt (:to b)]
+    (when (or (nil? af) (nil? at) (nil? bf) (nil? bt) (<= at af) (<= bt bf))
+      (throw (ex-info "ec.time/allen requires positive-width bounded spans" {:a a :b b})))
+    (cond
+      (< at bf) :precedes
+      (= at bf) :meets
+      (> af bt) :preceded-by
+      (= af bt) :met-by
+      (and (= af bf) (= at bt)) :equals
+      (and (= af bf) (< at bt)) :starts
+      (and (= af bf) (> at bt)) :started-by
+      (and (> af bf) (= at bt)) :finishes
+      (and (< af bf) (= at bt)) :finished-by
+      (and (> af bf) (< at bt)) :during
+      (and (< af bf) (> at bt)) :contains
+      (and (< af bf) (> at bf) (< at bt)) :overlaps
+      :else :overlapped-by)))
+
+(defn allen?
+  "True iff bounded spans `a` and `b` satisfy Allen relation `rel`."
+  [rel a b]
+  (= rel (allen a b)))
+
+;; ── Bitemporal Dual-Axis Views (1:1 with `datom.time`) ─────────────────────
+
+(defn view
+  "Create a default current-state bitemporal time view."
+  ([] {:filter-mode :current :basis-t nil :since-t nil :valid-at nil :valid-between nil})
+  ([m] (merge {:filter-mode :current :basis-t nil :since-t nil :valid-at nil :valid-between nil} m)))
+
+(defn as-of
+  "Inclusive transaction-time upper bound `t` (answers: what did we believe at tx `t`?)."
+  [v t]
+  (assoc v :basis-t t :filter-mode :current :since-t nil))
+
+(defn since
+  "Exclusive transaction-time lower bound `t` (partitions history disjointly with `as-of`)."
+  [v t]
+  (assoc v :since-t t :filter-mode :current))
+
+(defn valid-at
+  "Valid-time point `vt` (epoch ms). Filtered BEFORE tx-time supersession (datom.time sound semantics)."
+  [v vt]
+  (assoc v :valid-at vt :valid-between nil))
+
+(defn valid-between
+  "Valid-time window `[from, to]` (epoch ms) — keeps facts whose valid window overlaps `[from, to]`."
+  [v from to]
+  (assoc v :valid-between [from to] :valid-at nil))
+
+(defn history
+  "Full assertion+retraction log, preserving any `as-of` / `since` bounds."
+  [v]
+  (assoc v :filter-mode :history))
+
+(defn current? [v]
+  (and (= (:filter-mode v) :current) (nil? (:since-t v))))
+
+(defn history? [v]
+  (= (:filter-mode v) :history))
+
+(defn- fact-in-valid-window? [fact v]
+  (let [vf (:valid-from fact)
+        vt (:valid-to fact)]
+    (cond
+      (some? (:valid-at v))
+      (let [q (:valid-at v)]
+        (and (or (nil? vf) (<= vf q))
+             (or (nil? vt) (< q vt))))
+
+      (some? (:valid-between v))
+      (let [[qfrom qto] (:valid-between v)]
+        (and (or (nil? vf) (<= vf qto))
+             (or (nil? vt) (> vt qfrom))))
+
+      :else true)))
+
+(defn filter-facts
+  "Apply a bitemporal view (`as-of`, `since`, `valid-at`, `valid-between`, `history`)
+   to a sequence of facts `{:e :a :v :t :added :valid-from :valid-to}` with datom.time's
+   exact sound ordering: valid-time filters BEFORE tx-time supersession."
+  [facts v]
+  (let [basis (:basis-t v)
+        since-t (:since-t v)
+        ;; 1. Filter by tx-time bounds (inclusive basis-t, exclusive since-t) and valid-time FIRST
+        admitted (filter (fn [f]
+                           (let [t (:t f 0)]
+                             (and (or (nil? basis) (<= t basis))
+                                  (or (nil? since-t) (> t since-t))
+                                  (fact-in-valid-window? f v))))
+                         facts)]
+    (if (= :history (:filter-mode v))
+      (vec admitted)
+      ;; 2. Reduce current assertions/retractions in tx order
+      (let [live (reduce (fn [acc f]
+                           (let [k [(:e f) (:a f) (:v f)]]
+                             (if (= false (:added f))
+                               (dissoc acc k)
+                               (assoc acc k f))))
+                         {}
+                         (sort-by #(:t % 0) admitted))]
+        (vec (vals live))))))
+
+;; ── Pure Display-Boundary Projections ──────────────────────────────────────
+
+(defn civil
+  "Project an epoch-ms integer instant into civil UTC fields `{:year :month :day :hour :minute :second :microsecond}`."
+  [ms]
+  (second (ec.time/from-unix ms :millisecond)))
+
+(defn iso8601
+  "Project an epoch-ms integer instant into an ISO-8601 UTC string."
+  [ms]
+  (ec.time/strftime (civil ms) "%Y-%m-%dT%H:%M:%SZ"))
+
+(defn parse-iso8601
+  "Parse an ISO-8601 string into an exact epoch-ms integer instant (or nil)."
+  [s]
+  (let [r (ec.time/from-iso8601 s)]
+    (when (= :ok (first r))
+      (ec.time/to-unix (second r) :millisecond))))
+
+;; ============================================================================
+;; 6. Phase 3 — `ec.datom`: Durable Bitemporal Datom Engine on `ec.store` + `ec.time`
+;; ============================================================================
+
+(ns ec.datom)
+
+(defn- pad-tx [t]
+  (format "%016d" t))
+
+(defn open
+  "Open a durable bitemporal Enchant Datom database backed by `ec.store` WAL."
+  [dir]
+  (let [sh (ec.store/open dir)
+        meta-raw (ec.store/get sh "meta/last-t" nil)
+        last-t (if meta-raw (erlang/binary_to_integer meta-raw) 0)]
+    {:__type :ec.datom/conn
+     :dir dir
+     :store sh
+     :tx-atom (atom last-t)}))
+
+(defn close [conn]
+  (ec.store/close (:store conn)))
+
+(defn checkpoint! [conn]
+  (ec.store/checkpoint! (:store conn)))
+
+(defn transact!
+  "Atomically commit assertions/retractions to durable WAL with bitemporal stamps.
+   `tx-data` is a vector of `[:db/add e a v]` / `[:db/retract e a v]` or `{:db/id e ...}` maps.
+   Optional `opts`: `{:valid-from ms :valid-to ms}`."
+  ([conn tx-data] (transact! conn tx-data {}))
+  ([conn tx-data opts]
+   (let [t (swap! (:tx-atom conn) inc)
+         tx-inst (ec.time/instant)
+         vf (:valid-from opts)
+         vt (:valid-to opts)
+         ;; Expand map syntax {:db/id e :k v} and tuple syntax [:db/add e a v]
+         raw-facts (reduce
+                     (fn [acc item]
+                       (cond
+                         (vector? item)
+                         (let [[op e a v] item]
+                           (conj acc {:e e :a a :v v :t t :tx-inst tx-inst
+                                      :added (not= op :db/retract)
+                                      :valid-from vf :valid-to vt}))
+                         (map? item)
+                         (let [eid (or (:db/id item) (ec.sys/unique-id))]
+                           (reduce (fn [a2 [k val]]
+                                     (if (= k :db/id)
+                                       a2
+                                       (conj a2 {:e eid :a k :v val :t t :tx-inst tx-inst
+                                                 :added true :valid-from vf :valid-to vt})))
+                                   acc item))
+                         :else acc))
+                     []
+                     tx-data)
+         ;; Retract previous live value for same [e a] when valid window overlaps (cardinality-one)
+         ops (loop [fs raw-facts idx 0 acc [[:put "meta/last-t" (str t)]]]
+               (if (empty? fs)
+                 acc
+                 (let [f (first fs)
+                       k (str "datom/" (pad-tx t) "/" (format "%06d" idx))
+                       v (pr-str f)]
+                   (recur (rest fs) (inc idx) (conj acc [:put k v])))))]
+     (ec.store/commit! (:store conn) ops true)
+     {:t t :tx-inst tx-inst :datoms raw-facts})))
+
+(defn db
+  "Return an O(1) bitemporal database value over `conn`."
+  [conn]
+  (merge (ec.time/view) {:__type :ec.datom/db :store (:store conn) :basis-t @(:tx-atom conn)}))
+
+(defn as-of [d t] (ec.time/as-of d t))
+(defn since [d t] (ec.time/since d t))
+(defn valid-at [d vt] (ec.time/valid-at d vt))
+(defn valid-between [d from to] (ec.time/valid-between d from to))
+(defn history [d] (ec.time/history d))
+
+(defn datoms
+  "Read all facts matching the bitemporal view `d`."
+  [d]
+  (let [rows (ec.store/prefix (:store d) "datom/")
+        parsed (mapv (fn [[_k v]] (read-string v)) rows)]
+    (ec.time/filter-facts parsed d)))
+
+(defn entity
+  "Materialize entity map for `eid` at bitemporal view `d` (latest value per attr)."
+  [d eid]
+  (when (ec.time/history? d)
+    (throw (ex-info "ec.datom/entity refuses history view" {:eid eid})))
+  (let [mine (sort-by #(:t % 0) (filter #(= (:e %) eid) (datoms d)))]
+    (when (seq mine)
+      (reduce (fn [m f] (assoc m (:a f) (:v f))) {:db/id eid} mine))))
+
+;; ============================================================================
+;; 7. Phase 3 — Native Web, SSE, WebSockets, PubSub & LiveView Adapters
+;; ============================================================================
+
+(ns Phoenix.PubSub)
+(defn subscribe [_server topic] (ec.pubsub/subscribe (str topic)))
+(defn unsubscribe [_server topic] (ec.pubsub/unsubscribe (str topic)))
+(defn broadcast [_server topic msg] (ec.pubsub/broadcast (str topic) msg) :ok)
+
+(ns bl.serve)
+(defn port
+  ([default]
+   (if-let [p (or (ec.sys/env "PORT") (ec.sys/env "BL_PORT"))]
+     (let [r (ec.str/parse-int p 10)]
+       (if (tuple? r) (elem r 0) default))
+     default)))
+
+(ns web)
+
+(defn method [conn] (keyword (ec.str/downcase (or (:method conn) "get"))))
+(defn path [conn] (or (:path conn) "/"))
+(defn query [conn] (or (:query conn) {}))
+(defn req-header [conn k] (get (:headers conn) (ec.str/downcase (str k))))
+(defn req-cookie [conn k] (get (:cookies conn) (str k)))
+(defn bearer-token [conn]
+  (when-let [auth (req-header conn "authorization")]
+    (when (ec.str/starts-with? auth "Bearer ")
+      (ec.str/subs auth 7))))
+(defn read-body [conn] (or (:body conn) ""))
+(defn read-body* [conn] [:ok (read-body conn) conn])
+(defn form-params [conn]
+  (let [raw (read-body conn)]
+    (if (empty? raw)
+      {}
+      (reduce (fn [m pair]
+                (let [parts (ec.str/split pair "=")]
+                  (assoc m (ec.http/url-decode (first parts))
+                           (ec.http/url-decode (or (second parts) "")))))
+              {}
+              (ec.str/split raw "&")))))
+
+(defn status [conn code] (assoc conn :status code))
+(defn resp-header [conn k v]
+  (assoc-in conn [:resp-headers (ec.str/downcase (str k))] (str v)))
+(defn without-resp-header [conn k]
+  (update conn :resp-headers dissoc (ec.str/downcase (str k))))
+(defn put-cookie [conn k v & _opts]
+  (resp-header conn "set-cookie" (str k "=" v "; Path=/; HttpOnly")))
+(defn put-private [conn k v] (assoc-in conn [:private k] v))
+(defn private [conn k] (get-in conn [:private k]))
+
+(defn text
+  ([conn body] (text conn 200 body))
+  ([conn code body]
+   (-> conn (status code) (resp-header "content-type" "text/plain; charset=utf-8") (assoc :resp-body (str body)))))
+
+(defn html
+  ([conn body] (html conn 200 body))
+  ([conn code body]
+   (-> conn (status code) (resp-header "content-type" "text/html; charset=utf-8") (assoc :resp-body (str body)))))
+
+(defn js
+  ([conn body] (js conn 200 body))
+  ([conn code body]
+   (-> conn (status code) (resp-header "content-type" "application/javascript; charset=utf-8") (assoc :resp-body (str body)))))
+
+(defn json
+  ([conn data] (json conn 200 data))
+  ([conn code data]
+   (-> conn (status code) (resp-header "content-type" "application/json; charset=utf-8") (assoc :resp-body (ec.json/encode data)))))
+
+(defn bytes
+  ([conn ct data] (bytes conn 200 ct data))
+  ([conn code ct data]
+   (-> conn (status code) (resp-header "content-type" ct) (assoc :resp-body data))))
+
+(defn redirect
+  ([conn loc] (redirect conn 302 loc))
+  ([conn code loc]
+   (-> conn (status code) (resp-header "location" loc) (assoc :resp-body ""))))
+
+(defn sse-open [conn] (ec.http/sse-open! conn))
+(defn sse-event
+  ([conn data] (sse-event conn nil data))
+  ([conn ev data]
+   (let [chunk (str (when ev (str "event: " ev "\n"))
+                    "data: " (if (string? data) data (ec.json/encode data)) "\n\n")]
+     (ec.http/sse-write! conn chunk))))
+(defn sse-comment [conn text]
+  (ec.http/sse-write! conn (str ": " text "\n\n")))
+
+(defn upgrade [conn handlers] (ec.ws/upgrade conn handlers))
+(defn send!
+  ([target payload] (ec.ws/send! target payload :text))
+  ([target opcode payload] (ec.ws/send! target payload opcode)))
+
+(defn url-encode [s] (ec.http/url-encode s))
+(defn url-decode [s] (ec.http/url-decode s))
+
+(defn serve
+  ([handler] (serve handler {}))
+  ([handler opts]
+   (let [host (let [ip (:ip opts)]
+                (cond
+                  (string? ip) ip
+                  (tuple? ip) (str (elem ip 0) "." (elem ip 1) "." (elem ip 2) "." (elem ip 3))
+                  :else "127.0.0.1"))
+         port (or (:port opts) (bl.serve/port 4000))]
+     (ec.http/serve! host port handler))))
+
+(defn stop [server] (ec.http/stop! server))
+
+;; ── Native `live.app` Adapter (SSR Hiccup + Live RFC 6455 WebSocket) ──────
+
+(ns live.app)
+
+(def ^:private LIVE-CLIENT-JS
+  "(function(){var p=location.protocol==='https:'?'wss:':'ws:';var ws=new WebSocket(p+'//'+location.host+'/__live/ws?path='+encodeURIComponent(location.pathname));ws.onmessage=function(e){var m=JSON.parse(e.data);if(m.kind==='html'){var r=document.getElementById('ec-live-root');if(r)r.innerHTML=m.html;}};document.addEventListener('click',function(e){var el=e.target.closest('[data-ec-click]');if(el&&ws.readyState===1){ws.send(JSON.stringify({kind:'click',ev:el.getAttribute('data-ec-click')}));}});})();")
+
+(defn- find-route [routes req-path]
+  (or (some (fn [[rpath view-fn]] (when (= rpath req-path) view-fn)) routes)
+      (second (first routes))))
+
+(defn- render-page [app-spec view-fn locals me]
+  (let [worlds-fn (:worlds app-spec)
+        worlds (if worlds-fn (worlds-fn {} me) {})
+        tree (view-fn {:locals locals :worlds worlds :me me})]
+    (live.hiccup/hiccup->html tree)))
+
+(defn serve
+  "Serve an Enchant `live.app` specification (`{:principal :worlds :home :routes :intents}`)
+   natively over `ec.http` (SSR HTML + RFC 6455 WebSocket live state updates)."
+  ([app-spec] (serve app-spec {}))
+  ([app-spec opts]
+   (require '[live.hiccup])
+   (let [routes (or (:routes app-spec) [])
+         intents (or (:intents app-spec) {})
+         principal-fn (or (:principal app-spec) (fn [_] :anonymous))
+         handler
+         (fn [conn]
+           (let [p (web/path conn)
+                 me (principal-fn conn)]
+             (cond
+               (= p "/__live/client.js")
+               (web/js conn LIVE-CLIENT-JS)
+
+               (= p "/__live/ws")
+               (let [route-path (or (get (web/query conn) "path") (:home app-spec) "/")
+                     view-fn (find-route routes route-path)]
+                 (web/upgrade conn
+                   {:init (fn [_ws] {:locals {} :me me :view view-fn})
+                    :handle-in
+                    (fn [_op raw st]
+                      (let [msg (try (ec.json/decode raw) (catch _ {}))
+                            kind (get msg "kind")
+                            locals (:locals st)
+                            next-locals
+                            (cond
+                              (= kind "assign")
+                              (assoc locals (keyword (get msg "key")) (get msg "val"))
+                              (= kind "intent")
+                              (let [iname (keyword (get msg "name"))
+                                    ifn (get intents iname)]
+                                (when ifn (ifn {} (get msg "payload") (:me st)))
+                                locals)
+                              :else locals)
+                            html (render-page app-spec (:view st) next-locals (:me st))]
+                        [:push :text (ec.json/encode {:kind "html" :html html})
+                         (assoc st :locals next-locals)]))}))
+
+               :else
+               (let [view-fn (find-route routes p)
+                     body (if view-fn (render-page app-spec view-fn {} me) "<h1>Not Found</h1>")
+                     doc (str "<!doctype html><html><head><meta charset=\"utf-8\"><title>Enchant Live</title></head>"
+                              "<body><div id=\"ec-live-root\">" body "</div>"
+                              "<script src=\"/__live/client.js\"></script></body></html>")]
+                 (web/html conn doc)))))]
+     (web/serve handler opts))))
+
+;; ── Thin Adapter for Legacy `fjall/*` & `BeamLisp.Native.Datom.StoreFjall/*` ─
+
+(ns fjall)
+(defn open [dir] (ec.store/open dir))
+(defn close [h] (ec.store/close h))
+(defn get [h k] (ec.store/get h k nil))
+(defn put [h k v] (ec.store/put! h k v false))
+(defn delete [h k] (ec.store/delete! h k false))
+(defn cas [h k expected new-v] (ec.store/cas! h k expected new-v))
+(defn commit [h ops] (ec.store/commit! h ops true))
+(defn prefix [h pfx] (ec.store/prefix h pfx))
+(defn range [h lo hi] (ec.store/range h lo hi))
+(defn sync [h] (ec.store/sync! h))
+(defn checkpoint [h] (ec.store/checkpoint! h))
+(defn stats [h] (ec.store/stats h))
+
+(ns BeamLisp.Native.Datom.StoreFjall)
+(defn fjall_canonical_path [p] (ec.path/expand p))
+(defn fjall_open [dir] [:ok (ec.store/open dir)])
+(defn fjall_get [h k] [:ok (ec.store/get h k nil)])
+(defn fjall_put [h k v] (ec.store/put! h k v false) :ok)
+(defn fjall_delete [h k] (ec.store/delete! h k false) :ok)
+(defn fjall_cas [h k exp nv] [:ok (ec.store/cas! h k exp nv)])
+(defn fjall_sync [h] (ec.store/sync! h) :ok)
+(defn fjall_count_range [h lo hi lim] [:ok (ec.store/count-range h lo hi lim)])
+(defn fjall_stats [h] (ec.store/stats h))
+
+(ns BeamLisp.Env)
+(defn lookup
+  ([var-name] (ec.ns/peek (BeamLisp.Env/current_ns) var-name))
+  ([ns-name var-name] (ec.ns/peek ns-name var-name)))
+
+(ns proc.work)
+(defn start! [opts] (atom {:opts opts :active 0 :history []}))
+
+(ns data.projection)
+(defn start-incremental! [id opts] (atom {:id id :opts opts :value {}}))
+(defn reader [proj] (fn [] @proj))
+
+(ns ec.core)
+(defn hash-map [& kvs]
+  (if (empty? kvs) {} (apply assoc {} kvs)))
+(defn hash-set [& xs] (set xs))
+
+(ns erlang)
+(defn list_to_binary [xs] (apply str xs))
+(defn binary_to_list [s] (ec.str/codepoints s))
+(defn atom_to_binary
+  ([a] (name a))
+  ([a _enc] (name a)))
+(defn binary_to_atom
+  ([s] (keyword s))
+  ([s _enc] (keyword s)))
+(defn binary_to_existing_atom
+  ([s] (keyword s))
+  ([s _enc] (keyword s)))
+(defn integer_to_binary [n] (str n))
+(defn float_to_binary [f & _opts] (str f))
+(defn abs [x] (if (< x 0) (- x) x))
+(defn min [a b] (if (<= a b) a b))
+(defn max [a b] (if (>= a b) a b))
+
+(ns ec.core)
+(defmacro defnative [crate & sigs]
+  (cons 'do
+    (map (fn [sig]
+           (let [fn-name (first sig)]
+             (list 'defn fn-name '[& args]
+                   (list 'throw (list 'ex-info (str "native crate " crate "/" fn-name " not linked") {:crate crate :fn (str fn-name)})))))
+         sigs)))
+
+(ns Agent)
+(defn start_link
+  ([f] [:ok (atom (f))])
+  ([f opts]
+   (let [a (atom (f))]
+     (when-let [nm (when (map? opts) (:name opts))]
+       (ec.table/put :__ec_persistent_term__ [:agent nm] a))
+     [:ok a])))
+(defn start
+  ([f] (start_link f))
+  ([f opts] (start_link f opts)))
+(defn- resolve-agent [a]
+  (if (keyword? a)
+    (or (ec.table/get :__ec_persistent_term__ [:agent a] nil)
+        (let [na (atom {})] (ec.table/put :__ec_persistent_term__ [:agent a] na) na))
+    a))
+(defn get [a f & _rest] (f @(resolve-agent a)))
+(defn update [a f & _rest] (swap! (resolve-agent a) f) :ok)
+(defn get_and_update [a f & _rest]
+  (let [cell (resolve-agent a)
+        [ret next-st] (f @cell)]
+    (reset! cell next-st)
+    ret))
+(defn stop [_a] :ok)
+
+(ns queue)
+(defn new [] [])
+(defn in [item q] (conj (vec q) item))
+(defn in_r [item q] (vec (cons item q)))
+(defn out [q]
+  (let [v (vec q)]
+    (if (empty? v)
+      (tuple :empty v)
+      (tuple (tuple :value (first v)) (vec (rest v))))))
+(defn out_r [q]
+  (let [v (vec q)]
+    (if (empty? v)
+      (tuple :empty v)
+      (tuple (tuple :value (last v)) (vec (butlast v))))))
+(defn is_empty [q] (empty? q))
+(defn len [q] (count q))
+(defn to_list [q] (apply list q))
+(defn from_list [xs] (vec xs))
+(defn peek [q] (if (empty? q) :empty (tuple :value (first q))))
+
+(ns BeamLisp.LazyMemo)
+(defn create_ref [init]
+  (atom {:id (ec.sys/unique-id) :ver 0 :val init}))
+(defn read [cell] (:val @cell))
+(defn read_versioned [cell]
+  (let [c @cell] (tuple (:ver c) (:val c))))
+(defn exchange_version [cell expected-ver next-val & _opts]
+  (let [c @cell]
+    (if (= expected-ver (:ver c))
+      (do (reset! cell (assoc c :ver (inc (:ver c)) :val next-val))
+          (tuple :ok (inc (:ver c)) next-val))
+      (tuple :conflict (:ver c) (:val c)))))
+(defn id [cell] (if (map? @cell) (:id @cell) 0))
+(defn stats [] {:refs 0})

@@ -281,6 +281,8 @@ impl EvalRuntime {
 
     /// Boot `priv/boot/core.bl` + embedded `priv/std/ec/compat.ec` into this runtime.
     pub fn boot_standard_env(&mut self, core_bl_path: &std::path::Path) -> Result<(), String> {
+        let saved_ns = self.current_ns.clone();
+        self.current_ns = "core".to_string();
         if core_bl_path.is_file() {
             let src = crate::literate::load_source_bytes(core_bl_path)?;
             let mut ra = ReaderArena::new();
@@ -291,7 +293,6 @@ impl EvalRuntime {
                 let _ = self.eval_val(&v, &env);
             }
         }
-        let saved_ns = self.current_ns.clone();
         let compat_owned = std::env::var("ENCHANT_COMPAT_EC")
             .ok()
             .and_then(|p| std::fs::read(&p).ok());
@@ -3016,6 +3017,12 @@ impl EvalRuntime {
             }
             _ => {
                 if let Some(val) = crate::host_ec::dispatch_ec_native(name, args, self.self_pid)? {
+                    return Ok(val);
+                }
+                if let Some(val) = crate::store_ec::dispatch_ec_store(name, args)? {
+                    return Ok(val);
+                }
+                if let Some(val) = crate::web_ec::dispatch_ec_web(self, name, args)? {
                     return Ok(val);
                 }
                 Err(format!("unknown builtin/symbol: {}", name))

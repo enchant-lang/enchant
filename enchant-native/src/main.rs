@@ -27,6 +27,8 @@ mod literate;
 mod lower_core;
 mod lower_js;
 mod host_ec;
+mod store_ec;
+mod web_ec;
 mod macro_eval;
 mod mem;
 mod native_store;
@@ -929,6 +931,49 @@ fn main() {
             }
         }
         "daemon" => daemon::cmd_daemon(&args[2..], Path::new(".")),
+        "realm" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            web_ec::cmd_realm(&args[2..], &core_p)
+        }
+        "serve" => {
+            let mut script_paths = extra_paths.clone();
+            let mut target: Option<String> = None;
+            let mut script_args: Vec<String> = Vec::new();
+            let mut i = 2usize;
+            let mut passthrough = false;
+            while i < args.len() {
+                if passthrough {
+                    script_args.push(args[i].clone());
+                    i += 1;
+                } else if args[i] == "--" {
+                    passthrough = true;
+                    i += 1;
+                } else if (args[i] == "-p" || args[i] == "--path") && i + 1 < args.len() {
+                    script_paths.push(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else if args[i] == "--port" && i + 1 < args.len() {
+                    std::env::set_var("PORT", &args[i + 1]);
+                    i += 2;
+                } else if args[i] == "--core" && i + 1 < args.len() {
+                    core_override = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else if args[i] == "--cold" {
+                    i += 1;
+                } else if target.is_none() {
+                    target = Some(args[i].clone());
+                    i += 1;
+                } else {
+                    script_args.push(args[i].clone());
+                    i += 1;
+                }
+            }
+            if let Some(tgt) = target {
+                cmd_run_source(Path::new(&tgt), &script_paths, core_override.as_deref(), script_args)
+                    .map(|()| web_ec::wait_while_servers_active())
+            } else {
+                Err("usage: ec serve [--port N] [-p <dir>]... <app.bl|app.ec> [-- args...]".into())
+            }
+        }
         "track3a" => track3a::cmd_track3a(Path::new(".")),
         "track3b" => aot_cmp::cmd_track3b(Path::new(".")),
         "track4" => track4::cmd_track4(Path::new(".")),
