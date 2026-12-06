@@ -408,7 +408,8 @@
     [:Elixir.BeamLisp.Set :to_list 1] [:Elixir.BeamLisp.LazySeq :chunk_size 0]
     [:Elixir.String :trim 1] [:Elixir.String :split 2] [:Elixir.String :split 3]
     [:Elixir.String :downcase 1] [:Elixir.String :upcase 1]
-    [:Elixir.String :starts_with? 2] [:Elixir.String :ends_with? 2] [:Elixir.String :contains? 2]})
+    [:Elixir.String :starts_with? 2] [:Elixir.String :ends_with? 2] [:Elixir.String :contains? 2]
+    [:persistent_term :get 2] [:erlang :function_exported 3]})
 
 (defn- intrinsic-js
   "The inline JS for remote [m f] over argument expressions `vals`, or nil."
