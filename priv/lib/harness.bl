@@ -150,7 +150,11 @@
                     :format (or (:format opts) :org)
                     ;; (fn [root ns document] → {:ok text} | {:error …}): the
                     ;; model. DeepSeek unless the starter supplies another.
-                    :step (or (:step opts) model/reply)}))
+                    :step (or (:step opts) model/reply)
+                    ;; :eval (default) evaluates code cells; :proposal never evaluates code
+                    ;; and forwards structured proposals to `:on-proposal` instead.
+                    :mode (or (:mode opts) :eval)
+                    :on-proposal (:on-proposal opts)}))
 
   (handle-call [:open sid] [_from st]
     (let [st (ensure-session st sid)]
@@ -199,6 +203,8 @@
 
   (handle-call [:root] [_from st] (reply (:root st) st))
   (handle-call [:step] [_from st] (reply (:step st) st))
+  (handle-call [:mode] [_from st] (reply (:mode st) st))
+  (handle-call [:on-proposal] [_from st] (reply (:on-proposal st) st))
 
   ;; `seen` is how many steers the ending step had read. A steer that arrived
   ;; after it keeps the turn open (:steered) — the check and the close are one
@@ -402,16 +408,27 @@
             (do (keep! [:post sid (str "model · " tid " failed")
                         [{:kind :prose :text (trim (fenced (:format s) (pr-str (:error reply))))}]])
                 (keep! [:end sid :failed nil]))
-            ;; a reply is read in the format it was written in: a model asked
-            ;; for Org may still answer with Markdown fences, and its cells run
-            (let [ps (hd/parts (:ok reply) (hd/format-of (:ok reply) nil nil (:format s)))
-                  before (when (hd/cells? ps) (changed-sources (:root s)))]
-              (post! sid (str "model · " tid " · " step) ps EVAL-TIMEOUT-MS)
-              ;; what the step's cells edited is advised before the next step
-              (when (some? before) (advise-edits! sid (:root s) before))
-              (if (or (hd/cells? ps) (= :steered (keep! [:end sid :done seen])))
-                (recur (inc step))
-                :done))))))))
+            (if (= :proposal (keep! [:mode]))
+              ;; Proposal/chat mode: NEVER evaluate code cells; append safe prose
+              ;; and route any structured proposals through :on-proposal.
+              (do
+                (keep! [:post sid (str "model · " tid " · " step)
+                        [{:kind :prose :text (str (:ok reply))}]])
+                (when-let [cb (keep! [:on-proposal])]
+                  (when (or (contains? reply :proposals) (contains? reply :proposal))
+                    (cb sid reply)))
+                (if (= :steered (keep! [:end sid :done seen]))
+                  (recur (inc step))
+                  :done))
+              ;; Eval mode: a reply is read in the format it was written in and its cells run
+              (let [ps (hd/parts (:ok reply) (hd/format-of (:ok reply) nil nil (:format s)))
+                    before (when (hd/cells? ps) (changed-sources (:root s)))]
+                (post! sid (str "model · " tid " · " step) ps EVAL-TIMEOUT-MS)
+                ;; what the step's cells edited is advised before the next step
+                (when (some? before) (advise-edits! sid (:root s) before))
+                (if (or (hd/cells? ps) (= :steered (keep! [:end sid :done seen])))
+                  (recur (inc step))
+                  :done)))))))))
 
 ;; ── the verbs ───────────────────────────────────────────────────────────────
 ;;

@@ -1,0 +1,97 @@
+(ns test.bl.world-substrate-test
+  (:require [datom]
+            [datom.domain :as dom]
+            [auth]
+            [harness]
+            [loom.motif.beat :as beat]))
+
+(def world-dom
+  (dom/domain :world
+    {:entities
+     {:place {:id   {:type :string :key true}
+              :name {:type :string :means :name}}
+      :actor {:id   {:type :string :key true}
+              :name {:type :string :means :name}
+              :at   {:ref :place}}
+      :item  {:id     {:type :string :key true}
+              :name   {:type :string :means :name}
+              :holder {:ref :actor}}}
+     :intents
+     {:hand-over
+      {:params {:id :item/id :from :actor/id :to :actor/id}
+       :transfers [:item/holder :from :to]
+       :when (fn [db params _who]
+               (let [at (fn [aid] (first (first (to-list (datom/q '[:find ?p :in $ ?a :where [?e :actor/id ?a] [?e :actor/at ?p]] db aid)))))
+                     p1 (at (:from params))
+                     p2 (at (:to params))]
+                 (if (and (some? p1) (= p1 p2))
+                   true
+                   {:refused "Actors must be at the same place to hand over an item."})))}}}))
+
+(deftest domain-transfers-and-relational-when-guard
+  (let [conn (dom/connect! world-dom)]
+    (dom/seed! world-dom conn [{:place/id "home" :place/name "Home"}
+                               {:place/id "kitchen" :place/name "Lucas's kitchen"}
+                               {:actor/id "me" :actor/name "Me" :actor/at "home"}
+                               {:actor/id "lucas" :actor/name "Lucas" :actor/at "kitchen"}
+                               {:item/id "vinyl" :item/name "Fado vinyl" :item/holder "lucas"}])
+    ;; Apart: relational :when guard refuses!
+    (let [r1 (dom/perform world-dom conn :hand-over {:id "vinyl" :from "lucas" :to "me"} "lucas")]
+      (is (contains? r1 :refused)))
+    ;; Move me to kitchen
+    (let [me-e (dom/eid world-dom (datom/db conn) :actor "me")
+          k-e  (dom/eid world-dom (datom/db conn) :place "kitchen")]
+      (datom/transact! conn [[:db/add me-e :actor/at k-e]]))
+    ;; Wrong current holder refused!
+    (let [r2 (dom/perform world-dom conn :hand-over {:id "vinyl" :from "me" :to "lucas"} "me")]
+      (is (contains? r2 :refused)))
+    ;; Co-located + right holder succeeds atomically with audit trail!
+    (let [tx (dom/perform world-dom conn :hand-over {:id "vinyl" :from "lucas" :to "me"} "lucas")]
+      (is (vector? tx))
+      (datom/transact! conn tx)
+      (let [it (dom/entity world-dom (datom/db conn) :item "vinyl")]
+        (is (= "me" (:item/holder it)))))))
+
+(deftest auth-epistemic-view-scopes-agent-queries
+  (let [schema [{:db/ident :ev/id :db/valueType :db.type/string :db/unique :db.unique/identity}
+                {:db/ident :ev/summary :db/valueType :db.type/string}
+                {:db/ident :ev/witness :db/valueType :db.type/string :db/cardinality :db.cardinality/many}]
+        conn (datom/connect schema)]
+    (datom/transact! conn [{:db/id -1 :ev/id "e1" :ev/summary "Coffee with Lucas" :ev/witness ["me" "lucas"]}
+                           {:db/id -2 :ev/id "e2" :ev/summary "Dinner with Ana" :ev/witness ["me" "ana"]}])
+    (let [ana-view (auth/epistemic-view (datom/db conn) "ana"
+                     (fn [db who]
+                       {:attrs {:ev/summary {:path [:ev/id]} :ev/id {:path [:ev/id]}}
+                        :allow {:set (set (map first (to-list (datom/q '[:find ?id :in $ ?w :where [?e :ev/witness ?w] [?e :ev/id ?id]] db who))))}}))
+          seen (set (map first (to-list (datom/q '[:find ?s :where [?e :ev/summary ?s]] ana-view))))]
+      (is (= #{"Dinner with Ana"} seen)))))
+
+(deftest harness-proposal-mode-never-evaluates-code-and-forwards-proposals
+  (let [tmp (str "/tmp/enchant-proposal-test-" (erlang/unique_integer (list :positive)))
+        _ (File/mkdir_p! tmp)
+        got (atom [])
+        _ (harness/stop-keeper)
+        _ (harness/start-keeper tmp nil
+            {:mode :proposal
+             :on-proposal (fn [sid reply] (swap! got conj [sid (:proposals reply)]))
+             :step (fn [_root _ns _doc]
+                     {:ok "Here is coffee!\n#+begin_src beam-lisp\n(throw \"MUST NEVER EVAL\")\n#+end_src"
+                      :proposals [{:op :propose-scene :place "Lucas's kitchen"}]})})]
+    (try
+      (let [res (harness/start-turn {:session "lucas" :text "Hey Lucas!"})]
+        (is (= :running (:status res)))
+        (harness/await-turn "lucas" 5000)
+        (is (= [["lucas" [{:op :propose-scene :place "Lucas's kitchen"}]]] @got))
+        (let [body (File/read! (:doc res))]
+          (is (String/contains? body "Here is coffee!"))))
+      (finally
+        (harness/stop-keeper)))))
+
+(deftest loom-motif-beat-renders-system-beats-and-ensemble-theme
+  (let [el (beat/beat {:glyph "📍" :text "At Lucas's kitchen" :tag "imagined" :tone :info
+                       :actions [{:label "Move" :on-click [:navigate "/world"]}]})
+        th (beat/ensemble-theme)]
+    (is (vector? el))
+    (is (fn? (:wrap th)))
+    (is (fn? (:blocked th)))
+    (is (fn? (:item th)))))

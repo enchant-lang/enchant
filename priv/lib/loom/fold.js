@@ -1780,9 +1780,26 @@
         st.ghost.style.top = (y - Math.min(st.oy, 40)) + "px";
       }
       const under = doc.elementFromPoint(x, y);
-      const rEl = under && under.closest ? under.closest("[data-receptor]") : null;
-      const validEl = rEl && st.resMap && st.resMap.has(rEl) ? rEl : null;
-      setOver(st, validEl);
+      // Bubble through nested [data-receptor] ancestors to pick the innermost one that accepts the carried item
+      // (so dropping a Task onto a Calendar day containing an existing task pill lands cleanly on the Day!)
+      let cand = under && under.closest ? under.closest("[data-receptor]") : null;
+      let validEl = null;
+      let fallbackReasonEl = null;
+      while (cand) {
+        if (!st.el || (cand !== st.el && !st.el.contains(cand))) {
+          if (st.resMap && !st.resMap.has(cand)) {
+            const rec = readReceptor(cand);
+            const res = rec ? resolve(st.carriers, rec, { alt: !!st.alt, shift: !!st.shift }) : { ok: false };
+            st.resMap.set(cand, { rec, res });
+            if (res.ok) { cand.setAttribute("data-can-drop", ""); cand.setAttribute("data-drop-tone", res.tone || "accent"); }
+          }
+          const en = st.resMap ? st.resMap.get(cand) : null;
+          if (en && en.res && en.res.ok) { validEl = cand; break; }
+          if (!fallbackReasonEl && en && en.res && en.res.reason) fallbackReasonEl = cand;
+        }
+        cand = cand.parentElement && cand.parentElement.closest ? cand.parentElement.closest("[data-receptor]") : null;
+      }
+      setOver(st, validEl || fallbackReasonEl);
       if (validEl && pillEl && !pillEl.hidden) {
         pillEl.style.left = Math.max(80, Math.min(window.innerWidth - 80, x)) + "px";
         pillEl.style.top = Math.max(36, y - 16) + "px";
@@ -1873,6 +1890,15 @@
     };
     doc.addEventListener("keydown", onModKey);
     doc.addEventListener("keyup", onModKey);
+    // Survive LiveView DOM patches mid-drag without losing receptor affordance lighting!
+    const onLivePatch = () => {
+      if (active && active.lifted) {
+        refreshReceptors(active);
+        if (!active.kb) updatePointer(active, active.px, active.py);
+      }
+    };
+    doc.addEventListener("live:mount", onLivePatch);
+    doc.addEventListener("live:patch", onLivePatch);
 
     // Keyboard carrying: Escape cancels, `m` opens Teleporter, Space on handle lifts in keyboard mode
     doc.addEventListener("keydown", (e) => {

@@ -250,6 +250,16 @@
   (datom/query-context database
     (fn [query] (rls/scope-all query (if (fn? policy) (policy database) policy)))))
 
+(defn epistemic-view
+  "Build a row-level-guarded epistemic query view for an autonomous agent or
+   fictional actor `principal`. `policy-fn` takes `(database principal)` and
+   returns an `auth.rls` policy map (or static policy map). Queries run against
+   the returned view can structurally observe only facts within `principal`'s
+   knowledge boundary."
+  [database principal policy-fn]
+  (query-context database
+    (fn [db] (if (fn? policy-fn) (policy-fn db principal) policy-fn))))
+
 (defn fresh
   "Fresh variable names absent from `query`. See auth.rls/fresh."
   [query bases]

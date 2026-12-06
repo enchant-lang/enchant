@@ -617,6 +617,7 @@
     (cond (some? (get it :creates)) (get it :creates)
           (seq (get it :writes [])) (:entity (attr dom (first (get it :writes))))
           (seq (get it :adjusts [])) (:entity (attr dom (first (get it :adjusts))))
+          (seq (get it :transfers [])) (:entity (attr dom (first (get it :transfers))))
           (some? (get it :moves))
           (:entity (first (filter (fn [a] (= (nth (get it :moves) 0) (:lifecycle a))) (vals (:attrs dom)))))
           (some? (get it :moves-to))
@@ -688,9 +689,15 @@
 
 (defn- tx-for
   "{:tx … :says \"…\"} for a checked intent, or {:refused why}. Taking it back
-   is read from the log (see `inverse`)."
+   is read from the log (see `inverse`).
+   An intent may declare `:when (fn [db params who] true | {:refused why})` for
+   multi-entity relational preconditions, and `:transfers [attr from-param to-param]`
+   for guarded atomic custody transfers."
   [dom conn op it params who]
-  (let [db (datom/db conn)]
+  (let [db (datom/db conn)
+        guard-res (when-let [g (get it :when)] (g db params who))]
+    (if (or (= false guard-res) (and (map? guard-res) (contains? guard-res :refused)))
+      (if (map? guard-res) guard-res {:refused (str (humanise op) " precondition was not met.")})
     (cond
       (some? (get it :apply))
       (let [r ((get it :apply) conn params who)]
@@ -777,13 +784,29 @@
             {:tx w
              :says (str "“" title "”: " (:label a) " " (if (empty? want) "cleared" (str "are now " (shown-value dom db a want))))})
 
+          (some? (get it :transfers))
+          (let [[ident from-p to-p] (get it :transfers)
+                a (attr dom ident)
+                cur (get (datom/pull db [ident] e) ident)
+                cur-eid (if (map? cur) (:db/id cur) cur)
+                want-from (when (some? from-p) (ref-eid dom db a (get params from-p)))
+                dest-v (ref-eid dom db a (get params to-p))]
+            (cond
+              (and (some? want-from) (not= cur-eid want-from))
+              {:refused (str "“" title "” is no longer held by " (get params from-p) ".")}
+              (nil? dest-v)
+              {:refused (str "Unknown transfer target: " (get params to-p) ".")}
+              :else
+              {:tx [[:db/add e ident dest-v]]
+               :says (str "“" title "” transferred to " (shown-value dom db a dest-v))}))
+
           :else
           (let [w (into [] (map (fn [ident] [:db/add e ident (ref-eid dom db (attr dom ident) (get params (value-param dom it ident)))])
                                 (get it :writes [])))
                 a (attr dom (first (get it :writes [])))]
             {:tx w
              :says (let [v (shown-value dom db a (nth (first w) 3))]
-                     (str "“" title "”: " (:label a) " is now " (if (int? v) (day-words v) v)))}))))))
+                     (str "“" title "”: " (:label a) " is now " (if (int? v) (day-words v) v)))})))))))
 
 ;; ── what each person did, read from the log ─────────────────────────
 ;;
