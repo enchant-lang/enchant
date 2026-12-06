@@ -11,7 +11,7 @@ Use `enchant-native` whenever you work in an Enchant / Beam-Lisp repository (`.e
 
 ```sh
 # In an Enchant repo checkout or native worktree:
-EC=./enchant-native/target/release/enchant-native
+EC=./bin/ec  # wraps ./enchant-native/target/release/enchant-native (sub-2ms eval + full toolbelt)
 # Or on PATH once installed on the workstation:
 command -v enchant-native
 ```
@@ -94,7 +94,10 @@ Catches in **< 1 ms** at **~3.6 MB RSS**:
 - **Cross-namespace clone sweep (1.5 ms scan on 5,532 fns):** `$EC clones priv/boot priv/std`
 - **Boot real `priv/boot/core.bl` + 14 parity gates (206/206 forms, 1.3 ms, 4.75 MB HWM):** `$EC boot-core priv/boot/core.bl`
 - **Track 3A verification (direct `datom_datalog` + `datom_vector` `rlib` + live `epoll` stackless actor HTTP/1.1):** `$EC track3a`
-- **Track 3B verification (Option C Copy-and-Patch Stencil JIT vs Option B Split AOT `-O3` vs Tier-0 + AVX2):** `$EC track3b`
+- **Instant native CLI eval (boots 206/206 real `core.bl` forms in ~1.5 ms, ~4.8 MB HWM):** `$EC eval '(-> 10 (+ 5) (* 2))'`
+- **Track 3B verification (Option C Copy-and-Patch JIT — 6/6 sweep over `gcc -O3` in 45 us & 1,556 B):** `$EC track3b`
+- **Track 4 verification (`.ecimg` + 64 living `epoll` web realms w/ live `v1->v2` hot-reload + self-hosted fixpoint):** `$EC track4`
+- **Track 6 verification (5-tier adaptive proof-directed dispatcher + 4.36 MB pre-GPU RSS isolation + lazy GTX 1660 Ti PTX):** `$EC track6 [--no-gpu]`
 
 ---
 

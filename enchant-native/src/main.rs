@@ -12,6 +12,7 @@ mod actor;
 mod anf;
 mod aot_cmp;
 mod boot_rt;
+mod dispatch;
 mod ecidx;
 mod etf_cerl;
 mod facts;
@@ -33,6 +34,7 @@ mod realm;
 mod semantic;
 mod tools;
 mod track3a;
+mod track4;
 mod value;
 mod vm;
 
@@ -724,7 +726,10 @@ fn main() {
         eprintln!("  enchant-native drift [--json] (<old> <new> | --git <rev> <file>)");
         eprintln!("  enchant-native boot-core <priv/boot/core.bl>");
         eprintln!("  enchant-native track3a");
+        eprintln!("  enchant-native eval [--core <core.bl>] [--image <.ecimg>] <expr>");
         eprintln!("  enchant-native track3b");
+        eprintln!("  enchant-native track4");
+        eprintln!("  enchant-native track6 [--no-gpu]");
         std::process::exit(1);
     }
 
@@ -782,6 +787,34 @@ fn main() {
         }
         "track3a" => track3a::cmd_track3a(Path::new(".")),
         "track3b" => aot_cmp::cmd_track3b(Path::new(".")),
+        "track4" => track4::cmd_track4(Path::new(".")),
+        "track6" => {
+            let no_gpu = args[2..].iter().any(|a| a == "--no-gpu");
+            dispatch::cmd_track6(Path::new("."), no_gpu)
+        }
+        "eval" => {
+            let mut core_p = PathBuf::from("priv/boot/core.bl");
+            let mut img_p: Option<PathBuf> = None;
+            let mut expr_parts = Vec::new();
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--core" && i + 1 < args.len() {
+                    core_p = PathBuf::from(&args[i + 1]);
+                    i += 2;
+                } else if args[i] == "--image" && i + 1 < args.len() {
+                    img_p = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else {
+                    expr_parts.push(args[i].clone());
+                    i += 1;
+                }
+            }
+            if expr_parts.is_empty() {
+                Err("usage: enchant-native eval [--core <core.bl>] [--image <.ecimg>] <expr>".into())
+            } else {
+                track4::cmd_eval(&expr_parts.join(" "), &core_p, img_p.as_deref())
+            }
+        }
         "search" => {
             let (idx_p, filtered) = split_index_flag(&args[2..]);
             let mut pure_only = false;
