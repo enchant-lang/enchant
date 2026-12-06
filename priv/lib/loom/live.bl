@@ -175,7 +175,9 @@
   [spec]
   (let [b (client-bundle-of spec)
         paths (or (:paths spec) (to-list (distinct (vec (BeamLisp.Loader/search_dirs)))))
-        opts (merge {:out (str (:out b) "/out") :paths paths}
+        opts (merge {:out (str (:out b) "/out") :paths paths
+                     :tree-shake? (not= false (:tree-shake? spec))
+                     :minimal-base? (not= false (:minimal-base? spec))}
                     (if (some? (:entry-vars spec)) {:entry-vars (:entry-vars spec)} {})
                     (if (some? (:with spec)) {:with (:with spec)} {}))]
     (when-not (File/regular? (:boot b))
@@ -226,13 +228,26 @@
                            (catch e (say! (str "loom.live: client bundle " (:ns spec) " failed (" (try (ex-message e) (catch _ (pr-str e))) ")"))))
                          (persistent_term/put building false)))))))))
 
+(def ^:private asset-cache (atom {}))
+
+(defn- read-cached-asset [short file]
+  (let [k [short file]]
+    (if-let [entry (get @asset-cache k)]
+      entry
+      (let [raw (File/read! file)
+            gz (when (>= (erlang/byte_size raw) 1024) (erlang/apply :zlib :gzip (list raw)))
+            entry {:raw raw :gz gz}]
+        (swap! asset-cache assoc k entry)
+        entry))))
+
 (defn- serve-bundle-asset [conn path prefix b]
   (let [full-prefix (when (some? b) (str prefix "/" (:short b) "/"))]
     (when (and (some? full-prefix) (String/starts_with? path full-prefix))
       (let [rel (subs path (count full-prefix))
             file (Path/expand (str (:out b) "/" rel))]
         (if (and (String/ends_with? rel ".mjs") (String/starts_with? file (str (:out b) "/")) (File/regular? file))
-          (web/bytes-cached conn "application/javascript" (File/read! file))
+          (let [{:keys [raw gz]} (read-cached-asset (:short b) file)]
+            (web/bytes-cached conn "application/javascript" raw gz))
           (web/text conn 404 "Not found"))))))
 
 (defn- reader-asset

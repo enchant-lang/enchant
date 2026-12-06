@@ -370,14 +370,37 @@
   [conn ct body]
   (erlang/apply Conn :send_resp (list (content-type conn ct) 200 body)))
 
+(defn- compressible-ct? [ct]
+  (let [s (str (or ct ""))]
+    (or (String/starts_with? s "text/")
+        (String/contains? s "javascript")
+        (String/contains? s "json")
+        (String/contains? s "svg")
+        (String/contains? s "xml"))))
+
+(defn- accepts-gzip? [conn]
+  (let [ae (req-header conn "accept-encoding")]
+    (and (string? ae) (String/contains? (String/downcase ae) "gzip"))))
+
 (defn bytes-cached
-  "Like `bytes`, but also sets a long immutable Cache-Control — for
-   content-addressed or versioned static assets that never change under a
-   given URL."
-  [conn ct body]
-  (let [c (erlang/apply Conn :put_resp_header
-                        (list conn "cache-control" "public, max-age=31536000, immutable"))]
-    (erlang/apply Conn :send_resp (list (content-type c ct) 200 body))))
+  "Like `bytes`, but sets a long immutable Cache-Control and negotiates gzip
+   compression for compressible assets >= 1 KB."
+  ([conn ct body] (bytes-cached conn ct body nil))
+  ([conn ct body pre-gzipped]
+   (let [c0 (erlang/apply Conn :put_resp_header
+                          (list conn "cache-control" "public, max-age=31536000, immutable"))
+         comp? (compressible-ct? ct)
+         c1 (let [c (content-type c0 ct)]
+              (if comp? (erlang/apply Conn :put_resp_header (list c "vary" "Accept-Encoding")) c))
+         use-gz? (and comp?
+                      (accepts-gzip? conn)
+                      (or (some? pre-gzipped)
+                          (and (erlang/is_binary body) (>= (erlang/byte_size body) 1024))))]
+     (if use-gz?
+       (let [gz (or pre-gzipped (erlang/apply :zlib :gzip (list body)))
+             c2 (erlang/apply Conn :put_resp_header (list c1 "content-encoding" "gzip"))]
+         (erlang/apply Conn :send_resp (list c2 200 gz)))
+       (erlang/apply Conn :send_resp (list c1 200 body))))))
 
 (defn redirect
   "302 redirect to `location`."

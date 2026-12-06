@@ -153,7 +153,7 @@
 
 (defn- attr-ops
   [path tag old-attrs new-attrs]
-  (let [oa (dom-attrs tag (dissoc old-attrs :key)) na (dom-attrs tag (dissoc new-attrs :key))
+  (let [oa (dom-attrs tag (dissoc old-attrs :key :live/memo)) na (dom-attrs tag (dissoc new-attrs :key :live/memo))
         changed (reduce (fn [out kv]
                           (let [k (first kv) v (second kv)]
                             (if (= (get oa k :live.diff/absent) v) out
@@ -185,7 +185,7 @@
   [n]
   (cond
     (element? n)
-      (let [a (attrs-of n)
+      (let [a (dissoc (attrs-of n) :live/memo)
             k (if (contains? a :key) nil (get (meta n) :key))
             head (cond (some? k) [(tag-of n) (assoc a :key k)]
                        (has-attrs? n) [(tag-of n) a]
@@ -238,7 +238,26 @@
 
 (defn- keyed-child-ops
   [path old-children new-children diff-fn]
-  (let [old-idx (index-by-key old-children)
+  ;; Fast path: when old and new have the same length and matching keys in order
+  ;; (the overwhelming majority of LiveView updates), reconcile in one linear
+  ;; scan with zero hash-map or LIS allocations and O(1) skips on identical items.
+  (let [oc (count old-children)
+        nc (count new-children)
+        fast (when (= oc nc)
+               (loop [i 0 out []]
+                 (if (= i nc)
+                   out
+                   (let [o (nth old-children i)
+                         n (nth new-children i)]
+                     (if (erlang/=:= o n)
+                       (recur (+ i 1) out)
+                       (if (= (node-key o) (node-key n))
+                         (let [inner (diff-fn (conj path i) o n)]
+                           (recur (+ i 1) (if (empty? inner) out (into out inner))))
+                         nil))))))]
+    (if (some? fast)
+      fast
+      (let [old-idx (index-by-key old-children)
         new-idx (index-by-key new-children)
         removes (reduce (fn [out n]
                           (let [k (node-key n)]
@@ -256,12 +275,15 @@
         (let [n (nth new-children i) k (node-key n)]
           (if (contains? old-idx k)
             (let [oi (get old-idx k)
-                  inner (diff-fn (conj path i) (nth old-children oi) n)
-                  next (into out inner)]
+                  o (nth old-children oi)
+                  next (if (erlang/=:= o n)
+                         out
+                         (let [inner (diff-fn (conj path i) o n)]
+                           (if (empty? inner) out (into out inner))))]
               (recur (+ i 1) (if (contains? anchors oi) next (conj next [:move path k i]))))
             ;; `wire` writes a metadata key into the attrs: identity must
             ;; survive JSON, or a later keyed op on this node names nothing
-            (recur (+ i 1) (conj out [:insert path k i (wire n)]))))))))
+            (recur (+ i 1) (conj out [:insert path k i (wire n)]))))))))))
 
 ;; ── positional child reconcile (no keys) ────────────────────────────
 
@@ -278,8 +300,11 @@
   (let [oc (count old-children) nc (count new-children) overlap (min oc nc)
         paired (loop [i 0 out []]
                  (if (= i overlap) out
-                   (recur (+ i 1) (into out (diff-fn (conj path i)
-                                                    (nth old-children i) (nth new-children i))))))
+                   (let [o (nth old-children i) n (nth new-children i)]
+                     (if (erlang/=:= o n)
+                       (recur (+ i 1) out)
+                       (let [inner (diff-fn (conj path i) o n)]
+                         (recur (+ i 1) (if (empty? inner) out (into out inner))))))))
         inserts (loop [i overlap out paired]
                   (if (= i nc) out
                     (recur (+ i 1) (conj out [:insert path nil i (wire (nth new-children i))]))))]
@@ -328,12 +353,19 @@
   ([old new] (diff [] old new))
   ([path old new]
    (cond
-     ;; identical: nothing to do (cheap short-circuit on unchanged subtrees)
-     (= old new) []
+     ;; Native BEAM/JS exact structural equality: 1 C-level check skips unchanged
+     ;; subtrees without allocating children-of/attrs-of/splice-children vectors!
+     (erlang/=:= old new) []
+     ;; Opt-in O(1) subtree memoization via :live/memo key (e.g. Datom basis/tx tuple)
+     (and (element? old) (element? new)
+          (= (tag-of old) (tag-of new))
+          (let [mo (:live/memo (attrs-of old))]
+            (and (some? mo) (= mo (:live/memo (attrs-of new))))))
+       []
      ;; both text (string/number): a text replacement
      (and (not (element? old)) (not (element? new))
           (not (vector? old)) (not (vector? new)))
-       [[:text path (if (nil? new) "" (str new))]]
+       (if (= old new) [] [[:text path (if (nil? new) "" (str new))]])
      ;; kind changed (text↔element, or different tag): a full replace
      (or (not (element? old)) (not (element? new))
          (not= (tag-of old) (tag-of new)))
@@ -371,8 +403,9 @@
              child-ops (if keyed
                          (keyed-child-ops path oc nc diff)
                          (positional-child-ops path oc nc diff))]
-         (into (if (= (attrs-of old) (attrs-of new)) []
-                 (attr-ops path (tag-of old) (attrs-of old) (attrs-of new)))
+         (into (if (erlang/=:= (attrs-of old) (attrs-of new)) []
+                 (if (= (attrs-of old) (attrs-of new)) []
+                   (attr-ops path (tag-of old) (attrs-of old) (attrs-of new))))
                child-ops)))))
 
 ;; ── apply-ops: the REFERENCE semantics (mirrored by the JS client) ──
@@ -460,7 +493,7 @@
    (see keyed-child-ops) without that counting as a difference."
   [node]
   (if (element? node)
-    (into [(bare-tag (tag-of node)) (dissoc (dom-attrs (tag-of node) (attrs-of node)) :key)]
+    (into [(bare-tag (tag-of node)) (dissoc (dom-attrs (tag-of node) (attrs-of node)) :key :live/memo)]
           (map normalize (children-of node)))
     node))
 
@@ -471,7 +504,7 @@
   [node]
   (if (element? node)
     (let [k (node-key node)
-          a (dom-attrs (tag-of node) (attrs-of node))]
+          a (dissoc (dom-attrs (tag-of node) (attrs-of node)) :live/memo)]
       (into [(bare-tag (tag-of node)) (if (nil? k) a (assoc a :key k))]
             (map dom-form (children-of node))))
     node))
