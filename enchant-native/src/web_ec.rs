@@ -87,7 +87,7 @@ fn sha1(data: &[u8]) -> [u8; 20] {
 pub fn ws_accept_key(client_key: &str) -> String {
     let mut combined = String::with_capacity(client_key.len() + 36);
     combined.push_str(client_key.trim());
-    combined.push_str("258EAFA5-E914-47CC-95CA-C5AB0DC85B11");
+    combined.push_str("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
     b64_encode(&sha1(combined.as_bytes()))
 }
 

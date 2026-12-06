@@ -1,0 +1,183 @@
+#+title: ec realm — Structural Isolation Gaps & Hardening Track
+#+subtitle: What a multi-tenant native Enchant realm isolates today, what leaks across tenants in-process, and the exact contract required before hosting untrusted or stateful tenants side by side.
+#+kicker: beam-lisp--execution-protocol · enchant-native · Track Backlog (Out of Scope Today)
+#+date: 2026-12-06
+#+status: Tracking dossier · Wave 2 live · Hardening track queued (not in scope today)
+
+#+begin_lede
+=ec realm start= already runs multiple isolated Enchant namespaces inside a single native binary at single-digit megabytes of RSS with sub-5 ms hot-reload. That is enough to consolidate trusted, read-only dossiers — *it is not yet a security or resource sandbox*. This dossier pins every shared global, missing capability gate, and missing OS/quota boundary in the current implementation so the hardening track can be executed cleanly later without drifting from the real code.
+#+end_lede
+
+#+begin_stats
+3 / 10 | Isolation layers enforced | Namespace vars, request exceptions, and Arc closure drops work today
+7 | Open structural gaps | Process-global tables, pubsub, env, cwd, caps, quotas, socket auth
+~7.9 MB | Native realm footprint | Measured on live =enchant-work-observatory= vs 456 MB BEAM cgroup
+Out of scope | Today's status | Tracked here only; live services use per-unit systemd isolation
+#+end_stats
+
+* Why this track exists
+
+Today on =workstation=, Wave 2 services (=enchant-work-observatory=, =work-notariat-onboarding=, =work-contentieux-protocoles=, =work-notariat-portails=) run as *separate* =systemd --user= units with per-unit =MemoryMax=128M=, =WorkingDirectory=, and =EnvironmentFile=. That gives OS-level isolation for free while cutting memory by ~819 MB across Wave 1 + Wave 2.
+
+Once dozens of small apps share a single =ec realm= process (replacing the 1.6 GB =work-bl-shared-v2026-13.service= shared BEAM VM), the process boundary disappears. Every global singleton inside =enchant-native/src/{host_ec,web_ec,store_ec}.rs= then becomes a cross-tenant leak or blast-radius vector unless it is explicitly scoped to a tenant world.
+
+#+begin_honest :title "What 'ec realm' does NOT promise today"
+=ec realm= is *not* multi-tenant safe against untrusted code, noisy neighbors, or colliding library keys. Do not mount two apps that call =System/put_env=, write to =Application/put_env= / =persistent_term=, subscribe to generic =ec.pubsub= topics, or rely on distinct working directories inside one =ec realm= until the items in the Roster below are =DONE=.
+#+end_honest
+
+#+begin_terms
+Tenant World | One =Arc<RwLock<SharedWorld>>= booted per mounted app in =web_ec.rs:986= (=mount_tenant=). Owns namespace vars, macros, aliases, load paths, and top-level =defn= table.
+Process Global | Any Rust =OnceLock= singleton (=TABLES=, =PUBSUB=, =PROCS=, =std::env=, process =cwd=, OS UID) shared by every tenant inside the same =enchant-native= OS process.
+Capability Gate | Admission check deciding whether a tenant may invoke a host primitive (=ec.fs/*=, =ec.sys/cmd=, =ec.net/*=, =ec.store/*=) on a given path, host, or command.
+Resource Budget | Per-tenant cap on eval steps, heap/value allocations, active actors, open sockets, and request wall time — stopping one tenant from OOM-killing or starving siblings.
+#+end_terms
+
+* Current topology vs. hardened boundary
+
+#+begin_graph :title "Where isolation holds vs. where tenants currently share state"
+node sock | Control Socket | $XDG_RUNTIME_DIR/enchant-realm.sock | 1,1 | door
+node t1 | Tenant A | Isolated SharedWorld (vars/macros) | 1,2 | station
+node t2 | Tenant B | Isolated SharedWorld (vars/macros) | 3,2 | station
+node globals | Shared Rust Singletons | ec.table · ec.pubsub · std::env · cwd | 2,3 | foreign
+node os | Shared OS Process | 1 allocator · 1 UID · full fs/net/cmd | 2,4 | foreign
+edge sock -> t1 | mount / reload | solid
+edge sock -> t2 | mount / reload | solid
+edge t1 -> globals | UNSCOPED READ/WRITE | dash
+edge t2 -> globals | UNSCOPED READ/WRITE | dash
+edge globals -> os | NO CAP / QUOTA GATE | dash
+#+end_graph
+
+#+begin_sequence :title "Control-plane mount & live request path today"
+lanes cli · Local caller | ctl · ec realm control loop | world · Tenant SharedWorld | glob · Process Singletons
+cli -> ctl : AF_UNIX JSON {op:"mount", name, entry}
+note cli, ctl : Dir mode 0700 only — no SO_PEERCRED check yet
+ctl -> world : EvalRuntime::new() + boot_standard_env()
+ctl -> world : eval entry.bl (blocks control loop while loading)
+world -> glob : web/serve registers listener in global WEB_HUB
+== Live HTTP Request ==
+world -> glob : ec.table / ec.pubsub / System/get_env / cwd
+note world, glob : Collides if Tenant A & B share key, topic, or env var
+world --> cli : HTTP 200 (exceptions caught -> HTTP 500, closures Arc-freed)
+#+end_sequence
+
+* Exact Isolation Matrix (Grounded in Code)
+
+Every row below cites the exact file in =beam-lisp--execution-protocol= verified on 2026-12-06.
+
+#+begin_matrix
+Layer | ec realm today | systemd unit (Wave 2) | Hardened ec realm (target) | Evidence in codebase
+Namespace vars, macros, load paths | y Isolated per SharedWorld | y Process boundary | y Per-tenant SharedWorld | =web_ec.rs:988= (=EvalRuntime::new=)
+Dynamic closures & lazy-seq memory | y Arc-dropped per request | y Process + Arc | y Arc + per-tenant byte cap | =value.rs:244= (=BoxedClosure=)
+HTTP handler exception containment | y Caught -> HTTP 500 | y Process boundary | y Caught + structured span | =web_ec.rs:774=
+=ec.table= / =Application= / =persistent_term= | n Process-global OnceLock | y Separate process | y Scoped to SharedWorld | =host_ec.rs= (=table_registry=) & =compat.ec:860=
+=ec.pubsub= topics & subscribers | n Process-global hub | y Separate process | y Scoped to TenantId | =web_ec.rs= (=PUBSUB=)
+=System/put_env= & =cwd= | n Mutates global std::env / cwd | y Unit Environment + WorkingDirectory | y Per-tenant env overlay + virtual cwd | =host_ec.rs= (=ec.sys/set-env!=, =ec.sys/cwd=)
+Filesystem, subprocess (=ec.sys/cmd=), network | n Unrestricted UID access | ~ Same UID, systemd caps possible | y Capability descriptor per tenant | =host_ec.rs= (=ec.fs/*=, =ec.sys/cmd=, =ec.net/*=)
+CPU & memory quotas (noisy neighbor / OOM) | n Shared allocator, unbounded eval | y =MemoryMax=128M= + =CPUQuota= | y Per-tenant step + alloc budget | =macro_eval.rs= (no fuel counter yet)
+Actor registry (=ec.proc/register=) | n Process-global name table | y Separate process | y Scoped to TenantId | =host_ec.rs= (=procs()=)
+Control socket auth & concurrency | ~ 0700 dir, no SO_PEERCRED, serial loop | y systemd D-Bus auth | y =SO_PEERCRED= uid check + async mount | =web_ec.rs:979-1130=
+#+end_matrix
+
+* How each subsystem compares across runtimes
+
+#+begin_rosetta
+Concern | BEAM Realm (=--share-vm=) | Current =ec realm= | Target Hardened =ec realm=
+Env overlay | Per-command OS-env overlay (=vm/osenv.bl=) | Global =std::env::set_var= | =SharedWorld.env_overlay: HashMap<String, Option<String>>=
+Working directory | =BeamLisp/with_cwd= scoped across HTTP & WS | Global =std::env::current_dir()= | =SharedWorld.cwd: PathBuf= resolved by =ec.fs/*=
+ETS / persistent_term | Shared BEAM node ETS (namespaced by convention) | Global =OnceLock= table map | =SharedWorld.tables= (isolated by default, explicit bridge only)
+PubSub & named actors | Shared node registry | Global =WEB_HUB= / =PROCS= | Keyed by =(TenantId, Name)= inside runtime
+Capabilities | =BeamLisp.Env/caps_allowed?= checked on host calls | Not enforced | Capability struct attached to =SharedWorld= checked in =dispatch_ec_native=
+Fault & OOM blast radius | Per-process heap, shared node OOM | Exceptions isolated; shared allocator OOM | Per-tenant fuel counter + bounded heap tracking + cgroup cap
+Control plane auth | =SO_PEERCRED= peer PID/UID check | Dir permissions only | =SO_PEERCRED= UID match + =chmod 0600= + non-blocking reload
+#+end_rosetta
+
+* Hardening Roadmap (Future Track — Not in Scope Today)
+
+#+begin_roadmap :id realm-hardening-roadmap :title "Phased sequence to make ec realm multi-tenant safe"
+now | Per-unit systemd isolation (Wave 2 live) | Observatory + 3 notariat/contentieux dossiers run as separate =MemoryMax=128M= units on =enchant-native= | Wave 2
+now | Zero-leak closure ownership | Dynamic closures & lazy thunks use =Arc= =BoxedClosure= and drop at end of request | =333c9c86b=
+next | Phase H1 — Scope all runtime state to =SharedWorld= | Move =ec.table=, =ec.pubsub=, =ec.proc/register=, =env_overlay=, and =cwd= from global =OnceLock= to per-tenant =SharedWorld= | =RI-1..RI-3=
+next | Phase H2 — Control plane hardening | Add =SO_PEERCRED= UID verification, =0600= socket mode, non-blocking tenant mount/reload, and graceful in-flight drain | =RI-4=
+later | Phase H3 — Capability gates | Attach declarative =TenantCaps= (allowed fs roots, env keys, net bind/connect, subprocess allowlist) checked inside =dispatch_ec_native= | =RI-5=
+later | Phase H4 — Resource budgets & noisy-neighbor protection | Add eval step fuel, per-tenant request timeout, actor count cap, and per-tenant allocation accounting before consolidating =work-bl-shared= | =RI-6=
+#+end_roadmap
+
+* Decisions to lock before starting this track
+
+#+begin_decision :id dec-scope-world :title "Scope ec.table, ec.pubsub, env overlay, and cwd onto SharedWorld" :status proposed
+- [x] Move tenant-mutable tables, pubsub topics, actor names, env overlay, and cwd into =SharedWorld= (each tenant gets a clean world automatically)
+- [ ] Keep global singletons and rely on manual key prefixes per app
+Manual key prefixing breaks as soon as two apps load the same library (=dossier.design= uses =Application/put_env :beam_lisp :dossier-languages=, =loom.token= uses process-dict keys, =Agent= uses =persistent_term=). Scoping onto =SharedWorld= fixes every library transparently without changing a single =.bl= file.
+#+end_decision
+
+#+begin_decision :id dec-isolation-boundary :title "Keep OS-process boundary for untrusted or stateful heavy apps; use ec realm for trusted app pools" :status proposed
+- [x] Use hardened =ec realm= for trusted same-owner app pools (replacing =work-bl-shared-v2026-13.service=), and keep separate =systemd= units (or future seccomp/cgroup workers) for untrusted code or large stateful Datom stores
+- [ ] Put every service on the workstation inside one single =ec realm= process
+A shared native allocator cannot survive a genuine OOM or segfault from an untrusted NIF without taking down sibling tenants. Keeping heavy stateful stores and untrusted tenants in separate OS processes preserves hard cgroup =MemoryMax= containment while still reclaiming 1.6 GB from the shared dossier pool.
+#+end_decision
+
+#+begin_ask :id ask-shared-pool-priority :title "When we tackle this track, what is the first target for hardened ec realm?" :options "Replace work-bl-shared (1.6 GB)|New multi-tenant app hosting|Defer until after Wave 3 Datom"
+Hardening Phase H1+H2 (~1–2 days of Rust) is enough to safely collapse the 7 =--share-vm= services currently riding on the 1.6 GB =work-bl-shared-v2026-13.service= into one ~30–50 MB =ec realm= process. Should we schedule H1+H2 right after Wave 3, or before Wave 3?
+#+end_ask
+
+* Roster
+
+** TODO RI-1 Scope ec.table, Application env, persistent_term, and Agent registry per SharedWorld
+:PROPERTIES:
+:AREA: runtime/host_ec
+:PHASE: H1
+:FILES: enchant-native/src/host_ec.rs, enchant-native/src/macro_eval.rs, priv/std/ec/compat.ec
+:OUTCOME: Two mounted tenants calling Application/put_env or persistent_term/put on the same key never observe or overwrite each other.
+:END:
+
+Move table storage out of the global =OnceLock= in =host_ec.rs= into =SharedWorld= (passing =&SharedWorld= or =tenant_id= into =dispatch_ec_native=). Keep a single explicit opt-in =:global= scope only if needed for cross-tenant diagnostics.
+
+** TODO RI-2 Scope ec.pubsub topics and ec.proc/register names per TenantId
+:PROPERTIES:
+:AREA: runtime/web_ec
+:PHASE: H1
+:FILES: enchant-native/src/web_ec.rs, enchant-native/src/host_ec.rs
+:OUTCOME: PubSub broadcasts and named actor registrations cannot cross tenant boundaries, and unloading a tenant cleans up 100% of its subscribers and actors.
+:END:
+
+Key =PUBSUB= subscriptions and =PROCS= registered names by =(TenantId, Name)= and track spawned PIDs per tenant so =reload= / =unmount= terminates and drains old tenant actors cleanly.
+
+** TODO RI-3 Per-tenant OS-env overlay and virtual cwd
+:PROPERTIES:
+:AREA: runtime/host_ec
+:PHASE: H1
+:FILES: enchant-native/src/host_ec.rs, enchant-native/src/macro_eval.rs
+:OUTCOME: System/put_env, PORT, HOST, DOSSIER_OWNER, and relative file paths resolve against the tenant's own overlay without mutating process-wide std::env or cwd.
+:END:
+
+Mirror BEAM's =vm/osenv.bl= and =BeamLisp/with_cwd= semantics natively on =SharedWorld=. Resolve relative paths in =ec.fs/*= and =ec.path/expand= against =world.cwd= and pass =world.merged_env()= to child processes spawned by =ec.sys/cmd=.
+
+** TODO RI-4 Control socket SO_PEERCRED auth, 0600 permissions, and non-blocking reload with drain
+:PROPERTIES:
+:AREA: runtime/web_ec
+:PHASE: H2
+:FILES: enchant-native/src/web_ec.rs
+:OUTCOME: Only the owning UID can send mount/reload/stop commands, slow tenant boots never block status/health calls, and old generations drain in-flight HTTP/WS connections before stopping.
+:END:
+
+Verify =SO_PEERCRED= UID == =geteuid()= on every accepted AF_UNIX connection, chmod socket =0600=, move =mount_tenant= off the accept loop thread, and wire the existing generation refcount drain pattern from =track4.rs= into =web_ec.rs=.
+
+** TODO RI-5 Declarative TenantCaps capability gates in dispatch_ec_native
+:PROPERTIES:
+:AREA: security/caps
+:PHASE: H3
+:FILES: enchant-native/src/host_ec.rs, enchant-native/src/web_ec.rs, enchant-native/src/store_ec.rs
+:OUTCOME: Each mounted tenant declares allowed filesystem roots (ro/rw), env var allowlist, bind/connect host rules, and subprocess policy; unauthorized host calls fail closed with :capability-denied.
+:END:
+
+Attach =TenantCaps= to =SharedWorld= and enforce it at the single native capability chokepoint (=dispatch_ec_native= + =dispatch_ec_store= + =dispatch_ec_web=).
+
+** TODO RI-6 Per-tenant CPU fuel, request timeout, actor cap, and memory accounting
+:PROPERTIES:
+:AREA: runtime/quotas
+:PHASE: H4
+:FILES: enchant-native/src/macro_eval.rs, enchant-native/src/web_ec.rs
+:OUTCOME: An infinite loop, runaway actor fork-bomb, or oversized allocation in Tenant A aborts only Tenant A's request/actor without starving or OOM-killing Tenant B.
+:END:
+
+Add an optional step budget checked in =eval_flow= / tail-call loops, per-request wall-clock deadline, max live actors per tenant, and bounded response/body caps.

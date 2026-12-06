@@ -1456,7 +1456,7 @@
 (ns live.app)
 
 (def ^:private LIVE-CLIENT-JS
-  "(function(){var p=location.protocol==='https:'?'wss:':'ws:';var ws=new WebSocket(p+'//'+location.host+'/__live/ws?path='+encodeURIComponent(location.pathname));function applyMsg(m){if(m.kind==='html'){var r=document.getElementById('ec-live-root');if(r){var act=document.activeElement;var aid=act&&act.id;var ss=act&&act.selectionStart;var se=act&&act.selectionEnd;r.innerHTML=m.html;if(aid){var el=document.getElementById(aid);if(el&&el.focus){el.focus();try{if(ss!=null)el.setSelectionRange(ss,se);}catch(_){}}}}if(m.style!=null){var st=document.getElementById('ec-live-style');if(st)st.textContent=m.style;}}}ws.onmessage=function(e){applyMsg(JSON.parse(e.data));};function sendTerm(term,el){if(ws.readyState!==1)return;ws.send(JSON.stringify({kind:'event',term:term,value:el&&'value' in el?el.value:null}));}document.addEventListener('click',function(e){var el=e.target.closest('[data-ev-click],[data-ec-click]');if(!el)return;var raw=el.getAttribute('data-ev-click')||el.getAttribute('data-ec-click');try{sendTerm(JSON.parse(raw),el);}catch(_){sendTerm(['click',raw],el);}});document.addEventListener('input',function(e){var el=e.target.closest('[data-ev-input]');if(!el)return;var raw=el.getAttribute('data-ev-input');try{sendTerm(JSON.parse(raw),el);}catch(_){}});document.addEventListener('change',function(e){var el=e.target.closest('[data-ev-change]');if(!el)return;var raw=el.getAttribute('data-ev-change');try{sendTerm(JSON.parse(raw),el);}catch(_){}});})();")
+  "(function(){var ws=null,queue=[],delay=250;function url(){var p=location.protocol==='https:'?'wss:':'ws:';return p+'//'+location.host+'/__live/ws?path='+encodeURIComponent(location.pathname);}function applyMsg(m){if(m.kind==='html'){var r=document.getElementById('ec-live-root');if(r){var act=document.activeElement;var aid=act&&act.id;var ss=act&&act.selectionStart;var se=act&&act.selectionEnd;r.innerHTML=m.html;if(aid){var el=document.getElementById(aid);if(el&&el.focus){el.focus();try{if(ss!=null)el.setSelectionRange(ss,se);}catch(_){}}}}if(m.style!=null){var st=document.getElementById('ec-live-style');if(st)st.textContent=m.style;}if(m.dock!=null){var dk=document.getElementById('ec-dev-dock');if(dk)dk.innerHTML=m.dock;}}}function connect(){ws=new WebSocket(url());ws.onopen=function(){delay=250;while(queue.length&&ws.readyState===1){ws.send(queue.shift());}};ws.onmessage=function(e){applyMsg(JSON.parse(e.data));};ws.onclose=function(){setTimeout(connect,delay);delay=Math.min(delay*2,4000);};}connect();function sendTerm(term,el){var payload=JSON.stringify({kind:'event',term:term,value:el&&'value' in el?el.value:null});if(ws&&ws.readyState===1){ws.send(payload);}else{queue.push(payload);}}document.addEventListener('click',function(e){var el=e.target.closest('[data-ev-click],[data-ec-click]');if(!el)return;var raw=el.getAttribute('data-ev-click')||el.getAttribute('data-ec-click');try{sendTerm(JSON.parse(raw),el);}catch(_){sendTerm(['click',raw],el);}});document.addEventListener('input',function(e){var el=e.target.closest('[data-ev-input]');if(!el)return;var raw=el.getAttribute('data-ev-input');try{sendTerm(JSON.parse(raw),el);}catch(_){}});document.addEventListener('change',function(e){var el=e.target.closest('[data-ev-change]');if(!el)return;var raw=el.getAttribute('data-ev-change');try{sendTerm(JSON.parse(raw),el);}catch(_){}});})();")
 
 (defn- find-route [routes req-path]
   (or (some (fn [[rpath view-fn]] (when (= rpath req-path) view-fn)) routes)
@@ -1505,8 +1505,13 @@
       (let [iname (keyword (str (second term)))
             payload (keywordize-keys (nth term 2 {}))
             ifn (get intents iname)
-            res (when ifn (try (ifn {} payload (:me st)) (catch _ nil)))]
-        (assoc st :last-intent {:name iname :result res}))
+            t0 (ec.time/monotonic :microsecond)
+            res (when ifn (try (ifn {} payload (:me st)) (catch e {:error (ex-message e)})))
+            dt-ms (/ (- (ec.time/monotonic :microsecond) t0) 1000.0)
+            entry {:name (name iname) :payload payload :result res :ms dt-ms}
+            prev (or (:spans st) [])
+            spans (vec (take-last 6 (conj prev entry)))]
+        (assoc st :last-intent entry :spans spans))
 
       :else st)))
 
@@ -1563,8 +1568,21 @@
                                 st)
 
                               :else st)
-                            rendered (render-page-with-style app-spec (:view next-st) (:locals next-st) (:me next-st))]
-                        [:push :text (ec.json/encode {:kind "html" :html (:html rendered) :style (:style rendered)})
+                            rendered (render-page-with-style app-spec (:view next-st) (:locals next-st) (:me next-st))
+                            dock-html (when devtools
+                                        (let [last-i (:last-intent next-st)
+                                              n-spans (count (or (:spans next-st) []))
+                                              tool-name (when (map? (:payload last-i)) (:tool (:payload last-i)))
+                                              extra (when (and last-i (string? (get-in last-i [:payload :source])))
+                                                      (let [info (ec.code/analyze-source "playground.bl" (get-in last-i [:payload :source]))]
+                                                        (str " · ns=" (:ns info) " defs=" (count (:defs info)) " calls=" (count (:calls info)) " diag=" (count (:diagnostics info)))))]
+                                          (str "<span style='display:inline-block;width:7px;height:7px;border-radius:99px;background:#28775e;margin-right:6px'></span>"
+                                               "<strong>enchant-native</strong>"
+                                               (if last-i
+                                                 (str " · " (:name last-i) (when tool-name (str ":" tool-name)) " (" (:ms last-i) " ms)" extra " · spans=" n-spans)
+                                                 " · live WS connected"))))]
+                        [:push :text (ec.json/encode (cond-> {:kind "html" :html (:html rendered) :style (:style rendered)}
+                                                       dock-html (assoc :dock dock-html)))
                          next-st]))}))
 
                :else
@@ -1572,11 +1590,14 @@
                      rendered (if view-fn
                                 (render-page-with-style app-spec view-fn {} me)
                                 {:html "<h1>Not Found</h1>" :style ""})
+                     dock-div (when devtools
+                                "<div id=\"ec-dev-dock\" style=\"position:fixed;right:16px;bottom:16px;z-index:9999;background:#fffef9;color:#233b33;border:1px solid #dedfd5;border-radius:10px;padding:8px 12px;font:12px/1.4 ui-monospace,monospace;box-shadow:0 4px 14px rgba(0,0,0,.08)\"><span style='display:inline-block;width:7px;height:7px;border-radius:99px;background:#28775e;margin-right:6px'></span><strong>enchant-native</strong> · ready</div>")
                      doc (str "<!doctype html><html><head><meta charset=\"utf-8\">"
                               "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
                               "<title>Enchant Live</title>"
                               "<style id=\"ec-live-style\">" (:style rendered) "</style></head>"
                               "<body><div id=\"ec-live-root\">" (:html rendered) "</div>"
+                              (or dock-div "")
                               "<script src=\"/__live/client.js\"></script></body></html>")]
                  (web/html conn doc)))))]
      (web/serve handler opts))))
