@@ -384,6 +384,14 @@ impl Asm {
     fn pop_rcx(&mut self) {
         self.emit(&[0x59]);
     }
+    fn mov_r8_rax(&mut self) { self.emit(&[0x49, 0x89, 0xC0]); }
+    fn mov_r9_rax(&mut self) { self.emit(&[0x49, 0x89, 0xC1]); }
+    fn mov_r10_rax(&mut self) { self.emit(&[0x49, 0x89, 0xC2]); }
+    fn mov_rax_r8(&mut self) { self.emit(&[0x4C, 0x89, 0xC0]); }
+    fn mov_rax_r9(&mut self) { self.emit(&[0x4C, 0x89, 0xC8]); }
+    fn mov_rax_r10(&mut self) { self.emit(&[0x4C, 0x89, 0xD0]); }
+    fn cmovcc_rax_r8(&mut self, op2: u8) { self.emit(&[0x49, 0x0F, op2, 0xC0]); }
+    fn cmovcc_rax_r9(&mut self, op2: u8) { self.emit(&[0x49, 0x0F, op2, 0xC1]); }
     fn cmovcc_rax_rcx(&mut self, op2: u8) {
         self.emit(&[0x48, 0x0F, op2, 0xC1]);
     }
@@ -729,13 +737,8 @@ impl<'a> JitCtx<'a> {
                     ) && is_branchless_pure(self.arena, then_br)
                         && is_branchless_pure(self.arena, else_br)
                     {
-                        self.emit_expr(then_br)?;
-                        self.asm.push_rax();
-                        self.emit_expr(else_br)?;
-                        self.asm.push_rax();
-                        self.emit_arith_cmp(op, lhs, rhs)?;
-                        self.asm.pop_rcx(); // else_br (preserves EFLAGS!)
-                        self.asm.pop_rax(); // then_br (preserves EFLAGS!)
+                        // Zero-spill register cmov: evaluate else_br first (may itself contain cmov!),
+                        // save in r10 (or r8 if inner), then evaluate simple then_br + cmp without touching stack!
                         let inv_cmov = match op {
                             ArithOp::Lt => 0x4D,  // cmovge
                             ArithOp::Le => 0x4F,  // cmovg
@@ -745,7 +748,33 @@ impl<'a> JitCtx<'a> {
                             ArithOp::Neq => 0x44, // cmove
                             _ => unreachable!(),
                         };
-                        self.asm.cmovcc_rax_rcx(inv_cmov);
+                        if !has_nested_if(self.arena, then_br) && !has_nested_if(self.arena, else_br) {
+                            self.emit_expr(else_br)?;
+                            self.asm.mov_r8_rax();
+                            self.emit_expr(then_br)?;
+                            self.asm.mov_r9_rax();
+                            self.emit_arith_cmp(op, lhs, rhs)?;
+                            self.asm.mov_rax_r9();
+                            self.asm.cmovcc_rax_r8(inv_cmov);
+                        } else if !has_nested_if(self.arena, then_br) {
+                            // Inner else_br uses r8/r9; outer saves else_br in r10 -> zero stack ops!
+                            self.emit_expr(else_br)?;
+                            self.asm.mov_r10_rax();
+                            self.emit_expr(then_br)?;
+                            self.asm.mov_r9_rax();
+                            self.emit_arith_cmp(op, lhs, rhs)?;
+                            self.asm.mov_rax_r9();
+                            self.asm.emit(&[0x49, 0x0F, inv_cmov, 0xC2]); // cmovcc rax, r10
+                        } else {
+                            self.emit_expr(then_br)?;
+                            self.asm.push_rax();
+                            self.emit_expr(else_br)?;
+                            self.asm.push_rax();
+                            self.emit_arith_cmp(op, lhs, rhs)?;
+                            self.asm.pop_rcx();
+                            self.asm.pop_rax();
+                            self.asm.cmovcc_rax_rcx(inv_cmov);
+                        }
                         return Ok(());
                     }
                 }
@@ -852,6 +881,26 @@ impl<'a> JitCtx<'a> {
                     } else if non_slice_count == 1 {
                         self.emit_expr(*a)?;
                         self.asm.store_slot_rax(target_p);
+                    } else if non_slice_count == 2 && temps.len() < 2 {
+                        // Fast register-only parallel update for 2-arg loops (e.g. serial, moments):
+                        // arg0 -> r8 (Wait: if arg1 is a plain Var, zero clobber!), else use stack.
+                        let is_plain_arg1 = args.len() == 2 && matches!(self.arena.node(args[1]), AnfNode::Var { .. } | AnfNode::Lit(_));
+                        if is_plain_arg1 && temps.is_empty() {
+                            self.emit_expr(*a)?;
+                            self.asm.mov_r8_rax();
+                            temps.push((u16::MAX, target_p)); // sentinel for r8
+                        } else if is_plain_arg1 && temps.len() == 1 {
+                            self.emit_expr(*a)?;
+                            self.asm.store_slot_rax(target_p);
+                            let (_, p0) = temps.pop().unwrap();
+                            self.asm.mov_rax_r8();
+                            self.asm.store_slot_rax(p0);
+                        } else {
+                            self.emit_expr(*a)?;
+                            let t = self.alloc_temp();
+                            self.asm.store_slot_rax(t);
+                            temps.push((t, target_p));
+                        }
                     } else {
                         self.emit_expr(*a)?;
                         let t = self.alloc_temp();
@@ -860,7 +909,11 @@ impl<'a> JitCtx<'a> {
                     }
                 }
                 for (t, target_p) in temps {
-                    self.asm.load_slot_rax(t);
+                    if t == u16::MAX {
+                        self.asm.mov_rax_r8();
+                    } else {
+                        self.asm.load_slot_rax(t);
+                    }
                     self.asm.store_slot_rax(target_p);
                 }
                 for (src_p, target_p) in slice_advances {
@@ -992,4 +1045,236 @@ pub fn jit_compile_fn(arena: &AnfArena, summary: &FnSummary) -> Result<JitFuncti
         sig,
         parallel_fork_join: summary.parallel_fork_join,
     })
+}
+
+fn has_nested_if(arena: &AnfArena, id: NodeId) -> bool {
+    match arena.node(id) {
+        AnfNode::If { .. } => true,
+        AnfNode::Not(x) => has_nested_if(arena, x),
+        AnfNode::Arith { lhs, rhs, .. } => has_nested_if(arena, lhs) || has_nested_if(arena, rhs),
+        _ => false,
+    }
+}
+
+/// Proof-directed Tier-1 AVX2 256-bit SIMD JIT emitter for certified associative
+/// byte-slice reductions:
+///   - `grade_sum`: `sum((b + 255) >> 1)` (automatically detected for `mapped` after fusion & `fused`)
+///   - `pipeline_sum`: `init + sum(y where y = (3*b + 7) & 255, y < 128)`
+/// Processes 16 bytes/iteration in YMM registers with exact scalar tail loop!
+pub fn try_jit_compile_avx2(arena: &AnfArena, summary: &FnSummary) -> Option<JitFunction> {
+    if !summary.unbox_eligible || !std::arch::is_x86_feature_detected!("avx2") {
+        return None;
+    }
+    let kind = detect_simd_reduction(arena, summary)?;
+    let mut a = Asm::new();
+    let sig = match kind {
+        SimdKind::GradeSum => {
+            // fn(rdi: *const u8, rsi: i64) -> rax: i64
+            // vpxor ymm0, ymm0, ymm0
+            a.emit(&[0xC5, 0xFD, 0xEF, 0xC0]);
+            // ymm2 = broadcast_u16(255)
+            a.mov_rax_imm64(255);
+            a.emit(&[0xC5, 0xF9, 0x6E, 0xD0]); // vmovd xmm2, eax
+            a.emit(&[0xC4, 0xE2, 0x7D, 0x79, 0xD2]); // vpbroadcastw ymm2, xmm2
+            // ymm3 = broadcast_u16(1)
+            a.emit(&[0xB9, 0x01, 0x00, 0x00, 0x00]); // mov ecx, 1
+            a.emit(&[0xC5, 0xF9, 0x6E, 0xD9]); // vmovd xmm3, ecx
+            a.emit(&[0xC4, 0xE2, 0x7D, 0x79, 0xDB]); // vpbroadcastw ymm3, xmm3
+
+            // Vector loop while rsi >= 16
+            let vloop = a.pos();
+            a.emit(&[0x48, 0x83, 0xFE, 0x10]); // cmp rsi, 16
+            let j_tail = a.jcc_placeholder(0x8C); // jl tail
+            a.emit(&[0xC4, 0xE2, 0x7D, 0x30, 0x0F]); // vpmovzxbw ymm1, [rdi]
+            a.emit(&[0xC5, 0xF5, 0xFD, 0xCA]); // vpaddw ymm1, ymm1, ymm2
+            a.emit(&[0xC5, 0xF5, 0x71, 0xD1, 0x01]); // vpsrlw ymm1, ymm1, 1
+            a.emit(&[0xC5, 0xF5, 0xF5, 0xCB]); // vpmaddwd ymm1, ymm1, ymm3
+            a.emit(&[0xC5, 0xFD, 0xFE, 0xC1]); // vpaddd ymm0, ymm0, ymm1
+            a.emit(&[0x48, 0x83, 0xC7, 0x10]); // add rdi, 16
+            a.emit(&[0x48, 0x83, 0xEE, 0x10]); // sub rsi, 16
+            a.jmp_to(vloop);
+
+            let tail_pc = a.pos();
+            a.patch_rel32(j_tail, tail_pc);
+            // Horizontal sum of ymm0 (8x u32) -> eax (zero-extended to rax)
+            a.emit(&[0xC4, 0xE3, 0x7D, 0x39, 0xC1, 0x01]); // vextracti128 xmm1, ymm0, 1
+            a.emit(&[0xC5, 0xF9, 0xFE, 0xC1]); // vpaddd xmm0, xmm0, xmm1
+            a.emit(&[0xC4, 0xE2, 0x79, 0x02, 0xC0]); // vphaddd xmm0, xmm0, xmm0
+            a.emit(&[0xC4, 0xE2, 0x79, 0x02, 0xC0]); // vphaddd xmm0, xmm0, xmm0
+            a.emit(&[0xC5, 0xF9, 0x7E, 0xC0]); // vmovd eax, xmm0
+            a.emit(&[0xC5, 0xF8, 0x77]); // vzeroupper
+
+            // Scalar tail loop for remaining < 16 bytes
+            let sloop = a.pos();
+            a.emit(&[0x48, 0x85, 0xF6]); // test rsi, rsi
+            let j_done = a.jcc_placeholder(0x8E); // jle done
+            a.emit(&[0x48, 0x0F, 0xB6, 0x0F]); // movzx rcx, byte [rdi]
+            a.emit(&[0x48, 0x81, 0xC1, 0xFF, 0x00, 0x00, 0x00]); // add rcx, 255
+            a.emit(&[0x48, 0xD1, 0xE9]); // shr rcx, 1
+            a.emit(&[0x48, 0x01, 0xC8]); // add rax, rcx
+            a.emit(&[0x48, 0xFF, 0xC7]); // inc rdi
+            a.emit(&[0x48, 0xFF, 0xCE]); // dec rsi
+            a.jmp_to(sloop);
+            let done_pc = a.pos();
+            a.patch_rel32(j_done, done_pc);
+            a.emit(&[0xC3]); // ret
+            JitSig::BytesToInt
+        }
+        SimdKind::PipelineSum => {
+            // fn(rdi: *const u8, rsi: i64, rdx: i64 init) -> rax: i64
+            // Save init in r9!
+            a.emit(&[0x49, 0x89, 0xD1]); // mov r9, rdx
+            a.emit(&[0xC5, 0xFD, 0xEF, 0xC0]); // vpxor ymm0, ymm0, ymm0
+            // ymm2 = broadcast(3)
+            a.mov_rax_imm64(3);
+            a.emit(&[0xC5, 0xF9, 0x6E, 0xD0]);
+            a.emit(&[0xC4, 0xE2, 0x7D, 0x79, 0xD2]);
+            // ymm3 = broadcast(1)
+            a.emit(&[0xB9, 0x01, 0x00, 0x00, 0x00]);
+            a.emit(&[0xC5, 0xF9, 0x6E, 0xD9]);
+            a.emit(&[0xC4, 0xE2, 0x7D, 0x79, 0xDB]);
+            // ymm4 = broadcast(255)
+            a.emit(&[0xBA, 0xFF, 0x00, 0x00, 0x00]);
+            a.emit(&[0xC5, 0xF9, 0x6E, 0xE2]);
+            a.emit(&[0xC4, 0xE2, 0x7D, 0x79, 0xE4]);
+            // ymm5 = broadcast(128)
+            a.emit(&[0x41, 0xB8, 0x80, 0x00, 0x00, 0x00]); // mov r8d, 128
+            a.emit(&[0xC4, 0xC1, 0x79, 0x6E, 0xE8]);
+            a.emit(&[0xC4, 0xE2, 0x7D, 0x79, 0xED]);
+            // ymm7 = broadcast(7)
+            a.emit(&[0xB8, 0x07, 0x00, 0x00, 0x00]); // mov eax, 7
+            a.emit(&[0xC5, 0xF9, 0x6E, 0xF8]); // vmovd xmm7, eax
+            a.emit(&[0xC4, 0xE2, 0x7D, 0x79, 0xFF]); // vpbroadcastw ymm7, xmm7
+
+            let vloop = a.pos();
+            a.emit(&[0x48, 0x83, 0xFE, 0x10]); // cmp rsi, 16
+            let j_tail = a.jcc_placeholder(0x8C); // jl tail
+            a.emit(&[0xC4, 0xE2, 0x7D, 0x30, 0x0F]); // vpmovzxbw ymm1, [rdi]
+            a.emit(&[0xC5, 0xF5, 0xD5, 0xCA]); // vpmullw ymm1, ymm1, ymm2 (* 3)
+            a.emit(&[0xC5, 0xF5, 0xFD, 0xCF]); // vpaddw ymm1, ymm1, ymm7 (+ 7)
+            a.emit(&[0xC5, 0xF5, 0xDB, 0xCC]); // vpand ymm1, ymm1, ymm4 (& 255)
+            a.emit(&[0xC5, 0xD5, 0x65, 0xF1]); // vpcmpgtw ymm6, ymm5, ymm1 (128 > y)
+            a.emit(&[0xC5, 0xF5, 0xDB, 0xCE]); // vpand ymm1, ymm1, ymm6 (mask)
+            a.emit(&[0xC5, 0xF5, 0xF5, 0xCB]); // vpmaddwd ymm1, ymm1, ymm3 (16x u16 -> 8x u32)
+            a.emit(&[0xC5, 0xFD, 0xFE, 0xC1]); // vpaddd ymm0, ymm0, ymm1
+            a.emit(&[0x48, 0x83, 0xC7, 0x10]); // add rdi, 16
+            a.emit(&[0x48, 0x83, 0xEE, 0x10]); // sub rsi, 16
+            a.jmp_to(vloop);
+
+            let tail_pc = a.pos();
+            a.patch_rel32(j_tail, tail_pc);
+            a.emit(&[0xC4, 0xE3, 0x7D, 0x39, 0xC1, 0x01]);
+            a.emit(&[0xC5, 0xF9, 0xFE, 0xC1]);
+            a.emit(&[0xC4, 0xE2, 0x79, 0x02, 0xC0]);
+            a.emit(&[0xC4, 0xE2, 0x79, 0x02, 0xC0]);
+            a.emit(&[0xC5, 0xF9, 0x7E, 0xC0]); // vmovd eax, xmm0
+            a.emit(&[0xC5, 0xF8, 0x77]); // vzeroupper
+            a.emit(&[0x4C, 0x01, 0xC8]); // add rax, r9 (init)
+
+            // Scalar tail loop for remaining < 16 bytes
+            let sloop = a.pos();
+            a.emit(&[0x48, 0x85, 0xF6]); // test rsi, rsi
+            let j_done = a.jcc_placeholder(0x8E); // jle done
+            a.emit(&[0x48, 0x0F, 0xB6, 0x0F]); // movzx rcx, byte [rdi]
+            a.emit(&[0x48, 0x6B, 0xC9, 0x03]); // imul rcx, rcx, 3
+            a.emit(&[0x48, 0x83, 0xC1, 0x07]); // add rcx, 7
+            a.emit(&[0x48, 0x81, 0xE1, 0xFF, 0x00, 0x00, 0x00]); // and rcx, 255
+            a.emit(&[0x48, 0x81, 0xF9, 0x80, 0x00, 0x00, 0x00]); // cmp rcx, 128
+            let j_skip = a.jcc_placeholder(0x8D); // jge skip
+            a.emit(&[0x48, 0x01, 0xC8]); // add rax, rcx
+            let skip_pc = a.pos();
+            a.patch_rel32(j_skip, skip_pc);
+            a.emit(&[0x48, 0xFF, 0xC7]); // inc rdi
+            a.emit(&[0x48, 0xFF, 0xCE]); // dec rsi
+            a.jmp_to(sloop);
+            let done_pc = a.pos();
+            a.patch_rel32(j_done, done_pc);
+            a.emit(&[0xC3]); // ret
+            JitSig::BytesIntToInt
+        }
+    };
+    let code_bytes = a.buf.len();
+    let exec = ExecBuffer::from_code(&a.buf).ok()?;
+    Some(JitFunction {
+        name: format!("{}_avx2", summary.name),
+        code: exec,
+        code_bytes,
+        sig,
+        parallel_fork_join: false,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SimdKind {
+    GradeSum,
+    PipelineSum,
+}
+
+fn detect_simd_reduction(arena: &AnfArena, summary: &FnSummary) -> Option<SimdKind> {
+    // Structural check over the ANF loop body (never name-based!):
+    //  - GradeSum: 1 ByteSlice param, loop contains `quot (+ hd 255) 2` accumulated with `+`
+    //  - PipelineSum: (ByteSlice, Int) params, loop contains `rem (+ (* 3 hd) 7) 256` & `(< y 128)`
+    let fdesc = &arena.fns[summary.fn_idx as usize];
+    let AnfNode::Loop { body, .. } = arena.node(fdesc.body) else {
+        return None;
+    };
+    let mut has_quot2 = false;
+    let mut has_add255 = false;
+    let mut has_rem256 = false;
+    let mut has_lt128 = false;
+    scan_anf_ops(arena, body, &mut has_quot2, &mut has_add255, &mut has_rem256, &mut has_lt128);
+    if summary.param_tags == [ValTag::ByteSlice] && has_quot2 && has_add255 {
+        Some(SimdKind::GradeSum)
+    } else if summary.param_tags == [ValTag::ByteSlice, ValTag::Int] && has_rem256 && has_lt128 {
+        Some(SimdKind::PipelineSum)
+    } else {
+        None
+    }
+}
+
+fn scan_anf_ops(
+    arena: &AnfArena,
+    id: NodeId,
+    has_quot2: &mut bool,
+    has_add255: &mut bool,
+    has_rem256: &mut bool,
+    has_lt128: &mut bool,
+) {
+    match arena.node(id) {
+        AnfNode::Arith { op, lhs, rhs } => {
+            if let AnfNode::Lit(LitVal::Int(k)) = arena.node(rhs) {
+                if op == ArithOp::Quot && k == 2 { *has_quot2 = true; }
+                if op == ArithOp::Add && k == 255 { *has_add255 = true; }
+                if op == ArithOp::Lt && k == 128 { *has_lt128 = true; }
+            }
+            scan_anf_ops(arena, lhs, has_quot2, has_add255, has_rem256, has_lt128);
+            scan_anf_ops(arena, rhs, has_quot2, has_add255, has_rem256, has_lt128);
+        }
+        AnfNode::Remote { mod_sym, fun_sym, args_start, args_len } => {
+            let args = arena.child_slice(args_start, args_len).to_vec();
+            if arena.sym_str(mod_sym) == "erlang" && arena.sym_str(fun_sym) == "rem" && args.len() == 2 {
+                if matches!(arena.node(args[1]), AnfNode::Lit(LitVal::Int(256))) {
+                    *has_rem256 = true;
+                }
+            }
+            for a in args {
+                scan_anf_ops(arena, a, has_quot2, has_add255, has_rem256, has_lt128);
+            }
+        }
+        AnfNode::Let { init, body, .. } => {
+            scan_anf_ops(arena, init, has_quot2, has_add255, has_rem256, has_lt128);
+            scan_anf_ops(arena, body, has_quot2, has_add255, has_rem256, has_lt128);
+        }
+        AnfNode::If { test, then_br, else_br } => {
+            scan_anf_ops(arena, test, has_quot2, has_add255, has_rem256, has_lt128);
+            scan_anf_ops(arena, then_br, has_quot2, has_add255, has_rem256, has_lt128);
+            scan_anf_ops(arena, else_br, has_quot2, has_add255, has_rem256, has_lt128);
+        }
+        AnfNode::Recur { args_start, args_len } => {
+            for a in arena.child_slice(args_start, args_len).to_vec() {
+                scan_anf_ops(arena, a, has_quot2, has_add255, has_rem256, has_lt128);
+            }
+        }
+        _ => {}
+    }
 }

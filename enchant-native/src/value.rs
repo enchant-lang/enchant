@@ -31,6 +31,7 @@ const TAG_SPECIAL: u64 = 0x7FF8_0000_0000_0000;
 const TAG_INT: u64 = 0x7FF9_0000_0000_0000;
 const TAG_ATOM: u64 = 0x7FFA_0000_0000_0000;
 const TAG_SHORT_STR: u64 = 0x7FFB_0000_0000_0000;
+const TAG_SYM: u64 = 0x7FFC_0000_0000_0000;
 const TAG_PTR: u64 = 0xFFF8_0000_0000_0000;
 
 const SPECIAL_NIL: u64 = TAG_SPECIAL | 0;
@@ -454,6 +455,24 @@ impl Value {
 
     pub fn keyword(name: &str) -> Self {
         Self::atom(intern_atom(name))
+    }
+
+    #[inline]
+    pub const fn sym_id(id: AtomId) -> Self {
+        Self(TAG_SYM | (id.0 as u64))
+    }
+
+    pub fn symbol(name: &str) -> Self {
+        Self::sym_id(intern_atom(name))
+    }
+
+    #[inline]
+    pub fn as_symbol(&self) -> Option<AtomId> {
+        if (self.0 & TAG_MASK) == TAG_SYM {
+            Some(AtomId((self.0 & 0xFFFF_FFFF) as u32))
+        } else {
+            None
+        }
     }
 
     #[inline]
@@ -936,6 +955,9 @@ impl fmt::Display for Value {
         }
         if let Some(a) = self.as_atom() {
             return write!(f, ":{}", atom_name(a));
+        }
+        if let Some(sym) = self.as_symbol() {
+            return write!(f, "{}", atom_name(sym));
         }
         if let Some(s) = self.as_str_owned() {
             return write!(f, "{}", s);

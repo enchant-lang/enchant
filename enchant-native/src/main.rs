@@ -10,13 +10,20 @@
 
 mod actor;
 mod anf;
+mod etf_cerl;
 mod facts;
+mod gpu_ptx;
+mod horizons;
 mod image;
 mod jit_x64;
 mod literate;
 mod lower_core;
+mod lower_js;
+mod macro_eval;
 mod mem;
+mod native_store;
 mod reader;
+mod realm;
 mod value;
 mod vm;
 
@@ -693,6 +700,7 @@ fn main() {
         "bench-corpus" => cmd_bench_corpus(Path::new(&args[2])),
         "bench-kernels" => cmd_bench_kernels(Path::new(&args[2]), Path::new(&args[3])),
         "bench-memory" => cmd_bench_memory(Path::new(&args[2])),
+        "horizons" => horizons::run_all_horizons(Path::new(args.get(2).map(|s| s.as_str()).unwrap_or(".."))),
         other => Err(format!("unknown command: {}", other)),
     };
 
