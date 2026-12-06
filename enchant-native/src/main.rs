@@ -26,6 +26,7 @@ mod jit_x64;
 mod literate;
 mod lower_core;
 mod lower_js;
+mod host_ec;
 mod macro_eval;
 mod mem;
 mod native_store;
@@ -703,13 +704,108 @@ fn split_index_flag(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
     (idx, rest)
 }
 
+
+fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
+    if let Some(p) = explicit {
+        if p.is_file() {
+            return p.to_path_buf();
+        }
+    }
+    if let Ok(env_p) = std::env::var("ENCHANT_CORE_BL") {
+        let pb = PathBuf::from(env_p);
+        if pb.is_file() {
+            return pb;
+        }
+    }
+    for cand in [
+        "priv/boot/core.bl",
+        "../priv/boot/core.bl",
+        "/home/othman/code/undefine/beam-lisp--execution-protocol/priv/boot/core.bl",
+    ] {
+        let pb = PathBuf::from(cand);
+        if pb.is_file() {
+            return pb;
+        }
+    }
+    PathBuf::from("priv/boot/core.bl")
+}
+
+fn cmd_run_source(
+    script: &Path,
+    extra_paths: &[PathBuf],
+    core_override: Option<&Path>,
+    script_args: Vec<String>,
+) -> Result<(), String> {
+    host_ec::set_script_argv(script_args);
+    let core_p = discover_core_bl(core_override);
+    let mut rt = macro_eval::EvalRuntime::new(false);
+    if let Some(priv_dir) = core_p.parent().and_then(|p| p.parent()) {
+        rt.add_load_path(priv_dir.join("compat"));
+        rt.add_load_path(priv_dir.join("build"));
+        rt.add_load_path(priv_dir.join("lib"));
+        rt.add_load_path(priv_dir.join("std"));
+        rt.add_load_path(priv_dir.join("boot"));
+    }
+    if let Some(sp) = script.parent() {
+        if !sp.as_os_str().is_empty() {
+            rt.add_load_path(sp.to_path_buf());
+        }
+    }
+    for p in extra_paths.iter().rev() {
+        rt.add_load_path(p.clone());
+    }
+    rt.boot_standard_env(&core_p)?;
+    let src = literate::load_source_bytes(script)?;
+    let mut ra = reader::ReaderArena::new();
+    let forms = reader::Reader::read_all(&src, &mut ra)
+        .map_err(|e| format!("{}: {}", script.display(), e.msg))?;
+    let env = macro_eval::EnvFrame::default();
+    for fid in &forms {
+        let v = macro_eval::EvalRuntime::form_to_value(&src, &ra, *fid);
+        let _ = rt.eval_val(&v, &env)?;
+    }
+    Ok(())
+}
+
 fn main() {
     #[cfg(unix)]
     unsafe {
         extern "C" { fn signal(sig: i32, handler: usize) -> usize; }
         signal(13, 0); // SIGPIPE -> SIG_DFL for clean piping to head/grep
     }
-    let args: Vec<String> = env::args().collect();
+    let raw_args: Vec<String> = env::args().collect();
+    let mut extra_paths: Vec<PathBuf> = Vec::new();
+    let mut core_override: Option<PathBuf> = None;
+    let mut args: Vec<String> = vec![raw_args[0].clone()];
+    let mut idx = 1usize;
+    let mut after_sep = false;
+    while idx < raw_args.len() {
+        let a = &raw_args[idx];
+        if !after_sep && a == "--" {
+            after_sep = true;
+            args.push(a.clone());
+            idx += 1;
+            continue;
+        }
+        if !after_sep && args.len() == 1 {
+            if a == "--cold" || a == "--share-vm" {
+                idx += 1;
+                continue;
+            }
+            if (a == "-p" || a == "--path") && idx + 1 < raw_args.len() {
+                extra_paths.push(PathBuf::from(&raw_args[idx + 1]));
+                idx += 2;
+                continue;
+            }
+            if a == "--core" && idx + 1 < raw_args.len() {
+                core_override = Some(PathBuf::from(&raw_args[idx + 1]));
+                idx += 2;
+                continue;
+            }
+        }
+        args.push(a.clone());
+        idx += 1;
+    }
     if args.len() < 2 {
         eprintln!("Usage:");
         eprintln!("  enchant-native build-image <out.ecimg>");
@@ -738,10 +834,55 @@ fn main() {
     let res = match args[1].as_str() {
         "build-image" => cmd_build_image(Path::new(&args[2])),
         "run" => {
-            if args.len() >= 5 && args[2] == "--image" {
-                cmd_run(Some(Path::new(&args[3])), &args[4])
-            } else {
-                cmd_run(None, &args[2])
+            let mut script_paths = extra_paths.clone();
+            let mut img_opt: Option<PathBuf> = None;
+            let mut target: Option<String> = None;
+            let mut script_args: Vec<String> = Vec::new();
+            let mut i = 2usize;
+            let mut passthrough = false;
+            while i < args.len() {
+                if passthrough {
+                    script_args.push(args[i].clone());
+                    i += 1;
+                } else if args[i] == "--" {
+                    passthrough = true;
+                    i += 1;
+                } else if args[i] == "--image" && i + 1 < args.len() {
+                    img_opt = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else if (args[i] == "-p" || args[i] == "--path") && i + 1 < args.len() {
+                    script_paths.push(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else if args[i] == "--core" && i + 1 < args.len() {
+                    core_override = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else if args[i] == "--cold" {
+                    i += 1;
+                } else if target.is_none() {
+                    target = Some(args[i].clone());
+                    i += 1;
+                } else {
+                    script_args.push(args[i].clone());
+                    i += 1;
+                }
+            }
+            match (img_opt, target) {
+                (Some(img), Some(tgt)) => cmd_run(Some(&img), &tgt),
+                (None, Some(tgt)) => {
+                    let tp = Path::new(&tgt);
+                    if tp.is_file()
+                        && (tgt.ends_with(".bl")
+                            || tgt.ends_with(".ec")
+                            || tgt.ends_with(".bl.org")
+                            || tgt.ends_with(".ec.org")
+                            || tgt.ends_with(".bl.md"))
+                    {
+                        cmd_run_source(tp, &script_paths, core_override.as_deref(), script_args)
+                    } else {
+                        cmd_run(None, &tgt)
+                    }
+                }
+                _ => Err("usage: ec [-p <dir>]... run <script.bl|script.ec> [-- args...]".into()),
             }
         }
         "bench-reader" => cmd_bench_reader(Path::new(&args[2])),
@@ -815,7 +956,10 @@ fn main() {
             if expr_parts.is_empty() {
                 Err("usage: enchant-native eval [--core <core.bl>] [--image <.ecimg>] <expr>".into())
             } else {
-                track4::cmd_eval(&expr_parts.join(" "), &core_p, img_p.as_deref())
+                {
+                    let resolved_core = if core_p.is_file() { core_p } else { discover_core_bl(core_override.as_deref()) };
+                    track4::cmd_eval(&expr_parts.join(" "), &resolved_core, img_p.as_deref())
+                }
             }
         }
         "search" => {

@@ -1,0 +1,3347 @@
+//! Enchant-Native Host Kernel (`ec.*`) — Zero External Crates.
+//!
+//! Provides the minimal, capability-shaped native OS/syscall/byte primitives for
+//! Enchant (`ec.sys`, `ec.fs`, `ec.str`, `ec.re`, `ec.json`, `ec.crypto`,
+//! `ec.time`, `ec.table`, `ec.proc`, `ec.net`).
+//!
+//! Higher-level path manipulation, `proc.server`/`proc.bus`/`proc.reg`, and
+//! legacy BEAM/Elixir compatibility (`File/*`, `Path/*`, `String/*`, `Regex/*`,
+//! `System/*`, `Process/*`, `erlang/*`, `ets/*`, `gen_tcp/*`, `bl.json/*`) are
+//! layered on top in pure Enchant (`priv/std/ec/*.ec`).
+
+use crate::value::{atom_name, intern_atom, AtomId, HeapPayload, Value};
+use std::collections::{HashMap, VecDeque};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+// ============================================================================
+// 1. Monotonic & Unique Counters + Process Global Registry
+// ============================================================================
+
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+static UNIQUE_COUNTER: AtomicI64 = AtomicI64::new(1);
+static SCRIPT_ARGV: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
+
+pub fn init_process_clock() {
+    let _ = PROCESS_START.get_or_init(Instant::now);
+}
+
+pub fn set_script_argv(argv: Vec<String>) {
+    let lock = SCRIPT_ARGV.get_or_init(|| RwLock::new(Vec::new()));
+    *lock.write().unwrap() = argv;
+}
+
+pub fn get_script_argv() -> Vec<String> {
+    SCRIPT_ARGV
+        .get_or_init(|| RwLock::new(Vec::new()))
+        .read()
+        .unwrap()
+        .clone()
+}
+
+pub fn monotonic_ns() -> i64 {
+    let start = PROCESS_START.get_or_init(Instant::now);
+    start.elapsed().as_nanos() as i64
+}
+
+pub fn system_ns() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as i64
+}
+
+pub fn scale_ns(ns: i64, unit: &str) -> i64 {
+    match unit {
+        "second" | "seconds" => ns / 1_000_000_000,
+        "millisecond" | "millisecond_utc" | "milliseconds" => ns / 1_000_000,
+        "microsecond" | "microseconds" => ns / 1_000,
+        "nanosecond" | "nanoseconds" | "native" => ns,
+        _ => ns / 1_000_000,
+    }
+}
+
+pub fn next_unique_int() -> i64 {
+    UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+// ============================================================================
+// 2. Zero-Dependency Pure-Rust SHA-256 + Base64 + Hex + Streaming Hasher
+// ============================================================================
+
+#[derive(Clone)]
+pub struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_bits: u64,
+}
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+impl Sha256 {
+    pub fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0; 64],
+            buf_len: 0,
+            total_bits: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.total_bits = self.total_bits.wrapping_add((data.len() as u64) * 8);
+        let mut i = 0;
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            i += take;
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+        while i + 64 <= data.len() {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[i..i + 64]);
+            Self::compress(&mut self.state, &block);
+            i += 64;
+        }
+        if i < data.len() {
+            let rem = data.len() - i;
+            self.buf[..rem].copy_from_slice(&data[i..]);
+            self.buf_len = rem;
+        }
+    }
+
+    pub fn finalize(mut self) -> [u8; 32] {
+        let bits = self.total_bits;
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            for b in &mut self.buf[self.buf_len..64] {
+                *b = 0;
+            }
+            let block = self.buf;
+            Self::compress(&mut self.state, &block);
+            self.buf_len = 0;
+        }
+        for b in &mut self.buf[self.buf_len..56] {
+            *b = 0;
+        }
+        self.buf[56..64].copy_from_slice(&bits.to_be_bytes());
+        let block = self.buf;
+        Self::compress(&mut self.state, &block);
+        let mut out = [0u8; 32];
+        for i in 0..8 {
+            out[i * 4..i * 4 + 4].copy_from_slice(&self.state[i].to_be_bytes());
+        }
+        out
+    }
+
+    pub fn digest(data: &[u8]) -> [u8; 32] {
+        let mut h = Self::new();
+        h.update(data);
+        h.finalize()
+    }
+}
+
+static HASH_STATES: OnceLock<Mutex<HashMap<u64, Sha256>>> = OnceLock::new();
+static NEXT_HASH_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn hex_encode(bytes: &[u8], lower: bool) -> String {
+    const LOW: &[u8; 16] = b"0123456789abcdef";
+    const UP: &[u8; 16] = b"0123456789ABCDEF";
+    let lut = if lower { LOW } else { UP };
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(lut[(b >> 4) as usize] as char);
+        out.push(lut[(b & 0xf) as usize] as char);
+    }
+    out
+}
+
+pub fn b64_encode(bytes: &[u8]) -> String {
+    const TAB: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i] as u32;
+        let b1 = if i + 1 < bytes.len() { bytes[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < bytes.len() { bytes[i + 2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TAB[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TAB[((triple >> 12) & 0x3f) as usize] as char);
+        if i + 1 < bytes.len() {
+            out.push(TAB[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < bytes.len() {
+            out.push(TAB[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+pub fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = s
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    let mut i = 0;
+    while i < clean.len() {
+        let c0 = *clean.get(i).unwrap_or(&b'=');
+        let c1 = *clean.get(i + 1).unwrap_or(&b'=');
+        let c2 = *clean.get(i + 2).unwrap_or(&b'=');
+        let c3 = *clean.get(i + 3).unwrap_or(&b'=');
+        let v0 = val(c0).ok_or_else(|| "invalid base64".to_string())? as u32;
+        let v1 = val(c1).ok_or_else(|| "invalid base64".to_string())? as u32;
+        let v2 = if c2 == b'=' { 0 } else { val(c2).ok_or("invalid base64")? as u32 };
+        let v3 = if c3 == b'=' { 0 } else { val(c3).ok_or("invalid base64")? as u32 };
+        let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+        out.push(((triple >> 16) & 0xff) as u8);
+        if c2 != b'=' {
+            out.push(((triple >> 8) & 0xff) as u8);
+        }
+        if c3 != b'=' {
+            out.push((triple & 0xff) as u8);
+        }
+        i += 4;
+    }
+    Ok(out)
+}
+
+pub fn value_bytes(v: &Value) -> Vec<u8> {
+    if let Some(s) = v.as_str_owned() {
+        return s.into_bytes();
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Bytes { buf, start, len } => {
+                return buf[*start as usize..(*start + *len) as usize].to_vec();
+            }
+            HeapPayload::Vec(xs) => {
+                let mut out = Vec::new();
+                for x in xs {
+                    if let Some(n) = x.as_int() {
+                        if (0..=255).contains(&n) {
+                            out.push(n as u8);
+                        }
+                    } else {
+                        out.extend_from_slice(&value_bytes(x));
+                    }
+                }
+                return out;
+            }
+            HeapPayload::Cons(_, _) => {
+                let mut out = Vec::new();
+                let mut cur = v.clone();
+                while let Some(ch) = cur.as_heap() {
+                    if let HeapPayload::Cons(hd, tl) = &ch.payload {
+                        if let Some(n) = hd.as_int() {
+                            if (0..=255).contains(&n) {
+                                out.push(n as u8);
+                            }
+                        } else {
+                            out.extend_from_slice(&value_bytes(hd));
+                        }
+                        cur = tl.clone();
+                    } else {
+                        break;
+                    }
+                }
+                return out;
+            }
+            _ => {}
+        }
+    }
+    if v.is_empty_list() {
+        return Vec::new();
+    }
+    format!("{}", v).into_bytes()
+}
+
+pub fn value_to_string_loose(v: &Value) -> String {
+    if let Some(s) = v.as_str_owned() {
+        return s;
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Bytes { buf, start, len } => {
+                return String::from_utf8_lossy(&buf[*start as usize..(*start + *len) as usize])
+                    .into_owned();
+            }
+            HeapPayload::Cons(_, _) => {
+                // Erlang charlist support!
+                let mut chars = String::new();
+                let mut cur = v.clone();
+                let mut ok = true;
+                while !cur.is_empty_list() {
+                    if let Some(ch) = cur.as_heap() {
+                        if let HeapPayload::Cons(hd, tl) = &ch.payload {
+                            if let Some(cp) = hd.as_int().and_then(|n| char::from_u32(n as u32)) {
+                                chars.push(cp);
+                                cur = tl.clone();
+                                continue;
+                            }
+                        }
+                    }
+                    ok = false;
+                    break;
+                }
+                if ok {
+                    return chars;
+                }
+            }
+            _ => {}
+        }
+    }
+    if v.is_empty_list() {
+        return String::new();
+    }
+    if let Some(a) = v.as_atom() {
+        return atom_name(a);
+    }
+    format!("{}", v)
+}
+
+// ============================================================================
+// 3. Zero-Dependency RFC 8259 JSON Encoder & Decoder (`ec.json/*`)
+// ============================================================================
+
+fn escape_json_str(s: &str, out: &mut String) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+pub fn json_encode(v: &Value) -> Result<String, String> {
+    let mut out = String::with_capacity(128);
+    json_encode_into(v, &mut out)?;
+    Ok(out)
+}
+
+fn json_encode_into(v: &Value, out: &mut String) -> Result<(), String> {
+    if v.is_nil() {
+        out.push_str("null");
+        return Ok(());
+    }
+    if let Some(b) = v.as_bool() {
+        out.push_str(if b { "true" } else { "false" });
+        return Ok(());
+    }
+    if let Some(n) = v.as_int() {
+        out.push_str(&n.to_string());
+        return Ok(());
+    }
+    if let Some(f) = v.as_float() {
+        if f.is_finite() {
+            let s = format!("{}", f);
+            out.push_str(&s);
+        } else {
+            out.push_str("null");
+        }
+        return Ok(());
+    }
+    if let Some(a) = v.as_atom() {
+        escape_json_str(&atom_name(a), out);
+        return Ok(());
+    }
+    if let Some(sym) = v.as_symbol() {
+        escape_json_str(&atom_name(sym), out);
+        return Ok(());
+    }
+    if let Some(s) = v.as_str_owned() {
+        escape_json_str(&s, out);
+        return Ok(());
+    }
+    if v.is_empty_list() {
+        out.push_str("[]");
+        return Ok(());
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Int64(n) => {
+                out.push_str(&n.to_string());
+                return Ok(());
+            }
+            HeapPayload::BigInt(b) => {
+                out.push_str(&format!("{}", b));
+                return Ok(());
+            }
+            HeapPayload::Decimal(d) => {
+                out.push_str(&format!("{}", d));
+                return Ok(());
+            }
+            HeapPayload::Bytes { buf, start, len } => {
+                let s = String::from_utf8_lossy(&buf[*start as usize..(*start + *len) as usize]);
+                escape_json_str(&s, out);
+                return Ok(());
+            }
+            HeapPayload::Vec(xs) | HeapPayload::Set(xs) => {
+                out.push('[');
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    json_encode_into(x, out)?;
+                }
+                out.push(']');
+                return Ok(());
+            }
+            HeapPayload::Tuple(xs) => {
+                out.push('[');
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    json_encode_into(x, out)?;
+                }
+                out.push(']');
+                return Ok(());
+            }
+            HeapPayload::Cons(_, _) => {
+                out.push('[');
+                let mut cur = v.clone();
+                let mut first = true;
+                while let Some(ch) = cur.as_heap() {
+                    if let HeapPayload::Cons(hd, tl) = &ch.payload {
+                        if !first {
+                            out.push(',');
+                        }
+                        first = false;
+                        json_encode_into(hd, out)?;
+                        cur = tl.clone();
+                    } else {
+                        break;
+                    }
+                }
+                out.push(']');
+                return Ok(());
+            }
+            HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                let mut entries: Vec<(String, Value)> = v
+                    .map_entries()
+                    .into_iter()
+                    .map(|(k, val)| {
+                        let ks = if let Some(s) = k.as_str_owned() {
+                            s
+                        } else if let Some(a) = k.as_atom() {
+                            atom_name(a)
+                        } else if let Some(sym) = k.as_symbol() {
+                            atom_name(sym)
+                        } else {
+                            format!("{}", k)
+                        };
+                        (ks, val)
+                    })
+                    .collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                out.push('{');
+                for (i, (k, val)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    escape_json_str(k, out);
+                    out.push(':');
+                    json_encode_into(val, out)?;
+                }
+                out.push('}');
+                return Ok(());
+            }
+            _ => {
+                escape_json_str(&format!("{}", v), out);
+                return Ok(());
+            }
+        }
+    }
+    out.push_str("null");
+    Ok(())
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(s: &'a str) -> Self {
+        Self {
+            bytes: s.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
+                _ => break,
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_val(&mut self) -> Result<Value, String> {
+        self.skip_ws();
+        let b = self.peek().ok_or_else(|| "unexpected EOF in JSON".to_string())?;
+        match b {
+            b'n' => {
+                if self.bytes[self.pos..].starts_with(b"null") {
+                    self.pos += 4;
+                    Ok(Value::nil())
+                } else {
+                    Err("invalid JSON literal".into())
+                }
+            }
+            b't' => {
+                if self.bytes[self.pos..].starts_with(b"true") {
+                    self.pos += 4;
+                    Ok(Value::bool(true))
+                } else {
+                    Err("invalid JSON literal".into())
+                }
+            }
+            b'f' => {
+                if self.bytes[self.pos..].starts_with(b"false") {
+                    self.pos += 5;
+                    Ok(Value::bool(false))
+                } else {
+                    Err("invalid JSON literal".into())
+                }
+            }
+            b'"' => Ok(Value::string(&self.parse_string()?)),
+            b'[' => self.parse_array(),
+            b'{' => self.parse_object(),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            c => Err(format!("unexpected JSON byte: '{}'", c as char)),
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        if self.pos + 4 > self.bytes.len() {
+            return Err("truncated \\u escape".into());
+        }
+        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+            .map_err(|_| "invalid utf8 in \\u escape".to_string())?;
+        self.pos += 4;
+        u16::from_str_radix(s, 16).map_err(|_| format!("invalid hex escape: {}", s))
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        if self.peek() != Some(b'"') {
+            return Err("expected '\"'".into());
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let esc = *self.bytes.get(self.pos).ok_or("unterminated escape")?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\x08'),
+                    b'f' => out.push('\x0c'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.pos + 2 <= self.bytes.len()
+                                && self.bytes[self.pos] == b'\\'
+                                && self.bytes[self.pos + 1] == b'u'
+                            {
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if (0xDC00..=0xDFFF).contains(&low) {
+                                    let combined = 0x10000
+                                        + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                                    if let Some(ch) = char::from_u32(combined) {
+                                        out.push(ch);
+                                        continue;
+                                    }
+                                }
+                            }
+                            out.push('\u{FFFD}');
+                        } else if let Some(ch) = char::from_u32(code as u32) {
+                            out.push(ch);
+                        } else {
+                            out.push('\u{FFFD}');
+                        }
+                    }
+                    other => out.push(other as char),
+                }
+            } else if b < 0x80 {
+                out.push(b as char);
+                self.pos += 1;
+            } else {
+                let rem = std::str::from_utf8(&self.bytes[self.pos..])
+                    .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
+                let ch = rem.chars().next().unwrap();
+                out.push(ch);
+                self.pos += ch.len_utf8();
+            }
+        }
+        Err("unterminated JSON string".into())
+    }
+
+    fn parse_array(&mut self) -> Result<Value, String> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Value::vec(items));
+        }
+        loop {
+            items.push(self.parse_val()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(Value::vec(items));
+                }
+                _ => return Err("expected ',' or ']' in JSON array".into()),
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<Value, String> {
+        self.pos += 1; // '{'
+        let mut map = Value::empty_map();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(map);
+        }
+        loop {
+            self.skip_ws();
+            let k = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err("expected ':' in JSON object".into());
+            }
+            self.pos += 1;
+            let v = self.parse_val()?;
+            map = map.map_assoc(Value::string(&k), v);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(map);
+                }
+                _ => return Err("expected ',' or '}' in JSON object".into()),
+            }
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<Value, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        let mut is_float = false;
+        while let Some(b) = self.peek() {
+            match b {
+                b'0'..=b'9' => self.pos += 1,
+                b'.' | b'e' | b'E' => {
+                    is_float = true;
+                    self.pos += 1;
+                }
+                b'+' | b'-' if self.pos > start && matches!(self.bytes[self.pos - 1], b'e' | b'E') => {
+                    self.pos += 1;
+                }
+                _ => break,
+            }
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "invalid number utf8".to_string())?;
+        if is_float {
+            let f: f64 = s.parse().map_err(|_| format!("invalid JSON float: {}", s))?;
+            Ok(Value::float(f))
+        } else if let Ok(n) = s.parse::<i64>() {
+            Ok(Value::int(n))
+        } else if let Ok(bi) = crate::numeric::BigInt::parse_decimal(s) {
+            Ok(Value::bigint(bi))
+        } else {
+            let f: f64 = s.parse().map_err(|_| format!("invalid JSON number: {}", s))?;
+            Ok(Value::float(f))
+        }
+    }
+}
+
+pub fn json_decode(s: &str) -> Result<Value, String> {
+    let mut p = JsonParser::new(s);
+    let v = p.parse_val()?;
+    p.skip_ws();
+    if p.pos != p.bytes.len() {
+        return Err(format!("trailing bytes in JSON at pos {}", p.pos));
+    }
+    Ok(v)
+}
+
+// ============================================================================
+// 4. Zero-Dependency Regex Engine (`ec.re/*`)
+// ============================================================================
+
+#[derive(Clone, Debug)]
+enum ReClassItem {
+    Single(char),
+    Range(char, char),
+    Digit,
+    NonDigit,
+    Word,
+    NonWord,
+    Space,
+    NonSpace,
+}
+
+#[derive(Clone, Debug)]
+enum ReNode {
+    Empty,
+    Literal(char),
+    Any,
+    Class { negated: bool, items: Vec<ReClassItem> },
+    StartLine,
+    EndLine,
+    StartText,
+    EndText,
+    WordBound(bool), // true = \b, false = \B
+    Seq(Vec<ReNode>),
+    Alt(Vec<ReNode>),
+    Repeat { inner: Box<ReNode>, min: usize, max: Option<usize>, lazy: bool },
+    Group { index: Option<usize>, inner: Box<ReNode>, case_insensitive: Option<bool>, dot_all: Option<bool>, multi_line: Option<bool> },
+}
+
+#[derive(Clone, Debug)]
+pub struct EcRegex {
+    pub pattern: String,
+    root: ReNode,
+    group_count: usize,
+    case_insensitive: bool,
+    multi_line: bool,
+    dot_all: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ReFlags {
+    ci: bool,
+    ml: bool,
+    dot_all: bool,
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn match_char_ci(a: char, b: char, ci: bool) -> bool {
+    if a == b {
+        return true;
+    }
+    if ci {
+        a.to_ascii_lowercase() == b.to_ascii_lowercase()
+    } else {
+        false
+    }
+}
+
+fn match_class(c: char, negated: bool, items: &[ReClassItem], ci: bool) -> bool {
+    let mut hit = false;
+    for item in items {
+        let m = match item {
+            ReClassItem::Single(x) => match_char_ci(c, *x, ci),
+            ReClassItem::Range(lo, hi) => {
+                if ci {
+                    let lc = c.to_ascii_lowercase();
+                    let llo = lo.to_ascii_lowercase();
+                    let lhi = hi.to_ascii_lowercase();
+                    (lc >= llo && lc <= lhi) || (c >= *lo && c <= *hi)
+                } else {
+                    c >= *lo && c <= *hi
+                }
+            }
+            ReClassItem::Digit => c.is_ascii_digit(),
+            ReClassItem::NonDigit => !c.is_ascii_digit(),
+            ReClassItem::Word => is_word_char(c),
+            ReClassItem::NonWord => !is_word_char(c),
+            ReClassItem::Space => c.is_whitespace(),
+            ReClassItem::NonSpace => !c.is_whitespace(),
+        };
+        if m {
+            hit = true;
+            break;
+        }
+    }
+    if negated { !hit } else { hit }
+}
+
+struct ReParser {
+    chars: Vec<char>,
+    pos: usize,
+    groups: usize,
+    flags: ReFlags,
+}
+
+impl ReParser {
+    fn new(pat: &str) -> Self {
+        Self {
+            chars: pat.chars().collect(),
+            pos: 0,
+            groups: 0,
+            flags: ReFlags { ci: false, ml: false, dot_all: false },
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += 1;
+        Some(c)
+    }
+
+    fn parse_alt(&mut self) -> Result<ReNode, String> {
+        let mut branches = vec![self.parse_seq()?];
+        while self.peek() == Some('|') {
+            self.pos += 1;
+            branches.push(self.parse_seq()?);
+        }
+        if branches.len() == 1 {
+            Ok(branches.pop().unwrap())
+        } else {
+            Ok(ReNode::Alt(branches))
+        }
+    }
+
+    fn parse_seq(&mut self) -> Result<ReNode, String> {
+        let mut nodes = Vec::new();
+        while let Some(c) = self.peek() {
+            if c == ')' || c == '|' {
+                break;
+            }
+            if let Some(atom) = self.parse_atom()? {
+                let node = self.parse_quantifier(atom)?;
+                nodes.push(node);
+            }
+        }
+        if nodes.is_empty() {
+            Ok(ReNode::Empty)
+        } else if nodes.len() == 1 {
+            Ok(nodes.pop().unwrap())
+        } else {
+            Ok(ReNode::Seq(nodes))
+        }
+    }
+
+    fn parse_quantifier(&mut self, inner: ReNode) -> Result<ReNode, String> {
+        let Some(c) = self.peek() else { return Ok(inner); };
+        let (min, max) = match c {
+            '*' => { self.pos += 1; (0, None) }
+            '+' => { self.pos += 1; (1, None) }
+            '?' => { self.pos += 1; (0, Some(1)) }
+            '{' => {
+                let save = self.pos;
+                self.pos += 1;
+                if let Some((lo, hi)) = self.try_parse_braces() {
+                    (lo, hi)
+                } else {
+                    self.pos = save;
+                    return Ok(inner);
+                }
+            }
+            _ => return Ok(inner),
+        };
+        let lazy = if self.peek() == Some('?') {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        Ok(ReNode::Repeat {
+            inner: Box::new(inner),
+            min,
+            max,
+            lazy,
+        })
+    }
+
+    fn try_parse_braces(&mut self) -> Option<(usize, Option<usize>)> {
+        let mut lo_s = String::new();
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() {
+                lo_s.push(c);
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if lo_s.is_empty() {
+            return None;
+        }
+        let lo: usize = lo_s.parse().ok()?;
+        match self.peek() {
+            Some('}') => {
+                self.pos += 1;
+                Some((lo, Some(lo)))
+            }
+            Some(',') => {
+                self.pos += 1;
+                if self.peek() == Some('}') {
+                    self.pos += 1;
+                    return Some((lo, None));
+                }
+                let mut hi_s = String::new();
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_digit() {
+                        hi_s.push(c);
+                        self.pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if self.peek() == Some('}') && !hi_s.is_empty() {
+                    self.pos += 1;
+                    let hi: usize = hi_s.parse().ok()?;
+                    Some((lo, Some(hi)))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_escape_char(&mut self) -> Result<ReNode, String> {
+        let esc = self.next().ok_or("trailing backslash in regex")?;
+        Ok(match esc {
+            'd' => ReNode::Class { negated: false, items: vec![ReClassItem::Digit] },
+            'D' => ReNode::Class { negated: false, items: vec![ReClassItem::NonDigit] },
+            'w' => ReNode::Class { negated: false, items: vec![ReClassItem::Word] },
+            'W' => ReNode::Class { negated: false, items: vec![ReClassItem::NonWord] },
+            's' => ReNode::Class { negated: false, items: vec![ReClassItem::Space] },
+            'S' => ReNode::Class { negated: false, items: vec![ReClassItem::NonSpace] },
+            'b' => ReNode::WordBound(true),
+            'B' => ReNode::WordBound(false),
+            'A' => ReNode::StartText,
+            'z' | 'Z' => ReNode::EndText,
+            'n' => ReNode::Literal('\n'),
+            'r' => ReNode::Literal('\r'),
+            't' => ReNode::Literal('\t'),
+            'e' => ReNode::Literal('\x1b'),
+            'x' => {
+                if self.pos + 2 <= self.chars.len() {
+                    let hex: String = self.chars[self.pos..self.pos + 2].iter().collect();
+                    if let Ok(v) = u8::from_str_radix(&hex, 16) {
+                        self.pos += 2;
+                        return Ok(ReNode::Literal(v as char));
+                    }
+                }
+                ReNode::Literal('x')
+            }
+            other => ReNode::Literal(other),
+        })
+    }
+
+    fn parse_class(&mut self) -> Result<ReNode, String> {
+        self.pos += 1; // '['
+        let negated = if self.peek() == Some('^') {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let mut items = Vec::new();
+        let mut first = true;
+        while let Some(c) = self.next() {
+            if c == ']' && !first {
+                return Ok(ReNode::Class { negated, items });
+            }
+            first = false;
+            let item = if c == '\\' {
+                let esc = self.next().ok_or("unterminated escape in [...]")?;
+                match esc {
+                    'd' => ReClassItem::Digit,
+                    'D' => ReClassItem::NonDigit,
+                    'w' => ReClassItem::Word,
+                    'W' => ReClassItem::NonWord,
+                    's' => ReClassItem::Space,
+                    'S' => ReClassItem::NonSpace,
+                    'n' => ReClassItem::Single('\n'),
+                    'r' => ReClassItem::Single('\r'),
+                    't' => ReClassItem::Single('\t'),
+                    'e' => ReClassItem::Single('\x1b'),
+                    'x' => {
+                        if self.pos + 2 <= self.chars.len() {
+                            let hex: String = self.chars[self.pos..self.pos + 2].iter().collect();
+                            if let Ok(v) = u8::from_str_radix(&hex, 16) {
+                                self.pos += 2;
+                                ReClassItem::Single(v as char)
+                            } else {
+                                ReClassItem::Single('x')
+                            }
+                        } else {
+                            ReClassItem::Single('x')
+                        }
+                    }
+                    other => ReClassItem::Single(other),
+                }
+            } else {
+                ReClassItem::Single(c)
+            };
+            if let ReClassItem::Single(lo) = item {
+                if self.peek() == Some('-') && self.chars.get(self.pos + 1) != Some(&']') {
+                    self.pos += 1; // '-'
+                    if let Some(hi_raw) = self.next() {
+                        let hi = if hi_raw == '\\' {
+                            match self.next().unwrap_or(hi_raw) {
+                                'n' => '\n',
+                                'r' => '\r',
+                                't' => '\t',
+                                'e' => '\x1b',
+                                o => o,
+                            }
+                        } else {
+                            hi_raw
+                        };
+                        items.push(ReClassItem::Range(lo, hi));
+                        continue;
+                    }
+                }
+            }
+            items.push(item);
+        }
+        Err("unterminated character class [...]".into())
+    }
+
+    fn parse_atom(&mut self) -> Result<Option<ReNode>, String> {
+        let Some(c) = self.peek() else { return Ok(None); };
+        match c {
+            '.' => { self.pos += 1; Ok(Some(ReNode::Any)) }
+            '^' => { self.pos += 1; Ok(Some(ReNode::StartLine)) }
+            '$' => { self.pos += 1; Ok(Some(ReNode::EndLine)) }
+            '\\' => { self.pos += 1; Ok(Some(self.parse_escape_char()?)) }
+            '[' => Ok(Some(self.parse_class()?)),
+            '(' => {
+                self.pos += 1;
+                if self.peek() == Some('?') {
+                    self.pos += 1;
+                    if self.peek() == Some(':') {
+                        self.pos += 1;
+                        let inner = self.parse_alt()?;
+                        if self.next() != Some(')') {
+                            return Err("unterminated (?:...) group".into());
+                        }
+                        return Ok(Some(ReNode::Group {
+                            index: None,
+                            inner: Box::new(inner),
+                            case_insensitive: None,
+                            dot_all: None,
+                            multi_line: None,
+                        }));
+                    }
+                    // Inline flags (?i), (?m), (?s), (?i:...), (?u)
+                    let mut ci = None;
+                    let mut ml = None;
+                    let mut ds = None;
+                    let mut neg = false;
+                    while let Some(fc) = self.peek() {
+                        match fc {
+                            '-' => { neg = true; self.pos += 1; }
+                            'i' => { ci = Some(!neg); self.pos += 1; }
+                            'm' => { ml = Some(!neg); self.pos += 1; }
+                            's' => { ds = Some(!neg); self.pos += 1; }
+                            'u' | 'U' | 'x' => { self.pos += 1; }
+                            ':' => {
+                                self.pos += 1;
+                                let inner = self.parse_alt()?;
+                                if self.next() != Some(')') {
+                                    return Err("unterminated (?flags:...) group".into());
+                                }
+                                return Ok(Some(ReNode::Group {
+                                    index: None,
+                                    inner: Box::new(inner),
+                                    case_insensitive: ci,
+                                    dot_all: ds,
+                                    multi_line: ml,
+                                }));
+                            }
+                            ')' => {
+                                self.pos += 1;
+                                if let Some(v) = ci { self.flags.ci = v; }
+                                if let Some(v) = ml { self.flags.ml = v; }
+                                if let Some(v) = ds { self.flags.dot_all = v; }
+                                return Ok(None);
+                            }
+                            _ => break,
+                        }
+                    }
+                    // Fallback: ignore unsupported (?=...) prefix gracefully
+                    let inner = self.parse_alt()?;
+                    if self.peek() == Some(')') { self.pos += 1; }
+                    return Ok(Some(inner));
+                }
+                self.groups += 1;
+                let idx = self.groups;
+                let inner = self.parse_alt()?;
+                if self.next() != Some(')') {
+                    return Err("unterminated (...) group".into());
+                }
+                Ok(Some(ReNode::Group {
+                    index: Some(idx),
+                    inner: Box::new(inner),
+                    case_insensitive: None,
+                    dot_all: None,
+                    multi_line: None,
+                }))
+            }
+            _ => {
+                self.pos += 1;
+                Ok(Some(ReNode::Literal(c)))
+            }
+        }
+    }
+}
+
+impl EcRegex {
+    pub fn compile(pattern: &str, opts: &str) -> Result<Self, String> {
+        let mut p = ReParser::new(pattern);
+        if opts.contains('i') { p.flags.ci = true; }
+        if opts.contains('m') { p.flags.ml = true; }
+        if opts.contains('s') { p.flags.dot_all = true; }
+        let root = p.parse_alt()?;
+        Ok(Self {
+            pattern: pattern.to_string(),
+            root,
+            group_count: p.groups,
+            case_insensitive: p.flags.ci,
+            multi_line: p.flags.ml,
+            dot_all: p.flags.dot_all,
+        })
+    }
+
+    fn exec_at(
+        &self,
+        chars: &[char],
+        start: usize,
+    ) -> Option<(usize, Vec<Option<(usize, usize)>>)> {
+        let flags = ReFlags {
+            ci: self.case_insensitive,
+            ml: self.multi_line,
+            dot_all: self.dot_all,
+        };
+        let mut caps = vec![None; self.group_count + 1];
+        caps[0] = Some((start, start));
+        let mut steps = 0usize;
+        let end = Self::eval_node(&self.root, chars, start, flags, &mut caps, &mut steps, &mut |end_pos, _, _| Some(end_pos))?;
+        caps[0] = Some((start, end));
+        Some((end, caps))
+    }
+
+    fn eval_node(
+        node: &ReNode,
+        chars: &[char],
+        pos: usize,
+        flags: ReFlags,
+        caps: &mut Vec<Option<(usize, usize)>>,
+        steps: &mut usize,
+        cont: &mut dyn FnMut(usize, &mut Vec<Option<(usize, usize)>>, &mut usize) -> Option<usize>,
+    ) -> Option<usize>
+    {
+        *steps += 1;
+        if *steps > 200_000 {
+            return None;
+        }
+        match node {
+            ReNode::Empty => cont(pos, caps, steps),
+            ReNode::Literal(c) => {
+                if pos < chars.len() && match_char_ci(chars[pos], *c, flags.ci) {
+                    cont(pos + 1, caps, steps)
+                } else {
+                    None
+                }
+            }
+            ReNode::Any => {
+                if pos < chars.len() && (flags.dot_all || chars[pos] != '\n') {
+                    cont(pos + 1, caps, steps)
+                } else {
+                    None
+                }
+            }
+            ReNode::Class { negated, items } => {
+                if pos < chars.len() && match_class(chars[pos], *negated, items, flags.ci) {
+                    cont(pos + 1, caps, steps)
+                } else {
+                    None
+                }
+            }
+            ReNode::StartText => {
+                if pos == 0 { cont(pos, caps, steps) } else { None }
+            }
+            ReNode::EndText => {
+                if pos == chars.len() { cont(pos, caps, steps) } else { None }
+            }
+            ReNode::StartLine => {
+                if pos == 0 || (flags.ml && chars[pos - 1] == '\n') {
+                    cont(pos, caps, steps)
+                } else {
+                    None
+                }
+            }
+            ReNode::EndLine => {
+                if pos == chars.len() || (flags.ml && chars[pos] == '\n') {
+                    cont(pos, caps, steps)
+                } else {
+                    None
+                }
+            }
+            ReNode::WordBound(want_bound) => {
+                let left = pos > 0 && is_word_char(chars[pos - 1]);
+                let right = pos < chars.len() && is_word_char(chars[pos]);
+                let is_b = left != right;
+                if is_b == *want_bound { cont(pos, caps, steps) } else { None }
+            }
+            ReNode::Seq(items) => Self::eval_seq(items, 0, chars, pos, flags, caps, steps, cont),
+            ReNode::Alt(branches) => {
+                let saved = caps.clone();
+                for b in branches {
+                    *caps = saved.clone();
+                    if let Some(res) = Self::eval_node(b, chars, pos, flags, caps, steps, cont) {
+                        return Some(res);
+                    }
+                }
+                *caps = saved;
+                None
+            }
+            ReNode::Group { index, inner, case_insensitive, dot_all, multi_line } => {
+                let mut nf = flags;
+                if let Some(v) = case_insensitive { nf.ci = *v; }
+                if let Some(v) = dot_all { nf.dot_all = *v; }
+                if let Some(v) = multi_line { nf.ml = *v; }
+                if let Some(idx) = *index {
+                    let prev = caps[idx];
+                    let res = Self::eval_node(inner, chars, pos, nf, caps, steps, &mut |end_pos, caps_inner, steps_inner| {
+                        caps_inner[idx] = Some((pos, end_pos));
+                        cont(end_pos, caps_inner, steps_inner)
+                    });
+                    if res.is_none() {
+                        caps[idx] = prev;
+                    }
+                    res
+                } else {
+                    Self::eval_node(inner, chars, pos, nf, caps, steps, cont)
+                }
+            }
+            ReNode::Repeat { inner, min, max, lazy } => {
+                Self::eval_repeat(inner, *min, *max, *lazy, 0, chars, pos, flags, caps, steps, cont)
+            }
+        }
+    }
+
+    fn eval_seq(
+        items: &[ReNode],
+        idx: usize,
+        chars: &[char],
+        pos: usize,
+        flags: ReFlags,
+        caps: &mut Vec<Option<(usize, usize)>>,
+        steps: &mut usize,
+        cont: &mut dyn FnMut(usize, &mut Vec<Option<(usize, usize)>>, &mut usize) -> Option<usize>,
+    ) -> Option<usize>
+    {
+        if idx >= items.len() {
+            return cont(pos, caps, steps);
+        }
+        Self::eval_node(&items[idx], chars, pos, flags, caps, steps, &mut |next_pos, caps2, steps2| {
+            Self::eval_seq(items, idx + 1, chars, next_pos, flags, caps2, steps2, cont)
+        })
+    }
+
+    fn eval_repeat(
+        inner: &ReNode,
+        min: usize,
+        max: Option<usize>,
+        lazy: bool,
+        count: usize,
+        chars: &[char],
+        pos: usize,
+        flags: ReFlags,
+        caps: &mut Vec<Option<(usize, usize)>>,
+        steps: &mut usize,
+        cont: &mut dyn FnMut(usize, &mut Vec<Option<(usize, usize)>>, &mut usize) -> Option<usize>,
+    ) -> Option<usize>
+    {
+        let can_more = max.map_or(true, |m| count < m);
+        if lazy {
+            if count >= min {
+                let saved = caps.clone();
+                if let Some(r) = cont(pos, caps, steps) {
+                    return Some(r);
+                }
+                *caps = saved;
+            }
+            if can_more {
+                return Self::eval_node(inner, chars, pos, flags, caps, steps, &mut |next_pos, caps2, steps2| {
+                    if next_pos == pos && count >= min {
+                        return None;
+                    }
+                    Self::eval_repeat(inner, min, max, lazy, count + 1, chars, next_pos, flags, caps2, steps2, cont)
+                });
+            }
+            None
+        } else {
+            if can_more {
+                let saved = caps.clone();
+                if let Some(r) = Self::eval_node(inner, chars, pos, flags, caps, steps, &mut |next_pos, caps2, steps2| {
+                    if next_pos == pos && count >= min {
+                        return None;
+                    }
+                    Self::eval_repeat(inner, min, max, lazy, count + 1, chars, next_pos, flags, caps2, steps2, cont)
+                }) {
+                    return Some(r);
+                }
+                *caps = saved;
+            }
+            if count >= min {
+                cont(pos, caps, steps)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn is_match(&self, text: &str) -> bool {
+        self.find_first(text).is_some()
+    }
+
+    pub fn find_first(&self, text: &str) -> Option<Vec<Option<String>>> {
+        let chars: Vec<char> = text.chars().collect();
+        for start in 0..=chars.len() {
+            if let Some((_, caps)) = self.exec_at(&chars, start) {
+                let out = caps
+                    .into_iter()
+                    .map(|c| c.map(|(a, b)| chars[a..b].iter().collect()))
+                    .collect();
+                return Some(out);
+            }
+        }
+        None
+    }
+
+    pub fn scan(&self, text: &str) -> Vec<Vec<Option<String>>> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut results = Vec::new();
+        let mut i = 0;
+        while i <= chars.len() {
+            if let Some((end, caps)) = self.exec_at(&chars, i) {
+                let row = caps
+                    .into_iter()
+                    .map(|c| c.map(|(a, b)| chars[a..b].iter().collect()))
+                    .collect();
+                results.push(row);
+                i = if end > i { end } else { i + 1 };
+            } else {
+                i += 1;
+            }
+        }
+        results
+    }
+
+    pub fn replace(&self, text: &str, replacement: &str, global: bool) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0;
+        while i <= chars.len() {
+            if let Some((end, caps)) = self.exec_at(&chars, i) {
+                // Expand \1 / $1 backreferences in replacement
+                let rchars: Vec<char> = replacement.chars().collect();
+                let mut r = 0;
+                while r < rchars.len() {
+                    if (rchars[r] == '\\' || rchars[r] == '$')
+                        && r + 1 < rchars.len()
+                        && rchars[r + 1].is_ascii_digit()
+                    {
+                        let idx = (rchars[r + 1] as u8 - b'0') as usize;
+                        if let Some(Some((a, b))) = caps.get(idx) {
+                            for &ch in &chars[*a..*b] {
+                                out.push(ch);
+                            }
+                        }
+                        r += 2;
+                    } else if rchars[r] == '\\' && r + 1 < rchars.len() && rchars[r + 1] == '\\' {
+                        out.push('\\');
+                        r += 2;
+                    } else {
+                        out.push(rchars[r]);
+                        r += 1;
+                    }
+                }
+                if !global {
+                    for &ch in &chars[end..] {
+                        out.push(ch);
+                    }
+                    return out;
+                }
+                if end == i {
+                    if i < chars.len() {
+                        out.push(chars[i]);
+                    }
+                    i += 1;
+                } else {
+                    i = end;
+                }
+            } else {
+                if i < chars.len() {
+                    out.push(chars[i]);
+                }
+                i += 1;
+            }
+        }
+        out
+    }
+
+    pub fn split(&self, text: &str, parts: Option<usize>) -> Vec<String> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = Vec::new();
+        let mut last = 0;
+        let mut i = 0;
+        while i <= chars.len() {
+            if let Some(limit) = parts {
+                if out.len() + 1 >= limit {
+                    break;
+                }
+            }
+            if let Some((end, _)) = self.exec_at(&chars, i) {
+                out.push(chars[last..i].iter().collect());
+                last = end;
+                i = if end > i { end } else { i + 1 };
+            } else {
+                i += 1;
+            }
+        }
+        out.push(chars[last..].iter().collect());
+        out
+    }
+}
+
+static REGEX_CACHE: OnceLock<RwLock<HashMap<String, Arc<EcRegex>>>> = OnceLock::new();
+
+pub fn get_or_compile_regex(pat: &str, opts: &str) -> Result<Arc<EcRegex>, String> {
+    let key = if opts.is_empty() {
+        pat.to_string()
+    } else {
+        format!("{}\0{}", pat, opts)
+    };
+    let cache = REGEX_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Some(re) = cache.read().unwrap().get(&key) {
+        return Ok(Arc::clone(re));
+    }
+    let compiled = Arc::new(EcRegex::compile(pat, opts)?);
+    cache.write().unwrap().insert(key, Arc::clone(&compiled));
+    Ok(compiled)
+}
+
+// ============================================================================
+// 5. Civil Calendar Time (`ec.time/*`) — Howard Hinnant Algorithm (0 crates)
+// ============================================================================
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = m as u64;
+    let d = d as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + (doe as i64) - 719468
+}
+
+pub fn datetime_map_from_unix(val: i64, unit: &str) -> Value {
+    let (secs, micros) = match unit {
+        "second" | "seconds" => (val, 0i64),
+        "millisecond" | "milliseconds" => (val.div_euclid(1000), val.rem_euclid(1000) * 1000),
+        "microsecond" | "microseconds" => (val.div_euclid(1_000_000), val.rem_euclid(1_000_000)),
+        "nanosecond" | "nanoseconds" => {
+            (val.div_euclid(1_000_000_000), (val.rem_euclid(1_000_000_000)) / 1000)
+        }
+        _ => (val, 0),
+    };
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    let mut m = Value::empty_map();
+    m = m.map_assoc(Value::keyword("__type"), Value::keyword("datetime"));
+    m = m.map_assoc(Value::keyword("year"), Value::int(year));
+    m = m.map_assoc(Value::keyword("month"), Value::int(month as i64));
+    m = m.map_assoc(Value::keyword("day"), Value::int(day as i64));
+    m = m.map_assoc(Value::keyword("hour"), Value::int(hour));
+    m = m.map_assoc(Value::keyword("minute"), Value::int(minute));
+    m = m.map_assoc(Value::keyword("second"), Value::int(second));
+    m = m.map_assoc(Value::keyword("microsecond"), Value::int(micros));
+    m = m.map_assoc(Value::keyword("unix_s"), Value::int(secs));
+    m
+}
+
+pub fn datetime_to_unix(dt: &Value, unit: &str) -> i64 {
+    let secs = if let Some(s) = dt.map_get(&Value::keyword("unix_s")).as_int() {
+        s
+    } else {
+        let y = dt.map_get(&Value::keyword("year")).as_int().unwrap_or(1970);
+        let mo = dt.map_get(&Value::keyword("month")).as_int().unwrap_or(1) as u32;
+        let d = dt.map_get(&Value::keyword("day")).as_int().unwrap_or(1) as u32;
+        let h = dt.map_get(&Value::keyword("hour")).as_int().unwrap_or(0);
+        let mi = dt.map_get(&Value::keyword("minute")).as_int().unwrap_or(0);
+        let s = dt.map_get(&Value::keyword("second")).as_int().unwrap_or(0);
+        days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s
+    };
+    let micros = dt.map_get(&Value::keyword("microsecond")).as_int().unwrap_or(0);
+    match unit {
+        "millisecond" | "milliseconds" => secs * 1000 + micros / 1000,
+        "microsecond" | "microseconds" => secs * 1_000_000 + micros,
+        "nanosecond" | "nanoseconds" => secs * 1_000_000_000 + micros * 1000,
+        _ => secs,
+    }
+}
+
+pub fn parse_iso8601(s: &str) -> Result<(Value, i64), String> {
+    let s = s.trim();
+    if s.len() < 10 {
+        return Err("invalid iso8601".into());
+    }
+    let y: i64 = s[0..4].parse().map_err(|_| "invalid year".to_string())?;
+    let mo: u32 = s[5..7].parse().map_err(|_| "invalid month".to_string())?;
+    let d: u32 = s[8..10].parse().map_err(|_| "invalid day".to_string())?;
+    let (mut h, mut mi, mut sec, mut micros) = (0i64, 0i64, 0i64, 0i64);
+    let mut offset_s = 0i64;
+    if s.len() >= 19 && (s.as_bytes()[10] == b'T' || s.as_bytes()[10] == b' ') {
+        h = s[11..13].parse().map_err(|_| "invalid hour".to_string())?;
+        mi = s[14..16].parse().map_err(|_| "invalid min".to_string())?;
+        sec = s[17..19].parse().map_err(|_| "invalid sec".to_string())?;
+        let mut rest = &s[19..];
+        if let Some(r) = rest.strip_prefix('.') {
+            let digits: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let padded = format!("{:0<6}", &digits[..digits.len().min(6)]);
+            micros = padded.parse().unwrap_or(0);
+            rest = &r[digits.len()..];
+        }
+        if rest.starts_with('+') || rest.starts_with('-') {
+            let sign = if rest.starts_with('-') { -1 } else { 1 };
+            let t = &rest[1..];
+            let oh: i64 = t.get(0..2).and_then(|x| x.parse().ok()).unwrap_or(0);
+            let om: i64 = t
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .trim_start_matches(':')
+                .get(0..2)
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(0);
+            offset_s = sign * (oh * 3600 + om * 60);
+        }
+    }
+    let unix_s = days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + sec - offset_s;
+    let dt = datetime_map_from_unix(unix_s * 1_000_000 + micros, "microsecond");
+    Ok((dt, offset_s))
+}
+
+pub fn strftime(dt: &Value, fmt: &str) -> String {
+    let y = dt.map_get(&Value::keyword("year")).as_int().unwrap_or(1970);
+    let mo = dt.map_get(&Value::keyword("month")).as_int().unwrap_or(1);
+    let d = dt.map_get(&Value::keyword("day")).as_int().unwrap_or(1);
+    let h = dt.map_get(&Value::keyword("hour")).as_int().unwrap_or(0);
+    let mi = dt.map_get(&Value::keyword("minute")).as_int().unwrap_or(0);
+    let s = dt.map_get(&Value::keyword("second")).as_int().unwrap_or(0);
+    const MON_SHORT: [&str; 12] = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    const MON_LONG: [&str; 12] = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+    let mut out = String::new();
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.next() {
+                Some('Y') => out.push_str(&format!("{:04}", y)),
+                Some('y') => out.push_str(&format!("{:02}", y.rem_euclid(100))),
+                Some('m') => out.push_str(&format!("{:02}", mo)),
+                Some('d') => out.push_str(&format!("{:02}", d)),
+                Some('H') => out.push_str(&format!("{:02}", h)),
+                Some('M') => out.push_str(&format!("{:02}", mi)),
+                Some('S') => out.push_str(&format!("{:02}", s)),
+                Some('F') => out.push_str(&format!("{:04}-{:02}-{:02}", y, mo, d)),
+                Some('T') => out.push_str(&format!("{:02}:{:02}:{:02}", h, mi, s)),
+                Some('b') => out.push_str(MON_SHORT.get((mo - 1).clamp(0, 11) as usize).unwrap_or(&"Jan")),
+                Some('B') => out.push_str(MON_LONG.get((mo - 1).clamp(0, 11) as usize).unwrap_or(&"January")),
+                Some('Z') => out.push_str("UTC"),
+                Some('%') => out.push('%'),
+                Some(o) => { out.push('%'); out.push(o); }
+                None => out.push('%'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+// ============================================================================
+// 6. Concurrent Named In-Memory Tables (`ec.table/*` -> ETS equivalent)
+// ============================================================================
+
+pub struct TableStore {
+    tables: RwLock<HashMap<AtomId, Arc<RwLock<HashMap<Value, Value>>>>>,
+}
+
+impl TableStore {
+    fn new() -> Self {
+        Self { tables: RwLock::new(HashMap::new()) }
+    }
+
+    pub fn create(&self, name: AtomId) -> AtomId {
+        let mut w = self.tables.write().unwrap();
+        w.entry(name)
+            .or_insert_with(|| Arc::new(RwLock::new(HashMap::new())));
+        name
+    }
+
+    pub fn whereis(&self, name: AtomId) -> Option<AtomId> {
+        if self.tables.read().unwrap().contains_key(&name) {
+            Some(name)
+        } else {
+            None
+        }
+    }
+
+    pub fn get(&self, name: AtomId, key: &Value) -> Option<Value> {
+        let tab = self.tables.read().unwrap().get(&name).cloned()?;
+        let x = tab.read().unwrap().get(key).cloned();
+        x
+    }
+
+    pub fn put(&self, name: AtomId, key: Value, val: Value) -> bool {
+        let tab = {
+            let r = self.tables.read().unwrap();
+            r.get(&name).cloned()
+        };
+        if let Some(t) = tab {
+            t.write().unwrap().insert(key, val);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn delete(&self, name: AtomId, key: &Value) -> bool {
+        let tab = self.tables.read().unwrap().get(&name).cloned();
+        if let Some(t) = tab {
+            t.write().unwrap().remove(key).is_some()
+        } else {
+            false
+        }
+    }
+
+    pub fn entries(&self, name: AtomId) -> Vec<(Value, Value)> {
+        if let Some(t) = self.tables.read().unwrap().get(&name).cloned() {
+            t.read().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+static TABLES: OnceLock<TableStore> = OnceLock::new();
+pub fn tables() -> &'static TableStore {
+    TABLES.get_or_init(TableStore::new)
+}
+
+// ============================================================================
+// 7. Actors, Mailboxes, Monitors, Timers, OS Ports & AF_UNIX/TCP Sockets
+// ============================================================================
+
+pub struct Mailbox {
+    pub queue: Mutex<VecDeque<Value>>,
+    pub cv: Condvar,
+    pub alive: AtomicBool,
+    pub monitors: Mutex<Vec<(u64, u64)>>, // (ref_id, watcher_pid)
+    pub pdict: Mutex<HashMap<Value, Value>>,
+}
+
+impl Mailbox {
+    fn new() -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::new()),
+            cv: Condvar::new(),
+            alive: AtomicBool::new(true),
+            monitors: Mutex::new(Vec::new()),
+            pdict: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PacketMode {
+    Raw,
+    Packet4,
+    Line,
+}
+
+pub enum SocketInner {
+    UnixListener(UnixListener),
+    TcpListener(TcpListener),
+    UnixStream { reader: Mutex<BufReader<UnixStream>>, writer: Mutex<UnixStream> },
+    TcpStream { reader: Mutex<BufReader<TcpStream>>, writer: Mutex<TcpStream> },
+}
+
+pub struct SocketHandle {
+    pub inner: SocketInner,
+    pub packet: PacketMode,
+    pub owner_pid: AtomicU64,
+}
+
+pub struct PortHandle {
+    pub stdin: Mutex<Option<std::process::ChildStdin>>,
+    pub child: Mutex<Option<Child>>,
+    pub packet: PacketMode,
+}
+
+pub struct ProcHub {
+    next_pid: AtomicU64,
+    next_ref: AtomicU64,
+    next_sock: AtomicU64,
+    next_port: AtomicU64,
+    procs: RwLock<HashMap<u64, Arc<Mailbox>>>,
+    names: RwLock<HashMap<AtomId, u64>>,
+    sockets: RwLock<HashMap<u64, Arc<SocketHandle>>>,
+    ports: RwLock<HashMap<u64, Arc<PortHandle>>>,
+}
+
+impl ProcHub {
+    fn new() -> Self {
+        let mut procs = HashMap::new();
+        procs.insert(1, Arc::new(Mailbox::new()));
+        Self {
+            next_pid: AtomicU64::new(2),
+            next_ref: AtomicU64::new(1),
+            next_sock: AtomicU64::new(1),
+            next_port: AtomicU64::new(1),
+            procs: RwLock::new(procs),
+            names: RwLock::new(HashMap::new()),
+            sockets: RwLock::new(HashMap::new()),
+            ports: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn alloc_pid(&self) -> (u64, Arc<Mailbox>) {
+        let pid = self.next_pid.fetch_add(1, Ordering::Relaxed);
+        let mb = Arc::new(Mailbox::new());
+        self.procs.write().unwrap().insert(pid, Arc::clone(&mb));
+        (pid, mb)
+    }
+
+    pub fn mailbox(&self, pid: u64) -> Option<Arc<Mailbox>> {
+        self.procs.read().unwrap().get(&pid).cloned()
+    }
+
+    pub fn make_ref(&self) -> u64 {
+        self.next_ref.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn send(&self, target: &Value, msg: Value) -> Value {
+        let pid = if let Some(p) = target.as_pid() {
+            Some(p)
+        } else if let Some(a) = target.as_atom() {
+            self.whereis(a)
+        } else {
+            None
+        };
+        if let Some(p) = pid {
+            if let Some(mb) = self.mailbox(p) {
+                let mut q = mb.queue.lock().unwrap();
+                q.push_back(msg.clone());
+                mb.cv.notify_all();
+            }
+        }
+        msg
+    }
+
+    pub fn register(&self, name: AtomId, pid: u64) -> bool {
+        self.names.write().unwrap().insert(name, pid);
+        true
+    }
+
+    pub fn whereis(&self, name: AtomId) -> Option<u64> {
+        let pid = self.names.read().unwrap().get(&name).copied()?;
+        if self.is_alive(pid) {
+            Some(pid)
+        } else {
+            self.names.write().unwrap().remove(&name);
+            None
+        }
+    }
+
+    pub fn is_alive(&self, pid: u64) -> bool {
+        self.mailbox(pid)
+            .map(|mb| mb.alive.load(Ordering::Acquire))
+            .unwrap_or(false)
+    }
+
+    pub fn monitor(&self, watcher: u64, target: u64) -> u64 {
+        let r = self.make_ref();
+        if let Some(mb) = self.mailbox(target) {
+            if mb.alive.load(Ordering::Acquire) {
+                mb.monitors.lock().unwrap().push((r, watcher));
+                return r;
+            }
+        }
+        // Target already dead -> immediately send :DOWN
+        let down = Value::tuple(vec![
+            Value::keyword("DOWN"),
+            Value::reference(r),
+            Value::keyword("process"),
+            Value::pid(target),
+            Value::keyword("noproc"),
+        ]);
+        self.send(&Value::pid(watcher), down);
+        r
+    }
+
+    pub fn demonitor(&self, ref_id: u64) {
+        let procs = self.procs.read().unwrap();
+        for mb in procs.values() {
+            let mut mons = mb.monitors.lock().unwrap();
+            mons.retain(|(r, _)| *r != ref_id);
+        }
+    }
+
+    pub fn finish_pid(&self, pid: u64, reason: Value) {
+        // Unregister any names pointing to this pid
+        {
+            let mut names = self.names.write().unwrap();
+            names.retain(|_, &mut p| p != pid);
+        }
+        if let Some(mb) = self.mailbox(pid) {
+            mb.alive.store(false, Ordering::Release);
+            mb.cv.notify_all();
+            let mons: Vec<(u64, u64)> = {
+                let mut g = mb.monitors.lock().unwrap();
+                std::mem::take(&mut *g)
+            };
+            for (r, watcher) in mons {
+                let down = Value::tuple(vec![
+                    Value::keyword("DOWN"),
+                    Value::reference(r),
+                    Value::keyword("process"),
+                    Value::pid(pid),
+                    reason.clone(),
+                ]);
+                self.send(&Value::pid(watcher), down);
+            }
+        }
+    }
+
+    pub fn send_after(&self, target: Value, msg: Value, delay_ms: u64) -> u64 {
+        let r = self.make_ref();
+        std::thread::spawn(move || {
+            if delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+            procs().send(&target, msg);
+        });
+        r
+    }
+
+    // ── Sockets (`ec.net/*`) ─────────────────────────────────────────
+
+    pub fn insert_socket(&self, handle: SocketHandle) -> u64 {
+        let id = self.next_sock.fetch_add(1, Ordering::Relaxed);
+        self.sockets.write().unwrap().insert(id, Arc::new(handle));
+        id
+    }
+
+    pub fn get_socket(&self, id: u64) -> Option<Arc<SocketHandle>> {
+        self.sockets.read().unwrap().get(&id).cloned()
+    }
+
+    pub fn remove_socket(&self, id: u64) {
+        self.sockets.write().unwrap().remove(&id);
+    }
+
+    // ── OS Ports (`ec.proc/port-*`) ──────────────────────────────────
+
+    pub fn open_port(
+        &self,
+        owner_pid: u64,
+        exe: &str,
+        args: &[String],
+        packet: PacketMode,
+    ) -> Result<u64, String> {
+        let mut child = Command::new(exe)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("open_port({}): {}", exe, e))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let port_id = self.next_port.fetch_add(1, Ordering::Relaxed);
+        let handle = Arc::new(PortHandle {
+            stdin: Mutex::new(stdin),
+            child: Mutex::new(Some(child)),
+            packet,
+        });
+        self.ports.write().unwrap().insert(port_id, Arc::clone(&handle));
+        let port_val = Value::port(port_id);
+        let owner_val = Value::pid(owner_pid);
+
+        if let Some(mut out) = stdout {
+            let h_clone = Arc::clone(&handle);
+            std::thread::spawn(move || {
+                match packet {
+                    PacketMode::Packet4 => {
+                        let mut len_buf = [0u8; 4];
+                        while out.read_exact(&mut len_buf).is_ok() {
+                            let n = u32::from_be_bytes(len_buf) as usize;
+                            let mut payload = vec![0u8; n];
+                            if out.read_exact(&mut payload).is_err() {
+                                break;
+                            }
+                            let s = String::from_utf8_lossy(&payload).into_owned();
+                            let msg = Value::vec(vec![
+                                port_val.clone(),
+                                Value::vec(vec![Value::keyword("data"), Value::string(&s)]),
+                            ]);
+                            procs().send(&owner_val, msg);
+                        }
+                    }
+                    PacketMode::Line => {
+                        let mut reader = BufReader::new(out);
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            match reader.read_line(&mut line) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {
+                                    let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                                    let msg = Value::vec(vec![
+                                        port_val.clone(),
+                                        Value::vec(vec![
+                                            Value::keyword("data"),
+                                            Value::vec(vec![Value::keyword("eol"), Value::string(trimmed)]),
+                                        ]),
+                                    ]);
+                                    procs().send(&owner_val, msg);
+                                }
+                            }
+                        }
+                    }
+                    PacketMode::Raw => {
+                        let mut buf = [0u8; 8192];
+                        loop {
+                            match out.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    let s = String::from_utf8_lossy(&buf[..n]).into_owned();
+                                    let msg = Value::vec(vec![
+                                        port_val.clone(),
+                                        Value::vec(vec![Value::keyword("data"), Value::string(&s)]),
+                                    ]);
+                                    procs().send(&owner_val, msg);
+                                }
+                            }
+                        }
+                    }
+                }
+                let code = h_clone
+                    .child
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .and_then(|c| c.wait().ok())
+                    .and_then(|s| s.code())
+                    .unwrap_or(0);
+                let exit_msg = Value::vec(vec![
+                    port_val.clone(),
+                    Value::vec(vec![Value::keyword("exit_status"), Value::int(code as i64)]),
+                ]);
+                procs().send(&owner_val, exit_msg);
+            });
+        }
+        Ok(port_id)
+    }
+
+    pub fn port_command(&self, port_id: u64, data: &[u8]) -> Result<(), String> {
+        let h = self
+            .ports
+            .read()
+            .unwrap()
+            .get(&port_id)
+            .cloned()
+            .ok_or_else(|| "unknown port".to_string())?;
+        let mut guard = h.stdin.lock().unwrap();
+        let stdin = guard.as_mut().ok_or_else(|| "port stdin closed".to_string())?;
+        if h.packet == PacketMode::Packet4 {
+            let len = (data.len() as u32).to_be_bytes();
+            stdin.write_all(&len).map_err(|e| e.to_string())?;
+        }
+        stdin.write_all(data).map_err(|e| e.to_string())?;
+        stdin.flush().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn port_close(&self, port_id: u64) {
+        if let Some(h) = self.ports.write().unwrap().remove(&port_id) {
+            *h.stdin.lock().unwrap() = None;
+            if let Some(mut c) = h.child.lock().unwrap().take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+}
+
+static PROCS: OnceLock<ProcHub> = OnceLock::new();
+pub fn procs() -> &'static ProcHub {
+    PROCS.get_or_init(ProcHub::new)
+}
+
+// ============================================================================
+// 8. AF_UNIX & TCP Socket Operations (`ec.net/*`)
+// ============================================================================
+
+fn parse_packet_mode(mode_val: Option<&Value>) -> PacketMode {
+    let Some(v) = mode_val else { return PacketMode::Raw; };
+    if let Some(n) = v.as_int() {
+        if n == 4 {
+            return PacketMode::Packet4;
+        }
+    }
+    if let Some(a) = v.as_atom() {
+        match atom_name(a).as_str() {
+            "line" => return PacketMode::Line,
+            "packet4" => return PacketMode::Packet4,
+            _ => {}
+        }
+    }
+    PacketMode::Raw
+}
+
+pub fn net_listen_unix(path: &str, packet: PacketMode, owner_pid: u64) -> Value {
+    let _ = fs::remove_file(path);
+    if let Some(parent) = Path::new(path).parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    match UnixListener::bind(path) {
+        Ok(listener) => {
+            let id = procs().insert_socket(SocketHandle {
+                inner: SocketInner::UnixListener(listener),
+                packet,
+                owner_pid: AtomicU64::new(owner_pid),
+            });
+            Value::vec(vec![Value::keyword("ok"), Value::socket(id)])
+        }
+        Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+    }
+}
+
+pub fn net_listen_tcp(host: &str, port: u16, packet: PacketMode, owner_pid: u64) -> Value {
+    match TcpListener::bind((host, port)) {
+        Ok(listener) => {
+            let id = procs().insert_socket(SocketHandle {
+                inner: SocketInner::TcpListener(listener),
+                packet,
+                owner_pid: AtomicU64::new(owner_pid),
+            });
+            Value::vec(vec![Value::keyword("ok"), Value::socket(id)])
+        }
+        Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+    }
+}
+
+pub fn net_accept(sock_id: u64, owner_pid: u64) -> Value {
+    let Some(h) = procs().get_socket(sock_id) else {
+        return Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]);
+    };
+    let packet = h.packet;
+    match &h.inner {
+        SocketInner::UnixListener(l) => match l.accept() {
+            Ok((stream, _)) => {
+                let reader_stream = match stream.try_clone() {
+                    Ok(s) => s,
+                    Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+                };
+                let cid = procs().insert_socket(SocketHandle {
+                    inner: SocketInner::UnixStream { reader: Mutex::new(BufReader::new(reader_stream)), writer: Mutex::new(stream) },
+                    packet,
+                    owner_pid: AtomicU64::new(owner_pid),
+                });
+                Value::vec(vec![Value::keyword("ok"), Value::socket(cid)])
+            }
+            Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+        },
+        SocketInner::TcpListener(l) => match l.accept() {
+            Ok((stream, _)) => {
+                let reader_stream = match stream.try_clone() {
+                    Ok(s) => s,
+                    Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+                };
+                let cid = procs().insert_socket(SocketHandle {
+                    inner: SocketInner::TcpStream { reader: Mutex::new(BufReader::new(reader_stream)), writer: Mutex::new(stream) },
+                    packet,
+                    owner_pid: AtomicU64::new(owner_pid),
+                });
+                Value::vec(vec![Value::keyword("ok"), Value::socket(cid)])
+            }
+            Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+        },
+        _ => Value::vec(vec![Value::keyword("error"), Value::keyword("einval")]),
+    }
+}
+
+pub fn net_connect_unix(path: &str, packet: PacketMode, owner_pid: u64) -> Value {
+    match UnixStream::connect(path) {
+        Ok(stream) => {
+            let reader_stream = match stream.try_clone() {
+                Ok(s) => s,
+                Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            };
+            let id = procs().insert_socket(SocketHandle {
+                inner: SocketInner::UnixStream { reader: Mutex::new(BufReader::new(reader_stream)), writer: Mutex::new(stream) },
+                packet,
+                owner_pid: AtomicU64::new(owner_pid),
+            });
+            Value::vec(vec![Value::keyword("ok"), Value::socket(id)])
+        }
+        Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+    }
+}
+
+pub fn net_connect_tcp(host: &str, port: u16, packet: PacketMode, owner_pid: u64) -> Value {
+    match TcpStream::connect((host, port)) {
+        Ok(stream) => {
+            let reader_stream = match stream.try_clone() {
+                Ok(s) => s,
+                Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            };
+            let id = procs().insert_socket(SocketHandle {
+                inner: SocketInner::TcpStream { reader: Mutex::new(BufReader::new(reader_stream)), writer: Mutex::new(stream) },
+                packet,
+                owner_pid: AtomicU64::new(owner_pid),
+            });
+            Value::vec(vec![Value::keyword("ok"), Value::socket(id)])
+        }
+        Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+    }
+}
+
+pub fn net_send(sock_id: u64, data: &[u8]) -> Value {
+    let Some(h) = procs().get_socket(sock_id) else {
+        return Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]);
+    };
+    let write_framed = |w: &mut dyn Write| -> std::io::Result<()> {
+        if h.packet == PacketMode::Packet4 {
+            let len = (data.len() as u32).to_be_bytes();
+            w.write_all(&len)?;
+        }
+        w.write_all(data)?;
+        w.flush()
+    };
+    let res = match &h.inner {
+        SocketInner::UnixStream { writer, .. } => {
+            let mut g = writer.lock().unwrap();
+            write_framed(&mut *g)
+        }
+        SocketInner::TcpStream { writer, .. } => {
+            let mut g = writer.lock().unwrap();
+            write_framed(&mut *g)
+        }
+        _ => return Value::vec(vec![Value::keyword("error"), Value::keyword("einval")]),
+    };
+    match res {
+        Ok(()) => Value::keyword("ok"),
+        Err(_) => Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]),
+    }
+}
+
+fn read_framed<R: BufRead>(reader: &mut R, mode: PacketMode, req_len: usize) -> std::io::Result<Option<Vec<u8>>> {
+    match mode {
+        PacketMode::Packet4 => {
+            let mut hdr = [0u8; 4];
+            match reader.read_exact(&mut hdr) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(e) => return Err(e),
+            }
+            let n = u32::from_be_bytes(hdr) as usize;
+            if n > 64 * 1024 * 1024 {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "packet too large"));
+            }
+            let mut body = vec![0u8; n];
+            reader.read_exact(&mut body)?;
+            Ok(Some(body))
+        }
+        PacketMode::Line => {
+            let mut line = Vec::new();
+            let n = reader.read_until(b'\n', &mut line)?;
+            if n == 0 {
+                return Ok(None);
+            }
+            Ok(Some(line))
+        }
+        PacketMode::Raw => {
+            if req_len > 0 {
+                let mut body = vec![0u8; req_len];
+                match reader.read_exact(&mut body) {
+                    Ok(()) => Ok(Some(body)),
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+                    Err(e) => Err(e),
+                }
+            } else {
+                let mut buf = [0u8; 8192];
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    Ok(None)
+                } else {
+                    Ok(Some(buf[..n].to_vec()))
+                }
+            }
+        }
+    }
+}
+
+pub fn net_recv(sock_id: u64, req_len: usize, timeout_ms: Option<u64>) -> Value {
+    let Some(h) = procs().get_socket(sock_id) else {
+        return Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]);
+    };
+    let dur = timeout_ms.map(Duration::from_millis);
+    let res = match &h.inner {
+        SocketInner::UnixStream { reader, .. } => {
+            let mut g = reader.lock().unwrap();
+            let _ = g.get_ref().set_read_timeout(dur);
+            read_framed(&mut *g, h.packet, req_len)
+        }
+        SocketInner::TcpStream { reader, .. } => {
+            let mut g = reader.lock().unwrap();
+            let _ = g.get_ref().set_read_timeout(dur);
+            read_framed(&mut *g, h.packet, req_len)
+        }
+        _ => return Value::vec(vec![Value::keyword("error"), Value::keyword("einval")]),
+    };
+    match res {
+        Ok(Some(bytes)) => {
+            let s = String::from_utf8_lossy(&bytes).into_owned();
+            Value::vec(vec![Value::keyword("ok"), Value::string(&s)])
+        }
+        Ok(None) => Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::WouldBlock
+                || e.kind() == std::io::ErrorKind::TimedOut =>
+        {
+            Value::vec(vec![Value::keyword("error"), Value::keyword("timeout")])
+        }
+        Err(_) => Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]),
+    }
+}
+
+pub fn net_close(sock_id: u64) -> Value {
+    if let Some(h) = procs().get_socket(sock_id) {
+        if let SocketInner::UnixStream { writer, .. } = &h.inner {
+            let g = writer.lock().unwrap();
+            let _ = g.shutdown(std::net::Shutdown::Both);
+        } else if let SocketInner::TcpStream { writer, .. } = &h.inner {
+            let g = writer.lock().unwrap();
+            let _ = g.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    procs().remove_socket(sock_id);
+    Value::keyword("ok")
+}
+
+// ============================================================================
+// 9. Glob / Wildcard Matching (`ec.fs/glob`)
+// ============================================================================
+
+fn glob_match_seg(pat: &str, text: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star_p, mut star_t) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+pub fn fs_glob(pattern: &str) -> Vec<String> {
+    let path = Path::new(pattern);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_pat = path.file_name().and_then(|s| s.to_str()).unwrap_or("*");
+    let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if glob_match_seg(file_pat, name) {
+                    out.push(entry.path().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn stat_to_map(meta: &fs::Metadata) -> Value {
+    let mut m = Value::empty_map();
+    let ftype = if meta.is_dir() {
+        Value::keyword("directory")
+    } else if meta.file_type().is_symlink() {
+        Value::keyword("symlink")
+    } else if meta.is_file() {
+        Value::keyword("regular")
+    } else {
+        Value::keyword("other")
+    };
+    let mtime_s = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    m = m.map_assoc(Value::keyword("size"), Value::int(meta.len() as i64));
+    m = m.map_assoc(Value::keyword("type"), ftype);
+    m = m.map_assoc(Value::keyword("mode"), Value::int(meta.mode() as i64));
+    m = m.map_assoc(Value::keyword("mtime"), Value::int(mtime_s));
+    m = m.map_assoc(Value::keyword("ctime"), Value::int(meta.ctime()));
+    m = m.map_assoc(Value::keyword("uid"), Value::int(meta.uid() as i64));
+    m = m.map_assoc(Value::keyword("gid"), Value::int(meta.gid() as i64));
+    m
+}
+
+// ============================================================================
+// 10. Unified Enchant-Native Primitive Dispatcher (`ec.*`)
+// ============================================================================
+
+/// Execute any `ec.*` native capability primitive.
+/// Returns `Ok(Some(val))` if handled, `Ok(None)` if not an `ec.*` primitive,
+/// or `Err(msg)` on runtime error (convertible to Enchant exception by caller).
+pub fn dispatch_ec_native(
+    name: &str,
+    args: &[Value],
+    self_pid: u64,
+) -> Result<Option<Value>, String> {
+    if !name.starts_with("ec.") {
+        return Ok(None);
+    }
+    let res = match name {
+        // ── ec.sys/* ─────────────────────────────────────────────────
+        "ec.sys/env" => {
+            let k = value_to_string_loose(&args[0]);
+            match std::env::var(&k) {
+                Ok(v) => Value::string(&v),
+                Err(_) => args.get(1).cloned().unwrap_or_else(Value::nil),
+            }
+        }
+        "ec.sys/fetch-env!" => {
+            let k = value_to_string_loose(&args[0]);
+            match std::env::var(&k) {
+                Ok(v) => Value::string(&v),
+                Err(_) => return Err(format!("could not fetch environment variable \"{}\"", k)),
+            }
+        }
+        "ec.sys/envs" => {
+            let mut m = Value::empty_map();
+            for (k, v) in std::env::vars() {
+                m = m.map_assoc(Value::string(&k), Value::string(&v));
+            }
+            m
+        }
+        "ec.sys/argv" => {
+            let av: Vec<Value> = get_script_argv().into_iter().map(|s| Value::string(&s)).collect();
+            Value::vec(av)
+        }
+        "ec.sys/cwd" => {
+            let p = std::env::current_dir().map_err(|e| e.to_string())?;
+            Value::string(&p.to_string_lossy())
+        }
+        "ec.sys/find-exec" => {
+            let prog = value_to_string_loose(&args[0]);
+            if prog.contains('/') {
+                let p = Path::new(&prog);
+                if p.is_file() {
+                    Value::string(&prog)
+                } else {
+                    Value::nil()
+                }
+            } else {
+                let path_var = std::env::var("PATH").unwrap_or_default();
+                let mut found = Value::nil();
+                for dir in path_var.split(':') {
+                    let cand = Path::new(dir).join(&prog);
+                    if cand.is_file() {
+                        if let Ok(m) = fs::metadata(&cand) {
+                            if (m.mode() & 0o111) != 0 {
+                                found = Value::string(&cand.to_string_lossy());
+                                break;
+                            }
+                        }
+                    }
+                }
+                found
+            }
+        }
+        "ec.sys/cmd" => {
+            let prog = value_to_string_loose(&args[0]);
+            let mut cmd_args: Vec<String> = Vec::new();
+            if let Some(a1) = args.get(1) {
+                if let Some(h) = a1.as_heap() {
+                    if let HeapPayload::Vec(xs) = &h.payload {
+                        cmd_args = xs.iter().map(value_to_string_loose).collect();
+                    } else if let HeapPayload::Cons(_, _) = &h.payload {
+                        let mut cur = a1.clone();
+                        while let Some(ch) = cur.as_heap() {
+                            if let HeapPayload::Cons(hd, tl) = &ch.payload {
+                                cmd_args.push(value_to_string_loose(hd));
+                                cur = tl.clone();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let mut command = Command::new(&prog);
+            command.args(&cmd_args);
+            let mut merge_stderr = false;
+            if let Some(opts) = args.get(2) {
+                if opts.map_get(&Value::keyword("stderr_to_stdout")).is_truthy() {
+                    merge_stderr = true;
+                }
+                let cd = opts.map_get(&Value::keyword("cd"));
+                if !cd.is_nil() {
+                    command.current_dir(value_to_string_loose(&cd));
+                }
+                let env_val = opts.map_get(&Value::keyword("env"));
+                if !env_val.is_nil() {
+                    if let Some(h) = env_val.as_heap() {
+                        match &h.payload {
+                            HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                                for (k, v) in env_val.map_entries() {
+                                    if v.is_nil() {
+                                        command.env_remove(value_to_string_loose(&k));
+                                    } else {
+                                        command.env(value_to_string_loose(&k), value_to_string_loose(&v));
+                                    }
+                                }
+                            }
+                            HeapPayload::Vec(xs) => {
+                                for pair in xs {
+                                    if let Some(ph) = pair.as_heap() {
+                                        let slice_opt: Option<&[Value]> = match &ph.payload {
+                                            HeapPayload::Vec(kv) => Some(kv.as_slice()),
+                                            HeapPayload::Tuple(kv) => Some(kv.as_ref()),
+                                            _ => None,
+                                        };
+                                        if let Some(kv) = slice_opt {
+                                            if kv.len() >= 2 {
+                                                let k = value_to_string_loose(&kv[0]);
+                                                if kv[1].is_nil() {
+                                                    command.env_remove(&k);
+                                                } else {
+                                                    command.env(&k, value_to_string_loose(&kv[1]));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let out = command.output().map_err(|e| format!("ec.sys/cmd({}): {}", prog, e))?;
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            if merge_stderr && !out.stderr.is_empty() {
+                text.push_str(&String::from_utf8_lossy(&out.stderr));
+            }
+            let code = out.status.code().unwrap_or(-1) as i64;
+            Value::vec(vec![Value::string(&text), Value::int(code)])
+        }
+        "ec.sys/exit" => {
+            let code = args.first().and_then(|v| v.as_int()).unwrap_or(0) as i32;
+            std::process::exit(code);
+        }
+        "ec.sys/write-out" => {
+            let s = value_to_string_loose(&args[0]);
+            print!("{}", s);
+            let _ = std::io::stdout().flush();
+            Value::keyword("ok")
+        }
+        "ec.sys/write-err" => {
+            let s = value_to_string_loose(&args[0]);
+            eprint!("{}", s);
+            let _ = std::io::stderr().flush();
+            Value::keyword("ok")
+        }
+        "ec.sys/unique-id" => Value::int(next_unique_int()),
+
+        // ── ec.fs/* ──────────────────────────────────────────────────
+        "ec.fs/read" => {
+            let p = value_to_string_loose(&args[0]);
+            let bytes = fs::read(&p).map_err(|e| format!("ec.fs/read({}): {}", p, e))?;
+            match String::from_utf8(bytes) {
+                Ok(s) => Value::string(&s),
+                Err(e) => Value::bytes(&e.into_bytes()),
+            }
+        }
+        "ec.fs/write" => {
+            let p = value_to_string_loose(&args[0]);
+            let data = value_bytes(&args[1]);
+            fs::write(&p, &data).map_err(|e| format!("ec.fs/write({}): {}", p, e))?;
+            Value::keyword("ok")
+        }
+        "ec.fs/append" => {
+            let p = value_to_string_loose(&args[0]);
+            let data = value_bytes(&args[1]);
+            let mut f = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&p)
+                .map_err(|e| format!("ec.fs/append({}): {}", p, e))?;
+            f.write_all(&data).map_err(|e| e.to_string())?;
+            Value::keyword("ok")
+        }
+        "ec.fs/exists?" => Value::bool(Path::new(&value_to_string_loose(&args[0])).exists()),
+        "ec.fs/dir?" => Value::bool(Path::new(&value_to_string_loose(&args[0])).is_dir()),
+        "ec.fs/file?" => Value::bool(Path::new(&value_to_string_loose(&args[0])).is_file()),
+        "ec.fs/ls" => {
+            let p = value_to_string_loose(&args[0]);
+            let mut names: Vec<String> = fs::read_dir(&p)
+                .map_err(|e| format!("ec.fs/ls({}): {}", p, e))?
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            Value::vec(names.into_iter().map(|s| Value::string(&s)).collect())
+        }
+        "ec.fs/mkdir-p" => {
+            let p = value_to_string_loose(&args[0]);
+            fs::create_dir_all(&p).map_err(|e| format!("ec.fs/mkdir-p({}): {}", p, e))?;
+            Value::keyword("ok")
+        }
+        "ec.fs/rm" => {
+            let p = value_to_string_loose(&args[0]);
+            match fs::remove_file(&p) {
+                Ok(()) => Value::keyword("ok"),
+                Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            }
+        }
+        "ec.fs/rename" => {
+            let src = value_to_string_loose(&args[0]);
+            let dst = value_to_string_loose(&args[1]);
+            match fs::rename(&src, &dst) {
+                Ok(()) => Value::keyword("ok"),
+                Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            }
+        }
+        "ec.fs/stat" => {
+            let p = value_to_string_loose(&args[0]);
+            match fs::metadata(&p) {
+                Ok(m) => Value::vec(vec![Value::keyword("ok"), stat_to_map(&m)]),
+                Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            }
+        }
+        "ec.fs/lstat" => {
+            let p = value_to_string_loose(&args[0]);
+            match fs::symlink_metadata(&p) {
+                Ok(m) => Value::vec(vec![Value::keyword("ok"), stat_to_map(&m)]),
+                Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            }
+        }
+        "ec.fs/read-link" => {
+            let p = value_to_string_loose(&args[0]);
+            match fs::read_link(&p) {
+                Ok(t) => Value::vec(vec![Value::keyword("ok"), Value::string(&t.to_string_lossy())]),
+                Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            }
+        }
+        "ec.fs/symlink" => {
+            let target = value_to_string_loose(&args[0]);
+            let link = value_to_string_loose(&args[1]);
+            match std::os::unix::fs::symlink(&target, &link) {
+                Ok(()) => Value::keyword("ok"),
+                Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            }
+        }
+        "ec.fs/chmod" => {
+            let p = value_to_string_loose(&args[0]);
+            let mode = args[1].as_int().unwrap_or(0o644) as u32;
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode))
+                .map_err(|e| format!("ec.fs/chmod({}): {}", p, e))?;
+            Value::keyword("ok")
+        }
+        "ec.fs/read-lines" => {
+            let p = value_to_string_loose(&args[0]);
+            let text = fs::read_to_string(&p).map_err(|e| format!("ec.fs/read-lines({}): {}", p, e))?;
+            let lines: Vec<Value> = text.split_inclusive('\n').map(Value::string).collect();
+            Value::vec(lines)
+        }
+        "ec.fs/glob" => {
+            let pat = value_to_string_loose(&args[0]);
+            Value::vec(fs_glob(&pat).into_iter().map(|s| Value::string(&s)).collect())
+        }
+        "ec.fs/expand-path" => {
+            let p = value_to_string_loose(&args[0]);
+            let base = args.get(1).map(value_to_string_loose);
+            let expanded = expand_path_native(&p, base.as_deref());
+            Value::string(&expanded)
+        }
+
+        // ── ec.str/* ─────────────────────────────────────────────────
+        "ec.str/trim" => Value::string(value_to_string_loose(&args[0]).trim()),
+        "ec.str/trim-left" => Value::string(value_to_string_loose(&args[0]).trim_start()),
+        "ec.str/trim-right" => Value::string(value_to_string_loose(&args[0]).trim_end()),
+        "ec.str/downcase" => Value::string(&value_to_string_loose(&args[0]).to_lowercase()),
+        "ec.str/upcase" => Value::string(&value_to_string_loose(&args[0]).to_uppercase()),
+        "ec.str/starts-with?" => {
+            let s = value_to_string_loose(&args[0]);
+            let p = value_to_string_loose(&args[1]);
+            Value::bool(s.starts_with(&p))
+        }
+        "ec.str/ends-with?" => {
+            let s = value_to_string_loose(&args[0]);
+            let p = value_to_string_loose(&args[1]);
+            Value::bool(s.ends_with(&p))
+        }
+        "ec.str/contains?" => {
+            let s = value_to_string_loose(&args[0]);
+            let sub = value_to_string_loose(&args[1]);
+            Value::bool(s.contains(&sub))
+        }
+        "ec.str/index-of" => {
+            let s = value_to_string_loose(&args[0]);
+            let sub = value_to_string_loose(&args[1]);
+            let from_char = args.get(2).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let chars: Vec<char> = s.chars().collect();
+            if from_char > chars.len() {
+                Value::nil()
+            } else {
+                let tail: String = chars[from_char..].iter().collect();
+                if let Some(byte_idx) = tail.find(&sub) {
+                    let char_off = tail[..byte_idx].chars().count();
+                    Value::int((from_char + char_off) as i64)
+                } else {
+                    Value::nil()
+                }
+            }
+        }
+        "ec.str/last-index-of" => {
+            let s = value_to_string_loose(&args[0]);
+            let sub = value_to_string_loose(&args[1]);
+            if let Some(byte_idx) = s.rfind(&sub) {
+                Value::int(s[..byte_idx].chars().count() as i64)
+            } else {
+                Value::nil()
+            }
+        }
+        "ec.str/split" => {
+            let s = value_to_string_loose(&args[0]);
+            if args.len() == 1 {
+                let parts: Vec<Value> = s.split_whitespace().map(Value::string).collect();
+                Value::vec(parts)
+            } else if let Some(pat) = args[1].as_regex() {
+                let re = get_or_compile_regex(pat, "")?;
+                let limit = args.get(2).and_then(|v| v.as_int()).map(|n| n as usize);
+                Value::vec(re.split(&s, limit).into_iter().map(|p| Value::string(&p)).collect())
+            } else {
+                let sep = value_to_string_loose(&args[1]);
+                let trim = args
+                    .get(2)
+                    .map(|o| o.map_get(&Value::keyword("trim")).is_truthy())
+                    .unwrap_or(false);
+                let parts_lim = args
+                    .get(2)
+                    .and_then(|o| o.map_get(&Value::keyword("parts")).as_int())
+                    .map(|n| n as usize);
+                let raw: Vec<String> = if let Some(n) = parts_lim {
+                    s.splitn(n, &sep).map(|x| x.to_string()).collect()
+                } else if sep.is_empty() {
+                    s.chars().map(|c| c.to_string()).collect()
+                } else {
+                    s.split(&sep).map(|x| x.to_string()).collect()
+                };
+                let vals: Vec<Value> = raw
+                    .into_iter()
+                    .filter(|p| !trim || !p.is_empty())
+                    .map(|p| Value::string(&p))
+                    .collect();
+                Value::vec(vals)
+            }
+        }
+        "ec.str/replace" => {
+            let s = value_to_string_loose(&args[0]);
+            let rep = value_to_string_loose(&args[2]);
+            if let Some(pat) = args[1].as_regex() {
+                let re = get_or_compile_regex(pat, "")?;
+                let global = args
+                    .get(3)
+                    .map(|o| !o.map_get(&Value::keyword("global")).as_bool().unwrap_or(true) == false)
+                    .unwrap_or(true);
+                Value::string(&re.replace(&s, &rep, global))
+            } else {
+                let pat = value_to_string_loose(&args[1]);
+                Value::string(&s.replace(&pat, &rep))
+            }
+        }
+        "ec.str/byte-size" => Value::int(value_bytes(&args[0]).len() as i64),
+        "ec.str/length" => Value::int(value_to_string_loose(&args[0]).chars().count() as i64),
+        "ec.str/codepoints" => {
+            let s = value_to_string_loose(&args[0]);
+            let cps: Vec<Value> = s.chars().map(|c| Value::int(c as i64)).collect();
+            Value::list_from_slice(&cps)
+        }
+        "ec.str/graphemes" => {
+            let s = value_to_string_loose(&args[0]);
+            let gs: Vec<Value> = s.chars().map(|c| Value::string(&c.to_string())).collect();
+            Value::vec(gs)
+        }
+        "ec.str/subs" => {
+            let s = value_to_string_loose(&args[0]);
+            let chars: Vec<char> = s.chars().collect();
+            let start = args[1].as_int().unwrap_or(0).clamp(0, chars.len() as i64) as usize;
+            let end = args
+                .get(2)
+                .and_then(|v| v.as_int())
+                .unwrap_or(chars.len() as i64)
+                .clamp(start as i64, chars.len() as i64) as usize;
+            let sub: String = chars[start..end].iter().collect();
+            Value::string(&sub)
+        }
+        "ec.str/slice" => {
+            let s = value_to_string_loose(&args[0]);
+            let chars: Vec<char> = s.chars().collect();
+            let len = chars.len() as i64;
+            let mut start = args[1].as_int().unwrap_or(0);
+            if start < 0 {
+                start = (len + start).max(0);
+            }
+            let take = args.get(2).and_then(|v| v.as_int()).unwrap_or(len - start).max(0);
+            let s_idx = (start as usize).min(chars.len());
+            let e_idx = (s_idx + take as usize).min(chars.len());
+            let sub: String = chars[s_idx..e_idx].iter().collect();
+            Value::string(&sub)
+        }
+        "ec.str/last" => {
+            let s = value_to_string_loose(&args[0]);
+            match s.chars().last() {
+                Some(c) => Value::string(&c.to_string()),
+                None => Value::nil(),
+            }
+        }
+        "ec.str/parse-int" => {
+            let s = value_to_string_loose(&args[0]);
+            let trimmed = s.trim();
+            let base = args.get(1).and_then(|v| v.as_int()).unwrap_or(10) as u32;
+            let mut end = 0;
+            let bytes = trimmed.as_bytes();
+            if !bytes.is_empty() && (bytes[0] == b'-' || bytes[0] == b'+') {
+                end = 1;
+            }
+            while end < bytes.len() && (bytes[end] as char).is_digit(base) {
+                end += 1;
+            }
+            if end == 0 || (end == 1 && (bytes[0] == b'-' || bytes[0] == b'+')) {
+                Value::keyword("error")
+            } else {
+                match i64::from_str_radix(&trimmed[..end], base) {
+                    Ok(n) => Value::tuple(vec![Value::int(n), Value::string(&trimmed[end..])]),
+                    Err(_) => Value::keyword("error"),
+                }
+            }
+        }
+        "ec.str/parse-float" => {
+            let s = value_to_string_loose(&args[0]);
+            match s.trim().parse::<f64>() {
+                Ok(f) => Value::float(f),
+                Err(_) => Value::nil(),
+            }
+        }
+
+        // ── ec.re/* ──────────────────────────────────────────────────
+        "ec.re/compile" => {
+            let pat = value_to_string_loose(&args[0]);
+            let opts = args.get(1).map(value_to_string_loose).unwrap_or_default();
+            let full = if opts.is_empty() {
+                pat
+            } else {
+                format!("(?{}){}", opts, pat)
+            };
+            let _ = get_or_compile_regex(&full, "")?;
+            Value::regex(&full)
+        }
+        "ec.re/match?" => {
+            let pat = args[0]
+                .as_regex()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| value_to_string_loose(&args[0]));
+            let text = value_to_string_loose(&args[1]);
+            let re = get_or_compile_regex(&pat, "")?;
+            Value::bool(re.is_match(&text))
+        }
+        "ec.re/find" => {
+            let pat = args[0]
+                .as_regex()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| value_to_string_loose(&args[0]));
+            let text = value_to_string_loose(&args[1]);
+            let re = get_or_compile_regex(&pat, "")?;
+            match re.find_first(&text) {
+                None => Value::nil(),
+                Some(caps) => Value::vec(
+                    caps.into_iter()
+                        .map(|c| c.map(|s| Value::string(&s)).unwrap_or_else(Value::nil))
+                        .collect(),
+                ),
+            }
+        }
+        "ec.re/scan" => {
+            let pat = args[0]
+                .as_regex()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| value_to_string_loose(&args[0]));
+            let text = value_to_string_loose(&args[1]);
+            let re = get_or_compile_regex(&pat, "")?;
+            let rows: Vec<Value> = re
+                .scan(&text)
+                .into_iter()
+                .map(|caps| {
+                    Value::vec(
+                        caps.into_iter()
+                            .map(|c| c.map(|s| Value::string(&s)).unwrap_or_else(Value::nil))
+                            .collect(),
+                    )
+                })
+                .collect();
+            Value::vec(rows)
+        }
+        "ec.re/replace" => {
+            let pat = args[0]
+                .as_regex()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| value_to_string_loose(&args[0]));
+            let text = value_to_string_loose(&args[1]);
+            let rep = value_to_string_loose(&args[2]);
+            let global = args.get(3).and_then(|v| v.as_bool()).unwrap_or(true);
+            let re = get_or_compile_regex(&pat, "")?;
+            Value::string(&re.replace(&text, &rep, global))
+        }
+        "ec.re/split" => {
+            let pat = args[0]
+                .as_regex()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| value_to_string_loose(&args[0]));
+            let text = value_to_string_loose(&args[1]);
+            let limit = args.get(2).and_then(|v| v.as_int()).map(|n| n as usize);
+            let re = get_or_compile_regex(&pat, "")?;
+            Value::vec(re.split(&text, limit).into_iter().map(|s| Value::string(&s)).collect())
+        }
+
+        // ── ec.json/* ────────────────────────────────────────────────
+        "ec.json/encode" => Value::string(&json_encode(&args[0])?),
+        "ec.json/decode" => json_decode(&value_to_string_loose(&args[0]))?,
+
+        // ── ec.crypto/* ──────────────────────────────────────────────
+        "ec.crypto/sha256" => {
+            let digest = Sha256::digest(&value_bytes(&args[0]));
+            Value::bytes(&digest)
+        }
+        "ec.crypto/hash-init" => {
+            let id = NEXT_HASH_ID.fetch_add(1, Ordering::Relaxed);
+            HASH_STATES
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap()
+                .insert(id, Sha256::new());
+            Value::reference(id)
+        }
+        "ec.crypto/hash-update" => {
+            let id = args[0].as_ref_id().ok_or("ec.crypto/hash-update expects hash state ref")?;
+            let bytes = value_bytes(&args[1]);
+            let mut map = HASH_STATES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+            let st = map.get_mut(&id).ok_or("unknown hash state")?;
+            st.update(&bytes);
+            args[0].clone()
+        }
+        "ec.crypto/hash-final" => {
+            let id = args[0].as_ref_id().ok_or("ec.crypto/hash-final expects hash state ref")?;
+            let st = HASH_STATES
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap()
+                .remove(&id)
+                .ok_or("unknown hash state")?;
+            Value::bytes(&st.finalize())
+        }
+        "ec.crypto/hex-encode" => {
+            let lower = args
+                .get(1)
+                .and_then(|v| v.as_atom())
+                .map(|a| atom_name(a) != "upper")
+                .unwrap_or(true);
+            Value::string(&hex_encode(&value_bytes(&args[0]), lower))
+        }
+        "ec.crypto/b64-encode" => Value::string(&b64_encode(&value_bytes(&args[0]))),
+        "ec.crypto/b64-decode" => {
+            let bytes = b64_decode(&value_to_string_loose(&args[0]))?;
+            match String::from_utf8(bytes) {
+                Ok(s) => Value::string(&s),
+                Err(e) => Value::bytes(&e.into_bytes()),
+            }
+        }
+        "ec.crypto/phash" => {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            args[0].hash(&mut hasher);
+            let h = hasher.finish();
+            let range = args.get(1).and_then(|v| v.as_int()).unwrap_or(1 << 27) as u64;
+            Value::int((h % range.max(1)) as i64)
+        }
+
+        // ── ec.time/* ────────────────────────────────────────────────
+        "ec.time/unix-now" => {
+            let unit = args
+                .first()
+                .and_then(|v| v.as_atom())
+                .map(atom_name)
+                .unwrap_or_else(|| "second".into());
+            Value::int(scale_ns(system_ns(), &unit))
+        }
+        "ec.time/monotonic" => {
+            let unit = args
+                .first()
+                .and_then(|v| v.as_atom())
+                .map(atom_name)
+                .unwrap_or_else(|| "millisecond".into());
+            Value::int(scale_ns(monotonic_ns(), &unit))
+        }
+        "ec.time/from-unix" => {
+            let n = args[0].as_int().unwrap_or(0);
+            let unit = args
+                .get(1)
+                .and_then(|v| v.as_atom())
+                .map(atom_name)
+                .unwrap_or_else(|| "second".into());
+            Value::vec(vec![Value::keyword("ok"), datetime_map_from_unix(n, &unit)])
+        }
+        "ec.time/to-unix" => {
+            let unit = args
+                .get(1)
+                .and_then(|v| v.as_atom())
+                .map(atom_name)
+                .unwrap_or_else(|| "second".into());
+            Value::int(datetime_to_unix(&args[0], &unit))
+        }
+        "ec.time/from-iso8601" => match parse_iso8601(&value_to_string_loose(&args[0])) {
+            Ok((dt, off)) => Value::vec(vec![Value::keyword("ok"), dt, Value::int(off)]),
+            Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e)]),
+        },
+        "ec.time/strftime" => {
+            let fmt = value_to_string_loose(&args[1]);
+            Value::string(&strftime(&args[0], &fmt))
+        }
+
+        // ── ec.table/* ───────────────────────────────────────────────
+        "ec.table/new" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            tables().create(name);
+            Value::keyword(&atom_name(name))
+        }
+        "ec.table/whereis" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            match tables().whereis(name) {
+                Some(id) => Value::keyword(&atom_name(id)),
+                None => Value::keyword("undefined"),
+            }
+        }
+        "ec.table/get" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            tables()
+                .get(name, &args[1])
+                .unwrap_or_else(|| args.get(2).cloned().unwrap_or_else(Value::nil))
+        }
+        "ec.table/put" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            Value::bool(tables().put(name, args[1].clone(), args[2].clone()))
+        }
+        "ec.table/delete" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            Value::bool(tables().delete(name, &args[1]))
+        }
+        "ec.table/entries" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            let rows: Vec<Value> = tables()
+                .entries(name)
+                .into_iter()
+                .map(|(k, v)| Value::tuple(vec![k, v]))
+                .collect();
+            Value::vec(rows)
+        }
+
+        // ── ec.proc/* (non-spawn primitives; `ec.proc/spawn` handled in EvalRuntime) ─
+        "ec.proc/self" => Value::pid(self_pid),
+        "ec.proc/pid?" => Value::bool(args[0].as_pid().is_some()),
+        "ec.proc/ref?" => Value::bool(args[0].as_ref_id().is_some()),
+        "ec.proc/make-ref" => Value::reference(procs().make_ref()),
+        "ec.proc/send" => procs().send(&args[0], args[1].clone()),
+        "ec.proc/send-after" => {
+            let target = args[0].clone();
+            let msg = args[1].clone();
+            let ms = args[2].as_int().unwrap_or(0).max(0) as u64;
+            Value::reference(procs().send_after(target, msg, ms))
+        }
+        "ec.proc/sleep" => {
+            let ms = args[0].as_int().unwrap_or(0).max(0) as u64;
+            if ms > 0 {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+            Value::keyword("ok")
+        }
+        "ec.proc/register" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            let pid = args[1].as_pid().unwrap_or(self_pid);
+            Value::bool(procs().register(name, pid))
+        }
+        "ec.proc/whereis" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            match procs().whereis(name) {
+                Some(p) => Value::pid(p),
+                None => Value::nil(),
+            }
+        }
+        "ec.proc/alive?" => {
+            let alive = args[0].as_pid().map(|p| procs().is_alive(p)).unwrap_or(false);
+            Value::bool(alive)
+        }
+        "ec.proc/monitor" => {
+            let target = args[0].as_pid().or_else(|| args[0].as_atom().and_then(|a| procs().whereis(a))).unwrap_or(0);
+            Value::reference(procs().monitor(self_pid, target))
+        }
+        "ec.proc/demonitor" => {
+            if let Some(r) = args[0].as_ref_id() {
+                procs().demonitor(r);
+            }
+            Value::bool(true)
+        }
+        "ec.proc/exit" => {
+            if let Some(pid) = args[0].as_pid() {
+                let reason = args.get(1).cloned().unwrap_or_else(|| Value::keyword("normal"));
+                procs().finish_pid(pid, reason);
+            }
+            Value::bool(true)
+        }
+        "ec.proc/pdict-get" => {
+            if let Some(mb) = procs().mailbox(self_pid) {
+                mb.pdict
+                    .lock()
+                    .unwrap()
+                    .get(&args[0])
+                    .cloned()
+                    .unwrap_or_else(|| args.get(1).cloned().unwrap_or_else(Value::nil))
+            } else {
+                Value::nil()
+            }
+        }
+        "ec.proc/pdict-put" => {
+            if let Some(mb) = procs().mailbox(self_pid) {
+                mb.pdict
+                    .lock()
+                    .unwrap()
+                    .insert(args[0].clone(), args[1].clone())
+                    .unwrap_or_else(Value::nil)
+            } else {
+                Value::nil()
+            }
+        }
+        "ec.proc/pdict-delete" => {
+            if let Some(mb) = procs().mailbox(self_pid) {
+                mb.pdict
+                    .lock()
+                    .unwrap()
+                    .remove(&args[0])
+                    .unwrap_or_else(Value::nil)
+            } else {
+                Value::nil()
+            }
+        }
+        "ec.proc/port-open" => {
+            let exe = value_to_string_loose(&args[0]);
+            let mut pargs = Vec::new();
+            if let Some(av) = args.get(1) {
+                if let Some(h) = av.as_heap() {
+                    if let HeapPayload::Vec(xs) = &h.payload {
+                        pargs = xs.iter().map(value_to_string_loose).collect();
+                    }
+                }
+            }
+            let packet = parse_packet_mode(args.get(2));
+            let pid = procs().open_port(self_pid, &exe, &pargs, packet)?;
+            Value::port(pid)
+        }
+        "ec.proc/port-send" => {
+            let id = args[0].as_port().ok_or("ec.proc/port-send expects port")?;
+            procs().port_command(id, &value_bytes(&args[1]))?;
+            Value::bool(true)
+        }
+        "ec.proc/port-close" => {
+            if let Some(id) = args[0].as_port() {
+                procs().port_close(id);
+            }
+            Value::bool(true)
+        }
+
+        // ── ec.net/* ─────────────────────────────────────────────────
+        "ec.net/listen-unix" => {
+            let path = value_to_string_loose(&args[0]);
+            let packet = parse_packet_mode(args.get(1));
+            net_listen_unix(&path, packet, self_pid)
+        }
+        "ec.net/listen-tcp" => {
+            let host = value_to_string_loose(&args[0]);
+            let port = args[1].as_int().unwrap_or(0) as u16;
+            let packet = parse_packet_mode(args.get(2));
+            net_listen_tcp(&host, port, packet, self_pid)
+        }
+        "ec.net/accept" => {
+            let id = args[0].as_socket().ok_or("ec.net/accept expects socket")?;
+            net_accept(id, self_pid)
+        }
+        "ec.net/connect-unix" => {
+            let path = value_to_string_loose(&args[0]);
+            let packet = parse_packet_mode(args.get(1));
+            net_connect_unix(&path, packet, self_pid)
+        }
+        "ec.net/connect-tcp" => {
+            let host = value_to_string_loose(&args[0]);
+            let port = args[1].as_int().unwrap_or(0) as u16;
+            let packet = parse_packet_mode(args.get(2));
+            net_connect_tcp(&host, port, packet, self_pid)
+        }
+        "ec.net/send" => {
+            let id = args[0].as_socket().ok_or("ec.net/send expects socket")?;
+            net_send(id, &value_bytes(&args[1]))
+        }
+        "ec.net/recv" => {
+            let id = args[0].as_socket().ok_or("ec.net/recv expects socket")?;
+            let req_len = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let timeout = args.get(2).and_then(|v| v.as_int()).map(|n| n.max(0) as u64);
+            net_recv(id, req_len, timeout)
+        }
+        "ec.net/close" => {
+            if let Some(id) = args[0].as_socket() {
+                net_close(id)
+            } else {
+                Value::keyword("ok")
+            }
+        }
+        "ec.net/controlling-process" => {
+            if let (Some(id), Some(pid)) = (args[0].as_socket(), args[1].as_pid()) {
+                if let Some(h) = procs().get_socket(id) {
+                    h.owner_pid.store(pid, Ordering::Release);
+                }
+            }
+            Value::keyword("ok")
+        }
+
+        _ => return Ok(None),
+    };
+    Ok(Some(res))
+}
+
+fn expand_path_native(p: &str, base: Option<&str>) -> String {
+    let mut path = if let Some(rest) = p.strip_prefix("~/") {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+        PathBuf::from(home).join(rest)
+    } else if p == "~" {
+        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()))
+    } else {
+        let pb = PathBuf::from(p);
+        if pb.is_absolute() {
+            pb
+        } else {
+            let cwd = match base {
+                Some(b) => PathBuf::from(expand_path_native(b, None)),
+                None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+            };
+            cwd.join(pb)
+        }
+    };
+    // Lexical normalization (resolves `.` and `..` without failing on nonexistent paths)
+    let mut comps: Vec<std::ffi::OsString> = Vec::new();
+    let is_abs = path.is_absolute();
+    for c in path.components() {
+        use std::path::Component;
+        match c {
+            Component::RootDir => {}
+            Component::CurDir => {}
+            Component::ParentDir => {
+                comps.pop();
+            }
+            Component::Normal(seg) => comps.push(seg.to_os_string()),
+            Component::Prefix(pr) => comps.push(pr.as_os_str().to_os_string()),
+        }
+    }
+    path = if is_abs { PathBuf::from("/") } else { PathBuf::new() };
+    for seg in comps {
+        path.push(seg);
+    }
+    let s = path.to_string_lossy().into_owned();
+    if s.is_empty() { "/".into() } else { s }
+}

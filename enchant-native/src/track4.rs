@@ -526,9 +526,7 @@ pub fn cmd_track4(repo_root: &Path) -> Result<(), String> {
     let _ = sh_rt.eval_source(&sh_src)?;
     let src_val = crate::value::Value::string(&String::from_utf8_lossy(&sh_src));
     let compile_fn = sh_rt
-        .globals
-        .get(&crate::value::intern_atom("compile-source-to-js"))
-        .cloned()
+        .resolve_symbol(crate::value::intern_atom("compile-source-to-js"))
         .ok_or("missing compile-source in selfhost/compiler.ec")?;
 
     let t_s2 = Instant::now();

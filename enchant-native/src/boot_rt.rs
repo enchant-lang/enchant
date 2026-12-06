@@ -58,8 +58,8 @@ pub fn cmd_boot_core(core_bl_path: &Path) -> Result<(), String> {
         src.len(),
         loaded_ok,
         forms.len(),
-        rt.globals.len(),
-        rt.macros.len(),
+        rt.globals_len(),
+        rt.macros_len(),
         boot_ms,
         mem_boot.hwm_mb()
     );
@@ -245,7 +245,7 @@ pub fn cmd_boot_core(core_bl_path: &Path) -> Result<(), String> {
         "(ns demo.ext)\n(defn add10 [x] (+ x 10))\n(defn triple [x] (* x 3))\n",
     )
     .map_err(|e| e.to_string())?;
-    rt.load_paths.insert(0, tmp_ns_root.to_path_buf());
+    rt.add_load_path(tmp_ns_root.to_path_buf());
     run_gate(
         &mut rt,
         "18. Cross-file (require '[demo.ext :as :refer])",

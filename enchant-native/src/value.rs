@@ -253,6 +253,16 @@ pub enum HeapPayload {
     Reduced(Value),
     /// Persistent set value.
     Set(Vec<Value>),
+    /// Native Enchant actor PID (`ec.proc/spawn`, `ec.proc/self`).
+    Pid(u64),
+    /// Unique opaque reference (`ec.proc/make-ref`, monitor ref, timer ref).
+    Ref(u64),
+    /// OS executable port handle (`ec.proc/port-open`).
+    Port(u64),
+    /// Native AF_UNIX or TCP socket handle (`ec.net/listen`, `ec.net/connect`).
+    Socket(u64),
+    /// Compiled Enchant regex pattern (`#"..."`, `ec.re/compile`).
+    Regex(Arc<String>),
 }
 
 pub enum LazyState {
@@ -424,6 +434,8 @@ impl Hasher for FnvHasher {
 
 #[repr(transparent)]
 pub struct Value(u64);
+
+
 
 unsafe impl Send for Value {}
 unsafe impl Sync for Value {}
@@ -603,6 +615,107 @@ impl Value {
 
     pub fn set(items: Vec<Value>) -> Self {
         Self::alloc(HeapPayload::Set(items))
+    }
+
+    pub fn pid(id: u64) -> Self {
+        Self::alloc(HeapPayload::Pid(id))
+    }
+
+    pub fn as_pid(&self) -> Option<u64> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Pid(id) = h.payload {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub fn reference(id: u64) -> Self {
+        Self::alloc(HeapPayload::Ref(id))
+    }
+
+    pub fn as_ref_id(&self) -> Option<u64> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Ref(id) = h.payload {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub fn port(id: u64) -> Self {
+        Self::alloc(HeapPayload::Port(id))
+    }
+
+    pub fn as_port(&self) -> Option<u64> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Port(id) = h.payload {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub fn socket(id: u64) -> Self {
+        Self::alloc(HeapPayload::Socket(id))
+    }
+
+    pub fn as_socket(&self) -> Option<u64> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Socket(id) = h.payload {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub fn regex(pat: &str) -> Self {
+        Self::alloc(HeapPayload::Regex(Arc::new(pat.to_string())))
+    }
+
+    pub fn as_regex(&self) -> Option<&str> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Regex(pat) = &h.payload {
+                return Some(pat.as_str());
+            }
+        }
+        None
+    }
+
+    pub fn map_entries(&self) -> Vec<(Value, Value)> {
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::ChampMap(n) => {
+                    let mut out = Vec::with_capacity(n.count);
+                    n.collect_entries(&mut out);
+                    return out;
+                }
+                HeapPayload::ShapeMap { shape, values } => {
+                    return shape_keys(*shape)
+                        .into_iter()
+                        .zip(values.iter().cloned())
+                        .map(|(k, v)| (Value::atom(k), v))
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn map_contains_key(&self, k: &Value) -> bool {
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::ChampMap(n) => return n.get(&k.canonical_key()).is_some(),
+                HeapPayload::ShapeMap { shape, .. } => {
+                    if let Some(a) = k.as_atom() {
+                        return shape_keys(*shape).contains(&a);
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Q3 canonical map key (mirrors BEAM rt.bl `hash-key`):
@@ -963,7 +1076,17 @@ impl PartialEq for Value {
                 (HeapPayload::Vec(a), HeapPayload::Vec(b)) => a == b,
                 (HeapPayload::Cons(ah, at), HeapPayload::Cons(bh, bt)) => ah == bh && at == bt,
                 (HeapPayload::Decimal(a), HeapPayload::Decimal(b)) => a == b,
-                (HeapPayload::Set(a), HeapPayload::Set(b)) => a == b,
+                (HeapPayload::Bytes { buf: ba, start: sa, len: la }, HeapPayload::Bytes { buf: bb, start: sb, len: lb }) => {
+                    ba[*sa as usize..(*sa + *la) as usize] == bb[*sb as usize..(*sb + *lb) as usize]
+                }
+                (HeapPayload::Set(a), HeapPayload::Set(b)) => {
+                    a.len() == b.len() && a.iter().all(|x| b.contains(x))
+                }
+                (HeapPayload::Pid(a), HeapPayload::Pid(b)) => a == b,
+                (HeapPayload::Ref(a), HeapPayload::Ref(b)) => a == b,
+                (HeapPayload::Port(a), HeapPayload::Port(b)) => a == b,
+                (HeapPayload::Socket(a), HeapPayload::Socket(b)) => a == b,
+                (HeapPayload::Regex(a), HeapPayload::Regex(b)) => a == b,
                 (
                     HeapPayload::ShapeMap {
                         shape: sa,
@@ -974,6 +1097,18 @@ impl PartialEq for Value {
                         values: vb,
                     },
                 ) if sa == sb => va == vb,
+                (
+                    HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. },
+                    HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. },
+                ) => {
+                    if self.map_len() != other.map_len() {
+                        return false;
+                    }
+                    let entries = self.map_entries();
+                    entries.iter().all(|(k, v)| {
+                        other.map_contains_key(k) && &other.map_get(k) == v
+                    })
+                }
                 _ => false,
             },
             _ => false,
@@ -1052,6 +1187,26 @@ impl Hash for Value {
                 HeapPayload::Set(xs) => {
                     15u8.hash(state);
                     xs.len().hash(state);
+                }
+                HeapPayload::Pid(id) => {
+                    16u8.hash(state);
+                    id.hash(state);
+                }
+                HeapPayload::Ref(id) => {
+                    17u8.hash(state);
+                    id.hash(state);
+                }
+                HeapPayload::Port(id) => {
+                    18u8.hash(state);
+                    id.hash(state);
+                }
+                HeapPayload::Socket(id) => {
+                    19u8.hash(state);
+                    id.hash(state);
+                }
+                HeapPayload::Regex(pat) => {
+                    20u8.hash(state);
+                    pat.hash(state);
                 }
             }
         }
@@ -1166,6 +1321,11 @@ impl fmt::Display for Value {
                     }
                     write!(f, "}}")
                 }
+                HeapPayload::Pid(id) => write!(f, "#pid<{}>", id),
+                HeapPayload::Ref(id) => write!(f, "#ref<{}>", id),
+                HeapPayload::Port(id) => write!(f, "#port<{}>", id),
+                HeapPayload::Socket(id) => write!(f, "#socket<{}>", id),
+                HeapPayload::Regex(pat) => write!(f, "#\"{}\"", pat),
                 HeapPayload::Str { .. } => unreachable!(),
             }
         } else {

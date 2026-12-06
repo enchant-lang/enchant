@@ -349,7 +349,7 @@ pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
     let t_s1 = Instant::now();
     let mut sh_rt1 = EvalRuntime::new(true);
     sh_rt1.eval_source(selfhost_text.as_bytes())?;
-    let compile_fn1 = sh_rt1.globals[&crate::value::intern_atom("compile-source-to-js")].clone();
+    let compile_fn1 = sh_rt1.resolve_symbol(crate::value::intern_atom("compile-source-to-js")).unwrap();
     let stage2_val = sh_rt1.apply_value(&compile_fn1, &[Value::string(&selfhost_text)])?;
     let stage2_str = stage2_val.as_str_owned().unwrap();
     let s1_ms = t_s1.elapsed().as_secs_f64() * 1000.0;
@@ -357,7 +357,7 @@ pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
     let t_s2 = Instant::now();
     let mut sh_rt2 = EvalRuntime::new(true);
     sh_rt2.eval_source(selfhost_text.as_bytes())?;
-    let compile_fn2 = sh_rt2.globals[&crate::value::intern_atom("compile-source-to-js")].clone();
+    let compile_fn2 = sh_rt2.resolve_symbol(crate::value::intern_atom("compile-source-to-js")).unwrap();
     let stage3_val = sh_rt2.apply_value(&compile_fn2, &[Value::string(&selfhost_text)])?;
     let stage3_str = stage3_val.as_str_owned().unwrap();
     let s2_ms = t_s2.elapsed().as_secs_f64() * 1000.0;
