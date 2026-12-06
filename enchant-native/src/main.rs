@@ -12,6 +12,7 @@ mod actor;
 mod anf;
 mod aot_cmp;
 mod boot_rt;
+mod daemon;
 mod dispatch;
 mod ecidx;
 mod etf_cerl;
@@ -20,6 +21,7 @@ mod gpu_ptx;
 mod horizons;
 mod image;
 mod jit_cnp;
+mod jit_cnp_arm64;
 mod jit_x64;
 mod literate;
 mod lower_core;
@@ -785,6 +787,7 @@ fn main() {
                 }
             }
         }
+        "daemon" => daemon::cmd_daemon(&args[2..], Path::new(".")),
         "track3a" => track3a::cmd_track3a(Path::new(".")),
         "track3b" => aot_cmp::cmd_track3b(Path::new(".")),
         "track4" => track4::cmd_track4(Path::new(".")),

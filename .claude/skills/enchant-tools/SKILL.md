@@ -92,7 +92,13 @@ Catches in **< 1 ms** at **~3.6 MB RSS**:
 - **Fast syntax + ANF check (~9.4 MB HWM for 722 files):** `$EC check <paths...>`
 - **Static N+1 Datalog read lint (65 ms / 6.2 MB HWM for 295 files):** `$EC lint priv/lib/datom priv/std`
 - **Cross-namespace clone sweep (1.5 ms scan on 5,532 fns):** `$EC clones priv/boot priv/std`
-- **Boot real `priv/boot/core.bl` + 14 parity gates (206/206 forms, 1.3 ms, 4.75 MB HWM):** `$EC boot-core priv/boot/core.bl`
+- **Boot real `priv/boot/core.bl` + 20 parity gates (206/206 forms, 1.37 ms, 5.4 MB HWM — incl. `defprotocol`/`defrecord`, transducers, cross-file `require`, x86_64 dynamic C&P stencils & `aarch64` C&P backend):** `$EC boot-core priv/boot/core.bl`
+- **Persistent `epoll` HTTP + MCP JSON-RPC 2.0 Code-Intelligence Daemon (`http://127.0.0.1:7420`):**
+  ```sh
+  $EC daemon --port 7420 --index .enchant-cache/code.ecidx
+  # Endpoints: GET /health, GET /ask?q=...&k=8&pure=1, GET /impact?fn=..., POST /mcp (JSON-RPC 2.0)
+  $EC daemon --self-test   # verifies mmap safetensors + live HTTP + MCP in <5s
+  ```
 - **Track 3A verification (direct `datom_datalog` + `datom_vector` `rlib` + live `epoll` stackless actor HTTP/1.1):** `$EC track3a`
 - **Instant native CLI eval (boots 206/206 real `core.bl` forms in ~1.5 ms, ~4.8 MB HWM):** `$EC eval '(-> 10 (+ 5) (* 2))'`
 - **Track 3B verification (Option C Copy-and-Patch JIT — 6/6 sweep over `gcc -O3` in 45 us & 1,556 B):** `$EC track3b`

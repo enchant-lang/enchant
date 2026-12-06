@@ -50,6 +50,9 @@ pub struct EvalRuntime {
     pub user_fns: Vec<Rc<UserFn>>,
     pub macros: HashMap<AtomId, usize>,
     pub multimethods: HashMap<AtomId, (Value, Vec<(Value, Value)>)>, // name -> (dispatch_fn, [(val, impl_fn)])
+    pub protocols: HashMap<AtomId, HashMap<String, Value>>,
+    pub loaded_ns: std::collections::HashSet<String>,
+    pub load_paths: Vec<std::path::PathBuf>,
     pub current_ns: String,
     pub gensym_id: u64,
     pub macro_expansions: usize,
@@ -64,12 +67,118 @@ impl EvalRuntime {
             user_fns: Vec::with_capacity(512),
             macros: HashMap::with_capacity(128),
             multimethods: HashMap::new(),
+            protocols: HashMap::new(),
+            loaded_ns: std::collections::HashSet::new(),
+            load_paths: vec![std::path::PathBuf::from("priv/boot"), std::path::PathBuf::from("priv/std"), std::path::PathBuf::from("priv/lib"), std::path::PathBuf::from(".")],
             current_ns: "user".to_string(),
             gensym_id: 0,
             macro_expansions: 0,
             output_log: Vec::new(),
             silent,
         }
+    }
+
+    pub fn value_type_tag(v: &Value) -> String {
+        if v.is_nil() { return "nil".into(); }
+        if v.as_bool().is_some() { return "boolean".into(); }
+        if v.as_int().is_some() { return "int".into(); }
+        if v.as_float().is_some() { return "float".into(); }
+        if v.as_atom().is_some() { return "keyword".into(); }
+        if v.as_symbol().is_some() { return "symbol".into(); }
+        if v.is_short_str() { return "string".into(); }
+        if let Some(h) = v.as_heap() {
+            match &h.payload {
+                HeapPayload::Str { .. } => return "string".into(),
+                HeapPayload::Vec(_) => return "vector".into(),
+                HeapPayload::Cons(_, _) => return "list".into(),
+                HeapPayload::Set(_) => return "set".into(),
+                HeapPayload::BigInt(_) => return "int".into(),
+                HeapPayload::Decimal(_) => return "decimal".into(),
+                HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                    let t = v.map_get(&Value::keyword("__type"));
+                    if let Some(kw) = t.as_atom() {
+                        return atom_name(kw);
+                    }
+                    return "map".into();
+                }
+                _ => {}
+            }
+        }
+        "default".into()
+    }
+
+    pub fn load_namespace_file(&mut self, ns_name: &str, alias: Option<&str>, refers: &[String]) -> Result<(), String> {
+        let rel_base = ns_name.replace('.', "/");
+        let rel_alt = rel_base.replace('-', "_");
+        let mut found: Option<std::path::PathBuf> = None;
+        for root in &self.load_paths {
+            for rel in [&rel_base, &rel_alt] {
+                for ext in ["ec", "bl", "ec.org", "bl.org"] {
+                    let cand = root.join(format!("{}.{}", rel, ext));
+                    if cand.is_file() {
+                        found = Some(cand);
+                        break;
+                    }
+                }
+                if found.is_some() { break; }
+            }
+            if found.is_some() { break; }
+        }
+        let path = found.ok_or_else(|| format!("require: namespace `{}` not found in load_paths", ns_name))?;
+        let saved_ns = self.current_ns.clone();
+        if !self.loaded_ns.contains(ns_name) {
+            let src = crate::literate::load_source_bytes(&path)?;
+            let mut ra = ReaderArena::new();
+            let forms = Reader::read_all(&src, &mut ra).map_err(|e| e.msg)?;
+            let before_keys: std::collections::HashSet<AtomId> = self.globals.keys().copied().collect();
+            self.current_ns = ns_name.to_string();
+            let env = EnvFrame::default();
+            for fid in &forms {
+                let v = Self::form_to_value(&src, &ra, *fid);
+                let _ = self.eval_val(&v, &env)?;
+            }
+            // Register qualified `ns/name` bindings for all defs created while loading this file
+            let new_entries: Vec<(String, Value)> = self
+                .globals
+                .iter()
+                .filter(|(k, _)| !before_keys.contains(k))
+                .map(|(k, v)| (atom_name(*k), v.clone()))
+                .collect();
+            for (nm, val) in new_entries {
+                if !nm.contains('/') {
+                    self.globals.insert(intern_atom(&format!("{}/{}", ns_name, nm)), val);
+                }
+            }
+            self.loaded_ns.insert(ns_name.to_string());
+        }
+        self.current_ns = saved_ns;
+        // Register alias `alias/fn` and `:refer [fn ...]`
+        let prefix = format!("{}/", ns_name);
+        let ns_defs: Vec<(String, Value)> = self
+            .globals
+            .iter()
+            .filter_map(|(k, v)| {
+                let kn = atom_name(*k);
+                kn.strip_prefix(&prefix).map(|short| (short.to_string(), v.clone()))
+            })
+            .collect();
+        if let Some(al) = alias {
+            for (short, val) in &ns_defs {
+                self.globals.insert(intern_atom(&format!("{}/{}", al, short)), val.clone());
+            }
+        }
+        for r in refers {
+            if let Some((_, val)) = ns_defs.iter().find(|(short, _)| short == r) {
+                self.globals.insert(intern_atom(r), val.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_single_form(&self, src: &[u8]) -> Result<Value, String> {
+        let mut ra = ReaderArena::new();
+        let forms = Reader::read_all(src, &mut ra).map_err(|e| e.msg)?;
+        Ok(Self::form_to_value(src, &ra, forms[0]))
     }
 
     pub fn gensym(&mut self, prefix: &str) -> Value {
@@ -815,6 +924,159 @@ impl EvalRuntime {
                     }
                     return Ok(EvalFlow::Val(Value::nil()));
                 }
+                "defprotocol" => {
+                    // (defprotocol Name (method [this x] ...) ...)
+                    for item in &args[1..] {
+                        if let Some(mforms) = as_list_items(item) {
+                            if let Some(msym) = mforms.first().and_then(|v| v.as_symbol()) {
+                                self.protocols.entry(msym).or_default();
+                                self.globals.insert(msym, Value::symbol(&atom_name(msym)));
+                            }
+                        }
+                    }
+                    return Ok(EvalFlow::Val(args.first().cloned().unwrap_or_else(Value::nil)));
+                }
+                "defrecord" => {
+                    // (defrecord Name [f1 f2] Protocol (m [this ...] body) ...)
+                    let rname = args[0].as_symbol().map(atom_name).ok_or("defrecord expects name")?;
+                    let fields: Vec<String> = as_vec_items(&args[1])
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|v| v.as_symbol().map(atom_name))
+                        .collect();
+                    let type_kw = Value::keyword(&rname);
+                    // Build positional constructor `->Name` as an Enchant fn
+                    let params: Vec<Value> = fields.iter().map(|f| Value::symbol(f)).collect();
+                    let mut assoc_args = vec![Value::symbol("assoc"), Value::empty_map(), Value::keyword("__type"), type_kw.clone()];
+                    for f in &fields {
+                        assoc_args.push(Value::keyword(f));
+                        assoc_args.push(Value::symbol(f));
+                    }
+                    let ctor_body = vec![Value::list_from_slice(&assoc_args)];
+                    let ctor_uf = UserFn {
+                        name: Some(intern_atom(&format!("->{}", rname))),
+                        clauses: vec![FnClause { params: params.clone(), variadic: None, guard: None, body: ctor_body }],
+                        env: env.clone(),
+                        is_macro: false,
+                    };
+                    let cfid = self.user_fns.len();
+                    self.user_fns.push(Rc::new(ctor_uf));
+                    self.globals.insert(intern_atom(&format!("->{}", rname)), Value::closure(cfid as u32, fields.len() as u8, vec![]));
+
+                    // Build `map->Name` constructor
+                    let m_sym = Value::symbol("m__rec");
+                    let m_body = vec![Value::list_from_slice(&[Value::symbol("assoc"), m_sym.clone(), Value::keyword("__type"), type_kw])];
+                    let m_uf = UserFn {
+                        name: Some(intern_atom(&format!("map->{}", rname))),
+                        clauses: vec![FnClause { params: vec![m_sym], variadic: None, guard: None, body: m_body }],
+                        env: env.clone(),
+                        is_macro: false,
+                    };
+                    let mfid = self.user_fns.len();
+                    self.user_fns.push(Rc::new(m_uf));
+                    self.globals.insert(intern_atom(&format!("map->{}", rname)), Value::closure(mfid as u32, 1, vec![]));
+
+                    // Register inline protocol method implementations!
+                    for spec in &args[2..] {
+                        if let Some(mforms) = as_list_items(spec) {
+                            if mforms.len() >= 3 {
+                                if let Some(msym) = mforms[0].as_symbol() {
+                                    // Bind record fields from `this` inside method body!
+                                    let pvec = as_vec_items(&mforms[1]).unwrap_or_default();
+                                    let this_sym = pvec.first().cloned().unwrap_or_else(|| Value::symbol("this"));
+                                    let mut let_binds = Vec::new();
+                                    for f in &fields {
+                                        let_binds.push(Value::symbol(f));
+                                        let_binds.push(Value::list_from_slice(&[Value::symbol("get"), this_sym.clone(), Value::keyword(f)]));
+                                    }
+                                    let mut wrapped_list = vec![Value::symbol("let"), Value::vec(let_binds)];
+                                    wrapped_list.extend_from_slice(&mforms[2..]);
+                                    let wrapped = Value::list_from_slice(&wrapped_list);
+                                    let uf = self.make_user_fn(None, &[mforms[1].clone(), wrapped], env, false)?;
+                                    let fid = self.user_fns.len();
+                                    self.user_fns.push(Rc::new(uf));
+                                    self.protocols.entry(msym).or_default().insert(rname.clone(), Value::closure(fid as u32, 0, vec![]));
+                                }
+                            }
+                        }
+                    }
+                    return Ok(EvalFlow::Val(Value::keyword(&rname)));
+                }
+                "extend-type" => {
+                    // (extend-type TypeTag Protocol (method [this ...] body) ...)
+                    let ttag = if let Some(s) = args[0].as_symbol() {
+                        atom_name(s)
+                    } else if let Some(k) = args[0].as_atom() {
+                        atom_name(k)
+                    } else {
+                        "default".into()
+                    };
+                    for spec in &args[1..] {
+                        if let Some(mforms) = as_list_items(spec) {
+                            if mforms.len() >= 3 {
+                                if let Some(msym) = mforms[0].as_symbol() {
+                                    let uf = self.make_user_fn(None, &mforms[1..], env, false)?;
+                                    let fid = self.user_fns.len();
+                                    self.user_fns.push(Rc::new(uf));
+                                    self.protocols.entry(msym).or_default().insert(ttag.clone(), Value::closure(fid as u32, 0, vec![]));
+                                }
+                            }
+                        }
+                    }
+                    return Ok(EvalFlow::Val(Value::nil()));
+                }
+                "extend-protocol" => {
+                    // (extend-protocol Proto Type1 (m ...) Type2 (m ...))
+                    let mut cur_type = String::from("default");
+                    for spec in &args[1..] {
+                        if let Some(mforms) = as_list_items(spec) {
+                            if mforms.len() >= 3 {
+                                if let Some(msym) = mforms[0].as_symbol() {
+                                    let uf = self.make_user_fn(None, &mforms[1..], env, false)?;
+                                    let fid = self.user_fns.len();
+                                    self.user_fns.push(Rc::new(uf));
+                                    self.protocols.entry(msym).or_default().insert(cur_type.clone(), Value::closure(fid as u32, 0, vec![]));
+                                }
+                            }
+                        } else if let Some(s) = spec.as_symbol() {
+                            cur_type = atom_name(s);
+                        } else if let Some(k) = spec.as_atom() {
+                            cur_type = atom_name(k);
+                        }
+                    }
+                    return Ok(EvalFlow::Val(Value::nil()));
+                }
+                "require" => {
+                    for raw_spec in args {
+                        let spec = self.eval_val(raw_spec, env)?;
+                        let items = as_vec_items(&spec).or_else(|| as_list_items(&spec)).unwrap_or_else(|| vec![spec.clone()]);
+                        if items.is_empty() { continue; }
+                        let Some(ns_sym) = items[0].as_symbol() else { continue; };
+                        let ns_name = atom_name(ns_sym);
+                        let mut alias_opt: Option<String> = None;
+                        let mut refers: Vec<String> = Vec::new();
+                        let mut idx = 1;
+                        while idx + 1 < items.len() {
+                            if let Some(kw) = items[idx].as_atom() {
+                                let kn = atom_name(kw);
+                                if kn == "as" {
+                                    alias_opt = items[idx + 1].as_symbol().map(atom_name);
+                                } else if kn == "refer" {
+                                    if let Some(rv) = as_vec_items(&items[idx + 1]) {
+                                        for r in rv {
+                                            if let Some(rs) = r.as_symbol() {
+                                                refers.push(atom_name(rs));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            idx += 2;
+                        }
+                        self.load_namespace_file(&ns_name, alias_opt.as_deref(), &refers)?;
+                    }
+                    return Ok(EvalFlow::Val(Value::nil()));
+                }
                 "->" | "->>" => {
                     let first_pos = head == "->";
                     if args.is_empty() {
@@ -1172,6 +1434,16 @@ impl EvalRuntime {
             }
         }
         if let Some(sym) = callee.as_symbol() {
+            // Check protocol dispatch (`defprotocol` / `defrecord` / `extend-type`)!
+            if let Some(impls) = self.protocols.get(&sym).cloned() {
+                if let Some(target) = args.first() {
+                    let ttag = Self::value_type_tag(target);
+                    if let Some(mfn) = impls.get(&ttag).or_else(|| impls.get("default")) {
+                        return self.apply_value_flow(mfn, args);
+                    }
+                    return Err(format!("no protocol impl of `{}` for type `{}`", atom_name(sym), ttag));
+                }
+            }
             // Check multimethod dispatch first!
             if let Some((df, methods)) = self.multimethods.get(&sym).cloned() {
                 let dval = self.apply_value(&df, args)?;
@@ -1538,6 +1810,13 @@ impl EvalRuntime {
                 }
             }
             "take" => {
+                if args.len() == 1 {
+                    let mut xenv = EnvFrame::default();
+                    xenv.locals.insert(intern_atom("__xf_n"), args[0].clone());
+                    return self.eval_val(&self.parse_single_form(
+                        b"(fn [rf] (let [rem (atom __xf_n)] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [r @rem] (if (<= r 0) (reduced acc) (do (reset! rem (- r 1)) (let [res (rf acc x)] (if (<= @rem 0) (reduced res) res)))))))))"
+                    )?, &xenv);
+                }
                 let n = args[0].as_int().unwrap_or(0).max(0) as usize;
                 let mut out = Vec::with_capacity(n.min(1024));
                 let mut cur = args[1].clone();
@@ -1619,7 +1898,24 @@ impl EvalRuntime {
                 }
                 Ok(Value::list_from_slice(&out))
             }
-            "conj" => {
+            "transientable?" => Ok(Value::bool(false)),
+            "transient" | "persistent!" | "with-meta" => Ok(args.first().cloned().unwrap_or_else(Value::nil)),
+            "meta" => Ok(Value::nil()),
+            "ensure-reduced" => {
+                let x = args.first().cloned().unwrap_or_else(Value::nil);
+                if matches!(x.as_heap().map(|h| &h.payload), Some(HeapPayload::Reduced(_))) {
+                    Ok(x)
+                } else {
+                    Ok(Value::reduced(x))
+                }
+            }
+            "conj" | "conj!" => {
+                if args.is_empty() {
+                    return Ok(Value::vec(Vec::new()));
+                }
+                if args.len() == 1 {
+                    return Ok(args[0].clone());
+                }
                 if args[0].is_nil() {
                     return Ok(Value::list_from_slice(&args[1..]));
                 }
@@ -1844,6 +2140,14 @@ impl EvalRuntime {
                 Ok(Value::list_from_slice(&vals))
             }
             "map" | "mapv" | "lists/map" => {
+                if args.len() == 1 && name == "map" {
+                    // 1-arity transducer factory: (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (f x)))))
+                    let mut xenv = EnvFrame::default();
+                    xenv.locals.insert(intern_atom("__xf_f"), args[0].clone());
+                    return self.eval_val(&self.parse_single_form(
+                        b"(fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (__xf_f x)))))"
+                    )?, &xenv);
+                }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 let mut out = Vec::with_capacity(xs.len());
@@ -1857,6 +2161,13 @@ impl EvalRuntime {
                 }
             }
             "filter" => {
+                if args.len() == 1 {
+                    let mut xenv = EnvFrame::default();
+                    xenv.locals.insert(intern_atom("__xf_p"), args[0].clone());
+                    return self.eval_val(&self.parse_single_form(
+                        b"(fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (if (__xf_p x) (rf acc x) acc))))"
+                    )?, &xenv);
+                }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 let mut out = Vec::new();
@@ -1866,6 +2177,40 @@ impl EvalRuntime {
                     }
                 }
                 Ok(Value::list_from_slice(&out))
+            }
+            "transduce" => {
+                let (xform, rf, init, coll) = if args.len() == 4 {
+                    (&args[0], &args[1], args[2].clone(), &args[3])
+                } else {
+                    let init_v = self.apply_value(&args[1], &[])?;
+                    (&args[0], &args[1], init_v, &args[2])
+                };
+                let step_fn = self.apply_value(xform, &[rf.clone()])?;
+                let xs = self.seq_to_vec_forced(coll)?;
+                let mut acc = init;
+                for x in xs {
+                    acc = self.apply_value(&step_fn, &[acc, x])?;
+                    if let Some(h) = acc.as_heap() {
+                        if let HeapPayload::Reduced(inner) = &h.payload {
+                            acc = inner.clone();
+                            break;
+                        }
+                    }
+                }
+                self.apply_value(&step_fn, &[acc])
+            }
+            "into" => {
+                if args.len() == 2 {
+                    let xs = self.seq_to_vec_forced(&args[1])?;
+                    let mut acc = args[0].clone();
+                    for x in xs {
+                        acc = self.call_builtin("conj", &[acc, x])?;
+                    }
+                    Ok(acc)
+                } else {
+                    let conj_sym = Value::symbol("conj");
+                    self.call_builtin("transduce", &[args[1].clone(), conj_sym, args[0].clone(), args[2].clone()])
+                }
             }
             "reduce" | "BeamLisp.Ns.Rt/k-reduce" => {
                 let f = &args[0];

@@ -2255,3 +2255,182 @@ pub fn compile_cnp_tagged_loop() -> Result<CnpModule, String> {
     let _ = PAYLOAD_MASK;
     b.finalize(t0)
 }
+
+// ============================================================================
+// Gap 2A: General-Purpose Dynamic NaN-Boxed Copy-and-Patch Runtime Stencils
+// (Vector allocation, Persistent CHAMP Map assoc/get, Dynamic Closure Call,
+//  and Checked Exception-Propagating Division via Patched Imm64 Trampolines)
+// ============================================================================
+
+#[no_mangle]
+pub extern "C" fn cnp_rt_vec2(a_bits: u64, b_bits: u64) -> u64 {
+    let a = unsafe { Value::from_raw_bits_borrowed(a_bits) };
+    let b = unsafe { Value::from_raw_bits_borrowed(b_bits) };
+    let v = Value::vec(vec![(*a).clone(), (*b).clone()]);
+    let bits = v.raw_bits();
+    std::mem::forget(v);
+    bits
+}
+
+#[no_mangle]
+pub extern "C" fn cnp_rt_map_assoc(m_bits: u64, k_bits: u64, v_bits: u64) -> u64 {
+    let m = unsafe { Value::from_raw_bits_borrowed(m_bits) };
+    let k = unsafe { Value::from_raw_bits_borrowed(k_bits) };
+    let v = unsafe { Value::from_raw_bits_borrowed(v_bits) };
+    let next = (*m).clone().map_assoc((*k).clone(), (*v).clone());
+    let bits = next.raw_bits();
+    std::mem::forget(next);
+    bits
+}
+
+#[no_mangle]
+pub extern "C" fn cnp_rt_map_get(m_bits: u64, k_bits: u64) -> u64 {
+    let m = unsafe { Value::from_raw_bits_borrowed(m_bits) };
+    let k = unsafe { Value::from_raw_bits_borrowed(k_bits) };
+    let out = m.map_get(&k);
+    let bits = out.raw_bits();
+    std::mem::forget(out);
+    bits
+}
+
+#[no_mangle]
+pub extern "C" fn cnp_rt_apply_fn1(closure_fn_ptr: u64, arg_bits: u64) -> u64 {
+    let f: extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(closure_fn_ptr as usize) };
+    f(arg_bits)
+}
+
+#[no_mangle]
+pub extern "C" fn cnp_rt_try_div(a_bits: u64, b_bits: u64, err_out: *mut u64) -> u64 {
+    let a = unsafe { Value::from_raw_bits_borrowed(a_bits) };
+    let b = unsafe { Value::from_raw_bits_borrowed(b_bits) };
+    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+        if y == 0 {
+            if !err_out.is_null() {
+                unsafe { *err_out = 1; }
+            }
+            return Value::nil().raw_bits();
+        }
+        let r = Value::int(x / y);
+        let bits = r.raw_bits();
+        std::mem::forget(r);
+        bits
+    } else {
+        if !err_out.is_null() {
+            unsafe { *err_out = 2; }
+        }
+        Value::nil().raw_bits()
+    }
+}
+
+extern "C" fn sample_dynamic_closure(arg_bits: u64) -> u64 {
+    let v = unsafe { Value::from_raw_bits_borrowed(arg_bits) };
+    let n = v.as_int().unwrap_or(0);
+    let r = Value::int(n * 3 + 1);
+    let bits = r.raw_bits();
+    std::mem::forget(r);
+    bits
+}
+
+fn emit_call_imm64(b: &mut CnpBuilder, target_addr: u64) {
+    // movabs r11, imm64 ; call r11
+    b.code.extend_from_slice(&[0x49, 0xBB]);
+    let off = b.code.len();
+    b.code.extend_from_slice(&[0u8; 8]);
+    b.patches.push(Patch {
+        code_offset: off,
+        kind: PatchKind::Imm64(target_addr),
+    });
+    b.code.extend_from_slice(&[0x41, 0xFF, 0xD3]);
+}
+
+/// Emit and execute real W^X Copy-and-Patch x86_64 stencils that call into
+/// Enchant's NaN-boxed runtime for:
+///   1) Vector construction (`cnp_rt_vec2`)
+///   2) Persistent CHAMP Map `assoc` + `get` (`cnp_rt_map_assoc` / `cnp_rt_map_get`)
+///   3) Dynamic closure invocation (`cnp_rt_apply_fn1`)
+///   4) Checked divide-by-zero exception propagation (`cnp_rt_try_div`)
+pub fn verify_cnp_dynamic_stencils() -> Result<String, String> {
+    let t0 = Instant::now();
+    let mut b = CnpBuilder::new();
+
+    // fn 0: dyn_vec_pair(a_bits: rdi, b_bits: rsi) -> vec Value bits
+    b.fn_entries.push(b.code.len());
+    b.fn_name_to_id.insert("dyn_vec_pair".into(), 0);
+    b.emit_push(Reg::Rbx); // keep 16-byte stack alignment for SysV calls
+    emit_call_imm64(&mut b, cnp_rt_vec2 as *const () as usize as u64);
+    b.emit_pop(Reg::Rbx);
+    b.emit_ret();
+
+    // fn 1: dyn_map_roundtrip(empty_map: rdi, k: rsi, v: rdx) -> got_v
+    b.fn_entries.push(b.code.len());
+    b.fn_name_to_id.insert("dyn_map_roundtrip".into(), 1);
+    b.emit_push(Reg::Rbx);
+    b.emit_mov_rr(Reg::Rbx, Reg::Rsi); // save k across assoc call
+    emit_call_imm64(&mut b, cnp_rt_map_assoc as *const () as usize as u64);
+    b.emit_mov_rr(Reg::Rdi, Reg::Rax); // new persistent CHAMP map
+    b.emit_mov_rr(Reg::Rsi, Reg::Rbx); // key k
+    emit_call_imm64(&mut b, cnp_rt_map_get as *const () as usize as u64);
+    b.emit_pop(Reg::Rbx);
+    b.emit_ret();
+
+    // fn 2: dyn_closure_call(fn_ptr: rdi, arg_bits: rsi) -> res_bits
+    b.fn_entries.push(b.code.len());
+    b.fn_name_to_id.insert("dyn_closure_call".into(), 2);
+    b.emit_push(Reg::Rbx);
+    emit_call_imm64(&mut b, cnp_rt_apply_fn1 as *const () as usize as u64);
+    b.emit_pop(Reg::Rbx);
+    b.emit_ret();
+
+    // fn 3: dyn_checked_div(a_bits: rdi, b_bits: rsi, err_ptr: rdx) -> res_bits
+    b.fn_entries.push(b.code.len());
+    b.fn_name_to_id.insert("dyn_checked_div".into(), 3);
+    b.emit_push(Reg::Rbx);
+    emit_call_imm64(&mut b, cnp_rt_try_div as *const () as usize as u64);
+    b.emit_pop(Reg::Rbx);
+    b.emit_ret();
+
+    let m = b.finalize(t0)?;
+
+    // Execute all 4 dynamic stencils on live NaN-boxed Values!
+    let f_vec: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(m.ptr.add(m.fn_offsets["dyn_vec_pair"])) };
+    let v_bits = f_vec(Value::int(10).raw_bits(), Value::int(32).raw_bits());
+    let v = unsafe { std::mem::ManuallyDrop::into_inner(Value::from_raw_bits_borrowed(v_bits)) };
+    let v_str = format!("{}", v);
+    if v_str != "[10 32]" {
+        return Err(format!("cnp dyn vec mismatch: {}", v_str));
+    }
+
+    let f_map: extern "C" fn(u64, u64, u64) -> u64 = unsafe { std::mem::transmute(m.ptr.add(m.fn_offsets["dyn_map_roundtrip"])) };
+    let empty_m = Value::empty_map();
+    let k = Value::keyword("answer");
+    let val = Value::int(42);
+    let got_bits = f_map(empty_m.raw_bits(), k.raw_bits(), val.raw_bits());
+    let got = unsafe { std::mem::ManuallyDrop::into_inner(Value::from_raw_bits_borrowed(got_bits)) };
+    if got.as_int() != Some(42) {
+        return Err(format!("cnp dyn CHAMP map mismatch: {}", got));
+    }
+
+    let f_clo: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(m.ptr.add(m.fn_offsets["dyn_closure_call"])) };
+    let clo_bits = f_clo(sample_dynamic_closure as *const () as usize as u64, Value::int(13).raw_bits());
+    let clo_val = unsafe { std::mem::ManuallyDrop::into_inner(Value::from_raw_bits_borrowed(clo_bits)) };
+    if clo_val.as_int() != Some(40) {
+        return Err(format!("cnp dyn closure mismatch: {}", clo_val));
+    }
+
+    let f_div: extern "C" fn(u64, u64, *mut u64) -> u64 = unsafe { std::mem::transmute(m.ptr.add(m.fn_offsets["dyn_checked_div"])) };
+    let mut err_flag: u64 = 0;
+    let ok_bits = f_div(Value::int(84).raw_bits(), Value::int(2).raw_bits(), &mut err_flag);
+    let ok_v = unsafe { std::mem::ManuallyDrop::into_inner(Value::from_raw_bits_borrowed(ok_bits)) };
+    if err_flag != 0 || ok_v.as_int() != Some(42) {
+        return Err("cnp dyn div ok path mismatch".into());
+    }
+    let _div0 = f_div(Value::int(84).raw_bits(), Value::int(0).raw_bits(), &mut err_flag);
+    if err_flag != 1 {
+        return Err(format!("cnp dyn div-by-zero did not trap: err={}", err_flag));
+    }
+
+    Ok(format!(
+        "x86_64 C&P dyn stencils OK ({} B, {:.1} us): vec={}, map=:answer->42, closure(13)=40, div0=trapped",
+        m.code_bytes, m.compile_us, v_str
+    ))
+}

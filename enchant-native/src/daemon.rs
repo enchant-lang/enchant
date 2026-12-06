@@ -1,0 +1,718 @@
+//! Gap 3: Persistent Single-Threaded Linux `epoll` HTTP + MCP JSON-RPC 2.0
+//! Code-Intelligence Daemon (`enchant-native daemon`).
+//!
+//! Keeps `.enchant-cache/code.ecidx` (16,315+ functions) and the reverse call-graph
+//! hot in memory once, serving sub-5 ms queries over HTTP and MCP JSON-RPC 2.0:
+//!   - `GET /health`
+//!   - `GET /ask?q=<url-encoded>&k=5&pure=0`
+//!   - `GET /impact?fn=<ns/name>`
+//!   - `GET /radar?file=<path>&threshold=0.72`
+//!   - `POST /mcp` (JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call`)
+
+use crate::anf::{AnfArena, Compiler};
+use crate::ecidx::{load_fast_readonly, load_or_update, DEFAULT_ECIDX_PATH};
+use crate::literate::load_source_bytes;
+use crate::mem::MemStats;
+use crate::reader::{Reader, ReaderArena};
+use crate::semantic::{dot, CodeSearchIndex, MappedCodeEmbed, SearchFilter};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::io::{AsRawFd, RawFd};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
+
+const EPOLL_CLOEXEC: i32 = 0x80000;
+const EPOLL_CTL_ADD: i32 = 1;
+const EPOLL_CTL_DEL: i32 = 2;
+const EPOLL_CTL_MOD: i32 = 3;
+const EPOLLIN: u32 = 0x001;
+const EPOLLOUT: u32 = 0x004;
+const EPOLLERR: u32 = 0x008;
+const EPOLLHUP: u32 = 0x010;
+
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct EpollEvent {
+    events: u32,
+    u64_data: u64,
+}
+
+extern "C" {
+    fn epoll_create1(flags: i32) -> i32;
+    fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: *mut EpollEvent) -> i32;
+    fn epoll_wait(epfd: i32, events: *mut EpollEvent, maxevents: i32, timeout: i32) -> i32;
+    fn close(fd: i32) -> i32;
+}
+
+struct DaemonState {
+    idx: CodeSearchIndex,
+    rev_graph: HashMap<String, Vec<usize>>,
+    repo_root: PathBuf,
+}
+
+impl DaemonState {
+    fn new(idx: CodeSearchIndex, repo_root: PathBuf) -> Self {
+        let mut rev_graph: HashMap<String, Vec<usize>> = HashMap::with_capacity(idx.records.len());
+        for rec in &idx.records {
+            for c in &rec.callees {
+                rev_graph.entry(c.clone()).or_default().push(rec.id);
+                if let Some((_, short)) = c.split_once('/') {
+                    rev_graph.entry(short.to_string()).or_default().push(rec.id);
+                }
+            }
+        }
+        Self {
+            idx,
+            rev_graph,
+            repo_root,
+        }
+    }
+
+    fn json_health(&self) -> String {
+        let mem = MemStats::read_self();
+        format!(
+            "{{\"status\":\"ok\",\"fns\":{},\"files\":{},\"model\":\"{}\",\"rss_mb\":{:.2}}}",
+            self.idx.records.len(),
+            self.idx.files_indexed,
+            if self.idx.model_active {
+                "mmap-safetensors"
+            } else {
+                "subword-256d+bm25+anf"
+            },
+            mem.rss_mb()
+        )
+    }
+
+    fn json_ask(&self, query: &str, top_k: usize, pure_only: bool) -> String {
+        let t0 = Instant::now();
+        let hits = self.idx.search_query(
+            query,
+            &SearchFilter {
+                ns_prefix: None,
+                pure_only,
+                arity: None,
+                top_k,
+            },
+        );
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut out = format!(
+            "{{\"query\":\"{}\",\"query_ms\":{:.2},\"hits\":[",
+            json_esc(query),
+            ms
+        );
+        for (i, h) in hits.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"qname\":\"{}\",\"score\":{:.3},\"sem\":{:.2},\"bm25\":{:.2},\"pure\":{},\"file\":\"{}\",\"line\":{}}}",
+                json_esc(&h.qname), h.score, h.sem_score, h.bm25_score, h.pure, json_esc(&h.file), h.line
+            ));
+        }
+        out.push_str("]}");
+        out
+    }
+
+    fn json_impact(&self, target: &str) -> String {
+        let t0 = Instant::now();
+        let mut visited: HashSet<usize> = HashSet::new();
+        let mut queue: VecDeque<String> = VecDeque::new();
+        queue.push_back(target.to_string());
+        if let Some((_, short)) = target.split_once('/') {
+            queue.push_back(short.to_string());
+        }
+        while let Some(cur) = queue.pop_front() {
+            if let Some(callers) = self.rev_graph.get(&cur) {
+                for &cid in callers {
+                    if visited.insert(cid) {
+                        queue.push_back(self.idx.records[cid].qname.clone());
+                    }
+                }
+            }
+        }
+        let mut list: Vec<usize> = visited.into_iter().collect();
+        list.sort();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut out = format!(
+            "{{\"target\":\"{}\",\"query_ms\":{:.2},\"count\":{},\"impacted\":[",
+            json_esc(target),
+            ms,
+            list.len()
+        );
+        for (i, cid) in list.iter().take(40).enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let r = &self.idx.records[*cid];
+            out.push_str(&format!(
+                "{{\"qname\":\"{}\",\"file\":\"{}\",\"line\":{}}}",
+                json_esc(&r.qname),
+                json_esc(&r.file),
+                r.line
+            ));
+        }
+        out.push_str("]}");
+        out
+    }
+
+    fn json_radar(&self, file_path: &str, threshold: f32) -> String {
+        let t0 = Instant::now();
+        let p = Path::new(file_path);
+        let Ok(src) = load_source_bytes(p) else {
+            return format!("{{\"error\":\"cannot read {}\"}}", json_esc(file_path));
+        };
+        let model = MappedCodeEmbed::try_open_default(&self.repo_root);
+        let mut ra = ReaderArena::new();
+        let mut aa = AnfArena::new();
+        let tfns = CodeSearchIndex::index_source_bytes(&src, file_path, model.as_ref(), &mut ra, &mut aa);
+        let mut alerts = Vec::new();
+        for tf in &tfns {
+            if tf.node_count < 6 {
+                continue;
+            }
+            let mut best: Option<(f32, &str, &str, u32)> = None;
+            for cf in &self.idx.records {
+                if cf.qname == tf.qname || cf.file == tf.file || cf.node_count < 6 {
+                    continue;
+                }
+                let anf_s = dot(&tf.struct_vec, &cf.struct_vec);
+                if anf_s < 0.60 {
+                    continue;
+                }
+                let sem_s = dot(&tf.sem_vec, &cf.sem_vec);
+                let sc = 0.55 * anf_s + 0.45 * sem_s;
+                if sc >= threshold && best.map(|b| sc > b.0).unwrap_or(true) {
+                    best = Some((sc, &cf.qname, &cf.file, cf.line));
+                }
+            }
+            if let Some((sc, mfn, mfile, mline)) = best {
+                alerts.push((tf.qname.clone(), tf.line, sc, mfn.to_string(), mfile.to_string(), mline));
+            }
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut out = format!(
+            "{{\"file\":\"{}\",\"scan_ms\":{:.2},\"alerts\":[",
+            json_esc(file_path),
+            ms
+        );
+        for (i, (sfn, sln, sc, mfn, mfile, mline)) in alerts.iter().take(20).enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"src_fn\":\"{}\",\"src_line\":{},\"score\":{:.3},\"match_fn\":\"{}\",\"match_file\":\"{}\",\"match_line\":{}}}",
+                json_esc(sfn), sln, sc, json_esc(mfn), json_esc(mfile), mline
+            ));
+        }
+        out.push_str("]}");
+        out
+    }
+
+    fn json_check(&self, file_path: &str) -> String {
+        let t0 = Instant::now();
+        let Ok(src) = load_source_bytes(Path::new(file_path)) else {
+            return format!("{{\"ok\":false,\"error\":\"cannot read {}\"}}", json_esc(file_path));
+        };
+        let mut ra = ReaderArena::new();
+        match Reader::read_all(&src, &mut ra) {
+            Ok(forms) => {
+                let mut aa = AnfArena::new();
+                let u = Compiler::compile_unit(&src, &ra, &forms, &mut aa);
+                format!(
+                    "{{\"ok\":true,\"defs\":{},\"anf_nodes\":{},\"ms\":{:.2}}}",
+                    u.defs.len(),
+                    u.nodes_emitted,
+                    t0.elapsed().as_secs_f64() * 1000.0
+                )
+            }
+            Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_esc(&e.msg)),
+        }
+    }
+
+    fn handle_mcp_jsonrpc(&self, body: &str) -> String {
+        let id = extract_json_str_or_num(body, "id").unwrap_or_else(|| "1".into());
+        let method = extract_json_str(body, "method").unwrap_or_default();
+        match method.as_str() {
+            "initialize" => format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"2024-11-05\",\"serverInfo\":{{\"name\":\"enchant-native\",\"version\":\"0.1.0\"}},\"capabilities\":{{\"tools\":{{}}}}}}}}",
+                id
+            ),
+            "tools/list" => format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"tools\":[\
+                {{\"name\":\"enchant_ask\",\"description\":\"ANF-TriHybrid semantic+BM25+structural code search\"}},\
+                {{\"name\":\"enchant_impact\",\"description\":\"Exact transitive reverse call-graph impact\"}},\
+                {{\"name\":\"enchant_radar\",\"description\":\"Live overlap/clone radar for edited file\"}},\
+                {{\"name\":\"enchant_check\",\"description\":\"Fast syntax + flat bl-ANF check\"}}\
+                ]}}}}",
+                id
+            ),
+            "tools/call" => {
+                let name = extract_json_str(body, "name").unwrap_or_default();
+                let payload = match name.as_str() {
+                    "enchant_ask" => {
+                        let q = extract_json_str(body, "query").unwrap_or_default();
+                        self.json_ask(&q, 5, false)
+                    }
+                    "enchant_impact" => {
+                        let t = extract_json_str(body, "target").unwrap_or_default();
+                        self.json_impact(&t)
+                    }
+                    "enchant_radar" => {
+                        let f = extract_json_str(body, "file").unwrap_or_default();
+                        self.json_radar(&f, 0.72)
+                    }
+                    "enchant_check" => {
+                        let f = extract_json_str(body, "file").unwrap_or_default();
+                        self.json_check(&f)
+                    }
+                    other => format!("{{\"error\":\"unknown tool {}\"}}", json_esc(other)),
+                };
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}}}}",
+                    id,
+                    json_esc(&payload)
+                )
+            }
+            _ => format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32601,\"message\":\"method not found\"}}}}",
+                id
+            ),
+        }
+    }
+
+    fn route_http(&self, req: &str) -> String {
+        let first_line = req.lines().next().unwrap_or("");
+        let mut parts = first_line.split_whitespace();
+        let method = parts.next().unwrap_or("GET");
+        let target = parts.next().unwrap_or("/health");
+        let (path, qs) = target.split_once('?').unwrap_or((target, ""));
+        let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+
+        let json = match (method, path) {
+            ("GET", "/health") => self.json_health(),
+            ("GET", "/ask") => {
+                let q = url_decode(&qs_param(qs, "q").unwrap_or_default());
+                let k = qs_param(qs, "k").and_then(|s| s.parse().ok()).unwrap_or(5);
+                let pure = qs_param(qs, "pure").map(|s| s == "1" || s == "true").unwrap_or(false);
+                self.json_ask(&q, k, pure)
+            }
+            ("GET", "/impact") => {
+                let f = url_decode(&qs_param(qs, "fn").unwrap_or_default());
+                self.json_impact(&f)
+            }
+            ("GET", "/radar") => {
+                let f = url_decode(&qs_param(qs, "file").unwrap_or_default());
+                let th = qs_param(qs, "threshold").and_then(|s| s.parse().ok()).unwrap_or(0.72);
+                self.json_radar(&f, th)
+            }
+            ("POST", "/mcp") => self.handle_mcp_jsonrpc(body),
+            _ => "{\"error\":\"not found\"}".into(),
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            json.len(),
+            json
+        )
+    }
+}
+
+struct DaemonConn {
+    stream: TcpStream,
+    buf: Vec<u8>,
+    resp: Vec<u8>,
+    off: usize,
+    writing: bool,
+}
+
+impl DaemonConn {
+    fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            buf: Vec::with_capacity(1024),
+            resp: Vec::new(),
+            off: 0,
+            writing: false,
+        }
+    }
+    fn step(&mut self, st: &DaemonState) -> Option<u32> {
+        loop {
+            if !self.writing {
+                let mut tmp = [0u8; 2048];
+                match self.stream.read(&mut tmp) {
+                    Ok(0) => {
+                        if self.buf.is_empty() {
+                            return None;
+                        }
+                        let req = String::from_utf8_lossy(&self.buf).into_owned();
+                        self.resp = st.route_http(&req).into_bytes();
+                        self.writing = true;
+                        continue;
+                    }
+                    Ok(n) => {
+                        self.buf.extend_from_slice(&tmp[..n]);
+                        if let Some(hdr_end) = self.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&self.buf[..hdr_end]);
+                            let content_len: usize = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let lower = l.to_ascii_lowercase();
+                                    lower.strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())
+                                })
+                                .unwrap_or(0);
+                            if self.buf.len() >= hdr_end + 4 + content_len {
+                                let req = String::from_utf8_lossy(&self.buf).into_owned();
+                                self.resp = st.route_http(&req).into_bytes();
+                                self.writing = true;
+                                continue;
+                            }
+                        }
+                    }
+                    Err(ref e) if e.kind() == ErrorKind::WouldBlock => return Some(EPOLLIN),
+                    Err(_) => return None,
+                }
+            } else {
+                if self.off >= self.resp.len() {
+                    return None;
+                }
+                match self.stream.write(&self.resp[self.off..]) {
+                    Ok(0) => return None,
+                    Ok(n) => {
+                        self.off += n;
+                        if self.off >= self.resp.len() {
+                            return None;
+                        }
+                    }
+                    Err(ref e) if e.kind() == ErrorKind::WouldBlock => return Some(EPOLLOUT),
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+}
+
+fn run_epoll_loop(
+    listener: TcpListener,
+    state: Arc<DaemonState>,
+    stop: Arc<AtomicBool>,
+) -> Result<(), String> {
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let epfd = unsafe { epoll_create1(EPOLL_CLOEXEC) };
+    if epfd < 0 {
+        return Err("daemon epoll_create1 failed".into());
+    }
+    let lfd = listener.as_raw_fd();
+    let mut ev_l = EpollEvent {
+        events: EPOLLIN,
+        u64_data: lfd as u64,
+    };
+    unsafe { epoll_ctl(epfd, EPOLL_CTL_ADD, lfd, &mut ev_l) };
+
+    let mut conns: HashMap<RawFd, DaemonConn> = HashMap::new();
+    let mut events = [EpollEvent {
+        events: 0,
+        u64_data: 0,
+    }; 64];
+
+    while !stop.load(Ordering::Relaxed) || !conns.is_empty() {
+        let n = unsafe { epoll_wait(epfd, events.as_mut_ptr(), events.len() as i32, 20) };
+        if n <= 0 {
+            continue;
+        }
+        for i in 0..(n as usize) {
+            let fd = events[i].u64_data as RawFd;
+            let mask = events[i].events;
+            if fd == lfd {
+                loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let _ = stream.set_nonblocking(true);
+                            let _ = stream.set_nodelay(true);
+                            let cfd = stream.as_raw_fd();
+                            let mut c = DaemonConn::new(stream);
+                            if let Some(ev_mask) = c.step(&state) {
+                                let mut ev = EpollEvent {
+                                    events: ev_mask,
+                                    u64_data: cfd as u64,
+                                };
+                                unsafe { epoll_ctl(epfd, EPOLL_CTL_ADD, cfd, &mut ev) };
+                                conns.insert(cfd, c);
+                            }
+                        }
+                        Err(ref e) if e.kind() == ErrorKind::WouldBlock => break,
+                        Err(_) => break,
+                    }
+                }
+            } else if let Some(c) = conns.get_mut(&fd) {
+                if (mask & (EPOLLERR | EPOLLHUP)) != 0 {
+                    unsafe { epoll_ctl(epfd, EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
+                    conns.remove(&fd);
+                    continue;
+                }
+                match c.step(&state) {
+                    Some(ev_mask) => {
+                        let mut ev = EpollEvent {
+                            events: ev_mask,
+                            u64_data: fd as u64,
+                        };
+                        unsafe { epoll_ctl(epfd, EPOLL_CTL_MOD, fd, &mut ev) };
+                    }
+                    None => {
+                        unsafe { epoll_ctl(epfd, EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
+                        conns.remove(&fd);
+                    }
+                }
+            }
+        }
+    }
+    unsafe { close(epfd) };
+    Ok(())
+}
+
+/// Verify our zero-copy `mmap` `safetensors` + `tokenizer.json` loader end-to-end!
+fn verify_mmap_safetensors_loader() -> Result<(), String> {
+    let dir = Path::new("/tmp/enchant_st_verify");
+    let _ = fs::create_dir_all(dir);
+    let dim = 256usize;
+    let vocab_size = 4usize;
+    let data_bytes = vocab_size * dim * 4;
+    let hdr = format!(
+        "{{\"embeddings\":{{\"dtype\":\"F32\",\"shape\":[{},{}],\"data_offsets\":[0,{}]}}}}",
+        vocab_size, dim, data_bytes
+    );
+    let mut st = Vec::with_capacity(8 + hdr.len() + data_bytes);
+    st.extend_from_slice(&(hdr.len() as u64).to_le_bytes());
+    st.extend_from_slice(hdr.as_bytes());
+    for row in 0..vocab_size {
+        for col in 0..dim {
+            let v: f32 = if col == row { 1.0 } else { 0.0 };
+            st.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    fs::write(dir.join("model.safetensors"), &st).map_err(|e| e.to_string())?;
+    fs::write(
+        dir.join("tokenizer.json"),
+        "{\"model\":{\"vocab\":{\"validate\":0,\"schema\":1,\"transact\":2,\"datom\":3}}}",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let m = MappedCodeEmbed::open(dir)?;
+    let v1 = m.embed_tokens(&["validate".into()]);
+    let v2 = m.embed_tokens(&["validate".into(), "schema".into()]);
+    let sim = dot(&v1, &v2);
+    let _ = fs::remove_dir_all(dir);
+    if (sim - std::f32::consts::FRAC_1_SQRT_2).abs() > 1e-3 {
+        return Err(format!("mmap safetensors cosine mismatch: got {}", sim));
+    }
+    Ok(())
+}
+
+fn http_call(addr: std::net::SocketAddr, req: &str) -> Result<(String, f64), String> {
+    let t0 = Instant::now();
+    let mut s = TcpStream::connect(addr).map_err(|e| e.to_string())?;
+    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).map_err(|e| e.to_string())?;
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let body = resp.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(&resp).to_string();
+    Ok((body, ms))
+}
+
+pub fn cmd_daemon(args: &[String], repo_root: &Path) -> Result<(), String> {
+    let mut port: u16 = 7420;
+    let mut idx_path = PathBuf::from(DEFAULT_ECIDX_PATH);
+    let mut self_test = false;
+    let mut paths: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--port" && i + 1 < args.len() {
+            port = args[i + 1].parse().unwrap_or(7420);
+            i += 2;
+        } else if args[i] == "--index" && i + 1 < args.len() {
+            idx_path = PathBuf::from(&args[i + 1]);
+            i += 2;
+        } else if args[i] == "--self-test" {
+            self_test = true;
+            i += 1;
+        } else {
+            paths.push(args[i].clone());
+            i += 1;
+        }
+    }
+
+    let (idx, _) = if idx_path.is_file() && paths.is_empty() {
+        load_fast_readonly(&idx_path)?
+    } else {
+        let p = if paths.is_empty() {
+            vec!["priv/boot".into(), "priv/std".into(), "priv/lib/datom".into()]
+        } else {
+            paths
+        };
+        load_or_update(&idx_path, &p, repo_root, true)?
+    };
+    let state = Arc::new(DaemonState::new(idx, repo_root.to_path_buf()));
+
+    if self_test {
+        println!("=============================================================================");
+        println!("  GAP 3: PERSISTENT EPOLL HTTP + MCP JSON-RPC DAEMON + MMAP SAFETENSORS TEST");
+        println!("=============================================================================\n");
+        verify_mmap_safetensors_loader()?;
+        println!("  [PASS] Zero-copy mmap `model.safetensors` + `tokenizer.json` loader verified (cos=0.7071)");
+
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_s = stop.clone();
+        let st_s = state.clone();
+        let srv = thread::spawn(move || {
+            let _ = run_epoll_loop(listener, st_s, stop_s);
+        });
+
+        let (h_body, h_ms) = http_call(addr, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+        if !h_body.contains("\"status\":\"ok\"") {
+            return Err(format!("daemon health failed: {}", h_body));
+        }
+        println!("  [PASS] GET /health ({:.2} ms) => {}", h_ms, h_body);
+
+        let (a_body, a_ms) = http_call(
+            addr,
+            "GET /ask?q=validate%20transaction%20schema&k=3 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )?;
+        if !a_body.contains("datom.schema") {
+            return Err(format!("daemon /ask mismatch: {}", a_body));
+        }
+        println!("  [PASS] GET /ask (hot resident, {:.2} ms!) => {} bytes", a_ms, a_body.len());
+
+        let (i_body, i_ms) = http_call(
+            addr,
+            "GET /impact?fn=datom.tx/validate HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )?;
+        if !i_body.contains("\"impacted\":[") {
+            return Err(format!("daemon /impact mismatch: {}", i_body));
+        }
+        println!("  [PASS] GET /impact (hot resident, {:.2} ms!) => {}", i_ms, &i_body[..i_body.len().min(110)]);
+
+        let mcp_req = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"enchant_ask\",\"arguments\":{\"query\":\"validate transaction schema\"}}}";
+        let (m_body, m_ms) = http_call(
+            addr,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+                mcp_req.len(),
+                mcp_req
+            ),
+        )?;
+        if !m_body.contains("\"jsonrpc\":\"2.0\"") || !m_body.contains("datom.schema") {
+            return Err(format!("daemon POST /mcp mismatch: {}", m_body));
+        }
+        println!("  [PASS] POST /mcp JSON-RPC 2.0 `enchant_ask` ({:.2} ms!) => verified!", m_ms);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = srv.join();
+        println!(
+            "\nGAP 3 PASSED: Persistent `epoll` HTTP + MCP JSON-RPC Daemon & `mmap` safetensors VERIFIED! | VmHWM={:.2} MB",
+            MemStats::read_self().hwm_mb()
+        );
+        return Ok(());
+    }
+
+    let bind_addr = format!("127.0.0.1:{}", port);
+    let listener = TcpListener::bind(&bind_addr).map_err(|e| format!("bind {}: {}", bind_addr, e))?;
+    eprintln!(
+        "[enchant-native daemon] listening on http://{} | {} fns in {} files | VmHWM={:.2} MB",
+        bind_addr,
+        state.idx.records.len(),
+        state.idx.files_indexed,
+        MemStats::read_self().hwm_mb()
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    run_epoll_loop(listener, state, stop)
+}
+
+fn qs_param(qs: &str, key: &str) -> Option<String> {
+    for pair in qs.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(b[i]);
+            i += 1;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn json_esc(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn extract_json_str(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{}\"", key);
+    let pos = json.find(&needle)?;
+    let rest = &json[pos + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    if !after.starts_with('"') {
+        return None;
+    }
+    let bytes = after.as_bytes();
+    let mut i = 1;
+    let mut out = String::new();
+    while i < bytes.len() && bytes[i] != b'"' {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            out.push(bytes[i + 1] as char);
+            i += 2;
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+fn extract_json_str_or_num(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{}\"", key);
+    let pos = json.find(&needle)?;
+    let rest = &json[pos + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    if after.starts_with('"') {
+        return extract_json_str(json, key).map(|s| format!("\"{}\"", s));
+    }
+    let num: String = after
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    if num.is_empty() {
+        None
+    } else {
+        Some(num)
+    }
+}

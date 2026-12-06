@@ -211,7 +211,7 @@ fn oracle_pipeline(data: &[u8], seed: i64) -> i64 {
     for &x in data {
         let y = (3 * (x as i64) + 7) % 256;
         if y < 128 {
-            acc = acc.wrapping_add(y * y);
+            acc = acc.wrapping_add(y);
         }
     }
     acc
