@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use crate::numeric::{BigInt, Decimal};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 // ============================================================================
 // 64-bit NaN-Boxed Value Layout (exact 8 bytes)
@@ -240,6 +241,23 @@ pub enum HeapPayload {
         arity: u8,
         captures: Box<[Value]>,
     },
+    /// Exact arbitrary-precision BigInt (promotes transparently from i48).
+    BigInt(BigInt),
+    /// Exact Decimal with Q3 canonical equality (`1 == 1.0 == 1.00M`).
+    Decimal(Decimal),
+    /// Mutable atom cell (`(atom init)`, `@a`, `reset!`, `swap!`).
+    AtomCell(Arc<Mutex<Value>>),
+    /// Memoized lazy sequence cell (`(lazy-seq ...)`, realized at most once!).
+    LazySeq(Arc<Mutex<LazyState>>),
+    /// Reduced wrapper (`(reduced x)`) for early-terminating reductions.
+    Reduced(Value),
+    /// Persistent set value.
+    Set(Vec<Value>),
+}
+
+pub enum LazyState {
+    Thunk(u32), // user_fn id in EvalRuntime
+    Realized(Value),
 }
 
 // ============================================================================
@@ -411,6 +429,8 @@ unsafe impl Send for Value {}
 unsafe impl Sync for Value {}
 
 impl Value {
+    #[inline(always)]
+    pub fn raw_bits(&self) -> u64 { self.0 }
     #[inline]
     pub const fn nil() -> Self {
         Self(SPECIAL_NIL)
@@ -553,6 +573,66 @@ impl Value {
         })
     }
 
+    pub fn bigint(b: BigInt) -> Self {
+        if let Some(n) = b.to_i64() {
+            return Self::int(n);
+        }
+        Self::alloc(HeapPayload::BigInt(b))
+    }
+
+    pub fn decimal(d: Decimal) -> Self {
+        Self::alloc(HeapPayload::Decimal(d))
+    }
+
+    pub fn atom_cell(init: Value) -> Self {
+        Self::alloc(HeapPayload::AtomCell(Arc::new(Mutex::new(init))))
+    }
+
+    pub fn lazy_seq(thunk_fn_id: u32) -> Self {
+        Self::alloc(HeapPayload::LazySeq(Arc::new(Mutex::new(LazyState::Thunk(thunk_fn_id)))))
+    }
+
+    pub fn reduced(v: Value) -> Self {
+        Self::alloc(HeapPayload::Reduced(v))
+    }
+
+    pub fn set(items: Vec<Value>) -> Self {
+        Self::alloc(HeapPayload::Set(items))
+    }
+
+    /// Q3 canonical map key (mirrors BEAM rt.bl `hash-key`):
+    /// `1.0 -> 1`, `-0.0 -> 0`, `1.00M -> 1`, `0.10M -> 0.1M`.
+    pub fn canonical_key(&self) -> Value {
+        if let Some(f) = self.as_float() {
+            if f.is_finite() && f.fract() == 0.0 && f >= (i64::MIN as f64) && f <= (i64::MAX as f64) {
+                return Value::int(f as i64);
+            }
+            if f == 0.0 {
+                return Value::int(0);
+            }
+        }
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Decimal(d) = &h.payload {
+                if let Some(bi) = d.as_exact_bigint() {
+                    return Value::bigint(bi);
+                }
+            }
+        }
+        self.clone()
+    }
+
+    pub fn as_bigint(&self) -> Option<BigInt> {
+        if let Some(n) = self.as_int() {
+            return Some(BigInt::from_i64(n));
+        }
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::BigInt(b) = &h.payload {
+                return Some(b.clone());
+            }
+        }
+        None
+    }
+
     #[inline]
     fn alloc(payload: HeapPayload) -> Self {
         let boxed = Box::new(HeapObj {
@@ -693,6 +773,7 @@ impl Value {
 
     /// Perceus FBIP `assoc`: if uniquely owned (rc == 1), updates CHAMP in-place!
     pub fn map_assoc(self, key: Value, val: Value) -> Value {
+        let key = key.canonical_key();
         if self.is_ptr() {
             let ptr = self.ptr();
             let is_unique = unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
@@ -743,6 +824,7 @@ impl Value {
     }
 
     pub fn map_get(&self, key: &Value) -> Value {
+        let key = &key.canonical_key();
         if let Some(h) = self.as_heap() {
             match &h.payload {
                 HeapPayload::ShapeMap { shape, values } => {
@@ -855,8 +937,17 @@ impl PartialEq for Value {
         if let (Some(a), Some(b)) = (self.as_int(), other.as_int()) {
             return a == b;
         }
+        if let (Some(a), Some(b)) = (self.as_bigint(), other.as_bigint()) {
+            return a == b;
+        }
         if let (Some(a), Some(b)) = (self.as_float(), other.as_float()) {
             return a == b;
+        }
+        // Q3 cross-representation numeric equality (`1 == 1.0 == 1.00M`)
+        let ca = self.canonical_key();
+        let cb = other.canonical_key();
+        if ca.0 != self.0 || cb.0 != other.0 {
+            return ca == cb;
         }
         if let (Some(a), Some(b)) = (self.as_str_owned(), other.as_str_owned()) {
             return a == b;
@@ -866,6 +957,8 @@ impl PartialEq for Value {
                 (HeapPayload::Tuple(a), HeapPayload::Tuple(b)) => a == b,
                 (HeapPayload::Vec(a), HeapPayload::Vec(b)) => a == b,
                 (HeapPayload::Cons(ah, at), HeapPayload::Cons(bh, bt)) => ah == bh && at == bt,
+                (HeapPayload::Decimal(a), HeapPayload::Decimal(b)) => a == b,
+                (HeapPayload::Set(a), HeapPayload::Set(b)) => a == b,
                 (
                     HeapPayload::ShapeMap {
                         shape: sa,
@@ -930,6 +1023,30 @@ impl Hash for Value {
                 HeapPayload::Closure { func_id, .. } => {
                     9u8.hash(state);
                     func_id.hash(state);
+                }
+                HeapPayload::BigInt(b) => {
+                    10u8.hash(state);
+                    b.hash(state);
+                }
+                HeapPayload::Decimal(d) => {
+                    11u8.hash(state);
+                    d.hash(state);
+                }
+                HeapPayload::AtomCell(c) => {
+                    12u8.hash(state);
+                    (Arc::as_ptr(c) as usize).hash(state);
+                }
+                HeapPayload::LazySeq(l) => {
+                    13u8.hash(state);
+                    (Arc::as_ptr(l) as usize).hash(state);
+                }
+                HeapPayload::Reduced(v) => {
+                    14u8.hash(state);
+                    v.hash(state);
+                }
+                HeapPayload::Set(xs) => {
+                    15u8.hash(state);
+                    xs.len().hash(state);
                 }
             }
         }
@@ -1031,6 +1148,19 @@ impl fmt::Display for Value {
                     write!(f, "#fn<{}/{}>", func_id, arity)
                 }
                 HeapPayload::Int64(n) => write!(f, "{}", n),
+                HeapPayload::BigInt(b) => write!(f, "{}", b),
+                HeapPayload::Decimal(d) => write!(f, "{}", d),
+                HeapPayload::AtomCell(c) => write!(f, "#atom<{}>", c.lock().unwrap()),
+                HeapPayload::LazySeq(_) => write!(f, "#lazy-seq"),
+                HeapPayload::Reduced(v) => write!(f, "#reduced<{}>", v),
+                HeapPayload::Set(xs) => {
+                    write!(f, "#{{")?;
+                    for (i, x) in xs.iter().enumerate() {
+                        if i > 0 { write!(f, " ")?; }
+                        write!(f, "{}", x)?;
+                    }
+                    write!(f, "}}")
+                }
                 HeapPayload::Str { .. } => unreachable!(),
             }
         } else {

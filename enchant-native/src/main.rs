@@ -10,6 +10,7 @@
 
 mod actor;
 mod anf;
+mod boot_rt;
 mod etf_cerl;
 mod facts;
 mod gpu_ptx;
@@ -22,8 +23,11 @@ mod lower_js;
 mod macro_eval;
 mod mem;
 mod native_store;
+mod numeric;
 mod reader;
 mod realm;
+mod semantic;
+mod tools;
 mod value;
 mod vm;
 
@@ -675,6 +679,11 @@ fn cmd_bench_memory(reader_bl: &Path) -> Result<(), String> {
 }
 
 fn main() {
+    #[cfg(unix)]
+    unsafe {
+        extern "C" { fn signal(sig: i32, handler: usize) -> usize; }
+        signal(13, 0); // SIGPIPE -> SIG_DFL for clean piping to head/grep
+    }
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!("Usage:");
@@ -684,6 +693,13 @@ fn main() {
         eprintln!("  enchant-native bench-corpus <priv/>");
         eprintln!("  enchant-native bench-kernels <kernels.bl> <priv/boot/compiler.bl>");
         eprintln!("  enchant-native bench-memory <priv/boot/reader.bl>");
+        eprintln!("  enchant-native check <paths...>");
+        eprintln!("  enchant-native lint <paths...>");
+        eprintln!("  enchant-native ask <callers|impact|reachable|symbols|dead-code> [target] <paths...>");
+        eprintln!("  enchant-native search [--pure] [-k N] <query> <paths...>");
+        eprintln!("  enchant-native similar <fn> <paths...>");
+        eprintln!("  enchant-native clones <paths...>");
+        eprintln!("  enchant-native boot-core <priv/boot/core.bl>");
         std::process::exit(1);
     }
 
@@ -701,6 +717,44 @@ fn main() {
         "bench-kernels" => cmd_bench_kernels(Path::new(&args[2]), Path::new(&args[3])),
         "bench-memory" => cmd_bench_memory(Path::new(&args[2])),
         "horizons" => horizons::run_all_horizons(Path::new(args.get(2).map(|s| s.as_str()).unwrap_or(".."))),
+        "check" => tools::cmd_check(&args[2..]),
+        "lint" => tools::cmd_lint(&args[2..]),
+        "ask" => {
+            if args.len() < 4 {
+                Err("usage: enchant-native ask <callers|impact|reachable|symbols|dead-code> [target] <paths...>".into())
+            } else {
+                let q = args[2].as_str();
+                let needs_target = matches!(q, "callers" | "impact" | "reachable");
+                let (tgt, rest) = if needs_target {
+                    (Some(args[3].as_str()), &args[4..])
+                } else {
+                    (None, &args[3..])
+                };
+                tools::cmd_ask(q, tgt, rest, Path::new("."))
+            }
+        }
+        "search" => {
+            let mut pure_only = false;
+            let mut top_k = 8usize;
+            let mut rest = Vec::new();
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--pure" { pure_only = true; i += 1; }
+                else if args[i] == "-k" && i + 1 < args.len() { top_k = args[i+1].parse().unwrap_or(8); i += 2; }
+                else { rest.push(args[i].clone()); i += 1; }
+            }
+            if rest.len() < 2 { Err("usage: enchant-native search [--pure] [-k N] <query> <paths...>".into()) }
+            else { tools::cmd_search(&rest[0], &rest[1..], Path::new("."), pure_only, top_k) }
+        }
+        "similar" => {
+            if args.len() < 4 { Err("usage: enchant-native similar <fn> <paths...>".into()) }
+            else { tools::cmd_similar(&args[2], &args[3..], Path::new("."), 8) }
+        }
+        "clones" => {
+            if args.len() < 3 { Err("usage: enchant-native clones <paths...>".into()) }
+            else { tools::cmd_clones(&args[2..], Path::new("."), 12) }
+        }
+        "boot-core" => boot_rt::cmd_boot_core(Path::new(args.get(2).map(|s| s.as_str()).unwrap_or("../priv/boot/core.bl"))),
         other => Err(format!("unknown command: {}", other)),
     };
 
