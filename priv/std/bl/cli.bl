@@ -258,6 +258,9 @@
           (if (empty? more)
             (assoc-in st [:error] "missing value for --with")
             (recur (rest more) (assoc-in st [:with] (first more))))
+          (= a "--tree-shake")   (recur more (assoc-in st [:tree-shake?] true))
+          (= a "--minimal-base") (recur more (assoc-in st [:minimal-base?] true))
+          (= a "--bundle")       (recur more (assoc-in st [:bundle?] true))
           (= a "--install-hook") (recur more (assoc-in st [:install-hook] true))
           (= a "--short")        (recur more (assoc-in st [:short] true))
 

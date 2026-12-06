@@ -988,3 +988,183 @@
     {:modules order :bytes (reduce + 0 (map (fn [ns] (count (:text (get final-emitted ns)))) order))
      :cache (cache/stats)
      :sources (mapv (fn [ns] (:path (get compiled ns))) order)})))
+
+
+; ─── single-chunk ESM bundler (:bundle? true) ────────────────────────────────
+;
+; Flattens the 13 runtime ES modules + all compiled ns/*.mjs modules into one
+; self-contained out/bundle.mjs so browsers fetch a single gzipped JS asset
+; with zero sequential module-graph round trips and zero external bundler tools.
+
+(def ^:private runtime-bundle-order
+  [["lazy.mjs"            "M_lazy"]
+   ["rt.mjs"              "M_rt"]
+   ["env.mjs"             "M_env"]
+   ["abi.mjs"             "M_abi"]
+   ["native-values.mjs"   "M_nv"]
+   ["interop.mjs"         "M_interop"]
+   ["host.mjs"            "M_host"]
+   ["host-leaves.mjs"     "M_hl"]
+   ["portable-leaves.mjs" "M_pl"]
+   ["core-links.mjs"      "M_cl"]
+   ["actor/host.mjs"      "M_ah"]
+   ["actor/module.mjs"    "M_am"]
+   ["leaves.mjs"          "M_leaves"]])
+
+(def ^:private runtime-mvar-map (into {} runtime-bundle-order))
+
+(def ^:private re-imp-star (Regex/compile! "^import\\s+\\*\\s+as\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s+from\\s+[\"\']([^\"\']+)[\"\'];?$"))
+(def ^:private re-imp-named (Regex/compile! "^import\\s+\\{([^}]+)\\}\\s+from\\s+[\"\']([^\"\']+)[\"\'];?$"))
+(def ^:private re-exp-list (Regex/compile! "^export\\s+\\{([^}]+)\\};?$"))
+(def ^:private re-exp-destr (Regex/compile! "^export\\s+const\\s+\\{([^}]+)\\}\\s*="))
+(def ^:private re-exp-fn-cls (Regex/compile! "^export\\s+(?:async\\s+)?(?:function|class)\\s+([A-Za-z_$][A-Za-z0-9_$]*)"))
+(def ^:private re-exp-var (Regex/compile! "^export\\s+(?:const|let|var)\\s+(.*)$"))
+(def ^:private re-ident-lead (Regex/compile! "^\\s*([A-Za-z_$][A-Za-z0-9_$]*)"))
+
+(defn- resolve-runtime-mvar [rel-file spec]
+  (let [resolved (cond
+                   (starts-with? spec "../") (subs spec 3)
+                   (starts-with? spec "./")
+                     (let [tail (subs spec 2)]
+                       (if (starts-with? rel-file "actor/") (str "actor/" tail) tail))
+                   :else spec)]
+    (or (get runtime-mvar-map resolved)
+        (throw (ex-info (str "js.build/bundle-single!: unknown runtime import " spec " in " rel-file)
+                        {:file rel-file :spec spec :resolved resolved})))))
+
+(defn- js-top-level-decls
+  "Extract top-level variable names declared in `a = ..., b = ...`."
+  [s]
+  (let [n (count s)]
+    (loop [i 0 depth 0 quote nil esc false seg-start 0 segs []]
+      (if (= i n)
+        (let [all (conj segs (subs s seg-start n))]
+          (vec (keep (fn [seg]
+                       (let [m (Regex/run re-ident-lead seg)]
+                         (when (and (list? m) (>= (count m) 2)) (nth m 1))))
+                     all)))
+        (let [ch (subs s i (+ i 1))]
+          (cond
+            esc (recur (+ i 1) depth quote false seg-start segs)
+            (some? quote)
+              (cond
+                (= ch "\\") (recur (+ i 1) depth quote true seg-start segs)
+                (= ch quote) (recur (+ i 1) depth nil false seg-start segs)
+                :else (recur (+ i 1) depth quote false seg-start segs))
+            (or (= ch "\"") (= ch "'") (= ch "`"))
+              (recur (+ i 1) depth ch false seg-start segs)
+            (or (= ch "(") (= ch "[") (= ch "{"))
+              (recur (+ i 1) (+ depth 1) nil false seg-start segs)
+            (or (= ch ")") (= ch "]") (= ch "}"))
+              (recur (+ i 1) (- depth 1) nil false seg-start segs)
+            (and (= depth 0) (= ch ","))
+              (recur (+ i 1) 0 nil false (+ i 1) (conj segs (subs s seg-start i)))
+            :else
+              (recur (+ i 1) depth nil false seg-start segs)))))))
+
+(defn- parse-export-specifiers [inner]
+  (vec (keep (fn [part]
+               (let [p (trim part)]
+                 (when-not (blank? p)
+                   (let [pieces (split p " as ")]
+                     (if (= 2 (count pieces))
+                       (str (trim (nth pieces 1)) ": " (trim (nth pieces 0)))
+                       (str p ": " p))))))
+             (split inner ","))))
+
+(defn- transform-runtime-module [rel-file mvar src]
+  (let [lines (split src "\n")
+        [out exps]
+        (reduce
+          (fn [[acc exps] line]
+            (cond
+              (starts-with? line "import ")
+                (if-let [m (Regex/run re-imp-star line)]
+                  [(conj acc (str "const " (nth m 1) " = " (resolve-runtime-mvar rel-file (nth m 2)) ";")) exps]
+                  (if-let [m (Regex/run re-imp-named line)]
+                    (let [items (String/replace (nth m 1) " as " ": ")
+                          target (resolve-runtime-mvar rel-file (nth m 2))]
+                      [(conj acc (str "const {" items "} = " target ";")) exps])
+                    (throw (ex-info (str "js.build/bundle-single!: unsupported import in " rel-file ": " line) {}))))
+              (starts-with? line "export ")
+                (if-let [m (Regex/run re-exp-list line)]
+                  [acc (into exps (parse-export-specifiers (nth m 1)))]
+                  (if-let [m (Regex/run re-exp-destr line)]
+                    (let [names (vec (keep (fn [p]
+                                             (let [t (trim p)]
+                                               (when-not (blank? t)
+                                                 (let [ps (split t ":")]
+                                                   (trim (last ps))))))
+                                           (split (nth m 1) ",")))]
+                      [(conj acc (subs line 7)) (into exps (map (fn [nm] (str nm ": " nm)) names))])
+                    (if-let [m (Regex/run re-exp-fn-cls line)]
+                      [(conj acc (subs line 7)) (conj exps (str (nth m 1) ": " (nth m 1)))]
+                      (if-let [m (Regex/run re-exp-var line)]
+                        (let [names (js-top-level-decls (nth m 1))]
+                          [(conj acc (subs line 7)) (into exps (map (fn [nm] (str nm ": " nm)) names))])
+                        (throw (ex-info (str "js.build/bundle-single!: unsupported export in " rel-file ": " line) {}))))))
+              :else [(conj acc line) exps]))
+          [[] []]
+          lines)]
+    (str "// --- runtime: " rel-file " ---\n"
+         "(() => {\n"
+         (join "\n" out) "\n"
+         "Object.assign(" mvar ", {" (join ", " exps) "});\n"
+         "})();\n")))
+
+(defn- transform-ns-module [ns src]
+  (let [mvar (str "N_" (e/mangle ns))
+        lines (split src "\n")
+        out (reduce
+              (fn [acc line]
+                (cond
+                  (starts-with? line "import ") acc
+                  (starts-with? line "const MISSING = ") acc
+                  (starts-with? line "const STUB = ") acc
+                  (starts-with? line "export const ")
+                    (let [rest-line (subs line 13)
+                          eq-idx (index-of rest-line " = ")]
+                      (if (some? eq-idx)
+                        (let [jname (subs rest-line 0 eq-idx)
+                              rhs (subs rest-line (+ eq-idx 3))]
+                          (conj acc (str "const " jname " = SELF_." jname " = " rhs)))
+                        (conj acc (subs line 7))))
+                  :else (conj acc line)))
+              [] lines)]
+    (str "// --- ns: " ns " ---\n"
+         "(() => {\n"
+         "const SELF_ = " mvar ";\n"
+         (join "\n" out) "\n"
+         "})();\n")))
+
+(defn bundle-single!
+  "Flatten runtime + compiled namespaces in `out` into one self-contained `out/bundle.mjs`."
+  [out order]
+  (let [rt-decls (str "const " (join ", " (map (fn [[_ mv]] (str mv " = {}")) runtime-bundle-order)) ";\n")
+        rt-blocks (join "\n" (map (fn [[rel mv]]
+                                     (transform-runtime-module rel mv (File/read! (str out "/" rel))))
+                                   runtime-bundle-order))
+        aliases (str "const R = M_rt, C = M_am, A = M_abi, J = M_interop, { H } = M_host, L = M_leaves, { ENV: E_ } = M_env;\n"
+                     "const MISSING = (n) => { throw new R.BLError(\"unresolved \" + n); };\n"
+                     "const STUB = (n) => (...a) => { throw new R.BLError(n + \" is not part of this JS build (a :stub namespace)\"); };\n")
+        ns-decls (str "const " (join ", " (map (fn [ns] (str "N_" (e/mangle ns) " = {}")) order)) ";\n")
+        order-set (set order)
+        eval-order (vec (concat (when (contains? order-set "rt") ["rt"])
+                                (when (File/regular? (str out "/ns/seeded.mjs")) [:seeded])
+                                (when (contains? order-set "core") ["core"])
+                                (filter (fn [ns] (and (not= ns "rt") (not= ns "core"))) order)))
+        ns-blocks (join "\n"
+                        (map (fn [item]
+                               (if (= item :seeded)
+                                 (let [slines (filter (fn [l] (not (starts-with? l "import ")))
+                                                      (split (File/read! (str out "/ns/seeded.mjs")) "\n"))]
+                                   (str "// --- ns: seeded ---\n(() => {\n" (join "\n" slines) "\n})();\n"))
+                                 (transform-ns-module item (File/read! (str out "/" (ns-file item))))))
+                             eval-order))
+        footer (str "export const { requireNamespace, registerPublic, installNamespace, releaseNamespace, blToJS, jsToBL, convertToJS, convertToBL } = M_interop;\n"
+                    "export { M_rt as rt, M_leaves as leaves, M_abi as abi, M_env as env, M_ah as actorHost, M_am as actorModule };\n")
+        bundle-text (str "// GENERATED single-chunk BLJS bundle by priv/lib/js/build.bl\n"
+                         rt-decls rt-blocks "\n" aliases ns-decls ns-blocks "\n" footer)
+        bundle-path (str out "/bundle.mjs")]
+    (File/write! bundle-path bundle-text)
+    {:path bundle-path :bytes (erlang/byte_size bundle-text)}))

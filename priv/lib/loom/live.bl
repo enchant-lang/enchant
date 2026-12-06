@@ -149,9 +149,12 @@
 (defn- client-boot-source [spec]
   (let [ns-name (:ns spec)
         global-name (or (:global spec) "LoomClient")
-        entry (:entry spec)]
-    (str "import './out/ns/" ns-name ".mjs';\n"
-         "import {requireNamespace} from './out/interop.mjs';\n"
+        entry (:entry spec)
+        bundled? (not= false (:bundle? spec))]
+    (str (if bundled?
+           "import {requireNamespace} from './out/bundle.mjs';\n"
+           (str "import './out/ns/" ns-name ".mjs';\n"
+                "import {requireNamespace} from './out/interop.mjs';\n"))
          "const api = requireNamespace('" ns-name "');\n"
          "globalThis." global-name " = api;\n"
          (if (some? entry)
@@ -177,7 +180,8 @@
         paths (or (:paths spec) (to-list (distinct (vec (BeamLisp.Loader/search_dirs)))))
         opts (merge {:out (str (:out b) "/out") :paths paths
                      :tree-shake? (not= false (:tree-shake? spec))
-                     :minimal-base? (not= false (:minimal-base? spec))}
+                     :minimal-base? (not= false (:minimal-base? spec))
+                     :bundle? (not= false (:bundle? spec))}
                     (if (some? (:entry-vars spec)) {:entry-vars (:entry-vars spec)} {})
                     (if (some? (:with spec)) {:with (:with spec)} {}))]
     (when-not (File/regular? (:boot b))
@@ -190,10 +194,15 @@
 (defn- prebuilt-client [spec]
   (when-let [dir (:dir spec)]
     (let [abs (Path/expand dir)
-          ns-file (str abs "/ns/" (:ns spec) ".mjs")]
-      (when (File/regular? ns-file)
-        (let [boot-src (str "import './ns/" (:ns spec) ".mjs';\n"
-                            "import {requireNamespace} from './interop.mjs';\n"
+          bundle-file (str abs "/bundle.mjs")
+          has-bundle? (and (not= false (:bundle? spec)) (File/regular? bundle-file))
+          ns-file (str abs "/ns/" (:ns spec) ".mjs")
+          fingerprint-file (if has-bundle? bundle-file ns-file)]
+      (when (File/regular? fingerprint-file)
+        (let [boot-src (str (if has-bundle?
+                              "import {requireNamespace} from './bundle.mjs';\n"
+                              (str "import './ns/" (:ns spec) ".mjs';\n"
+                                   "import {requireNamespace} from './interop.mjs';\n"))
                             "const api = requireNamespace('" (:ns spec) "');\n"
                             "globalThis." (or (:global spec) "LoomClient") " = api;\n"
                             (if (some? (:entry spec))
@@ -201,7 +210,7 @@
                               "")
                             "document.dispatchEvent(new CustomEvent('loom:client', {detail: {ns: '" (:ns spec) "'}}));\n")
               boot-path (str abs "/boot.mjs")
-              fp (subs (sha (str (File/read! ns-file) "\n" boot-src)) 0 16)]
+              fp (subs (sha (str (File/read! fingerprint-file) "\n" boot-src)) 0 16)]
           (when (or (not (File/regular? boot-path)) (not (= (File/read! boot-path) boot-src)))
             (File/write! boot-path boot-src))
           {:ns (:ns spec) :short fp :out abs})))))

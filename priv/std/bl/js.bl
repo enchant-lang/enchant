@@ -150,9 +150,11 @@
           "// stub: compiler link table omitted for compiled-only bundle\nexport const LINKS = [];\nexport const REST_FNS = [];\nexport const RETURN_CONSTRUCTOR_SHAPES = null;\n")))
     (when-not (File/exists? (str out "/host.mjs"))
       (File/write! (str out "/host.mjs") "export const H = globalThis.BL_HOST || {};\n"))
-    ; last: it runs the build it is caching (needs every module above)
-    (when (contains? (set (:modules r)) "js.eval") (write-boot-cache! out (:preload st)))
-    (assoc r :out out :ms (- (erlang/monotonic_time :millisecond) t0))))
+    (let [bundle (when (= true (:bundle? st)) (b/bundle-single! out (:modules r)))]
+      ; last: it runs the build it is caching (needs every module above)
+      (when (contains? (set (:modules r)) "js.eval") (write-boot-cache! out (:preload st)))
+      (cond-> (assoc r :out out :ms (- (erlang/monotonic_time :millisecond) t0))
+        (some? bundle) (assoc :bundle bundle)))))
 
 (defn- report [r]
   (println (str "js: " (count (:modules r)) " module(s), " (:bytes r) " bytes, "
