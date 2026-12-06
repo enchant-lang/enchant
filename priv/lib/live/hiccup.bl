@@ -269,13 +269,20 @@
             ;; children through the DOM attribute, and a key the differ sees
             ;; but the DOM lacks makes every keyed :remove a silent no-op —
             ;; the ghost/zombie-DOM bug. Attr key wins if both are present.
+            node-meta (meta node)
             attrs (if (and (not (contains? attrs :key))
-                           (some? (get (meta node) :key)))
-                    (assoc attrs :key (get (meta node) :key))
+                           (some? (get node-meta :key)))
+                    (assoc attrs :key (get node-meta :key))
                     attrs)
             children (if has-attrs (drop 2 node) (rest node))
             sh (parse-tag (first node))
             tag (:tag sh)
+            attrs (if (and (true? (Process/get :live.hiccup/source-map?))
+                           (not (contains? attrs :data-bl-src))
+                           (not (contains? #{"html" "head" "title" "meta" "link" "style" "script" "base"} tag))
+                           (string? (get node-meta :bl/src)))
+                    (assoc attrs :data-bl-src (get node-meta :bl/src))
+                    attrs)
             ;; a table section renders the rows/cells the parser would infer
             children (if (contains? table-sections tag)
                        (parser-children tag (spliced children))
@@ -307,3 +314,16 @@
                     (pr-str node)))
         (join "" (map hiccup->html node)))
     :else (escape node)))
+
+(defn with-source-map
+  "Run `(f)` with dev hiccup source-map attributes (`data-bl-src`) enabled on
+   this process, restoring the previous setting afterward."
+  [enabled? f]
+  (let [prev (Process/get :live.hiccup/source-map?)]
+    (Process/put :live.hiccup/source-map? (boolean enabled?))
+    (try
+      (f)
+      (finally
+        (if (nil? prev)
+          (Process/delete :live.hiccup/source-map?)
+          (Process/put :live.hiccup/source-map? prev))))))

@@ -1,0 +1,773 @@
+;; Dev-only visual pin overlay, source-map resolver, Work Inbox sender, and
+;; Loom Workspace session launcher. Auto-wired into `web/serve` from user-wide
+;; `~/.config/bl/env.bl` (or project `env.bl` `:dev-pin`). Always inert in
+;; release images and unauthorized remote requests.
+(ns live.dev-pin
+  (:require [bl.env :as env]
+            [bl.json :as json]
+            [web]))
+
+(def ^:private Conn :"Elixir.Plug.Conn")
+(def ^:private PNG-MAGIC (erlang/list_to_binary (list 137 80 78 71 13 10 26 10)))
+(def ^:private MAX-ASSET-BYTES 131072)
+(def ^:private MAX-PNG-BYTES 4194304)
+(def ^:private MAX-TOTAL-PNG-BYTES 7864320)
+(def ^:private MAX-PINS 5)
+(def ^:private MAX-INDEX-FILES 256)
+(def ^:private MAX-SOURCE-BYTES 131072)
+
+(defonce ^:private source-index-cache (atom {}))
+
+;; ── Configuration & Dev Gate ──────────────────────────────────────────
+
+(defn- release-image? []
+  (= "release" (System/get_env "BEAM_LISP_IMAGE")))
+
+(defn- current-uid []
+  (try (str (:uid (File/stat! "/proc/self"))) (catch _ "1000")))
+
+(defn- default-loom-socket []
+  (or (not-empty (System/get_env "BL_DEV_PIN_LOOM_SOCKET"))
+      (not-empty (System/get_env "LOOM_TUI_SOCKET"))
+      (let [rt (or (not-empty (System/get_env "XDG_RUNTIME_DIR"))
+                   (str "/run/user/" (current-uid)))]
+        (str rt "/loom-tui/render.sock"))))
+
+(defn- default-messages-socket []
+  (or (not-empty (System/get_env "BL_DEV_PIN_MESSAGES_SOCKET"))
+      (not-empty (System/get_env "WORK_MESSAGES_SOCKET"))
+      "/run/workstation-messages/control.sock"))
+
+(defn- read-user-dev-pin-fallback
+  "Fallback reader for ~/.config/bl/env.bl (or $BL_USER_ENV) when running on an
+   older bl.env that does not merge user-wide defaults yet."
+  []
+  (when (and (not (release-image?))
+             (not= "1" (System/get_env "BL_NO_USER_ENV")))
+    (let [override (not-empty (System/get_env "BL_USER_ENV"))
+          path (or override
+                   (when-let [base (or (not-empty (System/get_env "XDG_CONFIG_HOME"))
+                                       (when-let [h (not-empty (System/get_env "HOME"))] (str h "/.config")))]
+                     (str base "/bl/env.bl")))]
+      (when (and path (File/regular? path))
+        (try
+          (let [r (env/literal path) v (get r :ok)]
+            (when (map? v) (:dev-pin v)))
+          (catch _ nil))))))
+
+(defn- find-git-root [dir]
+  (loop [cur (Path/expand dir) depth 0]
+    (cond
+      (> depth 16) nil
+      (or (File/dir? (Path/join cur ".git")) (File/regular? (Path/join cur ".git"))) cur
+      :else
+      (let [parent (Path/dirname cur)]
+        (if (or (nil? parent) (= parent cur) (<= (count (Path/split parent)) 3))
+          nil
+          (recur parent (inc depth)))))))
+
+(def ^:private RE-NON-SLUG (Regex/compile! "[^a-z0-9]+"))
+(def ^:private RE-NS-LINE (Regex/compile! "^\\s*\\(ns\\s+(?:\\^[^\\s]+\\s+)?([A-Za-z0-9_.\\-]+)"))
+(def ^:private RE-FN-LINE (Regex/compile! "^\\s*\\((?:defn-?|defpart|def)\\s+(?:\\^[^\\s]+\\s+)?([A-Za-z0-9_.\\-!?*+/<>=]+)"))
+(def ^:private RE-HICCUP-LINE (Regex/compile! "\\[:[a-z][a-z0-9\\-]*[# .\\]]"))
+(def ^:private RE-PART-LINE (Regex/compile! "\\((?:part|loom\\.part/part)\\s+:[a-z]"))
+(def ^:private RE-ATTR-LINE (Regex/compile! ":data-part|:data-ui-component|:id\\s+\"|:on-click"))
+
+(defn- slugify [s]
+  (let [lower (String/downcase (str (or s "app")))
+        cleaned (Regex/replace RE-NON-SLUG lower "-")
+        parts (remove empty? (String/split cleaned "-"))]
+    (if (seq parts) (join "-" parts) "app")))
+
+(defn- git-branch [root]
+  (try
+    (let [head-path (Path/join root ".git/HEAD")]
+      (when (File/regular? head-path)
+        (let [line (String/trim (File/read! head-path))]
+          (if (String/starts_with? line "ref: refs/heads/")
+            (subs line 16)
+            (subs line 0 (min 12 (count line)))))))
+    (catch _ nil)))
+
+(defn- parse-tailnet-env [s]
+  (when (and (string? s) (seq (String/trim s)))
+    (vec (remove empty? (map String/trim (String/split s ","))))))
+
+(defn effective-config
+  "Resolve the effective dev-pin configuration for `cwd`, or nil if disabled."
+  ([] (effective-config (BeamLisp/cwd)))
+  ([cwd]
+   (when (and (not (release-image?))
+              (not= "0" (System/get_env "BL_DEV_PIN"))
+              (not= :off (Process/get :bl.serve/devtools)))
+     (let [proj (try (env/project cwd) (catch _ nil))
+           proj-dp (when (map? proj) (:dev-pin proj))
+           raw-dp (cond
+                    (map? proj-dp) proj-dp
+                    (= false proj-dp) {:enabled? false}
+                    (= true proj-dp) {:enabled? true}
+                    :else (let [fb (read-user-dev-pin-fallback)]
+                            (cond
+                              (map? fb) fb
+                              (= true fb) {:enabled? true}
+                              (= false fb) {:enabled? false}
+                              :else nil)))
+           force-on? (= "1" (System/get_env "BL_DEV_PIN"))
+           dp (cond
+                (and (map? raw-dp) (= false (:enabled? raw-dp))) nil
+                (and (map? proj) (= false (:devtools proj)) (not force-on?)) nil
+                (map? raw-dp) raw-dp
+                force-on? {:enabled? true}
+                :else nil)]
+       (when (and dp (not= false (:enabled? dp)))
+         (let [project-root (Path/expand (or (:project-root dp)
+                                             (when (and proj (:path proj)) (:root proj))
+                                             (find-git-root cwd)
+                                             cwd))
+               project-name (or (not-empty (when proj (:name proj)))
+                                (not-empty (Path/basename project-root))
+                                "enchant-app")
+               user (or (not-empty (System/get_env "BL_DEV_PIN_USER"))
+                        (not-empty (:user dp))
+                        (not-empty (System/get_env "USER"))
+                        "dev")
+               harness (or (not-empty (System/get_env "BL_DEV_PIN_HARNESS"))
+                           (not-empty (:harness dp))
+                           "agy")
+               tailnet-users (or (parse-tailnet-env (System/get_env "BL_DEV_PIN_TAILNET_USERS"))
+                                 (when (seq (:tailnet-users dp)) (:tailnet-users dp))
+                                 [user])]
+           {:enabled? true
+            :source-map? (not= false (:source-map? dp))
+            :allow-direct-launch? (not= false (:allow-direct-launch? dp))
+            :auto-launch? (= true (:auto-launch? dp))
+            :user user
+            :harness harness
+            :topic-prefix (or (not-empty (:topic-prefix dp)) "pin")
+            :messages-socket (or (not-empty (:messages-socket dp)) (default-messages-socket))
+            :loom-socket (or (not-empty (:loom-socket dp)) (default-loom-socket))
+            :tailnet-users (vec (distinct (map String/downcase tailnet-users)))
+            :project-root project-root
+            :project-name project-name
+            :project-slug (slugify project-name)
+            :branch (git-branch project-root)}))))))
+
+;; ── Tailnet & Loopback Identity Authorization ─────────────────────────
+
+(defn- loopback-ip? [ip]
+  (or (= ip (tuple 127 0 0 1))
+      (= ip (tuple 0 0 0 0 0 0 0 1))
+      (and (erlang/is_tuple ip)
+           (= 4 (erlang/tuple_size ip))
+           (= 127 (erlang/element 1 ip)))))
+
+(defn- normalize-identity [raw]
+  (when (and (string? raw) (seq (String/trim raw)))
+    (String/downcase (String/trim raw))))
+
+(defn- identity-allowed? [raw allowlist]
+  (when-let [id (normalize-identity raw)]
+    (let [local-part (first (String/split id "@"))]
+      (boolean (some (fn [allowed]
+                       (let [a (String/downcase allowed)
+                             a-local (first (String/split a "@"))]
+                         (or (= id a) (= local-part a) (= id a-local) (= local-part a-local))))
+                     allowlist)))))
+
+(defn authorize-viewer
+  "Verify whether the HTTP request belongs to an authorized dev viewer via
+   Tailnet identity headers or loopback ownership."
+  [conn cfg]
+  (let [ts-login (or (web/req-header conn "tailscale-user-login")
+                     (web/req-header conn "x-station-viewer")
+                     (web/req-header conn "x-webauth-user"))
+        ts-name  (web/req-header conn "tailscale-user-name")
+        remote   (maps/get :remote_ip conn nil)]
+    (cond
+      (and (string? ts-login) (seq (String/trim ts-login)))
+      (if (identity-allowed? ts-login (:tailnet-users cfg))
+        {:authorized? true
+         :viewer (first (String/split (String/downcase (String/trim ts-login)) "@"))
+         :login (String/trim ts-login)
+         :display-name (or (not-empty ts-name) (String/trim ts-login))
+         :via "tailnet"
+         :can-launch? (:allow-direct-launch? cfg)}
+        {:authorized? false :reason "tailnet user not authorized"})
+
+      (loopback-ip? remote)
+      {:authorized? true
+       :viewer (:user cfg)
+       :login (:user cfg)
+       :display-name (:user cfg)
+       :via "loopback"
+       :can-launch? (:allow-direct-launch? cfg)}
+
+      :else
+      {:authorized? false :reason "remote viewer requires verified tailnet identity"})))
+
+;; ── Source Map Resolution & Static AST Fallback Index ─────────────────
+
+(def ^:private SKIP-DIRS #{".git" ".local" ".bl" "node_modules" "target" "_build" "deps" "vendor" "result"})
+
+(defn- list-source-files
+  ([root] (list-source-files root "" 0 []))
+  ([root rel depth acc]
+   (if (or (> depth 10) (>= (count acc) MAX-INDEX-FILES))
+     acc
+     (let [dir (if (empty? rel) root (Path/join root rel))
+           res (file/list_dir dir)]
+       (if (not= :ok (erlang/element 1 res))
+         acc
+         (reduce
+           (fn [acc entry]
+             (if (>= (count acc) MAX-INDEX-FILES)
+               acc
+               (let [name (unicode/characters_to_binary entry)
+                     child-rel (if (empty? rel) name (str rel "/" name))
+                     child-abs (Path/join root child-rel)]
+                 (cond
+                   (String/starts_with? name ".") acc
+                   (contains? SKIP-DIRS name) acc
+                   (File/dir? child-abs) (list-source-files root child-rel (inc depth) acc)
+                   (or (String/ends_with? name ".bl") (String/ends_with? name ".bl.org"))
+                   (conj acc child-rel)
+                   :else acc))))
+           acc (erlang/element 2 res)))))))
+
+(defn- safe-read-source [root rel-or-abs]
+  (when (and (string? rel-or-abs) (seq rel-or-abs))
+    (let [root-abs (Path/expand root)
+          cand (Path/expand rel-or-abs root-abs)
+          ext-ok? (or (String/ends_with? cand ".bl")
+                      (String/ends_with? cand ".bl.org")
+                      (String/ends_with? cand ".bl.md"))]
+      (when (and ext-ok?
+                 (or (String/starts_with? cand (str root-abs "/")) (= cand root-abs))
+                 (File/regular? cand))
+        (let [info (File/stat! cand)]
+          (when (<= (:size info 0) MAX-SOURCE-BYTES)
+            {:path cand
+             :rel (Path/relative_to cand root-abs)
+             :text (File/read! cand)}))))))
+
+(defn- snippet-around [text line-num radius]
+  (let [lines (String/split (or text "") "\n")
+        total (count lines)
+        ln (max 1 (min total (or line-num 1)))
+        start (max 1 (- ln radius))
+        end (min total (+ ln radius))]
+    (mapv (fn [n]
+            {:line n
+             :text (nth lines (dec n) "")
+             :focus (= n ln)})
+          (range start (inc end)))))
+
+(defn- parse-bl-src
+  "Parse `file:line|ns/fn` into {:file :line :symbol}."
+  [raw]
+  (when (and (string? raw) (seq raw))
+    (let [parts (String/split raw "|" (list (tuple :parts 2)))
+          loc (first parts)
+          sym (when (= 2 (count parts)) (second parts))
+          colon-parts (String/split loc ":")]
+      (when (>= (count colon-parts) 2)
+        (let [line-str (last colon-parts)
+              file-str (join ":" (butlast colon-parts))
+              line-num (try (String/to_integer line-str) (catch _ nil))]
+          (when (and (seq file-str) (integer? line-num) (pos? line-num))
+            {:file file-str :line line-num :symbol sym}))))))
+
+(defn- index-file-entries [rel text]
+  (let [lines (String/split text "\n")]
+    (loop [i 0 cur-ns nil cur-fn nil out []]
+      (if (>= i (count lines))
+        out
+        (let [ln (inc i)
+              line (nth lines i)
+              ns-m (Regex/run RE-NS-LINE line)
+              next-ns (if ns-m (second ns-m) cur-ns)
+              fn-m (Regex/run RE-FN-LINE line)
+              next-fn (if fn-m (second fn-m) cur-fn)
+              sym (cond
+                    (and next-ns next-fn) (str next-ns "/" next-fn)
+                    next-ns next-ns
+                    next-fn next-fn
+                    :else nil)
+              interesting? (or (some? fn-m)
+                               (Regex/match? RE-HICCUP-LINE line)
+                               (Regex/match? RE-PART-LINE line)
+                               (Regex/match? RE-ATTR-LINE line))]
+          (recur (inc i) next-ns next-fn
+                 (if interesting?
+                   (conj out {:file rel :line ln :symbol sym :text line})
+                   out)))))))
+
+(defn- project-source-index [root]
+  (let [files (list-source-files root)
+        fp (mapv (fn [rel]
+                   (let [p (Path/join root rel)]
+                     [rel (try (:mtime (File/stat! p)) (catch _ 0))]))
+                 files)
+        cached (get @source-index-cache root)]
+    (if (and cached (= fp (:fp cached)))
+      (:entries cached)
+      (let [entries (vec (mapcat (fn [rel]
+                                   (if-let [s (safe-read-source root rel)]
+                                     (index-file-entries rel (:text s))
+                                     []))
+                                 files))]
+        (swap! source-index-cache assoc root {:fp fp :entries entries})
+        entries))))
+
+(defn- score-index-entry [entry hint]
+  (let [line (:text entry)
+        id (not-empty (get hint "id"))
+        part (not-empty (get hint "part"))
+        comp (not-empty (get hint "component"))
+        tag (not-empty (get hint "tag"))
+        text (not-empty (get hint "text"))
+        classes (get hint "classes" [])
+        s 0
+        s (if (and id (or (includes? line (str "#" id))
+                          (includes? line (str ":id \"" id "\""))))
+            (+ s 60) s)
+        s (if (and comp (includes? line (str "\"" comp "\""))) (+ s 50) s)
+        s (if (and part (or (includes? line (str "(part :" part))
+                            (includes? line (str ":data-part \"" part "\""))
+                            (includes? line (str ":" part " "))))
+            (+ s 35) s)
+        s (if (and text (>= (count text) 3)
+                   (includes? line (str "\"" (subs text 0 (min 36 (count text))) "\"")))
+            (+ s 45) s)
+        s (if (and tag (or (includes? line (str "[:" tag " "))
+                           (includes? line (str "[:" tag "."))
+                           (includes? line (str "[:" tag "#"))
+                           (includes? line (str "[:" tag "]"))))
+            (+ s 15) s)
+        s (+ s (reduce (fn [acc cls]
+                         (if (and (string? cls) (>= (count cls) 3)
+                                  (or (includes? line (str "." cls))
+                                      (includes? line cls)))
+                           (+ acc 8) acc))
+                       0 (take 4 classes)))]
+    s))
+
+(defn resolve-source
+  "Resolve exact compile-time `data-bl-src` or fall back to AST/source index."
+  [project-root payload]
+  (let [parsed (parse-bl-src (get payload "src"))]
+    (if-let [src-doc (when parsed (safe-read-source project-root (:file parsed)))]
+      {:found true
+       :confidence "exact"
+       :file (:rel src-doc)
+       :abs_path (:path src-doc)
+       :line (:line parsed)
+       :symbol (:symbol parsed)
+       :snippet (snippet-around (:text src-doc) (:line parsed) 5)}
+      (let [entries (project-source-index project-root)
+            best (reduce (fn [acc entry]
+                           (let [sc (score-index-entry entry payload)]
+                             (if (> sc (:score acc))
+                               {:score sc :entry entry}
+                               acc)))
+                         {:score 14 :entry nil} entries)]
+        (if-let [hit (:entry best)]
+          (if-let [src-doc (safe-read-source project-root (:file hit))]
+            {:found true
+             :confidence "indexed"
+             :file (:rel src-doc)
+             :abs_path (:path src-doc)
+             :line (:line hit)
+             :symbol (:symbol hit)
+             :snippet (snippet-around (:text src-doc) (:line hit) 5)}
+            {:found false})
+          {:found false})))))
+
+;; ── Unix Socket IPC (Work Inbox + Loom TUI Workspace) ─────────────────
+
+(defn- recv-line [peer timeout]
+  (loop [chunks [] total 0]
+    (let [[status chunk] (gen_tcp/recv peer 0 timeout)]
+      (cond
+        (not= status :ok)
+        (if (seq chunks) [:ok (join "" chunks)] [status chunk])
+        (> (+ total (erlang/byte_size chunk)) 8388608)
+        [:error :too_large]
+        (ends-with? chunk "\n")
+        [:ok (join "" (conj chunks chunk))]
+        :else
+        (recur (conj chunks chunk) (+ total (erlang/byte_size chunk)))))))
+
+(defn- messages-rpc! [socket-path payload]
+  (let [[status peer] (gen_tcp/connect (tuple :local (String/to_charlist socket-path)) 0
+                        (list (tuple :inet_backend :inet) :local :binary (tuple :packet :line)
+                              (tuple :active false) (tuple :packet_size 8388608)) 3000)]
+    (when (not= status :ok)
+      (throw (ex-info (str "Work Inbox socket unavailable: " socket-path) {:reason peer})))
+    (try
+      (when (not= :ok (gen_tcp/send peer (str (json/encode payload) "\n")))
+        (throw (ex-info "Failed to write to Work Inbox socket" {})))
+      (let [[rstatus raw] (recv-line peer 8000)
+            resp (when (= rstatus :ok) (json/decode raw))]
+        (when-not resp
+          (throw (ex-info "Work Inbox returned no response" {:status rstatus})))
+        (if (get resp "ok")
+          (get resp "result")
+          (throw (ex-info (or (get resp "error") "Work Inbox declined request") {}))))
+      (finally (gen_tcp/close peer)))))
+
+(defn- loom-control! [socket-path payload]
+  (let [[status peer] (gen_tcp/connect (tuple :local (String/to_charlist socket-path)) 0
+                        (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4)
+                              (tuple :active false) (tuple :packet_size 1048576)) 3000)]
+    (when (not= status :ok)
+      (throw (ex-info (str "Loom Workspace socket unavailable: " socket-path) {:reason peer})))
+    (try
+      (when (not= :ok (gen_tcp/send peer (json/encode payload)))
+        (throw (ex-info "Failed to send Loom Workspace control request" {})))
+      (let [[rstatus raw] (gen_tcp/recv peer 0 8000)
+            resp (when (= rstatus :ok) (json/decode raw))]
+        (when-not resp
+          (throw (ex-info "Loom Workspace returned no response" {:status rstatus})))
+        resp)
+      (finally (gen_tcp/close peer)))))
+
+;; ── Screenshot Decoding, Disk Storage & Prompt Formatting ─────────────
+
+(defn- decode-png-data-url [data-url]
+  (when (and (string? data-url) (seq data-url))
+    (let [prefix "data:image/png;base64,"
+          b64 (if (String/starts_with? data-url prefix)
+                (subs data-url (count prefix))
+                data-url)
+          raw (Base/decode64! b64)]
+      (when (> (erlang/byte_size raw) MAX-PNG-BYTES)
+        (throw (ex-info "Screenshot exceeds 4 MiB limit" {})))
+      (when (or (< (erlang/byte_size raw) 8)
+                (not= PNG-MAGIC (erlang/binary_part raw 0 8)))
+        (throw (ex-info "Screenshot must be a valid PNG image" {})))
+      {:bytes raw :b64 b64 :size (erlang/byte_size raw)})))
+
+(defn- normalize-pin [idx raw-pin project-root]
+  (let [note (String/trim (str (get raw-pin "note" "")))
+        tag (let [t (String/downcase (String/trim (str (get raw-pin "tag" "fix"))))]
+              (if (contains? #{"fix" "bug" "polish" "copy" "idea"} t) t "fix"))
+        url (str (get raw-pin "url" ""))
+        viewport (str (get raw-pin "viewport" ""))
+        elem-label (str (get raw-pin "element" "Page"))
+        selector (str (get raw-pin "selector" ""))
+        src-hint (get raw-pin "source_hint" {})
+        src-raw (or (get raw-pin "src") (get src-hint "src"))
+        resolved (resolve-source project-root (assoc (if (map? src-hint) src-hint {}) "src" src-raw))
+        png (try (decode-png-data-url (get raw-pin "screenshot")) (catch _ nil))
+        fname (when png (str "pin-" (inc idx) "-" tag ".png"))]
+    {:index (inc idx)
+     :tag tag
+     :note note
+     :url url
+     :viewport viewport
+     :element elem-label
+     :selector selector
+     :source (when (:found resolved)
+               {:file (:file resolved)
+                :line (:line resolved)
+                :symbol (:symbol resolved)
+                :confidence (:confidence resolved)
+                :snippet (mapv (fn [row] (select-keys row [:line :text :focus]))
+                               (:snippet resolved))})
+     :screenshot fname
+     :png png}))
+
+(defn- save-screenshots-local! [project-root batch-id pins]
+  (let [dir (Path/join project-root (str ".work/inbox/" batch-id))]
+    (File/mkdir_p! dir)
+    (try (File/chmod! dir 448) (catch _ nil))
+    (vec (keep (fn [p]
+                 (when-let [png (:png p)]
+                   (let [dest (Path/join dir (:screenshot p))]
+                     (when-not (File/regular? dest)
+                       (File/write! dest (:bytes png)))
+                     dest)))
+               pins))))
+
+(defn- format-pin-section [pin]
+  (let [src (:source pin)
+        loc (when src (str (:file src) ":" (:line src)
+                           (when (seq (:symbol src)) (str " · " (:symbol src)))))]
+    (join "\n"
+      (keep identity
+        [(str "### Pin #" (:index pin) " [" (String/upcase (:tag pin)) "] " (:element pin))
+         (when (seq (:note pin)) (:note pin))
+         (when loc (str "- **Code:** `" loc "`"))
+         (when (seq (:url pin)) (str "- **URL:** " (:url pin)))
+         (when (seq (:selector pin)) (str "- **Element:** `" (:selector pin) "`"
+                                          (when (seq (:viewport pin)) (str " (" (:viewport pin) ")"))))
+         (when (:screenshot pin) (str "- **Screenshot:** `" (:screenshot pin) "`"))
+         (when (and src (seq (:snippet src)))
+           (str "```clojure\n"
+                (join "\n" (map (fn [row]
+                                  (str (if (:focus row) "→ " "  ") (:line row) " | " (:text row)))
+                                (:snippet src)))
+                "\n```"))]))))
+
+(defn- build-message-body [cfg viewer pins]
+  (let [meta-pins (mapv (fn [p] (dissoc p :png)) pins)
+        metadata {:version 1
+                  :project (:project-name cfg)
+                  :project_slug (:project-slug cfg)
+                  :project_root (:project-root cfg)
+                  :branch (:branch cfg)
+                  :viewer (:viewer viewer)
+                  :harness (:harness cfg)
+                  :pins meta-pins}
+        header (if (= 1 (count pins))
+                 (str "**Visual Pin** on `" (:project-name cfg) "`"
+                      (when (:branch cfg) (str " (`" (:branch cfg) "`)")))
+                 (str "**Batch of " (count pins) " Visual Pins** on `" (:project-name cfg) "`"
+                      (when (:branch cfg) (str " (`" (:branch cfg) "`)"))))
+        sections (join "\n\n" (map format-pin-section pins))]
+    (str header "\n\n" sections "\n\n<!-- loom-pin:v1 " (json/encode metadata) " -->")))
+
+(defn- build-thread-title [cfg pins]
+  (let [first-pin (first pins)
+        first-note (first (String/split (or (not-empty (:note first-pin)) (:element first-pin) "UI review") "\n"))
+        short-note (if (> (count first-note) 72) (str (subs first-note 0 71) "…") first-note)]
+    (if (= 1 (count pins))
+      (str "[" (:project-name cfg) " · " (:tag first-pin) "] " short-note)
+      (str "[" (:project-name cfg) " · " (count pins) " pins] " short-note))))
+
+(defn- build-session-prompt [cfg pins saved-paths thread-id]
+  (let [intro (if (= 1 (count pins))
+                (str "Please address this visual pin in " (:project-name cfg) " (" (:project-root cfg) ").")
+                (str "Please address all " (count pins) " visual pins below in " (:project-name cfg) " (" (:project-root cfg) ") in one coordinated pass."))
+        body (join "\n\n" (map format-pin-section pins))
+        files-part (when (seq saved-paths)
+                     (str "\n\nSaved screenshots on disk (inspect them directly):\n"
+                          (join "\n" (map #(str "- " %) saved-paths))))
+        thread-part (when (seq thread-id)
+                      (str "\n\nWork Inbox thread: " thread-id))]
+    (str intro "\n\n" body files-part thread-part)))
+
+(defn- canonical-harness [h]
+  (case (String/downcase (String/trim (str (or h "agy"))))
+    "claude" "Claude"
+    "codex" "Codex"
+    "opencode" "OpenCode"
+    "shell" "Shell"
+    "Agy"))
+
+;; ── HTTP Assets & Route Handlers ──────────────────────────────────────
+
+(defn- load-asset [file]
+  (let [override (not-empty (System/get_env "BL_DEV_PIN_ASSETS_ROOT"))]
+    (if override
+      (File/read! (Path/join override file))
+      (let [src (try (BeamLisp.Loader/source_path "live.dev-pin") (catch _ nil))
+            beside (when src (Path/join (Path/dirname src) file))]
+        (if (and beside (File/regular? beside))
+          (File/read! beside)
+          (web/asset (str "lib/live/" file)))))))
+
+(defn- json-resp [conn status data]
+  (-> conn
+      (web/resp-header "cache-control" "no-store")
+      (web/json status data)))
+
+(defn- handle-config [conn cfg viewer]
+  (json-resp conn 200
+    {:ok true
+     :project (:project-name cfg)
+     :project_slug (:project-slug cfg)
+     :project_root (:project-root cfg)
+     :branch (:branch cfg)
+     :topic (str (:topic-prefix cfg) "/" (:project-slug cfg))
+     :viewer (:viewer viewer)
+     :via (:via viewer)
+     :can_launch (:can-launch? viewer)
+     :auto_launch (:auto-launch? cfg)
+     :harness (canonical-harness (:harness cfg))
+     :harnesses ["Agy" "Claude" "Codex"]
+     :source_map (:source-map? cfg)}))
+
+(defn- handle-source [conn cfg]
+  (let [[body conn] (web/read-body* conn)
+        payload (try (json/decode body) (catch _ {}))
+        resolved (resolve-source (:project-root cfg) (if (map? payload) payload {}))]
+    (json-resp conn 200 (assoc resolved :ok true))))
+
+(defn- handle-send [conn cfg viewer]
+  (let [[body conn] (web/read-body* conn)
+        payload (try (json/decode body) (catch _ nil))]
+    (if-not (map? payload)
+      (json-resp conn 400 {:ok false :error "Invalid JSON payload"})
+      (let [raw-pins (let [ps (get payload "pins")]
+                       (cond
+                         (and (vector? ps) (seq ps)) (vec (take MAX-PINS ps))
+                         (map? (get payload "pin")) [(get payload "pin")]
+                         :else [payload]))
+            pins (vec (map-indexed (fn [i p] (normalize-pin i p (:project-root cfg))) raw-pins))
+            total-png (reduce + 0 (map #(or (get-in % [:png :size]) 0) pins))]
+        (cond
+          (empty? pins)
+          (json-resp conn 400 {:ok false :error "At least one pin is required"})
+
+          (> total-png MAX-TOTAL-PNG-BYTES)
+          (json-resp conn 413 {:ok false :error "Screenshots exceed 7.5 MiB total limit"})
+
+          :else
+          (let [send-inbox? (not= false (get payload "send_inbox"))
+                launch? (boolean (or (get payload "launch") (:auto-launch? cfg)))
+                harness (canonical-harness (or (not-empty (get payload "harness")) (:harness cfg)))
+                title (or (not-empty (String/trim (str (get payload "title" ""))))
+                          (build-thread-title cfg pins))
+                msg-body (build-message-body cfg viewer pins)
+                files (vec (keep (fn [p]
+                                   (when-let [png (:png p)]
+                                     {:name (:screenshot p) :content (:b64 png)}))
+                                 pins))
+                topics [(str (:topic-prefix cfg) "/" (:project-slug cfg)) (:project-slug cfg)]
+                inbox-res (when send-inbox?
+                            (try
+                              (let [sent (messages-rpc! (:messages-socket cfg)
+                                           {:operation "send"
+                                            :to [(:user cfg)]
+                                            :topics topics
+                                            :title title
+                                            :body msg-body
+                                            :kind "task"
+                                            :files files})
+                                    tid (or (get sent "thread") (get sent "id"))]
+                                (when (seq tid)
+                                  (try
+                                    (messages-rpc! (:messages-socket cfg)
+                                      {:operation "link" :id tid :folder (:project-root cfg)})
+                                    (catch _ nil)))
+                                {:ok true :id (get sent "id") :thread tid :topic (get sent "topic")})
+                              (catch e {:ok false :error (ex-message e)})))
+                thread-id (get inbox-res :thread)
+                batch-id (or (not-empty thread-id)
+                             (str "pin-" (erlang/system_time :millisecond)))
+                saved-paths (save-screenshots-local! (:project-root cfg) batch-id pins)
+                launch-res (when launch?
+                             (if-not (:can-launch? viewer)
+                               {:ok false :error "Direct session launch is disabled for this viewer"}
+                               (try
+                                 (let [prompt (build-session-prompt cfg pins saved-paths thread-id)
+                                       meta-pins (mapv #(dissoc % :png) pins)]
+                                   (loom-control! (:loom-socket cfg)
+                                     {:kind "control"
+                                      :op "launch_pin_session"
+                                      :harness harness
+                                      :cwd (:project-root cfg)
+                                      :project (:project-name cfg)
+                                      :thread_id thread-id
+                                      :title title
+                                      :pins meta-pins
+                                      :screenshots saved-paths
+                                      :prompt prompt}))
+                                 (catch e {:ok false :error (ex-message e)}))))
+                ok? (cond
+                      (and send-inbox? launch?) (or (:ok inbox-res) (= true (get launch-res "ok")))
+                      send-inbox? (boolean (:ok inbox-res))
+                      launch? (= true (get launch-res "ok"))
+                      :else true)]
+            (json-resp conn (if ok? 200 502)
+              {:ok ok?
+               :thread_id thread-id
+               :topics topics
+               :saved_screenshots saved-paths
+               :inbox inbox-res
+               :launch launch-res
+               :pins (mapv (fn [p] (select-keys (dissoc p :png) [:index :tag :element :source :screenshot])) pins)})))))))
+
+(defn- handle-pin-request [conn path cfg viewer]
+  (let [method (web/method conn)]
+    (cond
+      (not (:authorized? viewer))
+      (-> conn (web/resp-header "cache-control" "no-store") (web/text 403 "Dev pin requires authorized dev/tailnet viewer"))
+
+      (and (= method "get") (= path "/__loom-pin/pin.js"))
+      (-> conn (web/resp-header "cache-control" "no-store") (web/js (load-asset "dev_pin.js")))
+
+      (and (= method "get") (= path "/__loom-pin/pin.css"))
+      (-> conn (web/resp-header "cache-control" "no-store") (web/bytes "text/css; charset=utf-8" (load-asset "dev_pin.css")))
+
+      (and (= method "get") (= path "/__loom-pin/config"))
+      (handle-config conn cfg viewer)
+
+      (= method "post")
+      (if (not= "1" (web/req-header conn "x-loom-pin"))
+        (json-resp conn 403 {:ok false :error "Missing X-Loom-Pin header"})
+        (case path
+          "/__loom-pin/source" (handle-source conn cfg)
+          "/__loom-pin/send"   (handle-send conn cfg viewer)
+          "/__loom-pin/launch" (handle-send conn cfg viewer)
+          (json-resp conn 404 {:ok false :error "Unknown dev-pin endpoint"})))
+
+      :else
+      (-> conn (web/resp-header "cache-control" "no-store") (web/text 405 "Method not allowed")))))
+
+;; ── Transparent HTML Injection ────────────────────────────────────────
+
+(def ^:private INJECT-TAG "<script src=\"/__loom-pin/pin.js\" defer></script>")
+
+(defn- resp-header-value [conn wanted]
+  (let [headers (maps/get :resp_headers conn (list))
+        w (String/downcase wanted)]
+    (some (fn [pair]
+            (when (and (erlang/is_tuple pair) (= 2 (erlang/tuple_size pair)))
+              (when (= w (String/downcase (str (erlang/element 1 pair))))
+                (str (erlang/element 2 pair)))))
+          headers)))
+
+(defn- inject-html-body [body]
+  (let [s (try (erlang/iolist_to_binary body) (catch _ nil))]
+    (when (and (string? s)
+               (not (includes? s "/__loom-pin/pin.js")))
+      (let [lower (String/downcase s)
+            body-idx (index-of lower "</body>")
+            html-idx (when-not body-idx (index-of lower "</html>"))]
+        (cond
+          (some? body-idx)
+          (str (subs s 0 body-idx) INJECT-TAG (subs s body-idx))
+          (some? html-idx)
+          (str (subs s 0 html-idx) INJECT-TAG (subs s html-idx))
+          :else nil)))))
+
+(defn- maybe-inject-conn [conn]
+  (let [status (maps/get :status conn nil)
+        ct (or (resp-header-value conn "content-type") "")
+        ce (resp-header-value conn "content-encoding")
+        body (maps/get :resp_body conn nil)]
+    (if (and (= 200 status)
+             (nil? ce)
+             (String/starts_with? (String/downcase ct) "text/html")
+             (some? body))
+      (if-let [injected (inject-html-body body)]
+        (maps/put :resp_body injected conn)
+        conn)
+      conn)))
+
+(defn wrap-plug
+  "Wrap any `web/serve` plug function with dev-only Loom Pin routes, HTML
+   injection, and automatic hiccup source mapping. Returns `plug-fn` untouched
+   when dev-pin is disabled or in release images."
+  [plug-fn]
+  (if-let [cfg (effective-config (BeamLisp/cwd))]
+    (fn [conn]
+      (let [path (web/path conn)
+            viewer (authorize-viewer conn cfg)]
+        (if (String/starts_with? path "/__loom-pin/")
+          (handle-pin-request conn path cfg viewer)
+          (if (:authorized? viewer)
+            (let [conn-with-hook (erlang/apply Conn :register_before_send (list conn maybe-inject-conn))]
+              (let [prev (Process/get :live.hiccup/source-map?)]
+                (Process/put :live.hiccup/source-map? (boolean (:source-map? cfg)))
+                (try
+                  (plug-fn conn-with-hook)
+                  (finally
+                    (if (nil? prev)
+                      (Process/delete :live.hiccup/source-map?)
+                      (Process/put :live.hiccup/source-map? prev))))))
+            (plug-fn conn)))))
+    plug-fn))

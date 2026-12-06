@@ -698,7 +698,15 @@
    otherwise. Returns {:ok pid}."
   [opts]
   (let [port (get opts :port 4000)
-        plug-fn (get opts :plug)
+        raw-plug (get opts :plug)
+        plug-fn (if (and (not= false (get opts :dev-pin))
+                         (not= "release" (System/get_env "BEAM_LISP_IMAGE"))
+                         (not= "0" (System/get_env "BL_DEV_PIN")))
+                  (try
+                    (BeamLisp.Loader/ensure_loaded "live.dev-pin")
+                    ((BeamLisp.Env/fetch! "live.dev-pin" "wrap-plug") raw-plug)
+                    (catch _ raw-plug))
+                  raw-plug)
         sink (log-sink (get opts :log :stderr))
         modules (to-list (concat (BeamLisp.Env/callback_modules plug-fn)
                         (list (elem (erlang/fun_info (fn [] nil) :module) 1))

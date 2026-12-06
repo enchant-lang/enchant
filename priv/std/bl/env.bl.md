@@ -254,7 +254,7 @@ problems reports all three in one pass.
 
 ```beam-lisp silent
 (def known-keys [:name :instance :bl :warm :vm :realm :shadow :uses :paths :tasks :ports
-                 :schedules :env :tools :devtools :loading :doc :app :build :release :deps :browser :catalog :foundry :android
+                 :schedules :env :tools :devtools :dev-pin :loading :doc :app :build :release :deps :browser :catalog :foundry :android
                  :auth/imports :auth/realms :auth/realm :source/imports])
 
 ;; How `bl` reaches a warm VM for this tree. The LAUNCHER reads this key (it must
@@ -939,6 +939,102 @@ shape, whatever the file said.
   (try [(loading/validate value) []]
        (catch e [nil [(ex-message e)]])))
 
+(def dev-pin-keys [:enabled? :source-map? :user :harness :topic-prefix
+                   :messages-socket :loom-socket :allow-direct-launch?
+                   :auto-launch? :tailnet-users :project-root])
+
+(defn- norm-dev-pin
+  "User- or project-level dev visual pin / inbox / Loom workspace settings.
+   Accepts nil (not configured), boolean (shortcut for {:enabled? bool}), or a
+   map of typed options. Always inert in release images."
+  [v]
+  (cond
+    (nil? v) [nil []]
+    (= true v) [{:enabled? true :source-map? true} []]
+    (= false v) [{:enabled? false :source-map? false} []]
+    (map? v)
+    (let [errs (vec (unknown-errs v dev-pin-keys ":dev-pin"))
+          bool-opt (fn [k default]
+                     (if (contains? v k) (get v k) default))
+          enabled? (bool-opt :enabled? true)
+          smap?    (bool-opt :source-map? true)
+          launch?  (bool-opt :allow-direct-launch? true)
+          auto?    (bool-opt :auto-launch? false)
+          errs (cond-> errs
+                 (not (or (= true enabled?) (= false enabled?))) (conj ":dev-pin :enabled? must be a boolean")
+                 (not (or (= true smap?) (= false smap?))) (conj ":dev-pin :source-map? must be a boolean")
+                 (not (or (= true launch?) (= false launch?))) (conj ":dev-pin :allow-direct-launch? must be a boolean")
+                 (not (or (= true auto?) (= false auto?))) (conj ":dev-pin :auto-launch? must be a boolean")
+                 (and (some? (:user v)) (not (string? (:user v)))) (conj ":dev-pin :user must be a string")
+                 (and (some? (:harness v)) (not (string? (:harness v)))) (conj ":dev-pin :harness must be a string")
+                 (and (some? (:topic-prefix v)) (not (string? (:topic-prefix v)))) (conj ":dev-pin :topic-prefix must be a string")
+                 (and (some? (:messages-socket v)) (not (string? (:messages-socket v)))) (conj ":dev-pin :messages-socket must be a string")
+                 (and (some? (:loom-socket v)) (not (string? (:loom-socket v)))) (conj ":dev-pin :loom-socket must be a string")
+                 (and (some? (:project-root v)) (not (string? (:project-root v)))) (conj ":dev-pin :project-root must be a string")
+                 (and (some? (:tailnet-users v))
+                      (not (and (vector? (:tailnet-users v)) (every? string? (:tailnet-users v)))))
+                 (conj ":dev-pin :tailnet-users must be a vector of strings"))]
+      [(cond-> {:enabled? (= true enabled?)
+                :source-map? (= true smap?)
+                :allow-direct-launch? (= true launch?)
+                :auto-launch? (= true auto?)}
+         (string? (:user v)) (assoc :user (:user v))
+         (string? (:harness v)) (assoc :harness (:harness v))
+         (string? (:topic-prefix v)) (assoc :topic-prefix (:topic-prefix v))
+         (string? (:messages-socket v)) (assoc :messages-socket (:messages-socket v))
+         (string? (:loom-socket v)) (assoc :loom-socket (:loom-socket v))
+         (string? (:project-root v)) (assoc :project-root (:project-root v))
+         (and (vector? (:tailnet-users v)) (every? string? (:tailnet-users v)))
+         (assoc :tailnet-users (:tailnet-users v)))
+       errs])
+    :else [nil [":dev-pin must be a boolean or a map"]]))
+
+(defn user-env-path
+  "The user-wide default env.bl path (~/.config/bl/env.bl, or $BL_USER_ENV),
+   or nil in release images or when BL_NO_USER_ENV=1."
+  []
+  (when (and (not= "release" (System/get_env "BEAM_LISP_IMAGE"))
+             (not= "1" (System/get_env "BL_NO_USER_ENV")))
+    (let [override (System/get_env "BL_USER_ENV")]
+      (cond
+        (and (string? override) (seq override)) override
+        :else
+        (when-let [base (or (not-empty (System/get_env "XDG_CONFIG_HOME"))
+                            (when-let [h (not-empty (System/get_env "HOME"))] (str h "/.config")))]
+          (str base "/bl/env.bl"))))))
+
+(defn user-defaults
+  "Read the user-wide default dev env.bl map, or {} when absent/release/unreadable.
+   Only user-level dev keys (:dev-pin, :devtools, :env) are inherited into projects."
+  []
+  (if-let [p (user-env-path)]
+    (if (File/regular? p)
+      (let [r (value-of p) v (get r :ok)]
+        (if (map? v)
+          (select-keys v [:dev-pin :devtools :env])
+          {}))
+      {})
+    {}))
+
+(defn- merge-user-defaults
+  "Layer user-wide dev defaults underneath a project's raw env.bl map.
+   Project declarations always win; map keys (:dev-pin, :env) shallow-merge."
+  [proj-map]
+  (let [defaults (user-defaults)]
+    (if (empty? defaults)
+      proj-map
+      (let [p (or proj-map {})
+            merged-env (merge (or (:env defaults) {}) (or (:env p) {}))
+            dp-def (:dev-pin defaults)
+            dp-proj (:dev-pin p)
+            merged-dp (cond
+                        (not (contains? p :dev-pin)) dp-def
+                        (and (map? dp-def) (map? dp-proj)) (merge dp-def dp-proj)
+                        :else dp-proj)]
+        (cond-> (merge defaults p)
+          (seq merged-env) (assoc :env merged-env)
+          (some? merged-dp) (assoc :dev-pin merged-dp))))))
+
 (defn normalize
   "The project value as the runtime reads it: `:paths` absolute against `root`,
    tasks and ports keyed by name, `:errors` — every shape problem found, as
@@ -968,6 +1064,7 @@ shape, whatever the file said.
         [tools toerr]  (norm-tools (:tools m))
         devtools       (get m :devtools true)
         deverr         (if (or (= true devtools) (= false devtools)) [] [":devtools must be a boolean"])
+        [devpin dperr] (norm-dev-pin (:dev-pin m))
         [load lerr]    (norm-loading (:loading m))
         [app aerr]     (norm-app (:app m))
         [bld berr]     (norm-build (:build m) root)
@@ -1001,6 +1098,7 @@ shape, whatever the file said.
      :env env
      :tools tools
      :devtools (= true devtools)
+     :dev-pin devpin
      :loading load
      :app app
      :build bld
@@ -1011,7 +1109,7 @@ shape, whatever the file said.
      :catalog cat
      :android andr
      :errors (concat (source-import-errors (:source/imports m)) (auth-errors m) perr nerr ierr blerr werr vmerr rlmerr shderr useserr terr porerr serr eerr toerr deverr aerr berr rerr derr
-                     fnderr brerr cerr lerr anderr
+                     fnderr brerr cerr lerr anderr dperr
                      (map (fn [k] (str "unknown key " k)) (unknown-keys m known-keys)))}))
 
 (defn empty-project
@@ -1021,7 +1119,7 @@ shape, whatever the file said.
   {:path nil :root root :name nil :instance nil :bl nil :warm nil :vm nil
    :realm nil :shadow [] :uses {} :paths [] :tasks {} :ports {}
    :schedules []
-   :env {} :tools {} :devtools true :loading loading/DEFAULTS :app nil :build nil :release nil :deps [] :browser nil :catalog nil :android nil
+   :env {} :tools {} :devtools true :dev-pin nil :loading loading/DEFAULTS :app nil :build nil :release nil :deps [] :browser nil :catalog nil :android nil
    :errors []})
 ```
 
@@ -1041,7 +1139,10 @@ the tree has one at all.
   (let [start (Path/expand cwd)
         path  (find start)]
     (if (nil? path)
-      (empty-project start)
+      (let [defaults (user-defaults)]
+        (if (empty? defaults)
+          (empty-project start)
+          (normalize defaults start nil)))
       (let [root (Path/dirname path)
             r    (value-of path)
             v    (get r :ok)]
@@ -1051,7 +1152,7 @@ the tree has one at all.
                  :errors [(str "env.bl: " (get r :error))])
 
           (map? v)
-          (normalize v root path)
+          (normalize (merge-user-defaults v) root path)
 
           :else
           (assoc (empty-project root) :path path

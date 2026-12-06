@@ -531,6 +531,14 @@
           ;; registration until death; generation evidence prunes dead owners.
           ;; Reconnection must not silently replace its original callbacks.
           _ (when (generation/current) (generation/capture!))
+          _ (when (and (not= "release" (System/get_env "BEAM_LISP_IMAGE"))
+                       (not= "0" (System/get_env "BL_DEV_PIN")))
+              (try
+                (BeamLisp.Loader/ensure_loaded "live.dev-pin")
+                (when-let [dp ((BeamLisp.Env/fetch! "live.dev-pin" "effective-config"))]
+                  (when (:source-map? dp)
+                    (Process/put :live.hiccup/source-map? true)))
+                (catch _ nil)))
           readers (projection-readers (get-in ctx [:locals :app]) (get ctx :me (get-in ctx [:locals :me])))
           ctx (assoc ctx :projection-readers readers)
           _ (demand-projections! readers true)
