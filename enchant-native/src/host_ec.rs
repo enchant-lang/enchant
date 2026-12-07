@@ -5353,6 +5353,35 @@ pub fn dispatch_ec_native(
                 }
             }
         }
+        "ec.gpu/compile-spirv" => {
+            let raw = args.first().ok_or("ec.gpu/compile-spirv expects bytes")?;
+            let bytes: Vec<u8> = match raw.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Bytes { buf, start, len }) => {
+                    buf[(*start as usize)..((*start + *len) as usize)].to_vec()
+                }
+                Some(HeapPayload::Str { buf, start, len }) => {
+                    buf[(*start as usize)..((*start + *len) as usize)].to_vec()
+                }
+                _ => return Err("ec.gpu/compile-spirv expects a byte buffer".into()),
+            };
+            let rep = crate::runtime::vulkan_compute::compile_spirv_shader(&bytes)?;
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("available"), Value::bool(rep.available));
+            m = m.map_assoc(Value::keyword("valid-spirv"), Value::bool(rep.valid_spirv));
+            m = m.map_assoc(Value::keyword("shader-ok"), Value::bool(rep.shader_ok));
+            m = m.map_assoc(Value::keyword("byte-len"), Value::int(rep.byte_len as i64));
+            m = m.map_assoc(Value::keyword("word-count"), Value::int(rep.word_count as i64));
+            m = m.map_assoc(
+                Value::keyword("gpus"),
+                Value::vec(rep.gpus.iter().map(|g| Value::string(g)).collect()),
+            );
+            m = m.map_assoc(Value::keyword("compile-us"), Value::float(rep.compile_us));
+            m = m.map_assoc(Value::keyword("rss-before-mb"), Value::float(rep.rss_before_mb));
+            m = m.map_assoc(Value::keyword("rss-after-mb"), Value::float(rep.rss_after_mb));
+            m = m.map_assoc(Value::keyword("lib-path"), Value::string(&rep.lib_path));
+            m = m.map_assoc(Value::keyword("reason"), Value::string(&rep.reason));
+            m
+        }
         "ec.jit/tier-stats" => {
             let mut m = Value::empty_map();
             m = m.map_assoc(Value::keyword("compiled-fns"), Value::int(crate::jit_cnp::AUTO_TIER_COMPILED.load(Ordering::Relaxed) as i64));
