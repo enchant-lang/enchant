@@ -1658,7 +1658,9 @@
      c]))
 (defn form-params [conn] (first (form-params* conn)))
 
-(defn status [conn code] (assoc conn :status code))
+(defn status
+  ([conn] (or (:status conn) 200))
+  ([conn code] (assoc conn :status code)))
 (defn resp-header [conn k v]
   (assoc-in conn [:resp-headers (ec.str/downcase (str k))] (str v)))
 (defn without-resp-header [conn k]
@@ -2335,7 +2337,7 @@
 (defn put_env
   ([app k v] (ec.table/put :__ec_app_env__ [app k] v) :ok)
   ([app k v _opts] (ec.table/put :__ec_app_env__ [app k] v) :ok))
-(defn ensure_all_started [app] [:ok [app]])
+(defn ensure_all_started [app] (tuple :ok (list app)))
 
 (ns Map)
 (defn get
@@ -3731,3 +3733,185 @@
   ([s _acc _decoders] (tuple (ec.json/decode s) nil "")))
 (defn encode [x] (ec.json/encode x))
 (defn encode_value [x _enc] (ec.json/encode x))
+
+;; ============================================================================
+;; 11. Wave 7b — DynamicSupervisor, Task, Plug.Head, Plug.Conn/send_file,
+;;     BeamLisp.Supervisor, BeamLisp.Refs/spawn_owned, ReloadWatcher
+;; ============================================================================
+
+(ns Plug.Conn)
+(defn send_file
+  ([conn status path]
+   (assoc conn :status status :resp-body (ec.fs/read path) :state :sent :halted true))
+  ([conn status path _offset _length]
+   (send_file conn status path)))
+
+(ns Plug.Head)
+(defn init [opts] opts)
+(defn call [conn _opts] conn)
+
+(ns BeamLisp)
+(defn argv [] (apply list (or (ec.sys/argv) [])))
+(defn with_cwd [_cwd f] (f))
+(defn with_argv [_argv f] (f))
+
+(ns BeamLisp.Env)
+(defn with_code_lease [_mods f] (f))
+(defn own_names [_ns] (list))
+(defn undefine_var [_ns _nm] :ok)
+
+(ns BeamLisp.Refs)
+(defn spawn_owned
+  ([f] (ec.proc/spawn f))
+  ([f mode] (spawn_owned f mode nil))
+  ([f mode _mods]
+   (let [p (ec.proc/spawn f)]
+     (cond
+       (= mode :monitor) (tuple p (ec.proc/monitor p))
+       (= mode :link) (do (ec.proc/link p) p)
+       :else p))))
+
+(ns BeamLisp.Supervisor)
+(defn server
+  ([id spec arg] (server id spec arg {}))
+  ([id spec arg opts]
+   {:id id
+    :type :worker
+    :start (fn []
+             (let [p (proc.server/start-link spec arg)]
+               (if (tuple? p) p (tuple :ok p))))
+    :opts opts}))
+
+(ns DynamicSupervisor)
+(def ^:private __ds_tbl (ec.table/new :__ec_dyn_sups__))
+(defn start_link [& _opts]
+  (let [children (atom {})
+        sup-pid (ec.proc/spawn (fn []
+                                 (loop []
+                                   (receive
+                                     :stop :ok
+                                     _ (recur)))))]
+    (ec.table/put __ds_tbl sup-pid children)
+    (tuple :ok sup-pid)))
+(defn start_child [sup spec]
+  (try
+    (let [children (ec.table/get __ds_tbl sup nil)
+          start-fn (if (map? spec) (:start spec) nil)
+          res (cond
+                (fn? start-fn) (start-fn)
+                (and (tuple? start-fn) (>= (erlang/tuple_size start-fn) 3))
+                  (erlang/apply (elem start-fn 0) (elem start-fn 1) (elem start-fn 2))
+                (fn? spec) (let [p (ec.proc/spawn spec)] (tuple :ok p))
+                :else (tuple :error :invalid-child-spec))]
+      (if (and (tuple? res) (= :ok (elem res 0)))
+        (let [pid (elem res 1)
+              cid (if (map? spec) (or (:id spec) pid) pid)]
+          (when children (swap! children assoc pid {:id cid :pid pid :type (or (:type spec) :worker)}))
+          res)
+        res))
+    (catch e (tuple :error (ex-message e)))))
+(defn terminate_child [sup pid]
+  (let [children (ec.table/get __ds_tbl sup nil)]
+    (when children (swap! children dissoc pid))
+    (try (erlang/exit pid :shutdown) (catch _ nil))
+    :ok))
+(defn which_children [sup]
+  (let [children (ec.table/get __ds_tbl sup nil)]
+    (if children
+      (apply list
+        (for [[pid info] @children
+              :when (ec.proc/alive? pid)]
+          (tuple (:id info) pid (:type info) (list))))
+      (list))))
+
+(ns Supervisor)
+(defn which_children [sup]
+  (DynamicSupervisor/which_children sup))
+
+(ns BeamLisp.ReloadWatcher)
+(defn start_link [& _opts]
+  (let [pid (ec.proc/spawn (fn [] (receive :stop :ok)))]
+    (tuple :ok pid)))
+
+(ns Task)
+(defn async [f]
+  (let [owner (erlang/self)
+        ref (ec.proc/make-ref)
+        pid (ec.proc/spawn
+              (fn []
+                (try
+                  (let [v (f)]
+                    (ec.proc/send owner (tuple :__task_res__ ref v)))
+                  (catch e
+                    (ec.proc/send owner (tuple :__task_err__ ref e))))))]
+    {:owner owner :pid pid :ref ref}))
+(defn yield
+  ([task] (yield task 5000))
+  ([task timeout-ms]
+   (let [ref (:ref task)
+         ms (if (= timeout-ms :infinity) 86400000 (or timeout-ms 5000))]
+     (receive
+       [:__task_res__ r v] :when (= r ref) (tuple :ok v)
+       [:__task_err__ r e] :when (= r ref) (tuple :exit e)
+       (after ms nil)))))
+(defn await
+  ([task] (await task 5000))
+  ([task timeout-ms]
+   (let [res (yield task timeout-ms)]
+     (cond
+       (nil? res) (throw (ex-info "Task/await timeout" {:timeout timeout-ms}))
+       (= :ok (elem res 0)) (elem res 1)
+       :else (throw (elem res 1))))))
+(defn shutdown
+  ([task] (shutdown task 5000))
+  ([task _timeout]
+   (when-let [p (:pid task)]
+     (try (erlang/exit p :kill) (catch _ nil)))
+   nil))
+
+(ns erlang)
+(defn unlink [_pid] true)
+
+(ns erlang)
+(defn process_flag [flag val] (Process/flag flag val))
+
+(ns Process)
+(defn flag [k v]
+  (let [pk [:$proc_flag k]
+        old (ec.proc/pdict-get pk false)]
+    (ec.proc/pdict-put pk v)
+    old))
+
+(ns erlang)
+(defn link [p] (when (ec.proc/pid? p) (ec.proc/link p)) true)
+
+(ns Bandit)
+(defn start_link [opts]
+  (let [m (if (map? opts)
+            opts
+            (reduce (fn [acc item]
+                      (if (tuple? item)
+                        (assoc acc (elem item 0) (elem item 1))
+                        acc))
+                    {} (or opts (list))))
+        port (or (:port m) 0)
+        ip (:ip m)
+        host (cond
+               (string? ip) ip
+               (tuple? ip) (join "." (map str (erlang/tuple_to_list ip)))
+               :else "127.0.0.1")
+        plug (:plug m)
+        handler (cond
+                  (fn? plug)
+                  (fn [conn]
+                    (try (plug conn nil)
+                      (catch e
+                        (if (ec.str/contains? (str (ex-message e)) "fn/2")
+                          (plug conn)
+                          (throw e)))))
+                  (tuple? plug)
+                  (let [pmod (elem plug 0) popts (elem plug 1)]
+                    (fn [conn] (erlang/apply pmod :call (list conn popts))))
+                  :else (fn [conn] conn))
+        srv (ec.http/serve! host port handler)]
+    (tuple :ok srv)))
