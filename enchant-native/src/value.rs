@@ -1086,6 +1086,29 @@ impl Clone for Value {
     }
 }
 
+#[cold]
+unsafe fn drop_heap_obj_iterative(mut ptr: *mut HeapObj) {
+    loop {
+        let mut boxed = Box::from_raw(ptr);
+        if let HeapPayload::Cons(_, ref mut tail) = boxed.payload {
+            let next_tail = std::mem::replace(tail, Value::nil());
+            drop(boxed);
+            if next_tail.is_ptr() {
+                let nptr = next_tail.ptr();
+                std::mem::forget(next_tail);
+                if (*nptr).rc.fetch_sub(1, Ordering::Release) == 1 {
+                    std::sync::atomic::fence(Ordering::Acquire);
+                    ptr = nptr;
+                    continue;
+                }
+            }
+            return;
+        }
+        drop(boxed);
+        return;
+    }
+}
+
 impl Drop for Value {
     #[inline]
     fn drop(&mut self) {
@@ -1094,7 +1117,7 @@ impl Drop for Value {
             unsafe {
                 if (*ptr).rc.fetch_sub(1, Ordering::Release) == 1 {
                     std::sync::atomic::fence(Ordering::Acquire);
-                    drop(Box::from_raw(ptr));
+                    drop_heap_obj_iterative(ptr);
                 }
             }
         }
