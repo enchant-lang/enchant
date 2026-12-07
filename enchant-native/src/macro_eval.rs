@@ -227,6 +227,7 @@ enum EvalFlow {
     Val(Value),
     Recur(Vec<Value>),
     Throw(Value),
+    TailCall(Value, Vec<Value>),
 }
 
 pub struct SharedWorld {
@@ -1231,10 +1232,16 @@ impl EvalRuntime {
             EvalFlow::Val(v) => Ok(v),
             EvalFlow::Recur(_) => Err("recur outside loop/fn".into()),
             EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
+            EvalFlow::TailCall(callee, args) => self.apply_value(&callee, &args),
         }
     }
 
+    #[inline]
     fn eval_flow(&mut self, form: &Value, env: &EnvFrame) -> Result<EvalFlow, String> {
+        self.eval_flow_tail(form, env, false)
+    }
+
+    fn eval_flow_tail(&mut self, form: &Value, env: &EnvFrame, tail: bool) -> Result<EvalFlow, String> {
         if let Some(sym) = form.as_symbol() {
             if let Some(v) = env.get(sym) {
                 return Ok(EvalFlow::Val(v.clone()));
@@ -1286,7 +1293,7 @@ impl EvalRuntime {
                 }
                 HeapPayload::Cons(_, _) => {
                     let items = list_to_vec(form);
-                    return self.eval_list(&items, env);
+                    return self.eval_list_tail(&items, env, tail);
                 }
                 _ => return Ok(EvalFlow::Val(form.clone())),
             }
@@ -1294,7 +1301,12 @@ impl EvalRuntime {
         Ok(EvalFlow::Val(form.clone()))
     }
 
+    #[inline]
     fn eval_list(&mut self, items: &[Value], env: &EnvFrame) -> Result<EvalFlow, String> {
+        self.eval_list_tail(items, env, false)
+    }
+
+    fn eval_list_tail(&mut self, items: &[Value], env: &EnvFrame, tail: bool) -> Result<EvalFlow, String> {
         if items.is_empty() {
             return Ok(EvalFlow::Val(Value::empty_list()));
         }
@@ -1305,7 +1317,7 @@ impl EvalRuntime {
                     if let Some(mf) = self.resolve_macro_cached(sym) {
                         self.macro_expansions += 1;
                         let expanded = self.call_user_fn(&mf, args)?;
-                        return self.eval_flow(&expanded, env);
+                        return self.eval_flow_tail(&expanded, env, tail);
                     }
                 }
             } else {
@@ -1346,7 +1358,7 @@ impl EvalRuntime {
                     return Ok(EvalFlow::Val(Value::boxed_closure(Arc::new(uf))));
                 }
                 "receive" => {
-                    return self.eval_receive(args, env);
+                    return self.eval_receive_tail(args, env, tail);
                 }
                 "comment" | "declare" => return Ok(EvalFlow::Val(Value::nil())),
                 "quote" => {
@@ -1358,16 +1370,16 @@ impl EvalRuntime {
                     let res = self.eval_syntax_quote(&target, env, &mut auto_map)?;
                     return Ok(EvalFlow::Val(res));
                 }
-                "do" => return self.eval_do(args, env),
+                "do" => return self.eval_do_tail(args, env, tail),
                 "if" => {
                     let t = match self.eval_flow(args.first().ok_or("if missing test")?, env)? {
                         EvalFlow::Val(v) => v,
                         other => return Ok(other),
                     };
                     if t.is_truthy() {
-                        return self.eval_flow(args.get(1).ok_or("if missing then")?, env);
+                        return self.eval_flow_tail(args.get(1).ok_or("if missing then")?, env, tail);
                     } else if let Some(el) = args.get(2) {
-                        return self.eval_flow(el, env);
+                        return self.eval_flow_tail(el, env, tail);
                     } else {
                         return Ok(EvalFlow::Val(Value::nil()));
                     }
@@ -1378,7 +1390,7 @@ impl EvalRuntime {
                         other => return Ok(other),
                     };
                     if t.is_truthy() {
-                        return self.eval_do(&args[1..], env);
+                        return self.eval_do_tail(&args[1..], env, tail);
                     }
                     return Ok(EvalFlow::Val(Value::nil()));
                 }
@@ -1388,35 +1400,39 @@ impl EvalRuntime {
                         other => return Ok(other),
                     };
                     if !t.is_truthy() {
-                        return self.eval_do(&args[1..], env);
+                        return self.eval_do_tail(&args[1..], env, tail);
                     }
                     return Ok(EvalFlow::Val(Value::nil()));
                 }
                 "and" => {
-                    let mut last = Value::bool(true);
-                    for a in args {
-                        last = match self.eval_flow(a, env)? {
+                    if args.is_empty() {
+                        return Ok(EvalFlow::Val(Value::bool(true)));
+                    }
+                    for a in &args[..args.len() - 1] {
+                        let v = match self.eval_flow(a, env)? {
                             EvalFlow::Val(v) => v,
                             other => return Ok(other),
                         };
-                        if !last.is_truthy() {
-                            return Ok(EvalFlow::Val(last));
+                        if !v.is_truthy() {
+                            return Ok(EvalFlow::Val(v));
                         }
                     }
-                    return Ok(EvalFlow::Val(last));
+                    return self.eval_flow_tail(&args[args.len() - 1], env, tail);
                 }
                 "or" => {
-                    let mut last = Value::nil();
-                    for a in args {
-                        last = match self.eval_flow(a, env)? {
+                    if args.is_empty() {
+                        return Ok(EvalFlow::Val(Value::nil()));
+                    }
+                    for a in &args[..args.len() - 1] {
+                        let v = match self.eval_flow(a, env)? {
                             EvalFlow::Val(v) => v,
                             other => return Ok(other),
                         };
-                        if last.is_truthy() {
-                            return Ok(EvalFlow::Val(last));
+                        if v.is_truthy() {
+                            return Ok(EvalFlow::Val(v));
                         }
                     }
-                    return Ok(EvalFlow::Val(last));
+                    return self.eval_flow_tail(&args[args.len() - 1], env, tail);
                 }
                 "cond" => {
                     let mut i = 0;
@@ -1434,7 +1450,7 @@ impl EvalRuntime {
                             }
                         };
                         if cond_ok {
-                            return self.eval_flow(&args[i + 1], env);
+                            return self.eval_flow_tail(&args[i + 1], env, tail);
                         }
                         i += 2;
                     }
@@ -1452,12 +1468,12 @@ impl EvalRuntime {
                     let mut i = 0;
                     while i + 1 < pairs.len() {
                         if subj == pairs[i] {
-                            return self.eval_flow(&pairs[i + 1], env);
+                            return self.eval_flow_tail(&pairs[i + 1], env, tail);
                         }
                         i += 2;
                     }
                     if pairs.len() % 2 == 1 {
-                        return self.eval_flow(&pairs[pairs.len() - 1], env);
+                        return self.eval_flow_tail(&pairs[pairs.len() - 1], env, tail);
                     }
                     return Ok(EvalFlow::Val(Value::nil()));
                 }
@@ -1474,7 +1490,7 @@ impl EvalRuntime {
                             i += 2;
                         }
                     }
-                    return self.eval_do(&args[1..], &next_env);
+                    return self.eval_do_tail(&args[1..], &next_env, tail);
                 }
                 "if-let" | "when-let" => {
                     let is_if = head == "if-let";
@@ -1488,12 +1504,12 @@ impl EvalRuntime {
                                 let mut next_env = EnvFrame::child(env, 2);
                                 self.bind_pattern_val(&bvec[0], v, &mut next_env)?;
                                 if is_if {
-                                    return self.eval_flow(&args[1], &next_env);
+                                    return self.eval_flow_tail(&args[1], &next_env, tail);
                                 } else {
-                                    return self.eval_do(&args[1..], &next_env);
+                                    return self.eval_do_tail(&args[1..], &next_env, tail);
                                 }
                             } else if is_if && args.len() >= 3 {
-                                return self.eval_flow(&args[2], env);
+                                return self.eval_flow_tail(&args[2], env, tail);
                             }
                         }
                     }
@@ -1515,9 +1531,10 @@ impl EvalRuntime {
                         }
                     }
                     loop {
-                        match self.eval_do(&args[1..], &next_env)? {
+                        match self.eval_do_tail(&args[1..], &next_env, tail)? {
                             EvalFlow::Val(v) => return Ok(EvalFlow::Val(v)),
                             EvalFlow::Throw(e) => return Ok(EvalFlow::Throw(e)),
+                            EvalFlow::TailCall(c, a) => return Ok(EvalFlow::TailCall(c, a)),
                             EvalFlow::Recur(new_vals) => {
                                 for (pat, nv) in bind_pats.iter().zip(new_vals.into_iter()) {
                                     self.bind_pattern_val(pat, nv, &mut next_env)?;
@@ -1581,6 +1598,7 @@ impl EvalRuntime {
                             body_forms.push(a.clone());
                         }
                     }
+                    let catch_tail = tail && finally_forms.is_none();
                     let body_res = self.eval_do(&body_forms, env);
                     let res = match body_res {
                         Ok(EvalFlow::Throw(err_val)) => {
@@ -1589,7 +1607,7 @@ impl EvalRuntime {
                                 if atom_name(evar) != "_" {
                                     cenv.insert(evar, err_val);
                                 }
-                                self.eval_do(&cbody, &cenv)
+                                self.eval_do_tail(&cbody, &cenv, catch_tail)
                             } else {
                                 Ok(EvalFlow::Throw(err_val))
                             }
@@ -1603,7 +1621,7 @@ impl EvalRuntime {
                                 if atom_name(evar) != "_" {
                                     cenv.insert(evar, m);
                                 }
-                                self.eval_do(&cbody, &cenv)
+                                self.eval_do_tail(&cbody, &cenv, catch_tail)
                             } else {
                                 Err(err_msg)
                             }
@@ -1890,9 +1908,15 @@ impl EvalRuntime {
         if let Some(sym) = items[0].as_symbol() {
             if let Some(local_v) = env.get(sym) {
                 if self.accepts_arity(local_v, eval_args.len()) {
+                    if tail && Self::is_user_fn_value(local_v) {
+                        return Ok(EvalFlow::TailCall(local_v.clone(), eval_args));
+                    }
                     return self.apply_value_flow(local_v, &eval_args);
                 }
                 if let Some(global_v) = self.resolve_symbol_cached(sym) {
+                    if tail && Self::is_user_fn_value(&global_v) {
+                        return Ok(EvalFlow::TailCall(global_v, eval_args));
+                    }
                     return self.apply_value_flow(&global_v, &eval_args);
                 }
                 let name = atom_name(sym);
@@ -1906,7 +1930,23 @@ impl EvalRuntime {
             EvalFlow::Val(v) => v,
             other => return Ok(other),
         };
+        if tail && Self::is_user_fn_value(&callee) {
+            return Ok(EvalFlow::TailCall(callee, eval_args));
+        }
         self.apply_value_flow(&callee, &eval_args)
+    }
+
+    #[inline]
+    fn is_user_fn_value(v: &Value) -> bool {
+        if let Some(h) = v.as_heap() {
+            match &h.payload {
+                HeapPayload::Closure { .. } => true,
+                HeapPayload::BoxedClosure(arc) => arc.is::<UserFn>(),
+                _ => false,
+            }
+        } else {
+            false
+        }
     }
 
     fn accepts_arity(&self, v: &Value, argc: usize) -> bool {
@@ -1946,7 +1986,12 @@ impl EvalRuntime {
         false
     }
 
+    #[inline]
     fn eval_do(&mut self, forms: &[Value], env: &EnvFrame) -> Result<EvalFlow, String> {
+        self.eval_do_tail(forms, env, false)
+    }
+
+    fn eval_do_tail(&mut self, forms: &[Value], env: &EnvFrame, tail: bool) -> Result<EvalFlow, String> {
         if forms.is_empty() {
             return Ok(EvalFlow::Val(Value::nil()));
         }
@@ -1956,7 +2001,7 @@ impl EvalRuntime {
                 other => return Ok(other),
             }
         }
-        self.eval_flow(&forms[forms.len() - 1], env)
+        self.eval_flow_tail(&forms[forms.len() - 1], env, tail)
     }
 
     fn eval_syntax_quote(
@@ -2142,6 +2187,7 @@ impl EvalRuntime {
             EvalFlow::Val(v) => Ok(v),
             EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
             EvalFlow::Recur(_) => Err("escaped recur".into()),
+            EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
         }
     }
 
@@ -2151,19 +2197,53 @@ impl EvalRuntime {
             return Err(format!("max call depth (384) exceeded in {}/{}", uf.def_ns, nm));
         }
         self.call_depth += 1;
-        let same_ns = self.current_ns_id == uf.def_ns_id;
-        let result = if same_ns {
-            self.call_user_fn_inner(uf, args, self_val)
-        } else {
-            let saved_ns = std::mem::replace(&mut self.current_ns, uf.def_ns.clone());
-            let saved_ns_id = std::mem::replace(&mut self.current_ns_id, uf.def_ns_id);
-            let r = self.call_user_fn_inner(uf, args, self_val);
-            self.current_ns = saved_ns;
-            self.current_ns_id = saved_ns_id;
-            r
-        };
+        let mut saved_ns: Option<(String, AtomId)> = None;
+        if self.current_ns_id != uf.def_ns_id {
+            let prev_ns = std::mem::replace(&mut self.current_ns, uf.def_ns.clone());
+            let prev_ns_id = std::mem::replace(&mut self.current_ns_id, uf.def_ns_id);
+            saved_ns = Some((prev_ns, prev_ns_id));
+        }
+
+        // First call uses borrowed uf/args (zero extra allocation on non-tail calls).
+        // Subsequent tail-call hops trampoline in O(1) stack & drop prior frames immediately!
+        let mut res = self.call_user_fn_inner(uf, args, self_val);
+        while let Ok(EvalFlow::TailCall(next_callee, next_args)) = res {
+            let next_uf: Option<Arc<UserFn>> = if let Some(h) = next_callee.as_heap() {
+                match &h.payload {
+                    HeapPayload::Closure { func_id, .. } => {
+                        Some(self.get_user_fn_cached(*func_id as usize))
+                    }
+                    HeapPayload::BoxedClosure(arc) => {
+                        Arc::clone(arc).downcast::<UserFn>().ok()
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let Some(next_uf) = next_uf else {
+                res = self.apply_value_flow(&next_callee, &next_args);
+                break;
+            };
+            if self.current_ns_id != next_uf.def_ns_id {
+                if saved_ns.is_none() {
+                    let prev_ns = std::mem::replace(&mut self.current_ns, next_uf.def_ns.clone());
+                    let prev_ns_id = std::mem::replace(&mut self.current_ns_id, next_uf.def_ns_id);
+                    saved_ns = Some((prev_ns, prev_ns_id));
+                } else {
+                    self.current_ns = next_uf.def_ns.clone();
+                    self.current_ns_id = next_uf.def_ns_id;
+                }
+            }
+            res = self.call_user_fn_inner(&next_uf, &next_args, Some(next_callee));
+        }
+
+        if let Some((prev_ns, prev_ns_id)) = saved_ns {
+            self.current_ns = prev_ns;
+            self.current_ns_id = prev_ns_id;
+        }
         self.call_depth -= 1;
-        result
+        res
     }
 
     fn call_user_fn_inner(&mut self, uf: &UserFn, args: &[Value], self_val: Option<Value>) -> Result<EvalFlow, String> {
@@ -2229,9 +2309,10 @@ impl EvalRuntime {
         };
         let mut frame = chosen_frame.unwrap();
         loop {
-            match self.eval_do(&cl.body, &frame)? {
+            match self.eval_do_tail(&cl.body, &frame, true)? {
                 EvalFlow::Val(v) => return Ok(EvalFlow::Val(v)),
                 EvalFlow::Throw(e) => return Ok(EvalFlow::Throw(e)),
+                EvalFlow::TailCall(c, a) => return Ok(EvalFlow::TailCall(c, a)),
                 EvalFlow::Recur(new_vals) => {
                     for (i, pat) in cl.params.iter().enumerate() {
                         self.bind_pattern_val(
@@ -2254,6 +2335,7 @@ impl EvalRuntime {
             EvalFlow::Val(v) => Ok(v),
             EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
             EvalFlow::Recur(_) => Err("escaped recur".into()),
+            EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
         }
     }
 
@@ -4031,7 +4113,7 @@ impl EvalRuntime {
                 let f = args[0].clone();
                 let (child_pid, _) = crate::host_ec::procs().alloc_pid();
                 let mut child_rt = self.spawn_child(child_pid);
-                let _ = std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(move || {
+                let _ = std::thread::Builder::new().stack_size(4 * 1024 * 1024).spawn(move || {
                     let res = child_rt.apply_value(&f, &[]);
                     let reason = match res {
                         Ok(_) => Value::keyword("normal"),
@@ -4702,7 +4784,7 @@ impl EvalRuntime {
         Ok(pat == val)
     }
 
-    fn eval_receive(&mut self, args: &[Value], env: &EnvFrame) -> Result<EvalFlow, String> {
+    fn eval_receive_tail(&mut self, args: &[Value], env: &EnvFrame, tail: bool) -> Result<EvalFlow, String> {
         struct RecvClause {
             pat: Value,
             guard: Option<Value>,
@@ -4778,7 +4860,7 @@ impl EvalRuntime {
                                     q.remove(msg_idx);
                                 }
                             }
-                            return self.eval_flow(&cl.body, &cenv);
+                            return self.eval_flow_tail(&cl.body, &cenv, tail);
                         }
                     }
                 }
@@ -4789,7 +4871,7 @@ impl EvalRuntime {
                 let now = Instant::now();
                 if now >= dl {
                     let (_, ref abody) = after_clause.unwrap();
-                    return self.eval_do(abody, env);
+                    return self.eval_do_tail(abody, env, tail);
                 }
                 let rem = dl - now;
                 let q = mb.queue.lock().unwrap();

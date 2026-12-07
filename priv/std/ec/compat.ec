@@ -947,7 +947,7 @@
 (defn member [tab k]
   (not= :__ets_miss__ (ec.table/get tab k :__ets_miss__)))
 (defn delete
-  ([tab] (ec.table/drop tab) true)
+  ([tab] (ec.table/del __ets_owners tab) (ec.table/drop tab) true)
   ([tab k] (ec.table/delete tab k) true))
 (defn delete_all_objects [tab] (ec.table/clear tab) true)
 (defn delete_object [tab obj]

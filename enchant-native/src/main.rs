@@ -926,6 +926,7 @@ fn cmd_run_source(
 }
 
 fn main() {
+    host_ec::init_allocator_tuning();
     #[cfg(unix)]
     unsafe {
         extern "C" { fn signal(sig: i32, handler: usize) -> usize; }

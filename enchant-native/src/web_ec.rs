@@ -756,7 +756,7 @@ pub fn start_http_server(
                     let world_ver_c = Arc::clone(&world_ver);
                     let ns_c = def_ns.clone();
                     let handler_c = handler.clone();
-                    let _ = std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(move || {
+                    let _ = std::thread::Builder::new().stack_size(4 * 1024 * 1024).spawn(move || {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
                         let peer_addr = stream.peer_addr().ok();

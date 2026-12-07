@@ -1749,7 +1749,10 @@ pub fn get_or_compile_regex(pat: &str, opts: &str) -> Result<Arc<EcRegex>, Strin
         return Ok(Arc::clone(re));
     }
     let compiled = Arc::new(EcRegex::compile(pat, opts)?);
-    cache.write().unwrap().insert(key, Arc::clone(&compiled));
+    let mut w = cache.write().unwrap();
+    if w.len() < 4096 {
+        w.insert(key, Arc::clone(&compiled));
+    }
     Ok(compiled)
 }
 
@@ -2223,13 +2226,29 @@ impl ProcHub {
     }
 
     pub fn finish_pid(&self, pid: u64, reason: Value) {
-        // Unregister any names pointing to this pid
+        // Unregister any names and aliases pointing to this pid
         {
             let mut names = self.names.write().unwrap();
             names.retain(|_, &mut p| p != pid);
         }
-        if let Some(mb) = self.mailbox(pid) {
+        {
+            let mut aliases = self.aliases.write().unwrap();
+            aliases.retain(|_, &mut p| p != pid);
+        }
+        // Remove exited process from ProcHub so Mailbox, unread queue, and pdict are freed!
+        let mb_opt = self.procs.write().unwrap().remove(&pid);
+        if let Some(mb) = mb_opt {
             mb.alive.store(false, Ordering::Release);
+            {
+                let mut q = mb.queue.lock().unwrap();
+                q.clear();
+                q.shrink_to_fit();
+            }
+            {
+                let mut pd = mb.pdict.lock().unwrap();
+                pd.clear();
+                pd.shrink_to_fit();
+            }
             mb.cv.notify_all();
             let mons: Vec<(u64, u64)> = {
                 let mut g = mb.monitors.lock().unwrap();
@@ -2246,6 +2265,7 @@ impl ProcHub {
                 self.send(&Value::pid(watcher), down);
             }
         }
+        maybe_trim_heap();
     }
 
     pub fn send_after(&self, target: Value, msg: Value, delay_ms: u64) -> u64 {
@@ -2412,6 +2432,39 @@ impl ProcHub {
 static PROCS: OnceLock<ProcHub> = OnceLock::new();
 pub fn procs() -> &'static ProcHub {
     PROCS.get_or_init(ProcHub::new)
+}
+
+static HEAP_TRIM_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+unsafe extern "C" {
+    fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    fn malloc_trim(pad: usize) -> std::ffi::c_int;
+}
+
+/// Bound glibc heap arenas & trim threshold at startup so multi-threaded actors
+/// and per-request HTTP threads never accumulate hundreds of MB of idle arena pages.
+pub fn init_allocator_tuning() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        const M_TRIM_THRESHOLD: std::ffi::c_int = -1;
+        const M_ARENA_MAX: std::ffi::c_int = -8;
+        mallopt(M_ARENA_MAX, 2);
+        mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+    }
+}
+
+/// Periodically return freed heap pages to the OS (amortized O(1) — every 64 exited actors/requests).
+pub fn maybe_trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let n = HEAP_TRIM_COUNTER.fetch_add(1, Ordering::Relaxed);
+        if (n & 63) == 63 {
+            unsafe {
+                malloc_trim(0);
+            }
+        }
+    }
 }
 
 // ============================================================================
