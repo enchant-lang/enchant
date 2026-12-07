@@ -644,6 +644,14 @@
   ([p] (ec.path/expand p))
   ([p base] (ec.path/expand p base)))
 (defn wildcard [pat] (ec.path/wildcard pat))
+(defn relative_to [p cwd]
+  (let [ap (ec.path/expand p)
+        ac (ec.path/expand cwd)
+        pref (if (ec.str/ends-with? ac "/") ac (str ac "/"))]
+    (cond
+      (= ap ac) "."
+      (ec.str/starts-with? ap pref) (subs ap (count pref))
+      :else p)))
 
 (ns File)
 (defn read! [p] (ec.fs/read p))
@@ -1878,7 +1886,14 @@
                   (tuple? ip) (str (elem ip 0) "." (elem ip 1) "." (elem ip 2) "." (elem ip 3))
                   :else (or (ec.sys/env "HOST") "127.0.0.1")))
          port (if (contains? opts :port) (:port opts) (bl.serve/port 4000))
-         h (ec.http/serve! host port handler)]
+         wrapped (if (and (not= "release" (ec.sys/env "BEAM_LISP_IMAGE"))
+                          (not= "0" (ec.sys/env "BL_DEV_PIN")))
+                   (try
+                     (ec.sys/ensure-loaded "live.dev-pin")
+                     ((ec.ns/fetch "live.dev-pin" "wrap-plug") handler)
+                     (catch _ handler))
+                   handler)
+         h (ec.http/serve! host port wrapped)]
      (tuple :ok h))))
 
 (defn stop [server]
@@ -2066,6 +2081,14 @@
                        auth-gate (when auth-info-fn (try (auth-info-fn me) (catch _ nil)))]
                    (web/upgrade conn
                      {:init (fn [_ws]
+                              (when (and (not= "release" (ec.sys/env "BEAM_LISP_IMAGE"))
+                                         (not= "0" (ec.sys/env "BL_DEV_PIN")))
+                                (try
+                                  (ec.sys/ensure-loaded "live.dev-pin")
+                                  (when-let [dp ((ec.ns/fetch "live.dev-pin" "effective-config"))]
+                                    (when (:source-map? dp)
+                                      (ec.proc/pdict-put :live.hiccup/source-map? true)))
+                                  (catch _ nil)))
                               (let [st {:locals {} :me me :view (:view rmatch) :params (:params rmatch) :path route-path :query qparams :auth auth-gate}]
                                 [:push [[:text (ec.json/encode ["hydrate" {:settlement true}])]] st]))
                       :handle-in
@@ -4077,6 +4100,10 @@
 (ns file)
 (defn change_mode [p mode]
   (try (ec.fs/chmod p mode) :ok (catch e (tuple :error (ex-message e)))))
+(defn list_dir [dir]
+  (try
+    (tuple :ok (map ec.str/codepoints (ec.fs/ls dir)))
+    (catch e (tuple :error :enoent))))
 
 (ns String)
 (defn duplicate [s n]

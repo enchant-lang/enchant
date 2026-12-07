@@ -120,7 +120,8 @@
                 force-on? {:enabled? true}
                 :else nil)]
        (when (and dp (not= false (:enabled? dp)))
-         (let [project-root (Path/expand (or (:project-root dp)
+         (let [project-root (Path/expand (or (not-empty (System/get_env "BL_DEV_PIN_PROJECT_ROOT"))
+                                             (:project-root dp)
                                              (when (and proj (:path proj)) (:root proj))
                                              (find-git-root cwd)
                                              cwd))
@@ -207,7 +208,7 @@
                      (web/req-header conn "x-webauth-user"))
         ts-name  (web/req-header conn "tailscale-user-name")
         aliases  (:tailnet-aliases cfg {})
-        remote   (maps/get :remote_ip conn nil)]
+        remote   (or (maps/get :remote_ip conn nil) (maps/get :remote-ip conn nil))]
     (cond
       (and (string? ts-login) (seq (String/trim ts-login)))
       (let [clean-login (String/trim ts-login)
@@ -951,13 +952,18 @@
 (def ^:private INJECT-TAG "<script src=\"/__loom-pin/pin.js\" defer></script>")
 
 (defn- resp-header-value [conn wanted]
-  (let [headers (maps/get :resp_headers conn (list))
-        w (String/downcase wanted)]
-    (some (fn [pair]
-            (when (and (erlang/is_tuple pair) (= 2 (erlang/tuple_size pair)))
-              (when (= w (String/downcase (str (erlang/element 1 pair))))
-                (str (erlang/element 2 pair)))))
-          headers)))
+  (let [w (String/downcase wanted)
+        native-hdrs (maps/get :resp-headers conn nil)]
+    (if (map? native-hdrs)
+      (some (fn [[k v]]
+              (when (= w (String/downcase (str k))) (str v)))
+            native-hdrs)
+      (let [headers (maps/get :resp_headers conn (list))]
+        (some (fn [pair]
+                (when (and (erlang/is_tuple pair) (= 2 (erlang/tuple_size pair)))
+                  (when (= w (String/downcase (str (erlang/element 1 pair))))
+                    (str (erlang/element 2 pair)))))
+              headers)))))
 
 (defn- inject-html-body [body]
   (let [s (try (erlang/iolist_to_binary body) (catch _ nil))]
@@ -974,23 +980,28 @@
           :else nil)))))
 
 (defn- maybe-inject-conn [conn]
-  (let [status (maps/get :status conn nil)
-        ct (or (resp-header-value conn "content-type") "")
-        ce (resp-header-value conn "content-encoding")
-        body (maps/get :resp_body conn nil)]
-    (if (and (= 200 status)
-             (nil? ce)
-             (String/starts_with? (String/downcase ct) "text/html")
-             (some? body))
-      (if-let [injected (inject-html-body body)]
-        (maps/put :resp_body injected conn)
-        conn)
-      conn)))
+  (when (map? conn)
+    (let [status (maps/get :status conn nil)
+          ct (or (resp-header-value conn "content-type") "")
+          ce (resp-header-value conn "content-encoding")
+          native? (contains? conn :resp-body)
+          body (if native? (maps/get :resp-body conn nil) (maps/get :resp_body conn nil))]
+      (if (and (= 200 status)
+               (nil? ce)
+               (String/starts_with? (String/downcase ct) "text/html")
+               (some? body))
+        (if-let [injected (inject-html-body body)]
+          (if native?
+            (assoc conn :resp-body injected)
+            (maps/put :resp_body injected conn))
+          conn)
+        conn))))
 
 (defn wrap-plug
   "Wrap any `web/serve` plug function with dev-only Loom Pin routes, HTML
-   injection, and automatic hiccup source mapping. Returns `plug-fn` untouched
-   when dev-pin is disabled or in release images."
+   injection, and automatic hiccup source mapping. Works identically on both
+   BEAM (`Plug.Conn`) and `enchant-native` (response map). Returns `plug-fn`
+   untouched when dev-pin is disabled or in release images."
   [plug-fn]
   (if-let [cfg (effective-config (BeamLisp/cwd))]
     (fn [conn]
@@ -999,14 +1010,18 @@
         (if (String/starts_with? path "/__loom-pin/")
           (handle-pin-request conn path cfg viewer)
           (if (:authorized? viewer)
-            (let [conn-with-hook (erlang/apply Conn :register_before_send (list conn maybe-inject-conn))]
-              (let [prev (Process/get :live.hiccup/source-map?)]
-                (Process/put :live.hiccup/source-map? (boolean (:source-map? cfg)))
-                (try
-                  (plug-fn conn-with-hook)
-                  (finally
-                    (if (nil? prev)
-                      (Process/delete :live.hiccup/source-map?)
-                      (Process/put :live.hiccup/source-map? prev))))))
+            (let [plug-conn? (= Conn (maps/get :__struct__ conn nil))
+                  req-conn (if plug-conn?
+                             (erlang/apply Conn :register_before_send (list conn maybe-inject-conn))
+                             conn)
+                  prev (Process/get :live.hiccup/source-map?)]
+              (Process/put :live.hiccup/source-map? (boolean (:source-map? cfg)))
+              (try
+                (let [resp (plug-fn req-conn)]
+                  (if plug-conn? resp (or (maybe-inject-conn resp) resp)))
+                (finally
+                  (if (nil? prev)
+                    (Process/delete :live.hiccup/source-map?)
+                    (Process/put :live.hiccup/source-map? prev)))))
             (plug-fn conn)))))
     plug-fn))
