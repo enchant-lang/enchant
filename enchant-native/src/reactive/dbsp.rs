@@ -51,6 +51,20 @@ impl DbspJoinSum {
     pub fn group_total(&self, group: u16) -> i64 {
         self.group_totals.get(&group).copied().unwrap_or(0)
     }
+
+    pub fn all_totals(&self) -> Vec<(u16, i64)> {
+        let mut out: Vec<(u16, i64)> = self.group_totals.iter().map(|(&g, &t)| (g, t)).collect();
+        out.sort_by_key(|&(g, _)| g);
+        out
+    }
+
+    /// Apply a Z-set delta and return the affected `(group, delta_amount, new_total)` if joined.
+    pub fn apply_delta_patch(&mut self, row_id: u32, join_key: u32, val: i64, weight: i64) -> Option<(u16, i64, i64)> {
+        self.apply_delta(row_id, join_key, val, weight);
+        let grp = self.key_group.get(&join_key).copied()?;
+        let new_total = self.group_total(grp);
+        Some((grp, val * weight, new_total))
+    }
 }
 
 #[cfg(test)]

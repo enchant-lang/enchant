@@ -2147,6 +2147,49 @@ impl TableStore {
     }
 }
 
+
+pub struct DbspHub {
+    next_id: AtomicU64,
+    views: RwLock<HashMap<(u64, u64), Mutex<crate::reactive::dbsp::DbspJoinSum>>>,
+}
+
+impl DbspHub {
+    fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            views: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn create(&self, realm_id: u64) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.views
+            .write()
+            .unwrap()
+            .insert((realm_id, id), Mutex::new(crate::reactive::dbsp::DbspJoinSum::new()));
+        id
+    }
+
+    pub fn drop_view(&self, realm_id: u64, id: u64) -> bool {
+        self.views.write().unwrap().remove(&(realm_id, id)).is_some()
+    }
+
+    pub fn reap_realm(&self, realm_id: u64) -> usize {
+        if realm_id == 0 {
+            return 0;
+        }
+        let mut w = self.views.write().unwrap();
+        let before = w.len();
+        w.retain(|&(rid, _), _| rid != realm_id);
+        before - w.len()
+    }
+}
+
+static DBSP_HUB: OnceLock<DbspHub> = OnceLock::new();
+pub fn dbsp_hub() -> &'static DbspHub {
+    DBSP_HUB.get_or_init(DbspHub::new)
+}
+
 static TABLES: OnceLock<TableStore> = OnceLock::new();
 pub fn tables() -> &'static TableStore {
     TABLES.get_or_init(TableStore::new)
@@ -2490,6 +2533,7 @@ impl ProcHub {
             names.retain(|&(rid, _), _| rid != realm_id);
         }
         let _ = crate::web_ec::reap_pubsub_realm(realm_id);
+        let _ = dbsp_hub().reap_realm(realm_id);
         n
     }
 
@@ -4868,6 +4912,70 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("live-atoms"), Value::int(crate::value::atom_live_count() as i64));
             m = m.map_assoc(Value::keyword("live-procs"), Value::int(procs().live_count() as i64));
             m
+        }
+        "ec.dbsp/new" => {
+            Value::int(dbsp_hub().create(realm_id) as i64)
+        }
+        "ec.dbsp/drop!" => {
+            let vid = args[0].as_int().unwrap_or(0) as u64;
+            Value::bool(dbsp_hub().drop_view(realm_id, vid))
+        }
+        "ec.dbsp/set-group!" => {
+            let vid = args[0].as_int().unwrap_or(0) as u64;
+            let jkey = args[1].as_int().unwrap_or(0) as u32;
+            let grp = args[2].as_int().unwrap_or(0) as u16;
+            let hub = dbsp_hub().views.read().unwrap();
+            if let Some(m) = hub.get(&(realm_id, vid)) {
+                m.lock().unwrap().set_group(jkey, grp);
+                Value::keyword("ok")
+            } else {
+                return Err(format!("ec.dbsp/set-group!: unknown view {}", vid));
+            }
+        }
+        "ec.dbsp/delta!" => {
+            let vid = args[0].as_int().unwrap_or(0) as u64;
+            let row_id = args[1].as_int().unwrap_or(0) as u32;
+            let jkey = args[2].as_int().unwrap_or(0) as u32;
+            let val = args[3].as_int().unwrap_or(0);
+            let weight = args.get(4).and_then(|v| v.as_int()).unwrap_or(1);
+            let hub = dbsp_hub().views.read().unwrap();
+            if let Some(m) = hub.get(&(realm_id, vid)) {
+                match m.lock().unwrap().apply_delta_patch(row_id, jkey, val, weight) {
+                    Some((grp, delta_amt, new_total)) => {
+                        let mut out = Value::empty_map();
+                        out = out.map_assoc(Value::keyword("group"), Value::int(grp as i64));
+                        out = out.map_assoc(Value::keyword("delta"), Value::int(delta_amt));
+                        out = out.map_assoc(Value::keyword("total"), Value::int(new_total));
+                        out
+                    }
+                    None => Value::nil(),
+                }
+            } else {
+                return Err(format!("ec.dbsp/delta!: unknown view {}", vid));
+            }
+        }
+        "ec.dbsp/total" => {
+            let vid = args[0].as_int().unwrap_or(0) as u64;
+            let grp = args[1].as_int().unwrap_or(0) as u16;
+            let hub = dbsp_hub().views.read().unwrap();
+            if let Some(m) = hub.get(&(realm_id, vid)) {
+                Value::int(m.lock().unwrap().group_total(grp))
+            } else {
+                return Err(format!("ec.dbsp/total: unknown view {}", vid));
+            }
+        }
+        "ec.dbsp/totals" => {
+            let vid = args[0].as_int().unwrap_or(0) as u64;
+            let hub = dbsp_hub().views.read().unwrap();
+            if let Some(m) = hub.get(&(realm_id, vid)) {
+                let mut out = Value::empty_map();
+                for (g, t) in m.lock().unwrap().all_totals() {
+                    out = out.map_assoc(Value::int(g as i64), Value::int(t));
+                }
+                out
+            } else {
+                return Err(format!("ec.dbsp/totals: unknown view {}", vid));
+            }
         }
         "ec.packed/encode-expr" => {
             let mut pt = crate::reactive::packed_tree::PackedTree::new();

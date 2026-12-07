@@ -27,6 +27,7 @@ mod jit_x64;
 mod literate;
 mod lower_core;
 mod lower_js;
+mod lsp;
 mod ed25519_ec;
 mod zlib_ec;
 mod html_ec;
@@ -1061,6 +1062,7 @@ fn main() {
         "check" => tools::cmd_check(&args[2..]),
         "lint" => tools::cmd_lint(&args[2..]),
         "verify" => analysis::verify::cmd_verify(&args[2..]),
+        "lsp" => lsp::cmd_lsp(&args[2..]),
         "index" => ecidx::cmd_index(&args[2..], Path::new(".")),
         "radar" => ecidx::cmd_radar(&args[2..], Path::new(".")),
         "drift" => ecidx::cmd_drift(&args[2..], Path::new(".")),

@@ -271,7 +271,9 @@ impl DaemonState {
                 {{\"name\":\"enchant_radar\",\"description\":\"Live overlap/clone radar for edited file\"}},\
                 {{\"name\":\"enchant_check\",\"description\":\"Fast syntax + flat bl-ANF check\"}},\
                 {{\"name\":\"enchant_probe\",\"description\":\"Evaluate file or expression in <5ms with timing, purity & FBIP stats\"}},\
-                {{\"name\":\"enchant_verify\",\"description\":\"Automatic static guarantees: purity, Perceus borrows, dynamic-atom & monotone-leak checks\"}}\
+                {{\"name\":\"enchant_verify\",\"description\":\"Automatic static guarantees: purity, Perceus borrows, dynamic-atom & monotone-leak checks\"}},\
+                {{\"name\":\"enchant_hover\",\"description\":\"Live proof-carrying hover for a symbol at file:line:col (purity, borrow-params, egglog rewrites)\"}},\
+                {{\"name\":\"enchant_trace\",\"description\":\"Snapshot the lock-free 16B Flight Recorder ring buffer of recent actor/runtime events\"}}\
                 ]}}}}",
                 id
             ),
@@ -302,6 +304,25 @@ impl DaemonState {
                     "enchant_verify" => {
                         let f = extract_json_str(body, "file").unwrap_or_default();
                         self.json_verify(&f)
+                    }
+                    "enchant_hover" => {
+                        let f = extract_json_str(body, "file").unwrap_or_default();
+                        let line = extract_json_str(body, "line").and_then(|s| s.parse().ok()).unwrap_or(1u32);
+                        let col = extract_json_str(body, "col").and_then(|s| s.parse().ok()).unwrap_or(1u32);
+                        crate::lsp::hover_symbol_proof_json(&self.repo_root.join(&f), line, col)
+                    }
+                    "enchant_trace" => {
+                        let evs = crate::runtime::flight_recorder::snapshot(64);
+                        let items: Vec<String> = evs.iter().rev().take(64).map(|e| {
+                            format!(
+                                "{{\"ts_ns\":{},\"pid\":{},\"kind\":{},\"aux\":{}}}",
+                                e.ts_ns,
+                                e.subject_id,
+                                e.kind,
+                                e.detail
+                            )
+                        }).collect();
+                        format!("{{\"ok\":true,\"count\":{},\"events\":[{}]}}", items.len(), items.join(","))
                     }
                     other => format!("{{\"error\":\"unknown tool {}\"}}", json_esc(other)),
                 };
@@ -351,6 +372,25 @@ impl DaemonState {
             ("GET", "/verify") => {
                 let f = url_decode(&qs_param(qs, "file").unwrap_or_default());
                 self.json_verify(&f)
+            }
+            ("GET", "/hover") => {
+                let f = url_decode(&qs_param(qs, "file").unwrap_or_default());
+                let line = qs_param(qs, "line").and_then(|s| s.parse().ok()).unwrap_or(1u32);
+                let col = qs_param(qs, "col").and_then(|s| s.parse().ok()).unwrap_or(1u32);
+                crate::lsp::hover_symbol_proof_json(&self.repo_root.join(&f), line, col)
+            }
+            ("GET", "/trace") => {
+                let evs = crate::runtime::flight_recorder::snapshot(64);
+                let items: Vec<String> = evs.iter().rev().take(64).map(|e| {
+                    format!(
+                        "{{\"ts_ns\":{},\"pid\":{},\"kind\":{},\"aux\":{}}}",
+                        e.ts_ns,
+                        e.subject_id,
+                        e.kind,
+                        e.detail
+                    )
+                }).collect();
+                format!("{{\"ok\":true,\"count\":{},\"events\":[{}]}}", items.len(), items.join(","))
             }
             ("POST", "/mcp") => self.handle_mcp_jsonrpc(body),
             _ => "{\"error\":\"not found\"}".into(),
