@@ -966,12 +966,14 @@
               headers)))))
 
 (defn- inject-html-body [body]
-  (let [s (try (erlang/iolist_to_binary body) (catch _ nil))]
+  (let [raw (if (string? body)
+              body
+              (try (erlang/iolist_to_binary body) (catch _ nil)))
+        s (when raw (str raw))]
     (when (and (string? s)
                (not (includes? s "/__loom-pin/pin.js")))
-      (let [lower (String/downcase s)
-            body-idx (index-of lower "</body>")
-            html-idx (when-not body-idx (index-of lower "</html>"))]
+      (let [body-idx (or (index-of s "</body>") (index-of s "</BODY>"))
+            html-idx (when-not body-idx (or (index-of s "</html>") (index-of s "</HTML>")))]
         (cond
           (some? body-idx)
           (str (subs s 0 body-idx) INJECT-TAG (subs s body-idx))
