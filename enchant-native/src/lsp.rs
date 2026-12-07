@@ -29,12 +29,20 @@ pub struct SymbolInfo {
 }
 
 #[derive(Debug, Clone)]
+pub struct ProofInlayHint {
+    pub line: u32,
+    pub col: u32,
+    pub label: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct DocAnalysis {
     pub uri: String,
     pub text: String,
     pub symbols: Vec<SymbolInfo>,
     pub proof_hover_by_name: HashMap<String, String>,
     pub diagnostics: Vec<LspDiagnostic>,
+    pub inlay_hints: Vec<ProofInlayHint>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +107,7 @@ pub fn analyze_document(uri: &str, text: &str) -> DocAnalysis {
     let mut symbols = Vec::new();
     let mut proof_hover_by_name = HashMap::new();
     let mut diagnostics = Vec::new();
+    let mut inlay_hints = Vec::new();
 
     match Reader::read_all(src, &mut rarena) {
         Err(e) => {
@@ -203,6 +212,67 @@ pub fn analyze_document(uri: &str, text: &str) -> DocAnalysis {
                 }
             }
 
+            // 3b. Live Deep Proof Gutter (IC3/PDR invariants, AARA heap cap, QTT linearity, concolic witnesses)
+            if let Ok(deep_rep) = crate::analysis::deep_verify::deep_verify_source_bytes(uri, src) {
+                for fr in &deep_rep.fn_reports {
+                    let mut badges: Vec<String> = Vec::new();
+                    let inv_ok = fr.invariant_certs.iter().filter(|(_, ok)| *ok).count();
+                    if inv_ok > 0 {
+                        badges.push(format!("✓ {}×i48", inv_ok));
+                    }
+                    if let Some((ref ac, true)) = fr.aara_cert {
+                        badges.push(format!("≤{}B heap", ac.proven_max_bytes));
+                    }
+                    let lin = fr
+                        .qtt_cert
+                        .param_grades
+                        .iter()
+                        .filter(|(_, g, _, _)| *g == crate::analysis::proof_kernel::QttGrade::One)
+                        .count();
+                    let tot = fr.qtt_cert.param_grades.len();
+                    if tot > 0 {
+                        badges.push(format!("{}/{} linear", lin, tot));
+                    }
+                    if !fr.witnesses.is_empty() {
+                        badges.push(format!("⚠ witness: {}", fr.witnesses[0].witness_input));
+                    }
+                    if let Some(sy) = symbols.iter().find(|sy| sy.name == fr.fn_name) {
+                        if !badges.is_empty() {
+                            inlay_hints.push(ProofInlayHint {
+                                line: sy.line,
+                                col: sy.end_col.max(sy.col + 1),
+                                label: format!("  /* {} */", badges.join(" · ")),
+                            });
+                        }
+                    }
+                    if let Some(md) = proof_hover_by_name.get_mut(&fr.fn_name) {
+                        if inv_ok > 0 {
+                            md.push_str(&format!("\n- **IC3/PDR Invariants (kernel-verified):** `{}`", inv_ok));
+                        }
+                        if let Some((ref ac, true)) = fr.aara_cert {
+                            md.push_str(&format!("\n- **AARA Heap Bound:** `<= {} B`", ac.proven_max_bytes));
+                        }
+                        for w in &fr.witnesses {
+                            md.push_str(&format!("\n- **Concolic Witness ({}):** `{}`", w.hazard, w.witness_input));
+                        }
+                    }
+                }
+                for w in &deep_rep.concolic_witnesses {
+                    let (line, col) = symbols
+                        .iter()
+                        .find(|sy| sy.name == w.fn_name)
+                        .map(|sy| (sy.line, sy.col))
+                        .unwrap_or((0, 0));
+                    diagnostics.push(LspDiagnostic {
+                        line,
+                        col,
+                        severity: 2,
+                        code: w.hazard.to_string(),
+                        message: format!("[{}] {}", w.fn_name, w.explanation),
+                    });
+                }
+            }
+
             // Also map any non-defn defs to simple hover info if not already present
             for &def_id in &unit.defs {
                 if let AnfNode::Def { name, .. } = arena.node(def_id) {
@@ -221,6 +291,7 @@ pub fn analyze_document(uri: &str, text: &str) -> DocAnalysis {
         symbols,
         proof_hover_by_name,
         diagnostics,
+        inlay_hints,
     }
 }
 
@@ -338,7 +409,7 @@ impl LspServer {
             "initialize" => {
                 if let Some(id_s) = id {
                     out.push(format!(
-                        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"documentSymbolProvider\":true,\"codeLensProvider\":{{\"resolveProvider\":false}}}},\"serverInfo\":{{\"name\":\"enchant-lsp\",\"version\":\"0.1.0\"}}}}}}",
+                        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"documentSymbolProvider\":true,\"codeLensProvider\":{{\"resolveProvider\":false}},\"inlayHintProvider\":true}},\"serverInfo\":{{\"name\":\"enchant-lsp\",\"version\":\"0.1.0\"}}}}}}",
                         id_s
                     ));
                 }
@@ -502,6 +573,33 @@ impl LspServer {
                     ));
                 }
             }
+            "textDocument/inlayHint" => {
+                if let Some(id_s) = id {
+                    let uri = extract_json_str(msg, "uri").unwrap_or_default();
+                    let hints: Vec<String> = self
+                        .docs
+                        .get(&uri)
+                        .map(|doc| {
+                            doc.inlay_hints
+                                .iter()
+                                .map(|h| {
+                                    format!(
+                                        "{{\"position\":{{\"line\":{},\"character\":{}}},\"label\":\"{}\",\"kind\":1,\"paddingLeft\":true}}",
+                                        h.line,
+                                        h.col,
+                                        json_esc(&h.label)
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    out.push(format!(
+                        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":[{}]}}",
+                        id_s,
+                        hints.join(",")
+                    ));
+                }
+            }
             "textDocument/codeLens" => {
                 if let Some(id_s) = id {
                     let uri = extract_json_str(msg, "uri").unwrap_or_default();
@@ -599,6 +697,7 @@ pub fn run_self_test() -> Result<(), String> {
         r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///demo.ec"},"position":{"line":1,"character":8}}}"#.to_string(),
         r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///demo.ec"}}}"#.to_string(),
         r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/codeLens","params":{"textDocument":{"uri":"file:///demo.ec"}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":7,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"file:///demo.ec"}}}"#.to_string(),
         r#"{"jsonrpc":"2.0","id":5,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///demo.ec"},"position":{"line":3,"character":29}}}"#.to_string(),
         r#"{"jsonrpc":"2.0","id":6,"method":"shutdown","params":null}"#.to_string(),
         r#"{"jsonrpc":"2.0","method":"exit","params":null}"#.to_string(),
@@ -631,6 +730,9 @@ pub fn run_self_test() -> Result<(), String> {
     }
     if !out_str.contains("Enchant Proof Provenance") || !out_str.contains("**Purity:** `true`") {
         return Err("LSP self-test: missing proof-carrying hover for add-fast".into());
+    }
+    if !out_str.contains("1/1 linear") {
+        return Err("LSP self-test: missing proof-gutter inlayHint".into());
     }
     if !out_str.contains("Run example add-fast-ex") {
         return Err("LSP self-test: missing defexample CodeLens".into());

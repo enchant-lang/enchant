@@ -18,9 +18,30 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+
+static SOURCE_MAP_ACTIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+pub fn hiccup_source_map_enabled(pid: u64) -> bool {
+    if SOURCE_MAP_ACTIVE_COUNT.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    if let Some(mb) = procs().mailbox(pid) {
+        let key = Value::keyword("live.hiccup/source-map?");
+        return mb
+            .pdict
+            .lock()
+            .unwrap()
+            .get(&key)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    }
+    false
+}
 
 // ============================================================================
 // 1. Monotonic & Unique Counters + Process Global Registry
@@ -2148,6 +2169,45 @@ impl TableStore {
 }
 
 
+
+pub struct JitConstHub {
+    next_id: AtomicU64,
+    cells: RwLock<HashMap<(u64, u64), Arc<crate::jit_cnp::GenPinnedConstant>>>,
+}
+
+impl JitConstHub {
+    fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            cells: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn create(&self, realm_id: u64, init: i64) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.cells
+            .write()
+            .unwrap()
+            .insert((realm_id, id), Arc::new(crate::jit_cnp::GenPinnedConstant::new(init)));
+        id
+    }
+
+    pub fn get(&self, realm_id: u64, id: u64) -> Option<Arc<crate::jit_cnp::GenPinnedConstant>> {
+        self.cells.read().unwrap().get(&(realm_id, id)).cloned()
+    }
+
+    pub fn reap_realm(&self, realm_id: u64) {
+        if realm_id != 0 {
+            self.cells.write().unwrap().retain(|&(rid, _), _| rid != realm_id);
+        }
+    }
+}
+
+static JIT_CONST_HUB: OnceLock<JitConstHub> = OnceLock::new();
+pub fn jit_const_hub() -> &'static JitConstHub {
+    JIT_CONST_HUB.get_or_init(JitConstHub::new)
+}
+
 pub struct DbspHub {
     next_id: AtomicU64,
     views: RwLock<HashMap<(u64, u64), Mutex<crate::reactive::dbsp::DbspJoinSum>>>,
@@ -2534,6 +2594,7 @@ impl ProcHub {
         }
         let _ = crate::web_ec::reap_pubsub_realm(realm_id);
         let _ = dbsp_hub().reap_realm(realm_id);
+        jit_const_hub().reap_realm(realm_id);
         n
     }
 
@@ -3704,6 +3765,117 @@ fn encode_packed_expr_val(v: &Value, pt: &mut crate::reactive::packed_tree::Pack
     Err("ec.packed/encode-expr expects int or [:lit/:add/:sub/:mul/:xor ...]".into())
 }
 
+fn inspect_source_to_value(src_str: &str) -> Result<Value, String> {
+    use crate::reader::{FormKind, LineIndex, Reader, ReaderArena};
+    let src = src_str.as_bytes();
+    let lidx = LineIndex::build(src);
+    let mut rarena = ReaderArena::new();
+    let forms = Reader::read_all(src, &mut rarena).map_err(|e| format!("parse error at {}: {}", e.offset, e.msg))?;
+
+    let mut form_vals = Vec::new();
+    for &fid in &forms {
+        let fk = rarena.forms[fid.0 as usize];
+        let fsp = rarena.spans[fid.0 as usize];
+        let (sl, sc) = lidx.line_col(fsp.start);
+        let (el, ec) = lidx.line_col(fsp.start + fsp.len);
+        let (head, name) = if let FormKind::List { start, len } = fk {
+            let ch = rarena.child_slice(start, len);
+            let h = ch
+                .first()
+                .and_then(|&id| match rarena.forms[id.0 as usize] {
+                    FormKind::Symbol(r) => Some(rarena.slice_str(src, r).to_string()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let nm = ch
+                .get(1)
+                .and_then(|&id| match rarena.forms[id.0 as usize] {
+                    FormKind::Symbol(r) | FormKind::Keyword(r) | FormKind::Str(r) => {
+                        Some(rarena.slice_str(src, r).to_string())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            (h, nm)
+        } else {
+            (String::new(), String::new())
+        };
+        let mut fm = Value::empty_map();
+        fm = fm.map_assoc(Value::keyword("head"), Value::string(&head));
+        fm = fm.map_assoc(Value::keyword("name"), Value::string(&name));
+        fm = fm.map_assoc(Value::keyword("start"), Value::int(fsp.start as i64));
+        fm = fm.map_assoc(Value::keyword("len"), Value::int(fsp.len as i64));
+        fm = fm.map_assoc(Value::keyword("line"), Value::int(sl as i64));
+        fm = fm.map_assoc(Value::keyword("col"), Value::int(sc as i64));
+        fm = fm.map_assoc(Value::keyword("end-line"), Value::int(el as i64));
+        fm = fm.map_assoc(Value::keyword("end-col"), Value::int(ec as i64));
+        form_vals.push(fm);
+    }
+
+    let mut arena = crate::anf::AnfArena::new();
+    let unit = crate::anf::Compiler::compile_unit(src, &rarena, &forms, &mut arena);
+    let ft = crate::facts::FactTable::analyze_and_optimize(&mut arena, &unit.defs);
+
+    let mut sum_vals = Vec::new();
+    for sm in &ft.summaries {
+        let mut m = Value::empty_map();
+        m = m.map_assoc(Value::keyword("name"), Value::string(&sm.name));
+        m = m.map_assoc(Value::keyword("pure"), Value::bool(sm.pure));
+        m = m.map_assoc(Value::keyword("unbox?"), Value::bool(sm.unbox_eligible));
+        m = m.map_assoc(Value::keyword("egglog-rewrites"), Value::int(sm.egglog_rewrites as i64));
+        m = m.map_assoc(Value::keyword("ret-tag"), Value::string(&format!("{:?}", sm.ret_tag)));
+        let bp: Vec<Value> = sm.borrow_params.iter().map(|&b| Value::bool(b)).collect();
+        m = m.map_assoc(Value::keyword("borrow-params"), Value::vec(bp));
+        sum_vals.push(m);
+    }
+
+    let deep = crate::analysis::deep_verify::deep_verify_source_bytes("<inspect>", src)?;
+    let mut inv_vals = Vec::new();
+    let mut aara_vals = Vec::new();
+    for fr in &deep.fn_reports {
+        for (ic, ok) in &fr.invariant_certs {
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("fn"), Value::string(&ic.fn_name));
+            m = m.map_assoc(Value::keyword("var"), Value::string(&ic.var_name));
+            m = m.map_assoc(Value::keyword("inv-lo"), Value::int(ic.inv_lo));
+            m = m.map_assoc(Value::keyword("inv-hi"), Value::int(ic.inv_hi));
+            m = m.map_assoc(Value::keyword("proved"), Value::bool(*ok));
+            inv_vals.push(m);
+        }
+        if let Some((ref ac, ok)) = fr.aara_cert {
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("fn"), Value::string(&ac.fn_name));
+            m = m.map_assoc(Value::keyword("max-bytes"), Value::int(ac.proven_max_bytes as i64));
+            m = m.map_assoc(Value::keyword("alloc-sites"), Value::int(ac.alloc_sites as i64));
+            m = m.map_assoc(Value::keyword("max-iters"), Value::int(ac.max_iters as i64));
+            m = m.map_assoc(Value::keyword("proved"), Value::bool(ok));
+            aara_vals.push(m);
+        }
+    }
+    let mut wit_vals = Vec::new();
+    for w in &deep.concolic_witnesses {
+        let mut m = Value::empty_map();
+        m = m.map_assoc(Value::keyword("fn"), Value::string(&w.fn_name));
+        m = m.map_assoc(Value::keyword("hazard"), Value::string(w.hazard));
+        m = m.map_assoc(Value::keyword("witness"), Value::string(&w.witness_input));
+        m = m.map_assoc(Value::keyword("explanation"), Value::string(&w.explanation));
+        wit_vals.push(m);
+    }
+
+    let mut deep_map = Value::empty_map();
+    deep_map = deep_map.map_assoc(Value::keyword("invariants"), Value::vec(inv_vals));
+    deep_map = deep_map.map_assoc(Value::keyword("aara"), Value::vec(aara_vals));
+    deep_map = deep_map.map_assoc(Value::keyword("witnesses"), Value::vec(wit_vals));
+    deep_map = deep_map.map_assoc(Value::keyword("qtt-linear"), Value::int(deep.linear_qtt_params as i64));
+    deep_map = deep_map.map_assoc(Value::keyword("qtt-total"), Value::int(deep.total_qtt_params as i64));
+
+    let mut out = Value::empty_map();
+    out = out.map_assoc(Value::keyword("forms"), Value::vec(form_vals));
+    out = out.map_assoc(Value::keyword("summaries"), Value::vec(sum_vals));
+    out = out.map_assoc(Value::keyword("deep"), deep_map);
+    Ok(out)
+}
+
 fn resolve_realm_fs_path(
     rt: &crate::macro_eval::EvalRuntime,
     raw: &str,
@@ -4333,7 +4505,7 @@ pub fn dispatch_ec_native(
         "ec.bytes/from-iolist" => {
             let mut out = Vec::new();
             flatten_iolist(&args[0], &mut out);
-            Value::bytes(&out)
+            raw_bytes_to_value(out)
         }
         "ec.bytes/to-list" => {
             let raw = value_bytes(&args[0]);
@@ -4744,6 +4916,135 @@ pub fn dispatch_ec_native(
                 Value::bool(crate::ed25519_ec::verify(&pk, &msg, &sig))
             }
         }
+        "ec.crypto/x25519-keypair" => {
+            let priv_raw = if let Some(s) = args.first().filter(|v| !v.is_nil()) {
+                value_bytes(s)
+            } else {
+                let mut buf = [0u8; 32];
+                let mut f = fs::File::open("/dev/urandom").map_err(|e| format!("x25519-keypair: {}", e))?;
+                f.read_exact(&mut buf).map_err(|e| format!("x25519-keypair: {}", e))?;
+                buf.to_vec()
+            };
+            if priv_raw.len() != 32 {
+                return Err(format!("ec.crypto/x25519-keypair: expected 32-byte key, got {}", priv_raw.len()));
+            }
+            let sk: [u8; 32] = priv_raw.try_into().unwrap();
+            let pk = crate::ed25519_ec::x25519_basepoint(&sk);
+            Value::tuple(vec![Value::bytes(&pk), Value::bytes(&sk)])
+        }
+        "ec.crypto/x25519-shared" => {
+            let sk_raw = value_bytes(&args[0]);
+            let pk_raw = value_bytes(&args[1]);
+            if sk_raw.len() != 32 || pk_raw.len() != 32 {
+                return Err(format!("ec.crypto/x25519-shared: expected 32-byte keys, got {} and {}", sk_raw.len(), pk_raw.len()));
+            }
+            let sk: [u8; 32] = sk_raw.try_into().unwrap();
+            let pk: [u8; 32] = pk_raw.try_into().unwrap();
+            Value::bytes(&crate::ed25519_ec::x25519(&sk, &pk))
+        }
+        "ec.crypto/openssh-aead-encrypt" => {
+            let key_raw = value_bytes(&args[0]);
+            let seqno = args[1].as_int().unwrap_or(0) as u32;
+            let pkt_raw = value_bytes(&args[2]);
+            if key_raw.len() != 64 {
+                return Err(format!("ec.crypto/openssh-aead-encrypt: expected 64-byte key, got {}", key_raw.len()));
+            }
+            let key: [u8; 64] = key_raw.try_into().unwrap();
+            let wire = crate::ed25519_ec::openssh_aead_encrypt(&key, seqno, &pkt_raw)?;
+            Value::bytes(&wire)
+        }
+        "ec.crypto/openssh-aead-decrypt-len" => {
+            let key_raw = value_bytes(&args[0]);
+            let seqno = args[1].as_int().unwrap_or(0) as u32;
+            let len_raw = value_bytes(&args[2]);
+            if key_raw.len() != 64 || len_raw.len() != 4 {
+                return Err("ec.crypto/openssh-aead-decrypt-len: bad key/len size".into());
+            }
+            let key: [u8; 64] = key_raw.try_into().unwrap();
+            let enc_len: [u8; 4] = len_raw.try_into().unwrap();
+            Value::int(crate::ed25519_ec::openssh_aead_decrypt_len(&key, seqno, &enc_len) as i64)
+        }
+        "ec.crypto/openssh-aead-decrypt" => {
+            let key_raw = value_bytes(&args[0]);
+            let seqno = args[1].as_int().unwrap_or(0) as u32;
+            let len_raw = value_bytes(&args[2]);
+            let body_raw = value_bytes(&args[3]);
+            let tag_raw = value_bytes(&args[4]);
+            if key_raw.len() != 64 || len_raw.len() != 4 || tag_raw.len() != 16 {
+                return Err("ec.crypto/openssh-aead-decrypt: bad input sizes".into());
+            }
+            let key: [u8; 64] = key_raw.try_into().unwrap();
+            let enc_len: [u8; 4] = len_raw.try_into().unwrap();
+            let tag: [u8; 16] = tag_raw.try_into().unwrap();
+            match crate::ed25519_ec::openssh_aead_decrypt(&key, seqno, &enc_len, &body_raw, &tag) {
+                Ok(plain) => Value::tuple(vec![Value::keyword("ok"), Value::bytes(&plain)]),
+                Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e)]),
+            }
+        }
+        // ── ec.android/* (native JNI bridge on Android, mock/capture on host) ──
+        "ec.android/attached?" => Value::bool(crate::android_jni::is_attached()),
+        "ec.android/bridge-call" => {
+            let req = value_bytes(&args[0]);
+            match crate::android_jni::bridge_call(&req) {
+                Ok(resp) => {
+                    let v = match String::from_utf8(resp) {
+                        Ok(s) => Value::string(&s),
+                        Err(e) => Value::bytes(&e.into_bytes()),
+                    };
+                    Value::tuple(vec![Value::keyword("ok"), v])
+                }
+                Err(e) if e == "not_on_android" => {
+                    Value::tuple(vec![Value::keyword("error"), Value::keyword("not_on_android")])
+                }
+                Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e)]),
+            }
+        }
+        "ec.android/set-root!" => {
+            let json = value_bytes(&args[0]);
+            let tr = args.get(1).map(value_to_string_loose).unwrap_or_else(|| "none".into());
+            match crate::android_jni::set_root_json(&json, &tr) {
+                Ok(()) => Value::keyword("ok"),
+                Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e)]),
+            }
+        }
+        "ec.android/set-theme!" => {
+            let json = value_bytes(&args[0]);
+            match crate::android_jni::set_theme_json(&json) {
+                Ok(()) => Value::keyword("ok"),
+                Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e)]),
+            }
+        }
+        "ec.android/ui-call" => {
+            let op = value_to_string_loose(&args[0]);
+            let payload = args.get(1).map(value_bytes).unwrap_or_else(|| b"{}".to_vec());
+            match crate::android_jni::ui_call(&op, &payload) {
+                Ok(resp) => {
+                    let s = String::from_utf8_lossy(&resp).into_owned();
+                    Value::tuple(vec![Value::keyword("ok"), Value::string(&s)])
+                }
+                Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e)]),
+            }
+        }
+        "ec.android/set-mock!" => {
+            let on = args.first().map(|v| v.is_truthy()).unwrap_or(true);
+            crate::android_jni::host_capture().lock().unwrap().mock_attached = on;
+            Value::bool(on)
+        }
+        "ec.android/capture-state" => {
+            let cap = crate::android_jni::host_capture().lock().unwrap();
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("root-count"), Value::int(cap.root_count as i64));
+            if let Some((ref r, ref tr)) = cap.last_root {
+                m = m.map_assoc(Value::keyword("last-root"), Value::string(r));
+                m = m.map_assoc(Value::keyword("last-transition"), Value::string(tr));
+            }
+            if let Some(ref th) = cap.last_theme {
+                m = m.map_assoc(Value::keyword("last-theme"), Value::string(th));
+            }
+            m = m.map_assoc(Value::keyword("ui-call-count"), Value::int(cap.ui_calls.len() as i64));
+            m = m.map_assoc(Value::keyword("bridge-call-count"), Value::int(cap.bridge_calls.len() as i64));
+            m
+        }
         "ec.crypto/phash" => {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -4912,6 +5213,93 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("live-atoms"), Value::int(crate::value::atom_live_count() as i64));
             m = m.map_assoc(Value::keyword("live-procs"), Value::int(procs().live_count() as i64));
             m
+        }
+        "ec.anf/inspect" => {
+            let src = value_to_string_loose(&args[0]);
+            inspect_source_to_value(&src)?
+        }
+        "ec.kernel/check-invariant" => {
+            let m = &args[0];
+            let g = |k: &str, d: i64| m.map_get(&Value::keyword(k)).as_int().unwrap_or(d);
+            let cert = crate::analysis::proof_kernel::InvariantCert {
+                fn_name: value_to_string_loose(&m.map_get(&Value::keyword("fn"))),
+                var_name: value_to_string_loose(&m.map_get(&Value::keyword("var"))),
+                init_lo: g("init-lo", 0),
+                init_hi: g("init-hi", 0),
+                step_lo: g("step-lo", 0),
+                step_hi: g("step-hi", 0),
+                max_steps: g("max-steps", 0).max(0) as u64,
+                inv_lo: g("inv-lo", 0),
+                inv_hi: g("inv-hi", 0),
+                safety_lo: g("safety-lo", crate::analysis::proof_kernel::I48_MIN),
+                safety_hi: g("safety-hi", crate::analysis::proof_kernel::I48_MAX),
+                pdr_frames: g("frames", 2).max(1) as usize,
+            };
+            match crate::analysis::proof_kernel::check_invariant_cert(&cert) {
+                crate::analysis::proof_kernel::KernelVerdict::Proved => {
+                    let mut out = Value::empty_map();
+                    out = out.map_assoc(Value::keyword("proved"), Value::bool(true));
+                    out
+                }
+                crate::analysis::proof_kernel::KernelVerdict::Rejected(why) => {
+                    let mut out = Value::empty_map();
+                    out = out.map_assoc(Value::keyword("proved"), Value::bool(false));
+                    out = out.map_assoc(Value::keyword("reason"), Value::string(why));
+                    out
+                }
+            }
+        }
+        "ec.kernel/check-aara" => {
+            let m = &args[0];
+            let g = |k: &str, d: i64| m.map_get(&Value::keyword(k)).as_int().unwrap_or(d).max(0) as u64;
+            let cert = crate::analysis::proof_kernel::AaraHeapCert {
+                fn_name: value_to_string_loose(&m.map_get(&Value::keyword("fn"))),
+                alloc_sites: g("alloc-sites", 0),
+                max_iters: g("max-iters", 1),
+                bytes_per_obj: g("bytes-per-obj", 64),
+                proven_max_bytes: g("max-bytes", 0),
+            };
+            match crate::analysis::proof_kernel::check_aara_cert(&cert) {
+                crate::analysis::proof_kernel::KernelVerdict::Proved => {
+                    let mut out = Value::empty_map();
+                    out = out.map_assoc(Value::keyword("proved"), Value::bool(true));
+                    out
+                }
+                crate::analysis::proof_kernel::KernelVerdict::Rejected(why) => {
+                    let mut out = Value::empty_map();
+                    out = out.map_assoc(Value::keyword("proved"), Value::bool(false));
+                    out = out.map_assoc(Value::keyword("reason"), Value::string(why));
+                    out
+                }
+            }
+        }
+        "ec.jit/specialize-const" => {
+            let init = args[0].as_int().unwrap_or(0);
+            let id = jit_const_hub().create(realm_id, init);
+            Value::int(id as i64)
+        }
+        "ec.jit/call-const" => {
+            let id = args[0].as_int().unwrap_or(0) as u64;
+            let cell = jit_const_hub()
+                .get(realm_id, id)
+                .ok_or_else(|| format!("ec.jit/call-const: unknown handle {}", id))?;
+            #[cfg(target_arch = "x86_64")]
+            {
+                let st = cell.get_or_specialize()?;
+                Value::int((st.fn_ptr)())
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                Value::int(cell.generation() as i64)
+            }
+        }
+        "ec.jit/update-const!" => {
+            let id = args[0].as_int().unwrap_or(0) as u64;
+            let new_val = args[1].as_int().unwrap_or(0);
+            let cell = jit_const_hub()
+                .get(realm_id, id)
+                .ok_or_else(|| format!("ec.jit/update-const!: unknown handle {}", id))?;
+            Value::int(cell.update(new_val) as i64)
         }
         "ec.dbsp/new" => {
             Value::int(dbsp_hub().create(realm_id) as i64)
@@ -5111,22 +5499,46 @@ pub fn dispatch_ec_native(
         }
         "ec.proc/pdict-put" => {
             if let Some(mb) = procs().mailbox(self_pid) {
-                mb.pdict
+                let is_sm_key = args[0]
+                    .as_atom()
+                    .map(|a| atom_name(a) == "live.hiccup/source-map?")
+                    .unwrap_or(false);
+                let prev = mb
+                    .pdict
                     .lock()
                     .unwrap()
                     .insert(args[0].clone(), args[1].clone())
-                    .unwrap_or_else(Value::nil)
+                    .unwrap_or_else(Value::nil);
+                if is_sm_key {
+                    let was_true = prev.as_bool().unwrap_or(false);
+                    let now_true = args[1].as_bool().unwrap_or(false);
+                    if !was_true && now_true {
+                        SOURCE_MAP_ACTIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+                    } else if was_true && !now_true {
+                        let _ = SOURCE_MAP_ACTIVE_COUNT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1)));
+                    }
+                }
+                prev
             } else {
                 Value::nil()
             }
         }
         "ec.proc/pdict-delete" => {
             if let Some(mb) = procs().mailbox(self_pid) {
-                mb.pdict
+                let is_sm_key = args[0]
+                    .as_atom()
+                    .map(|a| atom_name(a) == "live.hiccup/source-map?")
+                    .unwrap_or(false);
+                let prev = mb
+                    .pdict
                     .lock()
                     .unwrap()
                     .remove(&args[0])
-                    .unwrap_or_else(Value::nil)
+                    .unwrap_or_else(Value::nil);
+                if is_sm_key && prev.as_bool().unwrap_or(false) {
+                    let _ = SOURCE_MAP_ACTIVE_COUNT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1)));
+                }
+                prev
             } else {
                 Value::nil()
             }

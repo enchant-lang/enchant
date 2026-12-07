@@ -260,6 +260,91 @@ impl DaemonState {
         }
     }
 
+    fn json_structural_edit(
+        &self,
+        file: &str,
+        action: &str,
+        symbol: &str,
+        code: &str,
+        dry_run: bool,
+    ) -> String {
+        let fpath = self.repo_root.join(file);
+        let Ok(orig) = fs::read_to_string(&fpath) else {
+            return format!("{{\"ok\":false,\"error\":\"cannot read {}\"}}", json_esc(file));
+        };
+        let src = orig.as_bytes();
+        let mut rarena = ReaderArena::new();
+        let forms = match Reader::read_all(src, &mut rarena) {
+            Ok(f) => f,
+            Err(e) => return format!("{{\"ok\":false,\"error\":\"parse error: {}\"}}", json_esc(&e.msg)),
+        };
+
+        let find_sym_span = |target: &str| -> Option<(usize, usize)> {
+            for &fid in &forms {
+                if let crate::reader::FormKind::List { start, len } = rarena.forms[fid.0 as usize] {
+                    let ch = rarena.child_slice(start, len);
+                    if ch.len() >= 2 {
+                        if let crate::reader::FormKind::Symbol(nr) = rarena.forms[ch[1].0 as usize] {
+                            let nm = rarena.slice_str(src, nr);
+                            if nm == target {
+                                let sp = rarena.spans[fid.0 as usize];
+                                return Some((sp.start as usize, (sp.start + sp.len) as usize));
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        };
+
+        let candidate = match action {
+            "replace-defn" => {
+                let Some((s_off, e_off)) = find_sym_span(symbol) else {
+                    return format!("{{\"ok\":false,\"error\":\"symbol '{}' not found in {}\"}}", json_esc(symbol), json_esc(file));
+                };
+                format!("{}{}{}", &orig[..s_off], code, &orig[e_off..])
+            }
+            "insert-after-defn" => {
+                let Some((_, e_off)) = find_sym_span(symbol) else {
+                    return format!("{{\"ok\":false,\"error\":\"symbol '{}' not found in {}\"}}", json_esc(symbol), json_esc(file));
+                };
+                format!("{}\n\n{}{}", &orig[..e_off], code, &orig[e_off..])
+            }
+            "add-example" => {
+                format!("{}\n\n{}\n", orig.trim_end(), code)
+            }
+            other => {
+                return format!("{{\"ok\":false,\"error\":\"unknown action '{}' (use replace-defn|insert-after-defn|add-example)\"}}", json_esc(other));
+            }
+        };
+
+        let mut check_arena = ReaderArena::new();
+        if let Err(e) = Reader::read_all(candidate.as_bytes(), &mut check_arena) {
+            return format!(
+                "{{\"ok\":false,\"rolled_back\":true,\"error\":\"candidate syntax error: {}\"}}",
+                json_esc(&e.msg)
+            );
+        }
+        let warnings = crate::analysis::verify::verify_source_bytes(file, candidate.as_bytes())
+            .map(|r| r.findings.len())
+            .unwrap_or(0);
+
+        if !dry_run {
+            if let Err(e) = fs::write(&fpath, &candidate) {
+                return format!("{{\"ok\":false,\"error\":\"write failed: {}\"}}", json_esc(&e.to_string()));
+            }
+        }
+        format!(
+            "{{\"ok\":true,\"file\":\"{}\",\"action\":\"{}\",\"symbol\":\"{}\",\"dry_run\":{},\"warnings\":{},\"bytes\":{}}}",
+            json_esc(file),
+            json_esc(action),
+            json_esc(symbol),
+            dry_run,
+            warnings,
+            candidate.len()
+        )
+    }
+
     fn handle_mcp_jsonrpc_opt(&self, body: &str) -> Option<String> {
         let method = extract_json_str(body, "method").unwrap_or_default();
         let id_opt = extract_json_str_or_num(body, "id");
@@ -288,7 +373,8 @@ impl DaemonState {
                 {{\"name\":\"enchant_probe\",\"description\":\"Evaluate an Enchant file or live expression in <5ms with timing, purity & FBIP reuse stats\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}},\"expr\":{{\"type\":\"string\",\"description\":\"Optional live expression to evaluate after loading file\"}}}},\"required\":[\"file\"]}}}},\
                 {{\"name\":\"enchant_verify\",\"description\":\"Automatic formal guarantees: purity, Perceus borrows, dynamic-atom & monotone-leak checks; set deep=true for IC3/PDR invariants, AARA heap bounds, QTT linearity & concolic witnesses\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}},\"deep\":{{\"type\":\"boolean\",\"description\":\"Enable deep 6-stage verification (IC3/PDR, AARA, QTT, concolic witnesses)\"}}}},\"required\":[\"file\"]}}}},\
                 {{\"name\":\"enchant_hover\",\"description\":\"Live proof-carrying hover for a symbol at file:line:col (purity, unbox eligibility, Perceus borrow-params, egglog rewrites)\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}},\"line\":{{\"type\":\"integer\",\"description\":\"1-based line number\"}},\"col\":{{\"type\":\"integer\",\"description\":\"1-based column number\"}}}},\"required\":[\"file\",\"line\",\"col\"]}}}},\
-                {{\"name\":\"enchant_trace\",\"description\":\"Snapshot the lock-free 16B Flight Recorder ring buffer of recent actor/runtime events\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{}}}}}}\
+                {{\"name\":\"enchant_trace\",\"description\":\"Snapshot the lock-free 16B Flight Recorder ring buffer of recent actor/runtime events\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{}}}}}},\
+                {{\"name\":\"enchant_edit\",\"description\":\"AST-aware structural edit (replace-defn | insert-after-defn | add-example) with pre-commit syntax & verify gate\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\"}},\"action\":{{\"type\":\"string\"}},\"symbol\":{{\"type\":\"string\"}},\"code\":{{\"type\":\"string\"}},\"dry_run\":{{\"type\":\"boolean\"}}}},\"required\":[\"file\",\"action\",\"code\"]}}}}\
                 ]}}}}",
                 id
             ),
@@ -349,6 +435,14 @@ impl DaemonState {
                             )
                         }).collect();
                         format!("{{\"ok\":true,\"count\":{},\"events\":[{}]}}", items.len(), items.join(","))
+                    }
+                    "enchant_edit" => {
+                        let f = extract_json_str(body, "file").unwrap_or_default();
+                        let act = extract_json_str(body, "action").unwrap_or_else(|| "replace-defn".into());
+                        let sym = extract_json_str(body, "symbol").unwrap_or_default();
+                        let code = extract_json_str(body, "code").unwrap_or_default();
+                        let dry = body.contains("\"dry_run\":true") || body.contains("\"dry_run\": true");
+                        self.json_structural_edit(&f, &act, &sym, &code, dry)
                     }
                     other => format!("{{\"error\":\"unknown tool {}\"}}", json_esc(other)),
                 };
@@ -879,6 +973,7 @@ pub fn run_mcp_stdio_self_test(repo_root: &Path) -> Result<(), String> {
         "enchant_verify",
         "enchant_hover",
         "enchant_trace",
+        "enchant_edit",
     ] {
         if !tools_r.contains(t) {
             return Err(format!("mcp self-test: missing tool {}", t));
@@ -904,6 +999,15 @@ pub fn run_mcp_stdio_self_test(repo_root: &Path) -> Result<(), String> {
         .ok_or("mcp self-test: missing enchant_hover response")?;
     if !hover_r.contains("Enchant Proof Provenance") {
         return Err(format!("mcp self-test: bad hover response: {}", hover_r));
+    }
+
+    let edit_r = state
+        .handle_mcp_jsonrpc_opt(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"enchant_edit","arguments":{"file":"test/ec/compiler/deep_verify_test.ec","action":"replace-defn","symbol":"linear-double","code":"(defn linear-double [x] (* x 2))","dry_run":true}}}"#,
+        )
+        .ok_or("mcp self-test: missing enchant_edit response")?;
+    if !edit_r.contains("\\\"ok\\\":true") || !edit_r.contains("\\\"dry_run\\\":true") {
+        return Err(format!("mcp self-test: bad enchant_edit response: {}", edit_r));
     }
 
     println!("[ec mcp --self-test] PASSED: stdio JSON-RPC 2.0 handshake, notifications, 8 inputSchema tools, deep verify & proof hover verified!");

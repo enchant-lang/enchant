@@ -94,6 +94,17 @@ fn scan_anf_guarantees(
                 }
                 // Rule 2: Track monotone append vs eviction/bound signals inside stateful fns
                 if cname == "swap!" {
+                    if *has_swap {
+                        let has_nested_fn = args.iter().any(|&a| matches!(arena.node(a), AnfNode::Fn(_)));
+                        if has_nested_fn {
+                            findings.push(VerifyFinding {
+                                severity: "WARN",
+                                rule: "LOCK_REENTRY_RISK",
+                                fn_name: fn_name.to_string(),
+                                message: "nested `swap!` inside another `swap!` updater risks re-entrant deadlock or lost-update contention; compute pure value outside `swap!`".into(),
+                            });
+                        }
+                    }
                     *has_swap = true;
                 }
                 if matches!(cname, "conj" | "assoc" | "assoc-in") {
@@ -283,11 +294,13 @@ pub fn cmd_verify(args: &[String]) -> Result<(), String> {
     let mut json_mode = false;
     let mut strict = false;
     let mut deep = false;
+    let mut emit_repro = false;
     for a in args {
         match a.as_str() {
             "--json" => json_mode = true,
             "--strict" => strict = true,
             "--deep" => deep = true,
+            "--emit-repro" => { deep = true; emit_repro = true; }
             s if !s.starts_with('-') => targets.push(s.to_string()),
             _ => {}
         }
@@ -341,6 +354,11 @@ pub fn cmd_verify(args: &[String]) -> Result<(), String> {
                         "  [WITNESS:{}] {} ({}) input=[{}] => {}",
                         w.hazard, rep.file, w.fn_name, w.witness_input, w.explanation
                     );
+                }
+                if emit_repro {
+                    for ex in crate::analysis::deep_verify::emit_repro_examples(&rep) {
+                        println!("{}", ex);
+                    }
                 }
             }
         }

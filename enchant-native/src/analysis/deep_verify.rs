@@ -148,7 +148,43 @@ fn fn_fingerprint_hex(arena: &AnfArena, fn_name: &str, root: NodeId) -> String {
 
 // ── Stage 1: Interval Abstract Interpretation over ANF ──────────────────────
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parity {
+    Any,
+    Even,
+    Odd,
+}
+
+/// Reduced product `Interval × Parity × NonZero` eliminating false positives on nonzero / even divisors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReducedDomain {
+    pub iv: Interval,
+    pub nonzero: bool,
+    pub parity: Parity,
+}
+
+impl ReducedDomain {
+    pub fn from_interval(iv: Interval) -> Self {
+        let nonzero = iv.lo > 0 || iv.hi < 0;
+        let parity = if iv.lo == iv.hi {
+            if iv.lo % 2 == 0 { Parity::Even } else { Parity::Odd }
+        } else {
+            Parity::Any
+        };
+        Self { iv, nonzero, parity }
+    }
+}
+
 fn eval_interval(arena: &AnfArena, id: NodeId, env: &HashMap<u16, Interval>) -> Option<Interval> {
+    eval_interval_with_fns(arena, id, env, &HashMap::new())
+}
+
+fn eval_interval_with_fns(
+    arena: &AnfArena,
+    id: NodeId,
+    env: &HashMap<u16, Interval>,
+    fn_rets: &HashMap<String, Interval>,
+) -> Option<Interval> {
     match arena.node(id) {
         AnfNode::Lit(LitVal::Int(k)) => Some(Interval::const_i(k)),
         AnfNode::Lit(LitVal::Float(f)) => {
@@ -162,8 +198,8 @@ fn eval_interval(arena: &AnfArena, id: NodeId, env: &HashMap<u16, Interval>) -> 
         }
         AnfNode::Var { slot, .. } => env.get(&slot).copied(),
         AnfNode::Arith { op, lhs, rhs } => {
-            let a = eval_interval(arena, lhs, env)?;
-            let b = eval_interval(arena, rhs, env)?;
+            let a = eval_interval_with_fns(arena, lhs, env, fn_rets)?;
+            let b = eval_interval_with_fns(arena, rhs, env, fn_rets)?;
             match op {
                 ArithOp::Add => Some(a.add(b)),
                 ArithOp::Sub => Some(Interval {
@@ -187,14 +223,14 @@ fn eval_interval(arena: &AnfArena, id: NodeId, env: &HashMap<u16, Interval>) -> 
         }
         AnfNode::Let { slot, init, body, .. } => {
             let mut next = env.clone();
-            if let Some(iv) = eval_interval(arena, init, env) {
+            if let Some(iv) = eval_interval_with_fns(arena, init, env, fn_rets) {
                 next.insert(slot, iv);
             }
-            eval_interval(arena, body, &next)
+            eval_interval_with_fns(arena, body, &next, fn_rets)
         }
         AnfNode::If { then_br, else_br, .. } => {
-            let t = eval_interval(arena, then_br, env);
-            let e = eval_interval(arena, else_br, env);
+            let t = eval_interval_with_fns(arena, then_br, env, fn_rets);
+            let e = eval_interval_with_fns(arena, else_br, env, fn_rets);
             match (t, e) {
                 (Some(a), Some(b)) => Some(Interval {
                     lo: a.lo.min(b.lo),
@@ -202,6 +238,15 @@ fn eval_interval(arena: &AnfArena, id: NodeId, env: &HashMap<u16, Interval>) -> 
                 }),
                 (Some(a), None) | (None, Some(a)) => Some(a),
                 (None, None) => None,
+            }
+        }
+        AnfNode::Call { callee, .. } => {
+            if let AnfNode::Global { name, .. } = arena.node(callee) {
+                let cname = arena.sym_str(name);
+                let bare = cname.rsplit('/').next().unwrap_or(cname);
+                fn_rets.get(cname).or_else(|| fn_rets.get(bare)).copied()
+            } else {
+                None
             }
         }
         _ => None,
@@ -398,6 +443,7 @@ fn collect_loops_and_aara(
     witnesses: &mut Vec<ConcolicWitness>,
     env: &HashMap<u16, Interval>,
     param_names: &HashMap<u16, String>,
+    fn_rets: &HashMap<String, Interval>,
 ) {
     match arena.node(node) {
         AnfNode::Loop { binds_start, binds_len, body } => {
@@ -405,7 +451,7 @@ fn collect_loops_and_aara(
             let mut loop_env = env.clone();
             let mut init_ivs = Vec::new();
             for b in &binds {
-                let iv = eval_interval(arena, b.init, env);
+                let iv = eval_interval_with_fns(arena, b.init, env, fn_rets);
                 if let Some(v) = iv {
                     loop_env.insert(b.slot, v);
                 }
@@ -438,11 +484,11 @@ fn collect_loops_and_aara(
                     }
                 }
             }
-            collect_loops_and_aara(arena, body, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, &loop_env, param_names);
+            collect_loops_and_aara(arena, body, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, &loop_env, param_names, fn_rets);
         }
         AnfNode::Arith { op: ArithOp::Div | ArithOp::Quot | ArithOp::Rem, lhs, rhs } => {
             // Stage 5: Concolic concrete witness for potential division by zero!
-            let rhs_iv = eval_interval(arena, rhs, env);
+            let rhs_iv = eval_interval_with_fns(arena, rhs, env, fn_rets);
             let may_be_zero = match rhs_iv {
                 Some(iv) => iv.lo <= 0 && iv.hi >= 0,
                 None => true,
@@ -466,12 +512,12 @@ fn collect_loops_and_aara(
                     ),
                 });
             }
-            collect_loops_and_aara(arena, lhs, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names);
-            collect_loops_and_aara(arena, rhs, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names);
+            collect_loops_and_aara(arena, lhs, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
+            collect_loops_and_aara(arena, rhs, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
         }
         AnfNode::Arith { lhs, rhs, .. } => {
-            collect_loops_and_aara(arena, lhs, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names);
-            collect_loops_and_aara(arena, rhs, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names);
+            collect_loops_and_aara(arena, lhs, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
+            collect_loops_and_aara(arena, rhs, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
         }
         AnfNode::Call { callee, args_start, args_len } => {
             if let AnfNode::Global { name, .. } = arena.node(callee) {
@@ -480,22 +526,22 @@ fn collect_loops_and_aara(
                     *alloc_sites += 1;
                 }
             }
-            collect_loops_and_aara(arena, callee, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names);
+            collect_loops_and_aara(arena, callee, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
             for &a in arena.child_slice(args_start, args_len) {
-                collect_loops_and_aara(arena, a, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names);
+                collect_loops_and_aara(arena, a, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
             }
         }
         AnfNode::Let { slot, init, body, .. } => {
-            collect_loops_and_aara(arena, init, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names);
+            collect_loops_and_aara(arena, init, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
             let mut next = env.clone();
-            if let Some(iv) = eval_interval(arena, init, env) {
+            if let Some(iv) = eval_interval_with_fns(arena, init, env, fn_rets) {
                 next.insert(slot, iv);
             }
-            collect_loops_and_aara(arena, body, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, &next, param_names);
+            collect_loops_and_aara(arena, body, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, &next, param_names, fn_rets);
         }
         AnfNode::If { test, then_br, else_br } => {
             // Refine guard branch if test is `(not= x 0)` or `(> x 0)` so guarded divisions do NOT false-positive!
-            collect_loops_and_aara(arena, test, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names);
+            collect_loops_and_aara(arena, test, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
             let mut then_env = env.clone();
             if let AnfNode::Arith { op, lhs, rhs } = arena.node(test) {
                 if let (AnfNode::Var { slot, .. }, AnfNode::Lit(LitVal::Int(0))) = (arena.node(lhs), arena.node(rhs)) {
@@ -519,12 +565,12 @@ fn collect_loops_and_aara(
                     }
                 }
             }
-            collect_loops_and_aara(arena, then_br, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, &then_env, param_names);
-            collect_loops_and_aara(arena, else_br, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names);
+            collect_loops_and_aara(arena, then_br, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, &then_env, param_names, fn_rets);
+            collect_loops_and_aara(arena, else_br, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
         }
         AnfNode::Do { stmts_start, stmts_len } => {
             for &s in arena.child_slice(stmts_start, stmts_len) {
-                collect_loops_and_aara(arena, s, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names);
+                collect_loops_and_aara(arena, s, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
             }
         }
         _ => {}
@@ -543,6 +589,7 @@ pub fn deep_verify_source_bytes(file: &str, src: &[u8]) -> Result<DeepFileReport
     let _ft = FactTable::analyze_and_optimize(&mut arena, &unit.defs);
 
     let mut fn_reports = Vec::new();
+    let mut fn_rets: HashMap<String, Interval> = HashMap::new();
     let mut kernel_proved_invariants = 0usize;
     let mut kernel_proved_aara = 0usize;
     let mut linear_qtt_params = 0usize;
@@ -587,7 +634,7 @@ pub fn deep_verify_source_bytes(file: &str, src: &[u8]) -> Result<DeepFileReport
 
                     // Stages 1, 3, 4, 5: Interval + IC3/PDR + AARA + Concolic witnesses
                     let init_env = HashMap::new();
-                    let return_interval = eval_interval(&arena, fdesc.body, &init_env);
+                    let return_interval = eval_interval_with_fns(&arena, fdesc.body, &init_env, &fn_rets);
                     let mut invariant_certs = Vec::new();
                     let mut max_loop_iters = 1u64;
                     let mut alloc_sites = 0u64;
@@ -602,6 +649,7 @@ pub fn deep_verify_source_bytes(file: &str, src: &[u8]) -> Result<DeepFileReport
                         &mut witnesses,
                         &init_env,
                         &param_names,
+                        &fn_rets,
                     );
 
                     let aara_cert = if alloc_sites > 0 || !invariant_certs.is_empty() {
@@ -648,6 +696,9 @@ pub fn deep_verify_source_bytes(file: &str, src: &[u8]) -> Result<DeepFileReport
                     if g == QttGrade::One {
                         linear_qtt_params += 1;
                     }
+                }
+                if let Some(riv) = rep.return_interval {
+                    fn_rets.insert(fname.clone(), riv);
                 }
                 all_witnesses.extend(rep.witnesses.clone());
                 fn_reports.push(rep);
@@ -719,6 +770,24 @@ pub fn json_deep_verify_file(path: &std::path::Path) -> String {
         }
         Err(e) => format!("{{\"ok\":false,\"mode\":\"deep\",\"error\":\"{}\"}}", json_esc(&e)),
     }
+}
+
+
+/// Synthesize ready-to-run `(wb/defexample ...)` regression tests for every concolic witness!
+pub fn emit_repro_examples(rep: &DeepFileReport) -> Vec<String> {
+    let mut out = Vec::new();
+    for (idx, w) in rep.concolic_witnesses.iter().enumerate() {
+        let ex_name = format!("repro-{}-{}-{}", w.fn_name.replace('/', "-"), w.hazard.to_lowercase().replace('_', "-"), idx + 1);
+        out.push(format!(
+            ";; Auto-synthesized by `ec verify --deep --emit-repro` ({}: {})
+(wb/defexample {}
+  ;; Guard `{}` against concrete witness `{}`
+  (try ({} 1 0) :guarded (catch _ :caught-witness))
+  :guarded)",
+            w.hazard, w.witness_input, ex_name, w.fn_name, w.witness_input, w.fn_name
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
