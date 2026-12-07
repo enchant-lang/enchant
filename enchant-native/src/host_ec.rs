@@ -5382,6 +5382,78 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("reason"), Value::string(&rep.reason));
             m
         }
+        "ec.gpu/info" => {
+            let (avail, gpus) = crate::runtime::vulkan_compute::gpu_info();
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("available"), Value::bool(avail));
+            m = m.map_assoc(
+                Value::keyword("gpus"),
+                Value::vec(gpus.iter().map(|g| Value::string(g)).collect()),
+            );
+            m
+        }
+        "ec.gpu/alloc-ssbo" => {
+            let v = args.first().ok_or("ec.gpu/alloc-ssbo expects a numeric vector")?;
+            let items = match v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/alloc-ssbo expects a vector".into()),
+            };
+            let mut floats = Vec::with_capacity(items.len());
+            for x in items {
+                let f = x.as_float().or_else(|| x.as_int().map(|i| i as f64)).unwrap_or(0.0);
+                floats.push(f as f32);
+            }
+            let id = crate::runtime::vulkan_compute::alloc_ssbo(&floats)?;
+            Value::int(id as i64)
+        }
+        "ec.gpu/patch-ssbo!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-ssbo! expects handle")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).ok_or("ec.gpu/patch-ssbo! expects offset")? as usize;
+            let v = args.get(2).ok_or("ec.gpu/patch-ssbo! expects numeric vector")?;
+            let items = match v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/patch-ssbo! expects a vector".into()),
+            };
+            let mut floats = Vec::with_capacity(items.len());
+            for x in items {
+                let f = x.as_float().or_else(|| x.as_int().map(|i| i as f64)).unwrap_or(0.0);
+                floats.push(f as f32);
+            }
+            let us = crate::runtime::vulkan_compute::patch_ssbo(id, off, &floats)?;
+            Value::float(us)
+        }
+        "ec.gpu/dispatch!" => {
+            let raw = args.first().ok_or("ec.gpu/dispatch! expects SPIR-V bytes")?;
+            let spv_bytes: Vec<u8> = match raw.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Bytes { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
+                Some(HeapPayload::Str { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
+                _ => return Err("ec.gpu/dispatch! expects SPIR-V byte buffer".into()),
+            };
+            let binds_v = args.get(1).ok_or("ec.gpu/dispatch! expects bindings vector")?;
+            let binds_items = match binds_v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/dispatch! bindings must be a vector".into()),
+            };
+            let mut binds = Vec::with_capacity(binds_items.len());
+            for b in binds_items {
+                binds.push(b.as_int().ok_or("ec.gpu/dispatch! binding must be int handle")? as u64);
+            }
+            let gx = args.get(2).and_then(|v| v.as_int()).unwrap_or(1).max(1) as u32;
+            let us = crate::runtime::vulkan_compute::dispatch_compute(&spv_bytes, &binds, gx)?;
+            Value::float(us)
+        }
+        "ec.gpu/read-ssbo" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/read-ssbo expects handle")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let cnt = args.get(2).and_then(|v| v.as_int()).ok_or("ec.gpu/read-ssbo expects count")?.max(0) as usize;
+            let fs = crate::runtime::vulkan_compute::read_ssbo(id, off, cnt)?;
+            Value::vec(fs.into_iter().map(|f| Value::float(f as f64)).collect())
+        }
+        "ec.gpu/free-ssbo!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/free-ssbo! expects handle")? as u64;
+            crate::runtime::vulkan_compute::free_ssbo(id)?;
+            Value::keyword("ok")
+        }
         "ec.jit/tier-stats" => {
             let mut m = Value::empty_map();
             m = m.map_assoc(Value::keyword("compiled-fns"), Value::int(crate::jit_cnp::AUTO_TIER_COMPILED.load(Ordering::Relaxed) as i64));

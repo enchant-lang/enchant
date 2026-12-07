@@ -156,3 +156,89 @@
             (if (or (<= wc 0) (> (+ pc wc) n))
               {:ok false :error :truncated-instruction :pc pc :word-count wc}
               (recur (+ pc wc) (+ inst-count 1)))))))))
+
+(defn emit-ssbo-kernel
+  "Compile a real executable SPIR-V 1.3 GLCompute SSBO shader in 100% pure Enchant.
+   Bindings (DescriptorSet 0):
+     Binding 0 = input f32[]   (in)
+     Binding 1 = params f32[]  (params[0]=scale, params[1]=bias)
+     Binding 2 = output f32[]  (out)
+   `mode` `:affine` emits `out[gid] = in[gid] * scale + bias`.
+   `mode` `:quad`   emits `out[gid] = (in[gid] * in[gid]) * scale + bias`."
+  ([mode] (emit-ssbo-kernel mode 64))
+  ([mode local-x]
+   (let [op1 (fn [opcode args]
+               (into [(+ (* (+ 1 (count args)) 65536) opcode)] args))
+         id-void 1 id-fn-t 2 id-u32 3 id-f32 4 id-v3u 5
+         id-pin-v3u 6 id-pin-u32 7 id-arr-f32 8 id-ssbo-st 9
+         id-psb-st 10 id-psb-f32 11 id-c0 12 id-c1 13
+         id-gid-var 14 id-in-var 15 id-par-var 16 id-out-var 17
+         id-main 18 id-entry 19 id-p-gidx 20 id-gidx 21
+         id-p-in 22 id-x 23 id-p-sc 24 id-sc 25
+         id-p-bi 26 id-bi 27 id-x2 28 id-prod 29 id-res 30 id-p-out 31
+         bound 32
+         header [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
+         alu    (if (= mode :quad)
+                  (vec (concat (op1 133 [id-f32 id-x2   id-x  id-x])
+                               (op1 133 [id-f32 id-prod id-x2 id-sc])
+                               (op1 129 [id-f32 id-res  id-prod id-bi])))
+                  (vec (concat (op1 133 [id-f32 id-prod id-x    id-sc])
+                               (op1 129 [id-f32 id-res  id-prod id-bi]))))
+         words  (vec
+                  (concat
+                    header
+                    (op1 17 [1])
+                    (op1 14 [0 1])
+                    (op1 15 [5 id-main 0x6E69616D 0 id-gid-var])
+                    (op1 16 [id-main 17 local-x 1 1])
+                    (op1 71 [id-gid-var 11 28])
+                    (op1 71 [id-arr-f32 6 4])
+                    (op1 72 [id-ssbo-st 0 35 0])
+                    (op1 71 [id-ssbo-st 2])
+                    (op1 71 [id-in-var  34 0])
+                    (op1 71 [id-in-var  33 0])
+                    (op1 71 [id-par-var 34 0])
+                    (op1 71 [id-par-var 33 1])
+                    (op1 71 [id-out-var 34 0])
+                    (op1 71 [id-out-var 33 2])
+                    (op1 19 [id-void])
+                    (op1 33 [id-fn-t id-void])
+                    (op1 21 [id-u32 32 0])
+                    (op1 22 [id-f32 32])
+                    (op1 23 [id-v3u id-u32 3])
+                    (op1 32 [id-pin-v3u 1 id-v3u])
+                    (op1 32 [id-pin-u32 1 id-u32])
+                    (op1 29 [id-arr-f32 id-f32])
+                    (op1 30 [id-ssbo-st id-arr-f32])
+                    (op1 32 [id-psb-st  12 id-ssbo-st])
+                    (op1 32 [id-psb-f32 12 id-f32])
+                    (op1 43 [id-u32 id-c0 0])
+                    (op1 43 [id-u32 id-c1 1])
+                    (op1 59 [id-pin-v3u id-gid-var 1])
+                    (op1 59 [id-psb-st  id-in-var  12])
+                    (op1 59 [id-psb-st  id-par-var 12])
+                    (op1 59 [id-psb-st  id-out-var 12])
+                    (op1 54 [id-void id-main 0 id-fn-t])
+                    (op1 248 [id-entry])
+                    (op1 65 [id-pin-u32 id-p-gidx id-gid-var id-c0])
+                    (op1 61 [id-u32     id-gidx   id-p-gidx])
+                    (op1 65 [id-psb-f32 id-p-in   id-in-var id-c0 id-gidx])
+                    (op1 61 [id-f32     id-x      id-p-in])
+                    (op1 65 [id-psb-f32 id-p-sc   id-par-var id-c0 id-c0])
+                    (op1 61 [id-f32     id-sc     id-p-sc])
+                    (op1 65 [id-psb-f32 id-p-bi   id-par-var id-c0 id-c1])
+                    (op1 61 [id-f32     id-bi     id-p-bi])
+                    alu
+                    (op1 65 [id-psb-f32 id-p-out  id-out-var id-c0 id-gidx])
+                    (op1 62 [id-p-out id-res])
+                    (op1 253 [])
+                    (op1 56 [])))
+         bytes  (words->le-bytes words)]
+     {:mode       mode
+      :local-x    local-x
+      :words      words
+      :bytes      bytes
+      :word-count (count words)
+      :byte-len   (* 4 (count words))
+      :hash       (ec.crypto/sha256 bytes)
+      :bound      bound})))
