@@ -54,7 +54,7 @@
               emitted (or (:emit res) [])
               pushed (reduce (fn [acc em]
                                (let [r1 (rng-next (:rng acc))
-                                     drop? (and (> drop-mod 0) (= (rem r1 drop-mod) 0))]
+                                     drop? (and (> drop-mod 0) (not= (:to em) to) (= (rem r1 drop-mod) 0))]
                                  (if drop?
                                    {:rng r1 :q (:q acc)}
                                    (let [jitter (+ 1 (rem r1 max-jitter))

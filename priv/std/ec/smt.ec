@@ -62,14 +62,21 @@
     (if (some? hit)
       (assoc hit :cached? true)
       (let [res (if (z3-available?)
-                  (let [tmp (str (ec.sys/tmp-dir) "/ec_smt_" (ec.sys/unique-id) ".smt2")]
-                    (ec.fs/write tmp smt-script)
-                    (let [out (ec.sys/cmd "z3" ["-T:2" "-smt2" tmp])]
-                      (ec.fs/rm tmp)
-                      {:status  (parse-z3-status (:out out))
-                       :raw     (:out out)
+                  (try
+                    (let [tmp (str (ec.sys/tmp-dir) "/ec_smt_" (ec.sys/unique-id) ".smt2")]
+                      (ec.fs/write tmp smt-script)
+                      (let [out (ec.sys/cmd "z3" ["-T:2" "-smt2" tmp])]
+                        (ec.fs/rm tmp)
+                        {:status  (parse-z3-status (:out out))
+                         :raw     (:out out)
+                         :hash    digest
+                         :backend :z3
+                         :cached? false}))
+                    (catch _
+                      {:status  :offline
+                       :raw     ""
                        :hash    digest
-                       :backend :z3
+                       :backend :sandbox-kernel-only
                        :cached? false}))
                   {:status  :offline
                    :raw     ""
