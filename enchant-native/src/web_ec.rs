@@ -709,6 +709,7 @@ pub fn start_http_server(
     web_hub().servers.write().unwrap().insert(id, Arc::clone(&handle));
 
     let world = Arc::clone(&rt_template.world);
+    let world_ver = Arc::clone(&rt_template.world_ver);
     let def_ns = rt_template.current_ns.clone();
     let silent = rt_template.silent;
 
@@ -717,6 +718,7 @@ pub fn start_http_server(
             match listener.accept() {
                 Ok((stream, _peer)) => {
                     let world_c = Arc::clone(&world);
+                    let world_ver_c = Arc::clone(&world_ver);
                     let ns_c = def_ns.clone();
                     let handler_c = handler.clone();
                     std::thread::spawn(move || {
@@ -728,16 +730,7 @@ pub fn start_http_server(
                             return;
                         };
                         let (child_pid, _) = procs().alloc_pid();
-                        let mut rt = EvalRuntime {
-                            world: world_c,
-                            current_ns: ns_c,
-                            self_pid: child_pid,
-                            gensym_id: child_pid.wrapping_mul(10000),
-                            macro_expansions: 0,
-                            call_depth: 0,
-                            output_log: Vec::new(),
-                            silent,
-                        };
+                        let mut rt = EvalRuntime::from_shared(world_c, world_ver_c, ns_c, child_pid, silent);
                         let conn_id = web_hub().next_conn.fetch_add(1, Ordering::Relaxed);
                         let writer_arc = Arc::new(Mutex::new(writer_stream));
                         web_hub().sse_streams.write().unwrap().insert(conn_id, Arc::clone(&writer_arc));
