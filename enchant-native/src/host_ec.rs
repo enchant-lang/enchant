@@ -297,6 +297,43 @@ pub fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn flatten_iolist(v: &Value, out: &mut Vec<u8>) {
+    if v.is_nil() || v.is_empty_list() {
+        return;
+    }
+    if let Some(i) = v.as_int() {
+        out.push((i & 0xFF) as u8);
+        return;
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
+                out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+                return;
+            }
+            HeapPayload::Vec(xs) => {
+                for x in xs { flatten_iolist(x, out); }
+                return;
+            }
+            HeapPayload::Cons(_, _) => {
+                let mut cur = v.clone();
+                while let Some(ch) = cur.as_heap() {
+                    if let HeapPayload::Cons(hd, tl) = &ch.payload {
+                        flatten_iolist(hd, out);
+                        cur = tl.clone();
+                    } else {
+                        flatten_iolist(&cur, out);
+                        break;
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    out.extend_from_slice(value_to_string_loose(v).as_bytes());
+}
+
 pub fn value_bytes(v: &Value) -> Vec<u8> {
     if let Some(s) = v.as_str_owned() {
         return s.into_bytes();
@@ -1550,6 +1587,22 @@ impl EcRegex {
         None
     }
 
+    pub fn find_first_spans(&self, text: &str) -> Option<Vec<Option<(usize, usize)>>> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut byte_offs: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        byte_offs.push(text.len());
+        for start in 0..=chars.len() {
+            if let Some((_, caps)) = self.exec_at(&chars, start) {
+                let out = caps
+                    .into_iter()
+                    .map(|c| c.map(|(a, b)| (byte_offs[a], byte_offs[b] - byte_offs[a])))
+                    .collect();
+                return Some(out);
+            }
+        }
+        None
+    }
+
     pub fn scan(&self, text: &str) -> Vec<Vec<Option<String>>> {
         let chars: Vec<char> = text.chars().collect();
         let mut results = Vec::new();
@@ -1851,7 +1904,7 @@ pub fn strftime(dt: &Value, fmt: &str) -> String {
 // ============================================================================
 
 pub struct TableStore {
-    tables: RwLock<HashMap<AtomId, Arc<RwLock<HashMap<Value, Value>>>>>,
+    tables: RwLock<HashMap<AtomId, Arc<RwLock<std::collections::BTreeMap<crate::value::OrdValue, Value>>>>>,
 }
 
 impl TableStore {
@@ -1862,8 +1915,35 @@ impl TableStore {
     pub fn create(&self, name: AtomId) -> AtomId {
         let mut w = self.tables.write().unwrap();
         w.entry(name)
-            .or_insert_with(|| Arc::new(RwLock::new(HashMap::new())));
+            .or_insert_with(|| Arc::new(RwLock::new(std::collections::BTreeMap::new())));
         name
+    }
+
+    pub fn create_anon(&self, hint: &str) -> AtomId {
+        let id = next_unique_int();
+        let nm = intern_atom(&format!("__ec_tid_{}_{}", hint, id));
+        let mut w = self.tables.write().unwrap();
+        w.insert(nm, Arc::new(RwLock::new(std::collections::BTreeMap::new())));
+        nm
+    }
+
+    pub fn drop_table(&self, name: AtomId) -> bool {
+        self.tables.write().unwrap().remove(&name).is_some()
+    }
+
+    pub fn clear(&self, name: AtomId) -> bool {
+        if let Some(t) = self.tables.read().unwrap().get(&name).cloned() {
+            t.write().unwrap().clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn size(&self, name: AtomId) -> Option<usize> {
+        let t = self.tables.read().unwrap().get(&name).cloned()?;
+        let sz = t.read().unwrap().len();
+        Some(sz)
     }
 
     pub fn whereis(&self, name: AtomId) -> Option<AtomId> {
@@ -1876,18 +1956,31 @@ impl TableStore {
 
     pub fn get(&self, name: AtomId, key: &Value) -> Option<Value> {
         let tab = self.tables.read().unwrap().get(&name).cloned()?;
-        let x = tab.read().unwrap().get(key).cloned();
+        let x = tab.read().unwrap().get(&crate::value::OrdValue(key.clone())).cloned();
         x
     }
 
     pub fn put(&self, name: AtomId, key: Value, val: Value) -> bool {
-        let tab = {
-            let r = self.tables.read().unwrap();
-            r.get(&name).cloned()
-        };
+        let tab = self.tables.read().unwrap().get(&name).cloned();
         if let Some(t) = tab {
-            t.write().unwrap().insert(key, val);
+            t.write().unwrap().insert(crate::value::OrdValue(key), val);
             true
+        } else {
+            false
+        }
+    }
+
+    pub fn put_new(&self, name: AtomId, key: Value, val: Value) -> bool {
+        let tab = self.tables.read().unwrap().get(&name).cloned();
+        if let Some(t) = tab {
+            let mut g = t.write().unwrap();
+            let ok = crate::value::OrdValue(key);
+            if g.contains_key(&ok) {
+                false
+            } else {
+                g.insert(ok, val);
+                true
+            }
         } else {
             false
         }
@@ -1896,15 +1989,43 @@ impl TableStore {
     pub fn delete(&self, name: AtomId, key: &Value) -> bool {
         let tab = self.tables.read().unwrap().get(&name).cloned();
         if let Some(t) = tab {
-            t.write().unwrap().remove(key).is_some()
+            t.write().unwrap().remove(&crate::value::OrdValue(key.clone())).is_some()
         } else {
             false
         }
     }
 
+    pub fn first_key(&self, name: AtomId) -> Option<Value> {
+        let tab = self.tables.read().unwrap().get(&name).cloned()?;
+        let g = tab.read().unwrap();
+        g.keys().next().map(|k| k.0.clone())
+    }
+
+    pub fn last_key(&self, name: AtomId) -> Option<Value> {
+        let tab = self.tables.read().unwrap().get(&name).cloned()?;
+        let g = tab.read().unwrap();
+        g.keys().next_back().map(|k| k.0.clone())
+    }
+
+    pub fn next_key(&self, name: AtomId, key: &Value) -> Option<Value> {
+        use std::ops::Bound;
+        let tab = self.tables.read().unwrap().get(&name).cloned()?;
+        let g = tab.read().unwrap();
+        let k = crate::value::OrdValue(key.clone());
+        g.range((Bound::Excluded(k), Bound::Unbounded)).next().map(|(nk, _)| nk.0.clone())
+    }
+
+    pub fn prev_key(&self, name: AtomId, key: &Value) -> Option<Value> {
+        use std::ops::Bound;
+        let tab = self.tables.read().unwrap().get(&name).cloned()?;
+        let g = tab.read().unwrap();
+        let k = crate::value::OrdValue(key.clone());
+        g.range((Bound::Unbounded, Bound::Excluded(k))).next_back().map(|(pk, _)| pk.0.clone())
+    }
+
     pub fn entries(&self, name: AtomId) -> Vec<(Value, Value)> {
         if let Some(t) = self.tables.read().unwrap().get(&name).cloned() {
-            t.read().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+            t.read().unwrap().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect()
         } else {
             Vec::new()
         }
@@ -3113,6 +3234,169 @@ pub fn dispatch_ec_native(
                 Err(_) => Value::bytes(slice),
             }
         }
+        "ec.str/from-unicode" => {
+            fn push_uni(v: &Value, out: &mut String) {
+                if v.is_nil() || v.is_empty_list() { return; }
+                if let Some(i) = v.as_int() {
+                    if let Some(ch) = char::from_u32(i as u32) {
+                        out.push(ch);
+                    }
+                    return;
+                }
+                if let Some(s) = v.as_str_owned() {
+                    out.push_str(&s);
+                    return;
+                }
+                if let Some(h) = v.as_heap() {
+                    match &h.payload {
+                        HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
+                            out.push_str(&String::from_utf8_lossy(&buf[*start as usize..(*start + *len) as usize]));
+                        }
+                        HeapPayload::Vec(xs) => {
+                            for x in xs.iter() { push_uni(x, out); }
+                        }
+                        HeapPayload::Cons(_, _) => {
+                            let mut cur = v.clone();
+                            while let Some(ch) = cur.as_heap() {
+                                if let HeapPayload::Cons(hd, tl) = &ch.payload {
+                                    push_uni(hd, out);
+                                    cur = tl.clone();
+                                } else { break; }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let mut out = String::new();
+            push_uni(&args[0], &mut out);
+            Value::string(&out)
+        }
+        "ec.bytes/from-iolist" => {
+            let mut out = Vec::new();
+            flatten_iolist(&args[0], &mut out);
+            Value::bytes(&out)
+        }
+        "ec.bytes/to-list" => {
+            let raw = value_bytes(&args[0]);
+            let items: Vec<Value> = raw.into_iter().map(|b| Value::int(b as i64)).collect();
+            Value::list_from_slice(&items)
+        }
+        "ec.bytes/at" => {
+            let raw = value_bytes(&args[0]);
+            let pos = args.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize;
+            if pos < raw.len() {
+                Value::int(raw[pos] as i64)
+            } else {
+                return Err(format!("ec.bytes/at: index {} out of bounds (len={})", pos, raw.len()));
+            }
+        }
+        "ec.bytes/copy" => {
+            let raw = value_bytes(&args[0]);
+            let n = args.get(1).and_then(|v| v.as_int()).unwrap_or(1).max(0) as usize;
+            let mut out = Vec::with_capacity(raw.len() * n);
+            for _ in 0..n { out.extend_from_slice(&raw); }
+            Value::bytes(&out)
+        }
+        "ec.bytes/part" => {
+            let raw = value_bytes(&args[0]);
+            let start = args.get(1).and_then(|v| v.as_int()).unwrap_or(0);
+            let len = args.get(2).and_then(|v| v.as_int()).unwrap_or(0);
+            let (s_idx, e_idx) = if len >= 0 {
+                (start.max(0) as usize, (start + len).max(0) as usize)
+            } else {
+                ((start + len).max(0) as usize, start.max(0) as usize)
+            };
+            let s_clamped = s_idx.min(raw.len());
+            let e_clamped = e_idx.min(raw.len()).max(s_clamped);
+            Value::bytes(&raw[s_clamped..e_clamped])
+        }
+        "ec.bytes/encode-unsigned" => {
+            let n = args[0].as_int().unwrap_or(0).max(0) as u64;
+            let little = args.get(1).and_then(|v| v.as_atom()).map(|a| atom_name(a) == "little").unwrap_or(false);
+            if n == 0 {
+                Value::bytes(&[0u8])
+            } else {
+                let mut buf = Vec::new();
+                let mut cur = n;
+                while cur > 0 {
+                    buf.push((cur & 0xFF) as u8);
+                    cur >>= 8;
+                }
+                if !little { buf.reverse(); }
+                Value::bytes(&buf)
+            }
+        }
+        "ec.bytes/decode-unsigned" => {
+            let raw = value_bytes(&args[0]);
+            let little = args.get(1).and_then(|v| v.as_atom()).map(|a| atom_name(a) == "little").unwrap_or(false);
+            let mut acc: u64 = 0;
+            if little {
+                for &b in raw.iter().rev() {
+                    acc = (acc << 8) | (b as u64);
+                }
+            } else {
+                for &b in &raw {
+                    acc = (acc << 8) | (b as u64);
+                }
+            }
+            Value::int(acc as i64)
+        }
+        "ec.bytes/hex-decode" => {
+            let s = value_to_string_loose(&args[0]);
+            let bytes = s.as_bytes();
+            let mut out = Vec::with_capacity(bytes.len() / 2);
+            let mut i = 0;
+            while i + 1 < bytes.len() {
+                let hi = (bytes[i] as char).to_digit(16).unwrap_or(0);
+                let lo = (bytes[i + 1] as char).to_digit(16).unwrap_or(0);
+                out.push(((hi << 4) | lo) as u8);
+                i += 2;
+            }
+            Value::bytes(&out)
+        }
+        "ec.bytes/zlib-compress" => {
+            let raw = value_bytes(&args[0]);
+            Value::bytes(&crate::zlib_ec::zlib_compress(&raw))
+        }
+        "ec.bytes/zlib-uncompress" => {
+            let raw = value_bytes(&args[0]);
+            let out = crate::zlib_ec::zlib_uncompress(&raw)?;
+            match std::str::from_utf8(&out) {
+                Ok(s) => Value::string(s),
+                Err(_) => Value::bytes(&out),
+            }
+        }
+        "ec.bytes/gzip" => {
+            let raw = value_bytes(&args[0]);
+            Value::bytes(&crate::zlib_ec::gzip_compress(&raw))
+        }
+        "ec.bytes/gunzip" => {
+            let raw = value_bytes(&args[0]);
+            let out = crate::zlib_ec::gzip_uncompress(&raw)?;
+            match std::str::from_utf8(&out) {
+                Ok(s) => Value::string(s),
+                Err(_) => Value::bytes(&out),
+            }
+        }
+        "ec.bytes/term-encode" => {
+            let mut out = vec![131u8];
+            etf_encode_term(&args[0], &mut out);
+            Value::bytes(&out)
+        }
+        "ec.bytes/term-decode" => {
+            let raw = value_bytes(&args[0]);
+            if raw.first() == Some(&131u8) {
+                let mut pos = 1usize;
+                etf_decode_term(&raw, &mut pos)?
+            } else {
+                return Err(format!("ec.bytes/term-decode: invalid ETF header (len={})", raw.len()));
+            }
+        }
+        "ec.bytes/valid-utf8?" => {
+            let raw = value_bytes(&args[0]);
+            Value::bool(std::str::from_utf8(&raw).is_ok())
+        }
         "ec.str/binary-match" => {
             let hay = value_bytes(&args[0]);
             let pat = value_bytes(&args[1]);
@@ -3155,11 +3439,40 @@ pub fn dispatch_ec_native(
             let re = get_or_compile_regex(&pat, "")?;
             match re.find_first(&text) {
                 None => Value::nil(),
-                Some(caps) => Value::vec(
-                    caps.into_iter()
-                        .map(|c| c.map(|s| Value::string(&s)).unwrap_or_else(Value::nil))
-                        .collect(),
-                ),
+                Some(mut caps) => {
+                    while caps.len() > 1 && caps.last().map(|c| c.is_none()).unwrap_or(false) {
+                        caps.pop();
+                    }
+                    Value::vec(
+                        caps.into_iter()
+                            .map(|c| Value::string(c.as_deref().unwrap_or("")))
+                            .collect(),
+                    )
+                }
+            }
+        }
+        "ec.re/find-index" => {
+            let pat = args[0]
+                .as_regex()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| value_to_string_loose(&args[0]));
+            let text = value_to_string_loose(&args[1]);
+            let re = get_or_compile_regex(&pat, "")?;
+            match re.find_first_spans(&text) {
+                None => Value::nil(),
+                Some(mut caps) => {
+                    while caps.len() > 1 && caps.last().map(|c| c.is_none()).unwrap_or(false) {
+                        caps.pop();
+                    }
+                    Value::vec(
+                        caps.into_iter()
+                            .map(|c| match c {
+                                Some((s, len)) => Value::tuple(vec![Value::int(s as i64), Value::int(len as i64)]),
+                                None => Value::tuple(vec![Value::int(-1), Value::int(0)]),
+                            })
+                            .collect(),
+                    )
+                }
             }
         }
         "ec.re/scan" => {
@@ -3293,11 +3606,68 @@ pub fn dispatch_ec_native(
             }
             Value::bytes(&buf)
         }
+        "ec.crypto/b64url-decode" => {
+            let mut s = value_to_string_loose(&args[0])
+                .replace('-', "+")
+                .replace('_', "/");
+            while s.len() % 4 != 0 {
+                s.push('=');
+            }
+            let raw = b64_decode(&s)?;
+            Value::bytes(&raw)
+        }
         "ec.crypto/b64-decode" => {
             let bytes = b64_decode(&value_to_string_loose(&args[0]))?;
             match String::from_utf8(bytes) {
                 Ok(s) => Value::string(&s),
                 Err(e) => Value::bytes(&e.into_bytes()),
+            }
+        }
+        "ec.crypto/hmac-sha256" => {
+            let key = value_bytes(&args[0]);
+            let data = value_bytes(&args[1]);
+            Value::bytes(&crate::ed25519_ec::hmac_sha256(&key, &data))
+        }
+        "ec.crypto/ct-eq" => {
+            let a = value_bytes(&args[0]);
+            let b = value_bytes(&args[1]);
+            Value::bool(crate::ed25519_ec::ct_eq(&a, &b))
+        }
+        "ec.crypto/ed25519-keypair" => {
+            let seed_raw = if let Some(s) = args.first().filter(|v| !v.is_nil()) {
+                value_bytes(s)
+            } else {
+                let mut buf = [0u8; 32];
+                let mut f = fs::File::open("/dev/urandom").map_err(|e| format!("ed25519-keypair: {}", e))?;
+                f.read_exact(&mut buf).map_err(|e| format!("ed25519-keypair: {}", e))?;
+                buf.to_vec()
+            };
+            if seed_raw.len() != 32 {
+                return Err(format!("ec.crypto/ed25519-keypair: expected 32-byte seed, got {}", seed_raw.len()));
+            }
+            let seed: [u8; 32] = seed_raw.try_into().unwrap();
+            let pk = crate::ed25519_ec::public_from_seed(&seed);
+            Value::tuple(vec![Value::bytes(&pk), Value::bytes(&seed)])
+        }
+        "ec.crypto/ed25519-sign" => {
+            let msg = value_bytes(&args[0]);
+            let seed_raw = value_bytes(&args[1]);
+            if seed_raw.len() < 32 {
+                return Err(format!("ec.crypto/ed25519-sign: expected 32-byte seed, got {}", seed_raw.len()));
+            }
+            let seed: [u8; 32] = seed_raw[..32].try_into().unwrap();
+            Value::bytes(&crate::ed25519_ec::sign(&seed, &msg))
+        }
+        "ec.crypto/ed25519-verify" => {
+            let msg = value_bytes(&args[0]);
+            let sig_raw = value_bytes(&args[1]);
+            let pk_raw = value_bytes(&args[2]);
+            if sig_raw.len() != 64 || pk_raw.len() != 32 {
+                Value::bool(false)
+            } else {
+                let sig: [u8; 64] = sig_raw.try_into().unwrap();
+                let pk: [u8; 32] = pk_raw.try_into().unwrap();
+                Value::bool(crate::ed25519_ec::verify(&pk, &msg, &sig))
             }
         }
         "ec.crypto/phash" => {
@@ -3358,6 +3728,26 @@ pub fn dispatch_ec_native(
             tables().create(name);
             Value::keyword(&atom_name(name))
         }
+        "ec.table/new-anon" => {
+            let hint = args.first().map(value_to_string_loose).unwrap_or_else(|| "tab".to_string());
+            let id = tables().create_anon(&hint);
+            Value::keyword(&atom_name(id))
+        }
+        "ec.table/drop" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            Value::bool(tables().drop_table(name))
+        }
+        "ec.table/clear" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            Value::bool(tables().clear(name))
+        }
+        "ec.table/size" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            match tables().size(name) {
+                Some(n) => Value::int(n as i64),
+                None => Value::keyword("undefined"),
+            }
+        }
         "ec.table/whereis" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             match tables().whereis(name) {
@@ -3375,9 +3765,29 @@ pub fn dispatch_ec_native(
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             Value::bool(tables().put(name, args[1].clone(), args[2].clone()))
         }
+        "ec.table/put-new" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            Value::bool(tables().put_new(name, args[1].clone(), args[2].clone()))
+        }
         "ec.table/delete" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             Value::bool(tables().delete(name, &args[1]))
+        }
+        "ec.table/first" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            tables().first_key(name).unwrap_or_else(|| Value::keyword("$end_of_table"))
+        }
+        "ec.table/last" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            tables().last_key(name).unwrap_or_else(|| Value::keyword("$end_of_table"))
+        }
+        "ec.table/next" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            tables().next_key(name, &args[1]).unwrap_or_else(|| Value::keyword("$end_of_table"))
+        }
+        "ec.table/prev" => {
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            tables().prev_key(name, &args[1]).unwrap_or_else(|| Value::keyword("$end_of_table"))
         }
         "ec.table/entries" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
@@ -3598,4 +4008,377 @@ fn expand_path_native(p: &str, base: Option<&str>) -> String {
     }
     let s = path.to_string_lossy().into_owned();
     if s.is_empty() { "/".into() } else { s }
+}
+
+
+fn etf_encode_term(v: &Value, out: &mut Vec<u8>) {
+    if v.is_nil() {
+        out.push(119); // SMALL_ATOM_UTF8_EXT
+        out.push(3);
+        out.extend_from_slice(b"nil");
+        return;
+    }
+    if let Some(b) = v.as_bool() {
+        let s = if b { b"true".as_slice() } else { b"false".as_slice() };
+        out.push(119);
+        out.push(s.len() as u8);
+        out.extend_from_slice(s);
+        return;
+    }
+    if let Some(n) = v.as_int() {
+        if (0..=255).contains(&n) {
+            out.push(97); // SMALL_INTEGER_EXT
+            out.push(n as u8);
+        } else if n >= i32::MIN as i64 && n <= i32::MAX as i64 {
+            out.push(98); // INTEGER_EXT
+            out.extend_from_slice(&(n as i32).to_be_bytes());
+        } else {
+            out.push(110); // SMALL_BIG_EXT
+            let (sign, mag): (u8, u64) = if n < 0 {
+                (1, n.unsigned_abs())
+            } else {
+                (0, n as u64)
+            };
+            let mut bytes = mag.to_le_bytes().to_vec();
+            while bytes.len() > 1 && *bytes.last().unwrap() == 0 {
+                bytes.pop();
+            }
+            out.push(bytes.len() as u8);
+            out.push(sign);
+            out.extend_from_slice(&bytes);
+        }
+        return;
+    }
+    if let Some(f) = v.as_float() {
+        out.push(70); // NEW_FLOAT_EXT
+        out.extend_from_slice(&f.to_be_bytes());
+        return;
+    }
+    if let Some(a) = v.as_atom() {
+        let name = crate::value::atom_name(a);
+        let b = name.as_bytes();
+        if b.len() <= 255 {
+            out.push(119); // SMALL_ATOM_UTF8_EXT
+            out.push(b.len() as u8);
+        } else {
+            out.push(118); // ATOM_UTF8_EXT
+            out.extend_from_slice(&(b.len() as u16).to_be_bytes());
+        }
+        out.extend_from_slice(b);
+        return;
+    }
+    if let Some(s) = v.as_symbol() {
+        let name = crate::value::atom_name(s);
+        out.push(116); // MAP_EXT (2 entries)
+        out.extend_from_slice(&2u32.to_be_bytes());
+        etf_encode_term(&Value::keyword("__struct__"), out);
+        etf_encode_term(&Value::keyword("Elixir.BeamLisp.Symbol"), out);
+        etf_encode_term(&Value::keyword("name"), out);
+        etf_encode_term(&Value::string(&name), out);
+        return;
+    }
+    if v.is_empty_list() {
+        out.push(106); // NIL_EXT
+        return;
+    }
+    if let Some(s) = v.as_str_owned() {
+        let b = s.as_bytes();
+        out.push(109); // BINARY_EXT
+        out.extend_from_slice(&(b.len() as u32).to_be_bytes());
+        out.extend_from_slice(b);
+        return;
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Bytes { buf, start, len } => {
+                let slice = &buf[*start as usize..(*start + *len) as usize];
+                out.push(109); // BINARY_EXT
+                out.extend_from_slice(&(slice.len() as u32).to_be_bytes());
+                out.extend_from_slice(slice);
+                return;
+            }
+            HeapPayload::Tuple(xs) => {
+                if xs.len() <= 255 {
+                    out.push(104); // SMALL_TUPLE_EXT
+                    out.push(xs.len() as u8);
+                } else {
+                    out.push(105); // LARGE_TUPLE_EXT
+                    out.extend_from_slice(&(xs.len() as u32).to_be_bytes());
+                }
+                for x in xs {
+                    etf_encode_term(x, out);
+                }
+                return;
+            }
+            HeapPayload::Vec(xs) => {
+                // Standard BeamLisp vector struct: %{__struct__: Elixir.BeamLisp.Vector, items: {e1, ...}}
+                out.push(116); // MAP_EXT
+                out.extend_from_slice(&2u32.to_be_bytes());
+                etf_encode_term(&Value::keyword("__struct__"), out);
+                etf_encode_term(&Value::keyword("Elixir.BeamLisp.Vector"), out);
+                etf_encode_term(&Value::keyword("items"), out);
+                if xs.len() <= 255 {
+                    out.push(104);
+                    out.push(xs.len() as u8);
+                } else {
+                    out.push(105);
+                    out.extend_from_slice(&(xs.len() as u32).to_be_bytes());
+                }
+                for x in xs {
+                    etf_encode_term(x, out);
+                }
+                return;
+            }
+            HeapPayload::Set(xs) => {
+                out.push(116); // MAP_EXT
+                out.extend_from_slice(&2u32.to_be_bytes());
+                etf_encode_term(&Value::keyword("__struct__"), out);
+                etf_encode_term(&Value::keyword("Elixir.MapSet"), out);
+                etf_encode_term(&Value::keyword("map"), out);
+                out.push(116);
+                out.extend_from_slice(&(xs.len() as u32).to_be_bytes());
+                for x in xs {
+                    etf_encode_term(x, out);
+                    out.push(106); // []
+                }
+                return;
+            }
+            HeapPayload::Cons(_, _) => {
+                let mut items = Vec::new();
+                let mut cur = v.clone();
+                while let Some(ch) = cur.as_heap() {
+                    if let HeapPayload::Cons(hd, tl) = &ch.payload {
+                        items.push(hd.clone());
+                        cur = tl.clone();
+                        continue;
+                    }
+                    break;
+                }
+                out.push(108); // LIST_EXT
+                out.extend_from_slice(&(items.len() as u32).to_be_bytes());
+                for it in &items {
+                    etf_encode_term(it, out);
+                }
+                etf_encode_term(&cur, out);
+                return;
+            }
+            HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                let entries = v.map_entries();
+                out.push(116); // MAP_EXT
+                out.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+                for (k, val) in &entries {
+                    etf_encode_term(k, out);
+                    etf_encode_term(val, out);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    let fallback = format!("{}", v);
+    let b = fallback.as_bytes();
+    out.push(109);
+    out.extend_from_slice(&(b.len() as u32).to_be_bytes());
+    out.extend_from_slice(b);
+}
+
+pub(crate) fn etf_decode_term(data: &[u8], pos: &mut usize) -> Result<Value, String> {
+    if *pos >= data.len() {
+        return Err("etf: unexpected EOF".into());
+    }
+    let tag = data[*pos];
+    *pos += 1;
+    match tag {
+        97 => {
+            // SMALL_INTEGER_EXT
+            if *pos >= data.len() { return Err("etf: truncated u8".into()); }
+            let b = data[*pos];
+            *pos += 1;
+            Ok(Value::int(b as i64))
+        }
+        98 => {
+            // INTEGER_EXT
+            if *pos + 4 > data.len() { return Err("etf: truncated i32".into()); }
+            let n = i32::from_be_bytes(data[*pos..*pos + 4].try_into().unwrap());
+            *pos += 4;
+            Ok(Value::int(n as i64))
+        }
+        70 => {
+            // NEW_FLOAT_EXT
+            if *pos + 8 > data.len() { return Err("etf: truncated f64".into()); }
+            let f = f64::from_be_bytes(data[*pos..*pos + 8].try_into().unwrap());
+            *pos += 8;
+            Ok(Value::float(f))
+        }
+        110 | 111 => {
+            // SMALL_BIG_EXT / LARGE_BIG_EXT
+            let nbytes = if tag == 110 {
+                if *pos >= data.len() { return Err("etf: truncated small_big".into()); }
+                let n = data[*pos] as usize;
+                *pos += 1;
+                n
+            } else {
+                if *pos + 4 > data.len() { return Err("etf: truncated large_big".into()); }
+                let n = u32::from_be_bytes(data[*pos..*pos + 4].try_into().unwrap()) as usize;
+                *pos += 4;
+                n
+            };
+            if *pos + 1 + nbytes > data.len() { return Err("etf: truncated big body".into()); }
+            let sign = data[*pos];
+            *pos += 1;
+            let mut mag: u128 = 0;
+            for i in 0..nbytes.min(16) {
+                mag |= (data[*pos + i] as u128) << (8 * i);
+            }
+            *pos += nbytes;
+            let val = if sign == 0 {
+                mag.min(i64::MAX as u128) as i64
+            } else if mag >= (i64::MAX as u128) + 1 {
+                i64::MIN
+            } else {
+                -(mag as i64)
+            };
+            Ok(Value::int(val))
+        }
+        100 | 115 | 118 | 119 => {
+            // ATOM_EXT / SMALL_ATOM_EXT / ATOM_UTF8_EXT / SMALL_ATOM_UTF8_EXT
+            let len = if tag == 115 || tag == 119 {
+                if *pos >= data.len() { return Err("etf: truncated small atom".into()); }
+                let n = data[*pos] as usize;
+                *pos += 1;
+                n
+            } else {
+                if *pos + 2 > data.len() { return Err("etf: truncated atom".into()); }
+                let n = u16::from_be_bytes(data[*pos..*pos + 2].try_into().unwrap()) as usize;
+                *pos += 2;
+                n
+            };
+            if *pos + len > data.len() { return Err("etf: truncated atom body".into()); }
+            let name = String::from_utf8_lossy(&data[*pos..*pos + len]).into_owned();
+            *pos += len;
+            match name.as_str() {
+                "nil" => Ok(Value::nil()),
+                "true" => Ok(Value::bool(true)),
+                "false" => Ok(Value::bool(false)),
+                _ => Ok(Value::keyword(&name)),
+            }
+        }
+        109 => {
+            // BINARY_EXT
+            if *pos + 4 > data.len() { return Err("etf: truncated binary len".into()); }
+            let len = u32::from_be_bytes(data[*pos..*pos + 4].try_into().unwrap()) as usize;
+            *pos += 4;
+            if *pos + len > data.len() { return Err("etf: truncated binary body".into()); }
+            let slice = &data[*pos..*pos + len];
+            *pos += len;
+            match std::str::from_utf8(slice) {
+                Ok(s) => Ok(Value::string(s)),
+                Err(_) => Ok(Value::bytes(slice)),
+            }
+        }
+        106 => Ok(Value::empty_list()), // NIL_EXT
+        107 => {
+            // STRING_EXT (list of u8 ints)
+            if *pos + 2 > data.len() { return Err("etf: truncated string_ext".into()); }
+            let len = u16::from_be_bytes(data[*pos..*pos + 2].try_into().unwrap()) as usize;
+            *pos += 2;
+            if *pos + len > data.len() { return Err("etf: truncated string_ext body".into()); }
+            let items: Vec<Value> = data[*pos..*pos + len].iter().map(|&b| Value::int(b as i64)).collect();
+            *pos += len;
+            Ok(Value::list_from_slice(&items))
+        }
+        108 => {
+            // LIST_EXT
+            if *pos + 4 > data.len() { return Err("etf: truncated list len".into()); }
+            let len = u32::from_be_bytes(data[*pos..*pos + 4].try_into().unwrap()) as usize;
+            *pos += 4;
+            let mut items = Vec::with_capacity(len);
+            for _ in 0..len {
+                items.push(etf_decode_term(data, pos)?);
+            }
+            let tail = etf_decode_term(data, pos)?;
+            let mut acc = tail;
+            for item in items.into_iter().rev() {
+                acc = Value::cons(item, acc);
+            }
+            Ok(acc)
+        }
+        104 | 105 => {
+            // SMALL_TUPLE_EXT / LARGE_TUPLE_EXT
+            let arity = if tag == 104 {
+                if *pos >= data.len() { return Err("etf: truncated tuple arity".into()); }
+                let n = data[*pos] as usize;
+                *pos += 1;
+                n
+            } else {
+                if *pos + 4 > data.len() { return Err("etf: truncated large tuple arity".into()); }
+                let n = u32::from_be_bytes(data[*pos..*pos + 4].try_into().unwrap()) as usize;
+                *pos += 4;
+                n
+            };
+            let mut items = Vec::with_capacity(arity);
+            for _ in 0..arity {
+                items.push(etf_decode_term(data, pos)?);
+            }
+            Ok(Value::tuple(items))
+        }
+        116 => {
+            // MAP_EXT
+            if *pos + 4 > data.len() { return Err("etf: truncated map arity".into()); }
+            let arity = u32::from_be_bytes(data[*pos..*pos + 4].try_into().unwrap()) as usize;
+            *pos += 4;
+            let mut m = Value::empty_map();
+            for _ in 0..arity {
+                let k = etf_decode_term(data, pos)?;
+                let v = etf_decode_term(data, pos)?;
+                m = m.map_assoc(k, v);
+            }
+            // Reconstruct native BeamLisp structs transparently!
+            let st = m.map_get(&Value::keyword("__struct__"));
+            if let Some(a) = st.as_atom() {
+                match crate::value::atom_name(a).as_str() {
+                    "Elixir.BeamLisp.Vector" => {
+                        let items = m.map_get(&Value::keyword("items"));
+                        if let Some(h) = items.as_heap() {
+                            if let HeapPayload::Tuple(xs) = &h.payload {
+                                return Ok(Value::vec(xs.to_vec()));
+                            }
+                        }
+                    }
+                    "Elixir.MapSet" | "Elixir.BeamLisp.Set" => {
+                        let inner = m.map_get(&Value::keyword("map"));
+                        let ks: Vec<Value> = inner.map_entries().into_iter().map(|(k, _)| k).collect();
+                        return Ok(Value::set(ks));
+                    }
+                    "Elixir.BeamLisp.Symbol" => {
+                        let nm = value_to_string_loose(&m.map_get(&Value::keyword("name")));
+                        return Ok(Value::symbol(&nm));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(m)
+        }
+        80 => {
+            // COMPRESSED_TERM: 4B BE uncompressed size + zlib stream
+            if *pos + 4 > data.len() {
+                return Err("etf: truncated compressed header".into());
+            }
+            *pos += 4;
+            let uncomp = crate::zlib_ec::zlib_uncompress(&data[*pos..])?;
+            *pos = data.len();
+            let mut sub_pos = 0usize;
+            etf_decode_term(&uncomp, &mut sub_pos)
+        }
+        other => Err(format!("etf: unsupported tag {}", other)),
+    }
+}
+
+pub(crate) fn etf_decode_bytes(raw: &[u8]) -> Result<Value, String> {
+    if raw.first() == Some(&131u8) {
+        let mut pos = 1usize;
+        etf_decode_term(raw, &mut pos)
+    } else {
+        Err(format!("etf_decode_bytes: invalid ETF header (len={})", raw.len()))
+    }
 }

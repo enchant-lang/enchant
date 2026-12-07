@@ -26,6 +26,8 @@ mod jit_x64;
 mod literate;
 mod lower_core;
 mod lower_js;
+mod ed25519_ec;
+mod zlib_ec;
 mod host_ec;
 mod store_ec;
 mod web_ec;
@@ -753,8 +755,27 @@ fn apply_env_bl(rt: &mut macro_eval::EvalRuntime, env_bl: &Path) {
     let mut ra = reader::ReaderArena::new();
     let Ok(forms) = reader::Reader::read_all(&bytes, &mut ra) else { return; };
     let Some(fid) = forms.first() else { return; };
-    let val = macro_eval::EvalRuntime::form_to_value(&bytes, &ra, *fid);
+    let raw_val = macro_eval::EvalRuntime::form_to_value(&bytes, &ra, *fid);
     let base = env_bl.parent().unwrap_or_else(|| Path::new("."));
+    // Literal map env.bl is read as data; computed env.bl (e.g. `(let [...] {...})`) is evaluated!
+    let val = if !raw_val.map_entries().is_empty() {
+        raw_val
+    } else {
+        let prev_cwd = std::env::current_dir().ok();
+        let _ = std::env::set_current_dir(base);
+        let env = macro_eval::EnvFrame::default();
+        let mut last = value::Value::nil();
+        for f in &forms {
+            let fv = macro_eval::EvalRuntime::form_to_value(&bytes, &ra, *f);
+            if let Ok(r) = rt.eval_val(&fv, &env) {
+                last = r;
+            }
+        }
+        if let Some(d) = prev_cwd {
+            let _ = std::env::set_current_dir(d);
+        }
+        last
+    };
     let paths_val = val.map_get(&value::Value::keyword("paths"));
     if let Some(h) = paths_val.as_heap() {
         if let value::HeapPayload::Vec(xs) = &h.payload {
@@ -773,6 +794,63 @@ fn apply_env_bl(rt: &mut macro_eval::EvalRuntime, env_bl: &Path) {
                 }
             }
         }
+    }
+    // Support `:source/imports` bundle manifests ({:format "enchant.source-bundle/1" :sources {"ns" "rel.bl"}})
+    let imports_val = val.map_get(&value::Value::keyword("source/imports"));
+    for (_imp_key, spec) in imports_val.map_entries() {
+        let file_v = spec.map_get(&value::Value::keyword("file"));
+        if file_v.is_nil() { continue; }
+        let rel = host_ec::value_to_string_loose(&file_v);
+        let bundle_path = if Path::new(&rel).is_absolute() {
+            PathBuf::from(&rel)
+        } else {
+            base.join(&rel)
+        };
+        if let Ok(b_bytes) = std::fs::read(&bundle_path) {
+            let mut bra = reader::ReaderArena::new();
+            if let Ok(b_forms) = reader::Reader::read_all(&b_bytes, &mut bra) {
+                if let Some(bfid) = b_forms.first() {
+                    let bmap = macro_eval::EvalRuntime::form_to_value(&b_bytes, &bra, *bfid);
+                    let bdir = bundle_path.parent().unwrap_or(base);
+                    let sources = bmap.map_get(&value::Value::keyword("sources"));
+                    for (ns_k, src_rel_v) in sources.map_entries() {
+                        let ns_name = host_ec::value_to_string_loose(&ns_k);
+                        let src_rel = host_ec::value_to_string_loose(&src_rel_v);
+                        if !ns_name.is_empty() && !src_rel.is_empty() {
+                            rt.add_ns_path(ns_name, bdir.join(src_rel));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Support `:auth/realms` + `:auth/imports` (local transport)
+    let realms_val = val.map_get(&value::Value::keyword("auth/realms"));
+    let auth_imports_val = val.map_get(&value::Value::keyword("auth/imports"));
+    for (local_ns_v, spec) in auth_imports_val.map_entries() {
+        let local_ns = host_ec::value_to_string_loose(&local_ns_v);
+        let from_k = spec.map_get(&value::Value::keyword("from"));
+        let target_ns_v = spec.map_get(&value::Value::keyword("namespace"));
+        let target_ns = host_ec::value_to_string_loose(&target_ns_v);
+        if local_ns.is_empty() || target_ns.is_empty() { continue; }
+        let realm_spec = realms_val.map_get(&from_k);
+        let root_v = realm_spec.map_get(&value::Value::keyword("root"));
+        if !root_v.is_nil() {
+            let rpath = PathBuf::from(host_ec::value_to_string_loose(&root_v));
+            rt.add_load_path(rpath.join("src"));
+            rt.add_load_path(rpath);
+        }
+        let only_v = spec.map_get(&value::Value::keyword("only"));
+        let only_vec: Option<Vec<String>> = if let Some(h) = only_v.as_heap() {
+            if let value::HeapPayload::Vec(xs) = &h.payload {
+                Some(xs.iter().map(host_ec::value_to_string_loose).collect())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = rt.bind_auth_import(&local_ns, &target_ns, only_vec.as_deref());
     }
     let env_val = val.map_get(&value::Value::keyword("env"));
     for (k, v) in env_val.map_entries() {
@@ -799,10 +877,20 @@ fn cmd_run_source(
         rt.add_load_path(priv_dir.join("std"));
         rt.add_load_path(priv_dir.join("boot"));
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        if let Some(eb) = discover_env_bl(&cwd) {
-            apply_env_bl(&mut rt, &eb);
-        }
+    rt.boot_standard_env(&core_p)?;
+    let env_bl_found = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| discover_env_bl(&cwd))
+        .or_else(|| {
+            let abs = if script.is_absolute() {
+                script.to_path_buf()
+            } else {
+                std::env::current_dir().map(|c| c.join(script)).unwrap_or_else(|_| script.to_path_buf())
+            };
+            abs.parent().and_then(discover_env_bl)
+        });
+    if let Some(eb) = env_bl_found {
+        apply_env_bl(&mut rt, &eb);
     }
     if let Some(sp) = script.parent() {
         if !sp.as_os_str().is_empty() {
@@ -812,7 +900,6 @@ fn cmd_run_source(
     for p in extra_paths.iter().rev() {
         rt.add_load_path(p.clone());
     }
-    rt.boot_standard_env(&core_p)?;
     let src = literate::load_source_bytes(script)?;
     let mut ra = reader::ReaderArena::new();
     let forms = reader::Reader::read_all(&src, &mut ra)

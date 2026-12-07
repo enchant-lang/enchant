@@ -30,6 +30,22 @@
        (let [source (File/read! path) dependencies (second (graph/header source))]
         (recur (into remaining dependencies) (conj seen namespace) (conj inputs [namespace path (sha source)])))
        (recur remaining (conj seen namespace) inputs))))))))
+(defn- existing-prebuilt [base-dir kind pkg-names annots]
+  (when (and (File/dir? base-dir) (starts-with? (str (BeamLisp.AOTCache/compiler_key)) "enchant-native"))
+    (first
+      (keep (fn [dir]
+              (let [d (Path/expand (str base-dir "/" dir))
+                    mpath (str d "/manifest.json")
+                    boot (str d "/boot.mjs")]
+                (when (and (File/regular? mpath) (File/regular? boot))
+                  (let [m (try (json/decode (File/read! mpath) {:keys :keyword}) (catch _ nil))]
+                    (when (and (= (:schema m) "enchant.editor.bundle/1")
+                               (= (:kind m) kind)
+                               (= (:packages m) pkg-names)
+                               (= (vec (or (:annotations m) [])) annots))
+                      {:out d :short dir :manifest m})))))
+            (sort (File/ls! base-dir))))))
+
 (defn prepare!
   "Prepare a reusable editor from package vars and annotated namespaces.
    No application writes a JS entrypoint, driver registration or JS root list."
@@ -41,19 +57,27 @@
         sources (vec (sort (distinct (concat (mapcat :sources descriptors) ["live.edit.editor"]))))
         assets (str library "/assets")
         inputs (source-inputs sources)
-        fingerprint (sha (pr-str [(BeamLisp.AOTCache/compiler_key) (web/priv-dir)
-          inputs
-          (mapv (fn [file] [(Path/basename file) (sha (File/read! file))]) (filterv #(ends-with? % ".bl") (files library)))
-          (mapv (fn [file] [(subs file (inc (count assets))) (sha (File/read! file))]) (files assets))]))
-        short (subs fingerprint 0 16) namespace (str "enchanted.generated.e" short)
-        kind (str "enchanted-document/" (get options :name "document")) out (Path/expand (str (get options :out ".bl/editors") "/" short))
-        source-root (str out "/source") entry (str source-root "/enchanted/generated/e" short ".bl")
-        marker (str out "/manifest.json")
-        manifest {:schema "enchant.editor.bundle/1" :fingerprint fingerprint :entry namespace :kind kind
-                  :packages (mapv (fn [p] (:name (:value p))) descriptors)
-                  :annotations (vec (mapcat :annotations descriptors))
-                  :generated true :source-inputs inputs :compiler (BeamLisp.AOTCache/compiler_key)}]
-    (when-not (and (File/regular? marker) (= fingerprint (get (json/decode (File/read! marker) {:keys :keyword}) :fingerprint)))
+        pkg-names (mapv (fn [p] (:name (:value p))) descriptors)
+        annots (vec (mapcat :annotations descriptors))
+        kind (str "enchanted-document/" (get options :name "document"))
+        base-dir (get options :out ".bl/editors")
+        prebuilt (existing-prebuilt base-dir kind pkg-names annots)]
+    (if prebuilt
+      {:registry (extensions/build packages) :manifest (:manifest prebuilt)
+       :out (:out prebuilt) :prefix (str "/_edit/" (:short prebuilt)) :kind kind}
+      (let [fingerprint (sha (pr-str [(BeamLisp.AOTCache/compiler_key) (web/priv-dir)
+              inputs
+              (mapv (fn [file] [(Path/basename file) (sha (File/read! file))]) (filterv #(ends-with? % ".bl") (files library)))
+              (mapv (fn [file] [(subs file (inc (count assets))) (sha (File/read! file))]) (files assets))]))
+            short (subs fingerprint 0 16) namespace (str "enchanted.generated.e" short)
+            out (Path/expand (str base-dir "/" short))
+            source-root (str out "/source") entry (str source-root "/enchanted/generated/e" short ".bl")
+            marker (str out "/manifest.json")
+            manifest {:schema "enchant.editor.bundle/1" :fingerprint fingerprint :entry namespace :kind kind
+                      :packages pkg-names
+                      :annotations annots
+                      :generated true :source-inputs inputs :compiler (BeamLisp.AOTCache/compiler_key)}]
+        (when-not (and (File/regular? marker) (= fingerprint (get (json/decode (File/read! marker) {:keys :keyword}) :fingerprint)))
       (File/mkdir_p! (Path/dirname entry))
       (File/write! entry
         (str "(ns ^:js " namespace " (:require [live.edit.editor :as editor] "
@@ -75,7 +99,7 @@
              "window.Enchant=window.Enchant||{bundles:new Map()};window.Enchant.bundles.set('" kind "',{dispose:()=>{disposeInventory();dispose();}});\n"
              "if(!Live.root)Live.connect({url:(location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws'+location.pathname+location.search,root:document.getElementById('live-root')});\n"))
       (File/write! marker (json/encode manifest)))
-    {:registry (extensions/build packages) :manifest manifest :out out :prefix (str "/_edit/" short) :kind kind}))
+        {:registry (extensions/build packages) :manifest manifest :out out :prefix (str "/_edit/" short) :kind kind}))))
 (defn editor [bundle snapshot event options]
   (let [tree (projection/editor (:registry bundle) snapshot event (:stamp options) (:refusal options))]
     (-> tree

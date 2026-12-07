@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# ec-migrate-fjall — Verified, zero-data-loss migration from a legacy BEAM .fjall
+# database directory to an enchant-native ec.store directory.
+#
+# Guarantees:
+#   1. NEVER modifies or locks the live source directory (exports from an isolated
+#      temporary copy).
+#   2. Streams every raw (key, value) byte pair using BeamLisp.Native.Datom.StoreFjall.
+#   3. Imports into a fresh ec.store directory and checkpoints it cleanly.
+#   4. Reopens the fresh ec.store from scratch and asserts EXACT key count +
+#      EXACT byte-for-byte SHA-256 digest match before returning exit 0.
+#   5. Preserves sibling `<src>.blobs` directory if present.
+set -euo pipefail
+
+if [ "$#" -ne 2 ]; then
+  echo "Usage: ec-migrate-fjall <src-beam-fjall-dir> <dst-ec-store-dir>" >&2
+  exit 2
+fi
+
+SRC="$1"
+DST="$2"
+BL_BIN="${BL_BIN:-/nix/store/rj0ids5m5nlj4f8qfx5xxry699201k0x-bl/bin/bl}"
+EC_BIN="${EC_BIN:-$HOME/.local/bin/enchant-native}"
+
+if [ ! -d "$SRC" ]; then
+  echo "ec-migrate-fjall: source directory does not exist: $SRC" >&2
+  exit 1
+fi
+if [ -e "$DST" ]; then
+  echo "ec-migrate-fjall: destination already exists (refusing to overwrite): $DST" >&2
+  exit 1
+fi
+if [ -f "$SRC/ec.wal" ] || [ -f "$SRC/ec.snap" ]; then
+  echo "ec-migrate-fjall: source already looks like an ec.store directory: $SRC" >&2
+  exit 1
+fi
+
+TMPDIR="$(mktemp -d /tmp/ec-migrate-fjall.XXXXXX)"
+trap 'rm -rf "$TMPDIR"' EXIT
+
+cp -a "$SRC" "$TMPDIR/src-copy"
+# Remove any stale flock file in the temporary copy (never touches $SRC)
+rm -f "$TMPDIR/src-copy/.lock" "$TMPDIR/src-copy/lock"
+
+cat <<'BL' > "$TMPDIR/export.bl"
+(ns ec.migrate-export
+  (:require [datom.store-fjall :as sf]))
+
+(let [src-dir (System/get_env "MIGRATE_SRC")
+      out-kv  (System/get_env "MIGRATE_KV")
+      out-man (System/get_env "MIGRATE_MANIFEST")
+      st      (sf/open src-dir)
+      h       (:handle st)
+      fd      (elem (file/open out-kv (list :write :binary :raw)) 1)
+      u32be   (fn [n]
+                (erlang/list_to_binary
+                  (list (erlang/band (erlang/bsr n 24) 255)
+                        (erlang/band (erlang/bsr n 16) 255)
+                        (erlang/band (erlang/bsr n 8) 255)
+                        (erlang/band n 255))))]
+  (loop [after nil
+         hash-st (crypto/hash_init :sha256)
+         n 0
+         total-bytes 0]
+    (let [pg (BeamLisp.Native.Datom.StoreFjall/fjall_raw_page h nil after nil 2048 16777216)
+          entries (elem pg 0)
+          last-k (elem pg 1)
+          done? (elem pg 2)]
+      (if (empty? entries)
+        (let [_ (file/close fd)
+              digest (Base/encode16 (crypto/hash_final hash-st) (list (tuple :case :lower)))]
+          (File/write! out-man (pr-str {:count n :bytes total-bytes :sha256 digest}))
+          (println (str "EXPORT_OK count=" n " bytes=" total-bytes " sha256=" digest)))
+        (let [[next-hash next-n next-bytes chunks]
+              (reduce (fn [[hs cnt bts acc] kv]
+                        (let [k (elem kv 0)
+                              v (elem kv 1)
+                              kl (erlang/byte_size k)
+                              vl (erlang/byte_size v)
+                              rec (erlang/iolist_to_binary (list (u32be kl) k (u32be vl) v))]
+                          [(crypto/hash_update hs rec) (+ cnt 1) (+ bts kl vl) (cons rec acc)]))
+                      [hash-st n total-bytes (list)]
+                      entries)
+              _ (file/write fd (lists/reverse chunks))]
+          (if (or done? (nil? last-k))
+            (let [_ (file/close fd)
+                  digest (Base/encode16 (crypto/hash_final next-hash) (list (tuple :case :lower)))]
+              (File/write! out-man (pr-str {:count next-n :bytes next-bytes :sha256 digest}))
+              (println (str "EXPORT_OK count=" next-n " bytes=" next-bytes " sha256=" digest)))
+            (recur last-k next-hash next-n next-bytes)))))))
+BL
+
+echo "[1/3] Exporting raw KV stream from isolated copy of $SRC ..."
+(cd "$TMPDIR" && \
+  ELIXIR_ERL_OPTIONS='+S 2:2 +SDcpu 1:1 +SDio 1' \
+  MIGRATE_SRC="$TMPDIR/src-copy" \
+  MIGRATE_KV="$TMPDIR/dump.kv" \
+  MIGRATE_MANIFEST="$TMPDIR/manifest.edn" \
+  "$BL_BIN" --cold run "$TMPDIR/export.bl")
+
+cat <<'EC' > "$TMPDIR/import.ec"
+(let [kv-path  (System/get_env "MIGRATE_KV")
+      man-path (System/get_env "MIGRATE_MANIFEST")
+      dst-dir  (System/get_env "MIGRATE_DST")
+      expected (ec.edn/read-string (File/read! man-path))
+      h1       (ec.store/open dst-dir)
+      imp      (ec.store/import-kv-file! h1 kv-path)
+      _        (ec.store/close h1)
+      ;; Reopen completely fresh from disk snapshot + WAL and verify!
+      h2       (ec.store/open dst-dir)
+      actual   (ec.store/kv-digest h2)
+      _        (ec.store/close h2)]
+  (println (str "IMPORT_OK count=" (:count imp) " bytes=" (:bytes imp)))
+  (println (str "VERIFY    count=" (:count actual) " bytes=" (:bytes actual) " sha256=" (:sha256 actual)))
+  (when-not (and (= (:count actual) (:count expected))
+                 (= (:bytes actual) (:bytes expected))
+                 (= (:sha256 actual) (:sha256 expected)))
+    (throw (ex-info "MIGRATION VERIFICATION FAILED" {:expected expected :actual actual})))
+  (println "SHA256_PARITY_OK"))
+EC
+
+echo "[2/3] Importing into fresh ec.store at $DST and verifying SHA-256 parity ..."
+MIGRATE_KV="$TMPDIR/dump.kv" \
+  MIGRATE_MANIFEST="$TMPDIR/manifest.edn" \
+  MIGRATE_DST="$DST" \
+  "$EC_BIN" run "$TMPDIR/import.ec"
+
+if [ -d "${SRC}.blobs" ] && [ ! -e "${DST}.blobs" ]; then
+  echo "[3/3] Preserving sibling blobs ${SRC}.blobs -> ${DST}.blobs ..."
+  cp -a "${SRC}.blobs" "${DST}.blobs"
+else
+  echo "[3/3] No sibling blobs to copy."
+fi
+echo "MIGRATE_COMPLETE: $SRC -> $DST"

@@ -290,8 +290,8 @@ pub fn active_server_count() -> usize {
 }
 
 pub fn wait_while_servers_active() {
-    while active_server_count() > 0 {
-        std::thread::sleep(Duration::from_millis(100));
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -734,6 +734,7 @@ pub fn start_http_server(
                             self_pid: child_pid,
                             gensym_id: child_pid.wrapping_mul(10000),
                             macro_expansions: 0,
+                            call_depth: 0,
                             output_log: Vec::new(),
                             silent,
                         };
@@ -815,6 +816,26 @@ pub fn dispatch_ec_web(
             let port = args[1].as_int().unwrap_or(0) as u16;
             let handler = args[2].clone();
             start_http_server(rt, &host, port, handler)?
+        }
+        "ec.http/server-port" => {
+            let hval = if let Some(h) = args[0].as_heap() {
+                if let crate::value::HeapPayload::Tuple(xs) = &h.payload {
+                    xs.get(1).cloned().unwrap_or_else(|| args[0].clone())
+                } else {
+                    args[0].clone()
+                }
+            } else {
+                args[0].clone()
+            };
+            let id = hval.as_ref_id().ok_or("ec.http/server-port expects server handle")?;
+            let port = web_hub()
+                .servers
+                .read()
+                .unwrap()
+                .get(&id)
+                .map(|s| s.port as i64)
+                .unwrap_or(0);
+            Value::int(port)
         }
         "ec.http/stop!" => {
             let id = args[0]

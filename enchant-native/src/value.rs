@@ -1351,3 +1351,167 @@ impl fmt::Debug for Value {
         write!(f, "{}", self)
     }
 }
+
+// ============================================================================
+// Total Erlang-Term Ordering (`OrdValue`) for Ordered Tables & Comparisons
+// ============================================================================
+
+fn term_rank(v: &Value) -> u8 {
+    if v.as_int().is_some() || v.as_float().is_some() || v.as_bigint().is_some() {
+        return 0; // Number
+    }
+    if v.is_nil() || v.as_bool().is_some() || v.as_atom().is_some() || v.as_symbol().is_some() {
+        return 1; // Atom / Keyword / Bool / Nil
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Decimal(_) | HeapPayload::Int64(_) | HeapPayload::BigInt(_) => 0,
+            HeapPayload::Ref(_) => 2,
+            HeapPayload::Port(_) => 3,
+            HeapPayload::Pid(_) => 4,
+            HeapPayload::Tuple(_) => 5,
+            HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } | HeapPayload::Set(_) => 6,
+            HeapPayload::Cons(_, _) | HeapPayload::Vec(_) | HeapPayload::LazySeq(_) => 7,
+            HeapPayload::Str { .. } | HeapPayload::Bytes { .. } | HeapPayload::Regex(_) => 8,
+            _ => 9,
+        }
+    } else if v.is_empty_list() {
+        7
+    } else {
+        9
+    }
+}
+
+fn as_num_f64(v: &Value) -> Option<f64> {
+    if let Some(i) = v.as_int() { return Some(i as f64); }
+    if let Some(f) = v.as_float() { return Some(f); }
+    if let Some(b) = v.as_bigint() { return b.to_string().parse::<f64>().ok(); }
+    None
+}
+
+fn atom_str_for_ord(v: &Value) -> String {
+    if v.is_nil() { return "nil".to_string(); }
+    if let Some(b) = v.as_bool() { return if b { "true".to_string() } else { "false".to_string() }; }
+    if let Some(a) = v.as_atom() { return atom_name(a); }
+    if let Some(s) = v.as_symbol() { return atom_name(s); }
+    String::new()
+}
+
+fn bytes_for_ord(v: &Value) -> Option<&[u8]> {
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } => Some(&buf[*start as usize..(*start + *len) as usize]),
+            HeapPayload::Bytes { buf, start, len } => Some(&buf[*start as usize..(*start + *len) as usize]),
+            HeapPayload::Regex(s) => Some(s.as_bytes()),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+pub fn cmp_erlang_term(a: &Value, b: &Value) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    if a == b {
+        return Ordering::Equal;
+    }
+    let ra = term_rank(a);
+    let rb = term_rank(b);
+    if ra != rb {
+        return ra.cmp(&rb);
+    }
+    match ra {
+        0 => {
+            if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+                return x.cmp(&y);
+            }
+            if let (Some(x), Some(y)) = (a.as_bigint(), b.as_bigint()) {
+                return x.cmp(&y);
+            }
+            if let (Some(x), Some(y)) = (as_num_f64(a), as_num_f64(b)) {
+                return x.total_cmp(&y);
+            }
+            Ordering::Equal
+        }
+        1 => atom_str_for_ord(a).cmp(&atom_str_for_ord(b)),
+        2 => a.as_ref_id().cmp(&b.as_ref_id()),
+        3 => a.as_port().cmp(&b.as_port()),
+        4 => a.as_pid().cmp(&b.as_pid()),
+        5 => {
+            let sa: &[Value] = match a.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Tuple(xs)) => xs,
+                _ => &[],
+            };
+            let sb: &[Value] = match b.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Tuple(xs)) => xs,
+                _ => &[],
+            };
+            if sa.len() != sb.len() {
+                return sa.len().cmp(&sb.len());
+            }
+            for (x, y) in sa.iter().zip(sb.iter()) {
+                let c = cmp_erlang_term(x, y);
+                if c != Ordering::Equal {
+                    return c;
+                }
+            }
+            Ordering::Equal
+        }
+        6 => a.map_len().cmp(&b.map_len()),
+        7 => {
+            let collect_seq = |v: &Value| -> Vec<Value> {
+                let mut out = Vec::new();
+                if let Some(h) = v.as_heap() {
+                    if let HeapPayload::Vec(xs) = &h.payload {
+                        return xs.clone();
+                    }
+                }
+                let mut cur = v.clone();
+                while let Some(h) = cur.as_heap() {
+                    if let HeapPayload::Cons(hd, tl) = &h.payload {
+                        out.push(hd.clone());
+                        cur = tl.clone();
+                    } else {
+                        break;
+                    }
+                }
+                out
+            };
+            let xa = collect_seq(a);
+            let xb = collect_seq(b);
+            for (x, y) in xa.iter().zip(xb.iter()) {
+                let c = cmp_erlang_term(x, y);
+                if c != Ordering::Equal {
+                    return c;
+                }
+            }
+            xa.len().cmp(&xb.len())
+        }
+        8 => {
+            let ba = bytes_for_ord(a).unwrap_or(&[]);
+            let bb = bytes_for_ord(b).unwrap_or(&[]);
+            ba.cmp(bb)
+        }
+        _ => a.raw_bits().cmp(&b.raw_bits()),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct OrdValue(pub Value);
+
+impl PartialEq for OrdValue {
+    fn eq(&self, other: &Self) -> bool {
+        cmp_erlang_term(&self.0, &other.0) == std::cmp::Ordering::Equal
+    }
+}
+impl Eq for OrdValue {}
+impl PartialOrd for OrdValue {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for OrdValue {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        cmp_erlang_term(&self.0, &other.0)
+    }
+}

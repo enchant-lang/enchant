@@ -15,6 +15,12 @@
 
 (ns ec.core)
 
+(defn seq-map [f xs] (map f xs))
+(defn seq-filter [f xs] (filter f xs))
+(defn map-get ([m k] (get m k)) ([m k d] (get m k d)))
+(defn map-merge [a b] (merge a b))
+(defn map-keys [m] (keys m))
+(defn seq-sort ([xs] (sort xs)) ([f xs] (sort f xs)))
 (defn boolean [x] (if x true false))
 (defn pos? [n] (> n 0))
 (defn neg? [n] (< n 0))
@@ -271,11 +277,15 @@
     (every? (fn [[k v]] (= (get attrs k) v)) query)))
 
 (defn register-entry [st pid attrs]
-  (let [ref (ec.proc/monitor pid)]
-    (assoc-in st [:entries pid] {:pid pid :ref ref :attrs (or attrs {})})))
+  (let [ref (ec.proc/monitor pid)
+        st2 (assoc-in st [:entries pid] {:pid pid :ref ref :attrs (or attrs {})})]
+    [:ok st2]))
 
 (defn remove-entry [st pid]
   (update st :entries dissoc pid))
+
+(defn down-handler [st _ref pid _reason]
+  (remove-entry st pid))
 
 (defn find-all [st query]
   (vec (keep (fn [[_ e]]
@@ -283,14 +293,37 @@
                  (assoc (:attrs e) :pid (:pid e))))
              (or (:entries st) {}))))
 
+(defn find-one [st query]
+  (when-let [e (first (find-all st query))]
+    (:pid e)))
+
 (defn register [server pid attrs]
-  (proc.server/call server [:proc.reg/register pid attrs] 5000))
+  (proc.server/call server [:register pid attrs] 5000))
+
+(defn unregister [server pid]
+  (proc.server/call server [:unregister pid] 5000))
 
 (defn entries
   ([server] (entries server {}))
-  ([server query] (proc.server/call server [:proc.reg/entries (or query {})] 5000)))
+  ([server query] (proc.server/call server [:where (or query {})] 5000)))
+
+(defn where
+  ([server] (where server {}))
+  ([server query] (proc.server/call server [:where (or query {})] 5000)))
+
+(defn whereis [server query]
+  (proc.server/call server [:whereis (or query {})] 5000))
 
 (ns proc.server)
+(defmacro extend-clause! [_head _f] nil)
+(defn ok [state] [:ok state])
+(defn reply [val state] [:reply val state])
+(defn noreply [state] [:noreply state])
+(defn stop
+  ([pid] (stop pid :normal))
+  ([pid reason]
+   (when pid (try (ec.proc/send pid [:$stop reason]) (catch _ nil)))
+   :ok))
 
 (defn- unwrap-reply [res default-st]
   (if (vector? res)
@@ -301,31 +334,47 @@
       [res default-st])
     [res default-st]))
 
-(defn run-server-loop! [spec init-arg]
-  (let [init-fn (:init spec)
-        call-fn (:handle-call spec)
-        cast-fn (:handle-cast spec)
-        info-fn (:handle-info spec)
-        has-bus? (:bus? spec)
-        has-reg? (:reg? spec)
-        [_ user-st] (unwrap-reply (if init-fn (init-fn init-arg) [:ok {}]) {})
-        base-st (merge
-                  (if has-bus? (proc.bus/init-state init-arg) {})
-                  (if has-reg? (proc.reg/init-state (:reg-keys spec)) {})
-                  (if (map? user-st) user-st {:state user-st}))]
-    (loop [st base-st]
-      (let [next-st
-            (receive
-              [:$call from ref req]
-              (cond
-                (and has-reg? (vector? req) (= :proc.reg/register (first req)))
-                (let [st2 (proc.reg/register-entry st (second req) (nth req 2))]
-                  (ec.proc/send from [:$reply ref :ok])
-                  st2)
-                (and has-reg? (vector? req) (= :proc.reg/entries (first req)))
-                (do
-                  (ec.proc/send from [:$reply ref (proc.reg/find-all st (second req))])
-                  st)
+(defn run-server-loop!
+  ([spec init-arg] (run-server-loop! spec init-arg nil nil))
+  ([spec init-arg caller ready-ref]
+   (let [init-fn (:init spec)
+         call-fn (:handle-call spec)
+         cast-fn (:handle-cast spec)
+         info-fn (:handle-info spec)
+         term-fn (:terminate spec)
+         has-bus? (:bus? spec)
+         has-reg? (:reg? spec)
+         init-res (try [:ok (if init-fn (init-fn init-arg) [:ok {}])]
+                       (catch e [:err e]))]
+     (if (= :err (first init-res))
+       (when caller (ec.proc/send caller [:$start-err ready-ref (second init-res)]))
+       (let [[_ user-st] (unwrap-reply (second init-res) {})
+             base-st (merge
+                       (if has-bus? (proc.bus/init-state init-arg) {})
+                       (if has-reg? (proc.reg/init-state (:reg-keys spec)) {})
+                       (if (map? user-st) user-st {:state user-st}))]
+         (when caller (ec.proc/send caller [:$started ready-ref (ec.proc/self)]))
+         (loop [st base-st]
+           (let [next-st
+                 (receive
+                   [:$call from ref req]
+                   (cond
+                     (and has-reg? (vector? req) (or (= :proc.reg/register (first req)) (= :register (first req))))
+                     (let [[res st2] (proc.reg/register-entry st (second req) (nth req 2))]
+                       (ec.proc/send from [:$reply ref res])
+                       st2)
+                     (and has-reg? (vector? req) (or (= :proc.reg/entries (first req)) (= :where (first req))))
+                     (do
+                       (ec.proc/send from [:$reply ref (proc.reg/find-all st (second req))])
+                       st)
+                     (and has-reg? (vector? req) (= :whereis (first req)))
+                     (do
+                       (ec.proc/send from [:$reply ref (proc.reg/find-one st (second req))])
+                       st)
+                     (and has-reg? (vector? req) (= :unregister (first req)))
+                     (do
+                       (ec.proc/send from [:$reply ref :ok])
+                       (proc.reg/remove-entry st (second req)))
                 :else
                 (let [res (if call-fn (call-fn req from st) [:reply :ok st])
                       [val st2] (unwrap-reply res st)]
@@ -351,33 +400,76 @@
                     st2 (if has-reg? (proc.reg/remove-entry st1 dead-pid) st1)]
                 st2)
 
+              [:$stop reason]
+              (do (when term-fn (try (term-fn reason st) (catch _ nil)))
+                  :__ec_server_stop__)
+
               msg
               (if info-fn
                 (let [[_ st2] (unwrap-reply (info-fn msg st) st)] st2)
                 st))]
-        (recur next-st)))))
+        (when-not (= next-st :__ec_server_stop__)
+          (recur next-st)))))))))
+
+(def ^:private __sup_children (ec.table/new :__ec_sup_children__))
 
 (defn start
+  ([spec] (start spec nil {}))
   ([spec init-arg] (start spec init-arg {}))
   ([spec init-arg opts]
-   (let [caller (ec.proc/self)
-         ready-ref (ec.proc/make-ref)
-         nm (:name opts)
-         pid (ec.proc/spawn
-               (fn []
-                 (when nm (ec.proc/register nm (ec.proc/self)))
-                 (ec.proc/send caller [:$started ready-ref (ec.proc/self)])
-                 (run-server-loop! spec init-arg)))]
-     (receive
-       [:$started r p] :when (= r ready-ref) p
-       (after 5000 pid)))))
+   (if (and (map? spec) (:__ec_supervisor__ spec))
+     (let [child-specs ((:children spec))
+           started (mapv (fn [cs]
+                           (let [cargs (:args cs)
+                                 targ (:target cs)
+                                 cpid (cond
+                                        (>= (count cargs) 2) (start targ (first cargs) (second cargs))
+                                        (= (count cargs) 1) (start targ (first cargs) {})
+                                        :else (start targ nil {}))]
+                             {:id (:id cs) :pid cpid :type (if (and (map? targ) (:__ec_supervisor__ targ)) :supervisor :worker)}))
+                         child-specs)
+           sup-pid (ec.proc/spawn
+                     (fn []
+                       (loop []
+                         (let [msg (receive [:$stop _] :stop _ :cont)]
+                           (when-not (= msg :stop) (recur))))))]
+       (ec.table/put __sup_children sup-pid started)
+       sup-pid)
+     (let [caller (ec.proc/self)
+           ready-ref (ec.proc/make-ref)
+           nm (when (map? opts) (:name opts))
+           pid (ec.proc/spawn
+                 (fn []
+                   (when nm
+                     (if (tuple? nm)
+                       (global/register_name (elem nm 1) (ec.proc/self))
+                       (ec.proc/register nm (ec.proc/self))))
+                   (run-server-loop! spec init-arg caller ready-ref)))]
+       (receive
+         [:$started r p] :when (= r ready-ref) p
+         [:$start-err r err] :when (= r ready-ref) (throw err)
+         (after 5000 pid))))))
+
+(defn start-link
+  ([spec] (start spec nil {}))
+  ([spec init-arg] (start spec init-arg {}))
+  ([spec init-arg opts] (start spec init-arg opts)))
+
+(defn- resolve-target [server]
+  (cond
+    (ec.proc/pid? server) server
+    (tuple? server) (let [p (global/whereis_name (elem server 1))] (if (= p :undefined) nil p))
+    :else (ec.proc/whereis server)))
 
 (defn call
   ([server req] (call server req 5000))
   ([server req timeout-ms]
-   (let [ref (ec.proc/make-ref)
+   (let [target (resolve-target server)
+         ref (ec.proc/make-ref)
          me (ec.proc/self)]
-     (ec.proc/send server [:$call me ref req])
+     (when (nil? target)
+       (throw (ex-info "proc.server/call noproc" {:server server :req req})))
+     (ec.proc/send target [:$call me ref req])
      (receive
        [:$reply r val] :when (= r ref) val
        (after (or timeout-ms 5000)
@@ -400,6 +492,8 @@
                        (update acc :casts conj [(second cl) (nth cl 2) (drop 3 cl)])
                        (= head 'handle-info)
                        (update acc :infos conj [(second cl) (nth cl 2) (drop 3 cl)])
+                       (= head 'terminate)
+                       (assoc acc :terminate (list* 'fn (second cl) (drop 2 cl)))
                        (= head 'bus)
                        (assoc acc :bus? true)
                        (= head 'registry)
@@ -407,44 +501,112 @@
                        :else acc)))
                  {:calls [] :casts [] :infos [] :bus? false :reg? false}
                  clauses)
+        pat-pred (fn [v pat]
+                   (cond
+                     (or (= pat '_) (symbol? pat)) true
+                     (vector? pat)
+                     (let [n (count pat)
+                           checks (keep-indexed
+                                    (fn [i el]
+                                      (when (or (keyword? el) (string? el) (number? el) (boolean? el) (nil? el))
+                                        (list '= (list 'nth v i) el)))
+                                    pat)]
+                       (list* 'and (list 'vector? v) (list '= (list 'count v) n) checks))
+                     :else (list '= v pat)))
+        pat-binds (fn [v pat]
+                    (cond
+                      (= pat '_) []
+                      (symbol? pat) [pat v]
+                      (vector? pat)
+                      (vec (mapcat (fn [[i el]]
+                                     (if (and (symbol? el) (not= el '_))
+                                       [el (list 'nth v i)]
+                                       []))
+                                   (map-indexed vector pat)))
+                      :else []))
         build-call-fn (when (seq (:calls parsed))
-                        (list* 'fn
-                               (map (fn [[pat [from-sym st-sym] body]]
-                                      (list* [pat from-sym st-sym] body))
-                                    (:calls parsed))))
+                        (let [r (gensym "req") f (gensym "from") s (gensym "st")]
+                          (list 'fn [r f s]
+                                (list* 'cond
+                                       (concat
+                                         (mapcat (fn [[pat [from-sym st-sym] body]]
+                                                   [(pat-pred r pat)
+                                                    (list* 'let (vec (concat (pat-binds r pat)
+                                                                             (if (= from-sym '_) [] [from-sym f])
+                                                                             (if (= st-sym '_) [] [st-sym s])))
+                                                           body)])
+                                                 (:calls parsed))
+                                         [:else (list :reply :ok s)])))))
         build-cast-fn (when (seq (:casts parsed))
-                        (list* 'fn
-                               (map (fn [[pat [st-sym] body]]
-                                      (list* [pat st-sym] body))
-                                    (:casts parsed))))
+                        (let [m (gensym "msg") s (gensym "st")]
+                          (list 'fn [m s]
+                                (list* 'cond
+                                       (concat
+                                         (mapcat (fn [[pat [st-sym] body]]
+                                                   [(pat-pred m pat)
+                                                    (list* 'let (vec (concat (pat-binds m pat)
+                                                                             (if (= st-sym '_) [] [st-sym s])))
+                                                           body)])
+                                                 (:casts parsed))
+                                         [:else (list :noreply s)])))))
         build-info-fn (when (seq (:infos parsed))
-                        (list* 'fn
-                               (map (fn [[pat [st-sym] body]]
-                                      (list* [pat st-sym] body))
-                                    (:infos parsed))))]
+                        (let [m (gensym "msg") s (gensym "st")]
+                          (list 'fn [m s]
+                                (list* 'cond
+                                       (concat
+                                         (mapcat (fn [[pat [st-sym] body]]
+                                                   [(pat-pred m pat)
+                                                    (list* 'let (vec (concat (pat-binds m pat)
+                                                                             (if (= st-sym '_) [] [st-sym s])))
+                                                           body)])
+                                                 (:infos parsed))
+                                         [:else (list :noreply s)])))))]
     (list 'def name
           {:name (str name)
            :bus? (:bus? parsed)
            :reg? (:reg? parsed)
            :init (:init parsed)
+           :terminate (:terminate parsed)
            :handle-call build-call-fn
            :handle-cast build-cast-fn
            :handle-info build-info-fn})))
 
 (ns ec.core)
 (def start proc.server/start)
+(def start-link proc.server/start-link)
 (def call proc.server/call)
 (def cast proc.server/cast)
+(def stop proc.server/stop)
+(def ok proc.server/ok)
+(def reply proc.server/reply)
+(def noreply proc.server/noreply)
 
 ;; ============================================================================
 ;; 4. Thin Pure-Enchant Legacy BEAM/Elixir Compatibility Adapters
 ;; ============================================================================
 
 (ns bl.json)
-(defn encode [v] (ec.json/encode v))
-(defn decode [s] (ec.json/decode s))
+(defn- key-convert [v mode]
+  (cond
+    (= mode :string) v
+    (map? v) (reduce (fn [m [k val]]
+                       (assoc m (if (string? k) (keyword k) k) (key-convert val mode)))
+                     {} (seq v))
+    (vector? v) (mapv (fn [x] (key-convert x mode)) v)
+    :else v))
+(defn encode
+  ([v] (ec.json/encode v))
+  ([v _opts] (ec.json/encode v)))
+(defn decode
+  ([s] (ec.json/decode s))
+  ([s opts]
+   (let [res (ec.json/decode s)
+         mode (if (map? opts) (or (:keys opts) :string) :string)]
+     (if (= mode :string) res (key-convert res mode)))))
 (defn try-encode [v] (try [:ok (ec.json/encode v)] (catch e [:error (ex-message e)])))
-(defn try-decode [s] (try [:ok (ec.json/decode s)] (catch e [:error (ex-message e)])))
+(defn try-decode
+  ([s] (try [:ok (decode s)] (catch e [:error (ex-message e)])))
+  ([s opts] (try [:ok (decode s opts)] (catch e [:error (ex-message e)]))))
 
 (ns Jason)
 (defn encode! [v] (ec.json/encode v))
@@ -538,7 +700,12 @@
   ([pat] (ec.re/compile pat))
   ([pat opts] (ec.re/compile pat opts)))
 (defn match? [re s] (ec.re/match? re s))
-(defn run [re s] (ec.re/find re s))
+(defn run
+  ([re s] (ec.re/find re s))
+  ([re s opts]
+   (let [pairs (if (map? opts) (map (fn [[k v]] (tuple k v)) (seq opts)) opts)
+         idx? (some (fn [o] (and (tuple? o) (= :return (elem o 0)) (= :index (elem o 1)))) pairs)]
+     (if idx? (ec.re/find-index re s) (ec.re/find re s)))))
 (defn scan [re s] (ec.re/scan re s))
 (defn replace
   ([re s rep] (ec.re/replace re s rep true))
@@ -567,7 +734,7 @@
 (defn argv [] (ec.sys/argv))
 (defn find_executable [prog] (ec.sys/find-exec prog))
 (defn cmd
-  ([prog args] (ec.sys/cmd prog args {}))
+  ([prog args] (let [r (ec.sys/cmd prog args {})] (tuple (first r) (second r))))
   ([prog args opts]
    (let [m (cond
              (map? opts) opts
@@ -576,8 +743,9 @@
                                      (assoc acc (first item) (second item))
                                      acc))
                                  {} opts)
-             :else {})]
-     (ec.sys/cmd prog args m))))
+             :else {})
+         r (ec.sys/cmd prog args m)]
+     (tuple (first r) (second r)))))
 (defn monotonic_time
   ([] (ec.time/monotonic :nanosecond))
   ([unit] (ec.time/monotonic unit)))
@@ -606,7 +774,7 @@
   ([data opts]
    (let [case-opt (cond
                     (map? opts) (:case opts)
-                    (seq? opts) (some (fn [x] (when (and (or (vector? x) (tuple? x)) (= :case (first x))) (second x))) opts)
+                    (seq? opts) (some (fn [x] (when (or (vector? x) (tuple? x)) (let [k (if (tuple? x) (elem x 0) (first x)) v (if (tuple? x) (elem x 1) (second x))] (when (= :case k) v)))) opts)
                     :else :upper)]
      (ec.crypto/hex-encode data (or case-opt :upper)))))
 (defn encode64 [data] (ec.crypto/b64-encode data))
@@ -645,9 +813,9 @@
   ([coll] (join coll ""))
   ([coll sep]
    (let [xs (vec (or coll []))]
-     (if (empty? xs)
+     (if (core/empty? xs)
        ""
-       (reduce (fn [acc x] (str acc sep x)) (str (first xs)) (rest xs))))))
+       (core/reduce (fn [acc x] (str acc sep x)) (str (first xs)) (rest xs))))))
 (defn uniq [coll] (vec (distinct coll)))
 (defn to_list [coll] (apply list coll))
 
@@ -665,19 +833,103 @@
 (defn delete [k] (ec.proc/pdict-delete k))
 
 (ns ets)
+(def ^:private __ets_owners (ec.table/new :__ec_ets_owners__))
 (defn whereis [nm] (ec.table/whereis nm))
-(defn new [nm _opts] (ec.table/new nm))
-(defn insert [nm row]
-  (let [k (if (tuple? row) (elem row 0) (first row))
-        v (if (tuple? row) (elem row 1) (second row))]
-    (ec.table/put nm k v)))
-(defn lookup [nm k]
-  (let [v (ec.table/get nm k :__ets_miss__)]
+(defn new [nm opts]
+  (let [named? (and (or (list? opts) (vector? opts) (seq? opts))
+                    (some #(= :named_table %) opts))
+        tab (if named?
+              (ec.table/new nm)
+              (ec.table/new-anon (name nm)))]
+    (ec.table/put __ets_owners tab (ec.proc/self))
+    tab))
+(defn give_away [tab pid gift]
+  (ec.table/put __ets_owners tab pid)
+  (try (ec.proc/send pid (tuple :"ETS-TRANSFER" tab (ec.proc/self) gift)) (catch _ nil))
+  true)
+(defn info
+  ([tab]
+   (let [sz (ec.table/size tab)]
+     (if (= sz :undefined)
+       :undefined
+       (list (tuple :size sz) (tuple :name tab) (tuple :type :ordered_set)
+             (tuple :owner (or (ec.table/get __ets_owners tab nil) (ec.proc/self)))
+             (tuple :memory (* 64 (inc sz)))))))
+  ([tab item]
+   (let [sz (ec.table/size tab)]
+     (if (= sz :undefined)
+       :undefined
+       (case item
+         :size sz
+         :name tab
+         :type :ordered_set
+         :memory (* 64 (inc sz))
+         :owner (or (ec.table/get __ets_owners tab nil) (ec.proc/self))
+         :protection :public
+         :undefined)))))
+(defn- insert-one [tab row]
+  (let [k (if (tuple? row) (elem row 0) (erlang/hd row))
+        full (if (tuple? row) row (apply tuple row))]
+    (ec.table/put tab k full)))
+(defn insert [tab obj]
+  (if (or (list? obj) (vector? obj) (seq? obj))
+    (do (doseq [row obj] (insert-one tab row)) true)
+    (do (insert-one tab obj) true)))
+(defn insert_new [tab obj]
+  (let [row (if (or (list? obj) (vector? obj) (seq? obj)) (erlang/hd obj) obj)
+        k (if (tuple? row) (elem row 0) (erlang/hd row))
+        full (if (tuple? row) row (apply tuple row))]
+    (ec.table/put-new tab k full)))
+(defn lookup [tab k]
+  (let [v (ec.table/get tab k :__ets_miss__)]
     (if (= v :__ets_miss__)
-      []
-      [(tuple k v)])))
-(defn delete [nm k] (ec.table/delete nm k))
-(defn tab2list [nm] (ec.table/entries nm))
+      '()
+      (list (if (tuple? v) v (tuple k v))))))
+(defn member [tab k]
+  (not= :__ets_miss__ (ec.table/get tab k :__ets_miss__)))
+(defn delete
+  ([tab] (ec.table/drop tab) true)
+  ([tab k] (ec.table/delete tab k) true))
+(defn delete_all_objects [tab] (ec.table/clear tab) true)
+(defn delete_object [tab obj]
+  (let [k (if (tuple? obj) (elem obj 0) (erlang/hd obj))
+        cur (ec.table/get tab k :__ets_miss__)]
+    (when (= cur obj) (ec.table/delete tab k))
+    true))
+(defn first [tab] (ec.table/first tab))
+(defn last [tab] (ec.table/last tab))
+(defn next [tab k] (ec.table/next tab k))
+(defn prev [tab k] (ec.table/prev tab k))
+(defn update_counter
+  ([tab k op] (update_counter tab k op nil))
+  ([tab k op default-row]
+   (let [cur (ec.table/get tab k :__ets_miss__)
+         row (if (= cur :__ets_miss__)
+               (or default-row (tuple k 0))
+               (if (tuple? cur) cur (tuple k cur)))
+         pos (if (tuple? op) (dec (elem op 0)) 1)
+         inc-by (if (tuple? op) (elem op 1) op)
+         prev-n (or (elem row pos) 0)
+         next-n (+ prev-n inc-by)
+         elems (vec (erlang/tuple_to_list row))
+         new-row (apply tuple (assoc elems pos next-n))]
+     (ec.table/put tab k new-row)
+     next-n)))
+(defn update_element [tab k spec]
+  (let [cur (ec.table/get tab k :__ets_miss__)]
+    (if (= cur :__ets_miss__)
+      false
+      (let [row (if (tuple? cur) cur (tuple k cur))
+            elems (vec (erlang/tuple_to_list row))
+            specs (if (tuple? spec) [spec] (vec spec))
+            updated (reduce (fn [v sp] (assoc v (dec (elem sp 0)) (elem sp 1))) elems specs)]
+        (ec.table/put tab k (apply tuple updated))
+        true))))
+(defn tab2list [tab]
+  (apply list (map (fn [pair]
+                     (let [v (elem pair 1)]
+                       (if (tuple? v) v pair)))
+                   (ec.table/entries tab))))
 
 (ns gen_tcp)
 
@@ -727,6 +979,12 @@
 
 (ns erlang)
 (defn self [] (ec.proc/self))
+(defn spawn
+  ([f] (ec.proc/spawn f))
+  ([m f args] (ec.proc/spawn (fn [] (apply (ec.ns/fetch (str m) (str f)) args)))))
+(defn spawn_link
+  ([f] (ec.proc/spawn f))
+  ([m f args] (ec.proc/spawn (fn [] (apply (ec.ns/fetch (str m) (str f)) args)))))
 (defn send [target msg] (ec.proc/send target msg))
 (defn whereis [nm] (ec.proc/whereis nm))
 (defn register [nm pid] (ec.proc/register nm pid))
@@ -785,7 +1043,7 @@
                       xs) :line
                 :else :raw))]
     (ec.proc/port-open exe pargs pkt)))
-(defn port_command [port data] (ec.proc/port-send port data))
+(defn port_command [port data] (ec.proc/port-send port (ec.bytes/from-iolist data)))
 (defn port_close [port] (ec.proc/port-close port))
 (defn iolist_to_binary [x] (str x))
 
@@ -827,7 +1085,7 @@
      (ec.str/to-keyword (str (name ns-part) "/" (name nm))))))
 
 (ns Map)
-(defn delete [m k] (dissoc m k))
+(defn delete [m k] (ec.map/dissoc m k))
 
 (ns binary)
 (defn split
@@ -902,10 +1160,36 @@
 
 (ns data.bounded-cache)
 (defn footprint [x] (count (str x)))
+(defn key-data
+  ([x] x)
+  ([x _depth] x))
+(defn fingerprint [x] (ec.crypto/hex-encode (ec.crypto/sha256 (pr-str x))))
 (defn create [name & _opts] (ec.table/new name))
+(defn ready! [name] (ec.table/new name) true)
 (defn get [name k] (ec.table/get name k nil))
-(defn put! [name k v & _opts] (ec.table/put name k v) v)
-(defn clear! [_name] :ok)
+(defn lookup [name key revision]
+  (ec.table/new name)
+  (let [entry (ec.table/get name key nil)]
+    (if (and (vector? entry) (= (first entry) revision))
+      {:hit? true :value (second entry)}
+      {:hit? false})))
+(defn put!
+  ([name k v] (ec.table/new name) (ec.table/put name k v) v)
+  ([name k rev v] (ec.table/new name) (ec.table/put name k [rev v]) v)
+  ([name k rev v & _opts] (ec.table/new name) (ec.table/put name k [rev v]) v))
+(defn forget! [name key] (ec.table/new name) (ec.table/delete name key) true)
+(defn computation-revision [revision _f] revision)
+(defn value [name key revision f]
+  (let [hit (lookup name key revision)]
+    (if (:hit? hit)
+      (:value hit)
+      (let [v (f)]
+        (when (< (ec.table/size name) 4096)
+          (put! name key revision v))
+        v))))
+(defn key-identities [name] (apply list (ec.table/keys name)))
+(defn stats [name] {:size (ec.table/size name) :bytes 0})
+(defn clear! [name] (ec.table/clear name) :ok)
 
 (ns BeamLisp.Reactive)
 (defn derive [_deps f] {:__ec_derived_fn__ f})
@@ -1345,7 +1629,7 @@
 (defn without-resp-header [conn k]
   (update conn :resp-headers dissoc (ec.str/downcase (str k))))
 (defn put-cookie [conn k v & _opts]
-  (resp-header conn "set-cookie" (str k "=" v "; Path=/; HttpOnly")))
+  (resp-header conn "set-cookie" (str k "=" v "; Path=/; HttpOnly; SameSite=Lax")))
 (defn put-private [conn k v] (assoc-in conn [:private k] v))
 (defn private [conn k] (get-in conn [:private k]))
 
@@ -1446,21 +1730,52 @@
                   (string? ip) ip
                   (tuple? ip) (str (elem ip 0) "." (elem ip 1) "." (elem ip 2) "." (elem ip 3))
                   :else (or (ec.sys/env "HOST") "127.0.0.1")))
-         port (or (:port opts) (bl.serve/port 4000))]
-     (ec.http/serve! host port handler))))
+         port (if (contains? opts :port) (:port opts) (bl.serve/port 4000))
+         h (ec.http/serve! host port handler)]
+     (tuple :ok h))))
 
-(defn stop [server] (ec.http/stop! server))
+(defn stop [server]
+  (ec.http/stop! (if (tuple? server) (elem server 1) server)))
 
 ;; ── Native `live.app` Adapter (SSR Hiccup + Loom Stylesheet + RFC 6455 WS) ─
 
 (ns live.app)
+(defmacro defscreen [nm params & body] `(defn ~nm ~params ~@body))
 
 (def ^:private LIVE-CLIENT-JS
-  "(function(){var ws=null,queue=[],delay=250;function url(){var p=location.protocol==='https:'?'wss:':'ws:';return p+'//'+location.host+'/__live/ws?path='+encodeURIComponent(location.pathname);}function applyMsg(m){if(m.kind==='html'){var r=document.getElementById('ec-live-root');if(r){var act=document.activeElement;var aid=act&&act.id;var ss=act&&act.selectionStart;var se=act&&act.selectionEnd;r.innerHTML=m.html;if(aid){var el=document.getElementById(aid);if(el&&el.focus){el.focus();try{if(ss!=null)el.setSelectionRange(ss,se);}catch(_){}}}}if(m.style!=null){var st=document.getElementById('ec-live-style');if(st)st.textContent=m.style;}if(m.dock!=null){var dk=document.getElementById('ec-dev-dock');if(dk)dk.innerHTML=m.dock;}}}function connect(){ws=new WebSocket(url());ws.onopen=function(){delay=250;while(queue.length&&ws.readyState===1){ws.send(queue.shift());}};ws.onmessage=function(e){applyMsg(JSON.parse(e.data));};ws.onclose=function(){setTimeout(connect,delay);delay=Math.min(delay*2,4000);};}connect();function sendTerm(term,el){var payload=JSON.stringify({kind:'event',term:term,value:el&&'value' in el?el.value:null});if(ws&&ws.readyState===1){ws.send(payload);}else{queue.push(payload);}}document.addEventListener('click',function(e){var el=e.target.closest('[data-ev-click],[data-ec-click]');if(!el)return;var raw=el.getAttribute('data-ev-click')||el.getAttribute('data-ec-click');try{sendTerm(JSON.parse(raw),el);}catch(_){sendTerm(['click',raw],el);}});document.addEventListener('input',function(e){var el=e.target.closest('[data-ev-input]');if(!el)return;var raw=el.getAttribute('data-ev-input');try{sendTerm(JSON.parse(raw),el);}catch(_){}});document.addEventListener('change',function(e){var el=e.target.closest('[data-ev-change]');if(!el)return;var raw=el.getAttribute('data-ev-change');try{sendTerm(JSON.parse(raw),el);}catch(_){}});})();")
+  "(function(){var ws=null,queue=[],delay=250,rootEl=null,wsUrl=null;function defaultUrl(){var p=location.protocol==='https:'?'wss:':'ws:';return p+'//'+location.host+'/__live/ws?path='+encodeURIComponent(location.pathname+location.search);}function applyMsg(m){if(m.kind==='html'){var r=rootEl||document.getElementById('ec-live-root')||document.getElementById('live-root');if(r){var act=document.activeElement;var aid=act&&act.id;var ss=act&&act.selectionStart;var se=act&&act.selectionEnd;r.innerHTML=m.html;if(aid){var el=document.getElementById(aid);if(el&&el.focus){el.focus();try{if(ss!=null)el.setSelectionRange(ss,se);}catch(_){}}}}if(m.style!=null){var st=document.getElementById('ec-live-style');if(st)st.textContent=m.style;}if(m.dock!=null){var dk=document.getElementById('ec-dev-dock');if(dk)dk.innerHTML=m.dock;}}}function connect(u){wsUrl=u||wsUrl||defaultUrl();ws=new WebSocket(wsUrl);ws.onopen=function(){delay=250;document.dispatchEvent(new CustomEvent('live:mount'));while(queue.length&&ws.readyState===1){ws.send(queue.shift());}};ws.onmessage=function(e){try{applyMsg(JSON.parse(e.data));}catch(_){}};ws.onclose=function(){setTimeout(function(){connect(wsUrl);},delay);delay=Math.min(delay*2,4000);};}window.Live={connect:function(opts){if(opts&&opts.root)rootEl=opts.root;connect(opts&&opts.url);}};if(!document.getElementById('live-root')){connect(defaultUrl());}function sendTerm(term,el){var payload=JSON.stringify({kind:'event',term:term,value:el&&'value' in el?el.value:null});if(ws&&ws.readyState===1){ws.send(payload);}else{queue.push(payload);}}document.addEventListener('click',function(e){var el=e.target.closest('[data-ev-click],[data-ec-click]');if(!el)return;var raw=el.getAttribute('data-ev-click')||el.getAttribute('data-ec-click');try{sendTerm(JSON.parse(raw),el);}catch(_){sendTerm(['click',raw],el);}});document.addEventListener('input',function(e){var el=e.target.closest('[data-ev-input]');if(!el)return;var raw=el.getAttribute('data-ev-input');try{sendTerm(JSON.parse(raw),el);}catch(_){}});document.addEventListener('change',function(e){var el=e.target.closest('[data-ev-change]');if(!el)return;var raw=el.getAttribute('data-ev-change');try{sendTerm(JSON.parse(raw),el);}catch(_){}});})();")
+(def client-js
+  (let [p (ec.path/join (web/priv-dir) "lib/live/client.js")]
+    (if (ec.fs/exists? p) (ec.fs/read p) LIVE-CLIENT-JS)))
 
-(defn- find-route [routes req-path]
-  (or (some (fn [[rpath view-fn]] (when (= rpath req-path) view-fn)) routes)
-      (second (first routes))))
+(defn- split-path [p]
+  (let [clean (first (ec.str/split (or p "/") "?"))
+        trimmed (if (ec.str/starts-with? clean "/") (ec.str/subs clean 1) clean)]
+    (if (empty? trimmed) [] (vec (ec.str/split trimmed "/")))))
+
+(defn- match-route-pattern [pattern req-path]
+  (let [p-segs (split-path pattern)
+        r-segs (split-path req-path)]
+    (when (= (count p-segs) (count r-segs))
+      (loop [i 0 params {}]
+        (if (= i (count p-segs))
+          params
+          (let [ps (get p-segs i)
+                rs (get r-segs i)]
+            (cond
+              (ec.str/starts-with? ps ":")
+              (recur (inc i) (assoc params (keyword (ec.str/subs ps 1)) (URI/decode_www_form rs)))
+              (= ps rs)
+              (recur (inc i) params)
+              :else nil)))))))
+
+(defn- find-route-match [routes req-path]
+  (or (some (fn [[rpath view-fn]]
+              (when-let [params (match-route-pattern rpath req-path)]
+                {:view view-fn :params params :pattern rpath}))
+            routes)
+      (when-let [first-r (first routes)]
+        {:view (second first-r) :params {} :pattern (first first-r)})))
 
 (defn- keywordize-keys [x]
   (cond
@@ -1475,22 +1790,34 @@
     elem-val
     v))
 
-(defn- render-page-with-style [app-spec view-fn locals me]
+(defn- render-page-with-style [app-spec view-fn locals me route-ctx]
   (let [worlds-fn (:worlds app-spec)
-        worlds (if worlds-fn (worlds-fn {} me) {})
+        ctx-base (merge {:locals locals :me me :params {} :query {} :path "/"} route-ctx)
+        merged-params (merge (keywordize-keys (or (:query ctx-base) {})) (or (:params ctx-base) {}))
+        worlds (if worlds-fn (or (worlds-fn me merged-params) {}) {})
+        full-ctx (assoc ctx-base :params merged-params :worlds worlds :db (fn [k] (get worlds k)))
         has-token? (and (ec.sys/loaded-ns? "loom.token")
                         (ec.ns/has-var? "loom.token" "with-sheet"))]
     (if has-token?
       (let [with-sheet (ec.ns/fetch "loom.token" "with-sheet")
-            res (with-sheet (fn [] (view-fn {:locals locals :worlds worlds :me me})))
+            res (with-sheet (fn [] (view-fn full-ctx)))
             style-node (:style res)
-            style-css (if (and (vector? style-node) (>= (count style-node) 2))
+            style-css (cond
+                        (and (vector? style-node) (>= (count style-node) 3) (map? (second style-node)))
+                        (str (nth style-node 2))
+                        (and (vector? style-node) (>= (count style-node) 2))
                         (str (second style-node))
-                        "")]
+                        :else "")
+            style-html (cond
+                         (vector? style-node) (live.hiccup/hiccup->html style-node)
+                         (not= "" style-css) (str "<style id=\"live-style\">" style-css "</style>")
+                         :else "")]
         {:html (live.hiccup/hiccup->html (:tree res))
-         :style style-css})
-      {:html (live.hiccup/hiccup->html (view-fn {:locals locals :worlds worlds :me me}))
-       :style ""})))
+         :style style-css
+         :style-html style-html})
+      {:html (live.hiccup/hiccup->html (view-fn full-ctx))
+       :style ""
+       :style-html ""})))
 
 (defn- apply-event-term [intents term elem-val st]
   (let [locals (:locals st)
@@ -1505,101 +1832,166 @@
       (let [iname (keyword (str (second term)))
             payload (keywordize-keys (nth term 2 {}))
             ifn (get intents iname)
-            t0 (ec.time/monotonic :microsecond)
-            res (when ifn (try (ifn {} payload (:me st)) (catch e {:error (ex-message e)})))
-            dt-ms (/ (- (ec.time/monotonic :microsecond) t0) 1000.0)
-            entry {:name (name iname) :payload payload :result res :ms dt-ms}
-            prev (or (:spans st) [])
-            spans (vec (take-last 6 (conj prev entry)))]
-        (assoc st :last-intent entry :spans spans))
+            t0 (ec.time/monotonic-ns)]
+        (when ifn
+          (try (ifn {} payload (:me st)) (catch _ nil)))
+        (let [dt-ms (/ (- (ec.time/monotonic-ns) t0) 1000000.0)
+              next-spans (conj (or (:spans st) [])
+                               {:name (name iname) :ms (/ (int (* dt-ms 100.0)) 100.0)})]
+          (assoc st
+                 :last-intent {:name (name iname) :payload payload :ms (/ (int (* dt-ms 100.0)) 100.0)}
+                 :spans (if (> (count next-spans) 16) (vec (drop (- (count next-spans) 16) next-spans)) next-spans))))
+
+      (= op "batch")
+      (reduce (fn [acc sub] (apply-event-term intents sub elem-val acc))
+              st
+              (or (second term) []))
 
       :else st)))
 
 (defn serve
-  "Serve an Enchant `live.app` specification (`{:principal :worlds :home :routes :intents}`)
-   natively over `ec.http` (SSR Hiccup + Loom CSS + RFC 6455 WebSocket + `/__enchant` inspector)."
   ([app-spec] (serve app-spec {}))
   ([app-spec opts]
-   (require '[live.hiccup])
+   (when-not (ec.sys/loaded-ns? "live.hiccup") (require '[live.hiccup]))
+   (when-let [theme-fn (:theme app-spec)]
+     (try (theme-fn) (catch _ nil)))
    (let [routes (or (:routes app-spec) [])
          intents (or (:intents app-spec) {})
-         principal-fn (or (:principal app-spec) (fn [_] :anonymous))
+         principal-fn (:principal app-spec)
+         around-fn (:around app-spec)
+         assets-fn (:assets app-spec)
+         http-fn (:http app-spec)
+         shell-fn (:shell app-spec)
          devtools (:devtools opts)
-         handler
+         core-handler
          (fn [conn]
-           (let [p (web/path conn)
-                 me (principal-fn conn)]
-             (cond
-               (= p "/__live/client.js")
-               (web/js conn LIVE-CLIENT-JS)
+           (let [p (or (:path conn) "/")
+                 me (if principal-fn (principal-fn conn) :local)
+                 qparams (web/query-params conn)]
+             (or
+               (when assets-fn (assets-fn conn p))
+               (when http-fn (http-fn conn p))
+               (cond
+                 (= p "/__live/client.js")
+                 (web/bytes conn "application/javascript; charset=utf-8" LIVE-CLIENT-JS)
 
-               (or (= p "/__enchant") (= p "/__enchant/"))
-               (let [auth-fn (when (map? devtools) (:authorize devtools))
-                     allowed? (if auth-fn (boolean (auth-fn me)) true)]
-                 (if allowed?
-                   (web/json conn 200
-                     {:ok true :runtime "enchant-native" :principal (name me)
-                      :routes (mapv first routes)
-                      :intents (mapv name (keys intents))})
-                   (web/redirect conn "/")))
+                 (= p "/client.js")
+                 (web/bytes conn "application/javascript; charset=utf-8" client-js)
 
-               (= p "/__live/ws")
-               (let [route-path (or (get (web/query-params conn) "path") (:home app-spec) "/")
-                     view-fn (find-route routes route-path)]
-                 (web/upgrade conn
-                   {:init (fn [_ws] {:locals {} :me me :view view-fn})
-                    :handle-in
-                    (fn [_op raw st]
-                      (let [msg (try (ec.json/decode raw) (catch _ {}))
-                            kind (get msg "kind")
-                            next-st
-                            (cond
-                              (= kind "event")
-                              (apply-event-term intents (get msg "term") (get msg "value") st)
+                 (= p "/__enchant")
+                 (let [auth-fn (when (map? devtools) (:authorize devtools))
+                       allowed? (cond
+                                  (nil? devtools) false
+                                  (fn? auth-fn) (try (boolean (auth-fn conn)) (catch _ false))
+                                  :else true)]
+                   (if allowed?
+                     (web/json conn 200
+                       {:ok true :runtime "enchant-native" :principal (str me)
+                        :routes (mapv first routes)
+                        :intents (mapv name (keys intents))})
+                     (web/redirect conn "/")))
 
-                              (= kind "assign")
-                              (assoc st :locals (assoc (:locals st) (keyword (get msg "key")) (get msg "val")))
+                 (or (= p "/__live/ws") (= p "/ws") (ec.str/starts-with? p "/ws/"))
+                 (let [route-path (cond (ec.str/starts-with? p "/ws/") (ec.str/subs p 3) (= p "/ws") "/" :else (or (get qparams "path") (:home app-spec) "/"))
+                       rmatch (find-route-match routes route-path)
+                       auth-info-fn (:auth-info app-spec)
+                       auth-gate (when auth-info-fn (try (auth-info-fn me) (catch _ nil)))]
+                   (web/upgrade conn
+                     {:init (fn [_ws] {:locals {} :me me :view (:view rmatch) :params (:params rmatch) :path route-path :query qparams :auth auth-gate})
+                      :handle-in
+                      (fn [_op raw st]
+                        (let [msg (try (ec.json/decode raw) (catch _ {}))]
+                          (if (vector? msg)
+                            (let [tag (str (first msg))]
+                              (cond
+                                (= tag "ping") [:ok st]
+                                (= tag "remount")
+                                (let [rendered (render-page-with-style app-spec (:view st) (:locals st) (:me st)
+                                                                       {:params (:params st) :path (:path st) :query (:query st)})]
+                                  [:push :text (ec.json/encode ["mount" (:html rendered) {}]) st])
+                                (= tag "event")
+                                (let [term (second msg)
+                                      edata (or (nth msg 2 {}) {})
+                                      elem-val (if (map? edata) (or (get edata "value") (get edata :value) edata) edata)
+                                      next-st
+                                      (if (and (vector? term) (= "navigate" (str (first term))))
+                                        (let [target (str (or (second term) "/"))
+                                              parts (ec.str/split target "?")
+                                              tpath (first parts)
+                                              tqs (when (> (count parts) 1) (second parts))
+                                              tq (if (and tqs (not= tqs ""))
+                                                   (reduce (fn [m kv]
+                                                             (let [ps (ec.str/split kv "=")]
+                                                               (assoc m (URI/decode_www_form (first ps))
+                                                                      (URI/decode_www_form (or (second ps) "")))))
+                                                           {} (ec.str/split tqs "&"))
+                                                   {})
+                                              nm (find-route-match routes tpath)]
+                                          (assoc st :path tpath :query tq :view (:view nm) :params (or (:params nm) {})))
+                                        (apply-event-term intents term elem-val st))
+                                      rendered (render-page-with-style app-spec (:view next-st) (:locals next-st) (:me next-st)
+                                                                       {:params (:params next-st) :path (:path next-st) :query (:query next-st)})]
+                                  [:push :text (ec.json/encode ["mount" (:html rendered) {}]) next-st])
+                                :else [:ok st]))
+                            (let [kind (get msg "kind")
+                                  next-st
+                                  (cond
+                                    (= kind "event")
+                                    (apply-event-term intents (get msg "term") (get msg "value") st)
 
-                              (= kind "intent")
-                              (let [iname (keyword (get msg "name"))
-                                    payload (keywordize-keys (get msg "payload"))
-                                    ifn (get intents iname)]
-                                (when ifn (try (ifn {} payload (:me st)) (catch _ nil)))
-                                st)
+                                    (= kind "assign")
+                                    (assoc st :locals (assoc (:locals st) (keyword (get msg "key")) (get msg "val")))
 
-                              :else st)
-                            rendered (render-page-with-style app-spec (:view next-st) (:locals next-st) (:me next-st))
-                            dock-html (when devtools
-                                        (let [last-i (:last-intent next-st)
-                                              n-spans (count (or (:spans next-st) []))
-                                              tool-name (when (map? (:payload last-i)) (:tool (:payload last-i)))
-                                              extra (when (and last-i (string? (get-in last-i [:payload :source])))
-                                                      (let [info (ec.code/analyze-source "playground.bl" (get-in last-i [:payload :source]))]
-                                                        (str " · ns=" (:ns info) " defs=" (count (:defs info)) " calls=" (count (:calls info)) " diag=" (count (:diagnostics info)))))]
-                                          (str "<span style='display:inline-block;width:7px;height:7px;border-radius:99px;background:#28775e;margin-right:6px'></span>"
-                                               "<strong>enchant-native</strong>"
-                                               (if last-i
-                                                 (str " · " (:name last-i) (when tool-name (str ":" tool-name)) " (" (:ms last-i) " ms)" extra " · spans=" n-spans)
-                                                 " · live WS connected"))))]
-                        [:push :text (ec.json/encode (cond-> {:kind "html" :html (:html rendered) :style (:style rendered)}
-                                                       dock-html (assoc :dock dock-html)))
-                         next-st]))}))
+                                    (= kind "intent")
+                                    (let [iname (keyword (get msg "name"))
+                                          payload (keywordize-keys (get msg "payload"))
+                                          ifn (get intents iname)]
+                                      (when ifn (try (ifn {} payload (:me st)) (catch _ nil)))
+                                      st)
 
-               :else
-               (let [view-fn (find-route routes p)
-                     rendered (if view-fn
-                                (render-page-with-style app-spec view-fn {} me)
-                                {:html "<h1>Not Found</h1>" :style ""})
-                     dock-div (when devtools
-                                "<div id=\"ec-dev-dock\" style=\"position:fixed;right:16px;bottom:16px;z-index:9999;background:#fffef9;color:#233b33;border:1px solid #dedfd5;border-radius:10px;padding:8px 12px;font:12px/1.4 ui-monospace,monospace;box-shadow:0 4px 14px rgba(0,0,0,.08)\"><span style='display:inline-block;width:7px;height:7px;border-radius:99px;background:#28775e;margin-right:6px'></span><strong>enchant-native</strong> · ready</div>")
-                     doc (str "<!doctype html><html><head><meta charset=\"utf-8\">"
-                              "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                              "<title>Enchant Live</title>"
-                              "<style id=\"ec-live-style\">" (:style rendered) "</style></head>"
-                              "<body><div id=\"ec-live-root\">" (:html rendered) "</div>"
-                              (or dock-div "")
-                              "<script src=\"/__live/client.js\"></script></body></html>")]
-                 (web/html conn doc)))))]
+                                    :else st)
+                                  rendered (render-page-with-style app-spec (:view next-st) (:locals next-st) (:me next-st)
+                                                                   {:params (:params next-st) :path (:path next-st) :query (:query next-st)})
+                                  dock-html (when devtools
+                                              (let [last-i (:last-intent next-st)
+                                                    n-spans (count (or (:spans next-st) []))
+                                                    tool-name (when (map? (:payload last-i)) (:tool (:payload last-i)))
+                                                    extra (when (and last-i (string? (get-in last-i [:payload :source])))
+                                                            (let [info (ec.code/analyze-source "playground.bl" (get-in last-i [:payload :source]))]
+                                                              (str " · ns=" (:ns info) " defs=" (count (:defs info)) " calls=" (count (:calls info)) " diag=" (count (:diagnostics info)))))]
+                                                (str "<span style='display:inline-block;width:7px;height:7px;border-radius:99px;background:#28775e;margin-right:6px'></span>"
+                                                     "<strong>enchant-native</strong>"
+                                                     (if last-i
+                                                       (str " · " (:name last-i) (when tool-name (str ":" tool-name)) " (" (:ms last-i) " ms)" extra " · spans=" n-spans)
+                                                       " · live WS connected"))))]
+                              [:push :text (ec.json/encode (cond-> {:kind "html" :html (:html rendered) :style (:style rendered)}
+                                                             dock-html (assoc :dock dock-html)))
+                               next-st]))))}))
+
+                 :else
+                 (let [eff-p (if (and (= p "/") (:home app-spec) (not= "/" (:home app-spec)))
+                               (:home app-spec)
+                               p)
+                       rmatch (find-route-match routes eff-p)
+                       view-fn (:view rmatch)
+                       rendered (if view-fn
+                                  (render-page-with-style app-spec view-fn {} me
+                                                          {:params (or (:params rmatch) {}) :path eff-p :query qparams})
+                                  {:html "<h1>Not Found</h1>" :style "" :style-html ""})
+                       dock-div (when devtools
+                                  "<div id=\"ec-dev-dock\" style=\"position:fixed;right:16px;bottom:16px;z-index:9999;background:#fffef9;color:#233b33;border:1px solid #dedfd5;border-radius:10px;padding:8px 12px;font:12px/1.4 ui-monospace,monospace;box-shadow:0 4px 14px rgba(0,0,0,.08)\"><span style='display:inline-block;width:7px;height:7px;border-radius:99px;background:#28775e;margin-right:6px'></span><strong>enchant-native</strong> · ready</div>")
+                       root-html (str "<div id=\"ec-live-root\">" (:html rendered) "</div>" (or dock-div "") "<script src=\"/__live/client.js\"></script>")
+                       doc (if shell-fn
+                             (shell-fn (or (:title app-spec) "Enchant Live") (:html rendered) (or (:style-html rendered) ""))
+                             (str "<!doctype html><html><head><meta charset=\"utf-8\">"
+                                  "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                                  "<title>" (or (:title app-spec) "Enchant Live") "</title>"
+                                  "<style id=\"ec-live-style\">" (:style rendered) "</style></head>"
+                                  "<body>" root-html "</body></html>"))]
+                   (web/html conn doc))))))
+         handler (if around-fn
+                   (fn [conn] (around-fn core-handler conn))
+                   core-handler)]
      (web/serve handler opts))))
 
 ;; ── Thin Adapter for Legacy `fjall/*` & `BeamLisp.Native.Datom.StoreFjall/*` ─
@@ -1619,15 +2011,46 @@
 (defn stats [h] (ec.store/stats h))
 
 (ns BeamLisp.Native.Datom.StoreFjall)
+(defn __nif_loaded__ [] true)
+(defn keycodec_batch [datoms taglists] (ec.store/keycodec-batch datoms taglists))
 (defn fjall_canonical_path [p] (ec.path/expand p))
-(defn fjall_open [dir] [:ok (ec.store/open dir)])
-(defn fjall_get [h k] [:ok (ec.store/get h k nil)])
+(defn fjall_open [dir] (ec.store/open dir))
+(defn fjall_write_admitted [_h] true)
+(defn fjall_get [h k] (ec.store/get h k nil))
 (defn fjall_put [h k v] (ec.store/put! h k v false) :ok)
 (defn fjall_delete [h k] (ec.store/delete! h k false) :ok)
-(defn fjall_cas [h k exp nv] [:ok (ec.store/cas! h k exp nv)])
+(defn fjall_cas [h k exp nv] (let [ok (ec.store/cas! h k exp nv)] (tuple ok (if ok nv (ec.store/get h k nil)))))
+(defn fjall_commit [h ops] (ec.store/commit! h ops false) :ok)
 (defn fjall_sync [h] (ec.store/sync! h) :ok)
-(defn fjall_count_range [h lo hi lim] [:ok (ec.store/count-range h lo hi lim)])
+(defn fjall_count_range [h lo hi lim]
+  (let [r (ec.store/count-range h lo hi lim)]
+    {:count (or (:count r) 0) :capped (boolean (:capped? r))}))
 (defn fjall_stats [h] (ec.store/stats h))
+(defn fjall_raw_page [h start after stop rows max-bytes]
+  (let [pg (ec.store/range-page h start after stop rows false max-bytes)]
+    (tuple (apply list (:entries pg)) (:last pg) (:done? pg) (:bytes pg))))
+(defn- decode-slot [raw]
+  (datom.value-codec/decode-slot raw))
+(defn fjall_resolve_chunk [h start after hi limit mode]
+  (let [mode-kw (if (tuple? mode) (elem mode 0) mode)
+        max-bytes (when (and (tuple? mode) (>= (erlang/tuple_size mode) 2)) (elem mode 1))
+        rev? (or (= mode-kw :datoms-reverse) (= mode-kw :datoms-data-reverse))
+        pairs? (or (= mode-kw :pairs) (= mode-kw :pairs-data))]
+    (ec.store/resolve-chunk h start after hi limit rev? pairs? max-bytes)))
+(defn fjall_generation_blob_open [_d] nil)
+(defn fjall_generation_blob_guard [_d] :ok)
+(defn fjall_generation_blob_writable [_g] true)
+(defn fjall_generation_blob_close [_g] :ok)
+(defn fjall_sync_directory [_d] :ok)
+(defn fjall_resolve_prefixes_data [h ranges] (fjall_resolve_prefixes h ranges))
+(defn fjall_resolve_prefixes [h ranges]
+  (ec.store/resolve-prefixes h ranges))
+(defn fjall_resolve_prefixes_data [h ranges] (fjall_resolve_prefixes h ranges))
+
+(ns BeamLisp.NamespaceInterface)
+(defn defining-heads []
+  {"def" "value" "defrecord" "record" "deftype" "type"
+   "defprotocol" "protocol" "defmulti" "multi" "defserver" "server"})
 
 (ns BeamLisp.Env)
 (defn lookup
@@ -1647,11 +2070,17 @@
 (defn hash-set [& xs] (set xs))
 
 (ns erlang)
-(defn list_to_binary [xs] (apply str xs))
-(defn binary_to_list [s] (ec.str/codepoints s))
+(defn list_to_binary [xs] (ec.bytes/from-iolist xs))
+(defn binary_to_list [s] (ec.bytes/to-list s))
 (defn atom_to_binary
-  ([a] (name a))
-  ([a _enc] (name a)))
+  ([a] (cond
+         (nil? a) "nil"
+         (= true a) "true"
+         (= false a) "false"
+         (keyword? a) (let [ns (namespace a)] (if ns (str ns "/" (name a)) (name a)))
+         :else (str a)))
+  ([a _enc] (atom_to_binary a)))
+(defn atom_to_list [a] (ec.bytes/to-list (atom_to_binary a)))
 (defn binary_to_atom
   ([s] (keyword s))
   ([s _enc] (keyword s)))
@@ -1668,35 +2097,70 @@
 (defmacro defnative [crate & sigs]
   (cons 'do
     (map (fn [sig]
-           (let [fn-name (first sig)]
-             (list 'defn fn-name '[& args]
-                   (list 'throw (list 'ex-info (str "native crate " crate "/" fn-name " not linked") {:crate crate :fn (str fn-name)})))))
+           (let [fn-name (first sig)
+                 sn (str fn-name)]
+             (cond
+               (and (= crate "datom_datalog") (= sn "dl-eval"))
+               (list 'defn fn-name '[rules idb edb q strat] '(ec.datalog/eval rules idb edb q strat))
+               (and (= crate "datom_datalog") (= sn "dl-eval-magic"))
+               (list 'defn fn-name '[rules idb edb q seed] '(ec.datalog/eval-magic rules idb edb q seed))
+               (and (= crate "datom_datalog") (= sn "dl-eval-incremental"))
+               (list 'defn fn-name '[rules idb edb-b new-edb q] '(ec.datalog/eval-incremental rules idb edb-b new-edb q))
+               :else
+               (list 'defn fn-name '[& args]
+                     (list 'throw (list 'ex-info (str "native crate " crate "/" fn-name " not linked") {:crate crate :fn sn}))))))
          sigs)))
 
 (ns Agent)
+(ec.table/new :__ec_agents__)
+(defn- opts-name [opts]
+  (cond
+    (map? opts) (:name opts)
+    (or (list? opts) (vector? opts) (seq? opts))
+    (some (fn [o] (when (and (tuple? o) (= :name (elem o 0))) (elem o 1))) opts)
+    :else nil))
 (defn start_link
-  ([f] [:ok (atom (f))])
+  ([f] (start_link f nil))
   ([f opts]
-   (let [a (atom (f))]
-     (when-let [nm (when (map? opts) (:name opts))]
-       (ec.table/put :__ec_persistent_term__ [:agent nm] a))
-     [:ok a])))
+   (let [nm (opts-name opts)
+         existing (when nm (ec.proc/whereis nm))]
+     (if existing
+       (tuple :error (tuple :already_started existing))
+       (let [a (atom (f))
+             pid (ec.proc/spawn (fn [] (receive [:__ec_agent_stop__] :ok)))]
+         (ec.table/put :__ec_agents__ pid a)
+         (when nm
+           (ec.proc/register nm pid)
+           (ec.table/put :__ec_agents__ nm a))
+         (tuple :ok pid))))))
 (defn start
-  ([f] (start_link f))
+  ([f] (start_link f nil))
   ([f opts] (start_link f opts)))
 (defn- resolve-agent [a]
-  (if (keyword? a)
-    (or (ec.table/get :__ec_persistent_term__ [:agent a] nil)
-        (let [na (atom {})] (ec.table/put :__ec_persistent_term__ [:agent a] na) na))
-    a))
+  (let [found (ec.table/get :__ec_agents__ a nil)]
+    (cond
+      found found
+      (keyword? a)
+      (let [na (atom {})]
+        (ec.table/put :__ec_agents__ a na)
+        na)
+      :else a)))
 (defn get [a f & _rest] (f @(resolve-agent a)))
 (defn update [a f & _rest] (swap! (resolve-agent a) f) :ok)
 (defn get_and_update [a f & _rest]
   (let [cell (resolve-agent a)
-        [ret next-st] (f @cell)]
+        res (f @cell)
+        ret (if (tuple? res) (elem res 0) (first res))
+        next-st (if (tuple? res) (elem res 1) (second res))]
     (reset! cell next-st)
     ret))
-(defn stop [_a] :ok)
+(defn stop [a & _rest]
+  (let [pid (if (keyword? a) (ec.proc/whereis a) a)]
+    (when pid
+      (ec.proc/send pid [:__ec_agent_stop__])
+      (ec.table/delete :__ec_agents__ pid))
+    (when (keyword? a) (ec.table/delete :__ec_agents__ a))
+    :ok))
 
 (ns queue)
 (defn new [] [])
@@ -1728,8 +2192,8 @@
   (let [c @cell]
     (if (= expected-ver (:ver c))
       (do (reset! cell (assoc c :ver (inc (:ver c)) :val next-val))
-          (tuple :ok (inc (:ver c)) next-val))
-      (tuple :conflict (:ver c) (:val c)))))
+          :ok)
+      :retry)))
 (defn id [cell] (if (map? @cell) (:id @cell) 0))
 (defn stats [] {:refs 0})
 
@@ -1783,6 +2247,12 @@
                 (not (some (fn [o] (and (tuple? o) (= :padding (elem o 0)) (= false (elem o 1)))) opts))
                 :else true)]
      (ec.crypto/b64url-encode data pad?))))
+(defn url_decode64!
+  ([s] (ec.crypto/b64url-decode s))
+  ([s _opts] (ec.crypto/b64url-decode s)))
+(defn url_decode64
+  ([s] (try (tuple :ok (ec.crypto/b64url-decode s)) (catch _ :error)))
+  ([s _opts] (try (tuple :ok (ec.crypto/b64url-decode s)) (catch _ :error))))
 
 (ns binary)
 (defn encode_hex
@@ -1830,15 +2300,31 @@
 
 (ns Map)
 (defn get
-  ([m k] (clojure.core/get m k nil))
-  ([m k default] (clojure.core/get m k default)))
+  ([m k] (ec.core/map-get m k nil))
+  ([m k default] (ec.core/map-get m k default)))
 (defn put [m k v] (assoc (or m {}) k v))
 
 (ns Plug.Conn)
 (defn get_peer_data [_conn]
   {:address (tuple 127 0 0 1) :port 0 :ssl_cert nil})
+(defn get_req_header [conn k]
+  (let [lk (ec.str/downcase (str k))
+        hdrs (or (:headers conn) (:req_headers conn) {})
+        v (if (map? hdrs)
+            (get hdrs lk)
+            (some (fn [p] (when (= (ec.str/downcase (str (elem p 0))) lk) (elem p 1))) hdrs))]
+    (if (nil? v) (list) (if (list? v) v (list (str v))))))
 (defn delete_req_header [conn k]
   (update conn :headers dissoc (ec.str/downcase (str k))))
+(defn put_resp_header [conn k v]
+  (assoc-in conn [:resp_headers (ec.str/downcase (str k))] (str v)))
+(defn put_resp_content_type [conn ct]
+  (put_resp_header conn "content-type" ct))
+(defn send_resp [conn status body]
+  (assoc conn :status status :resp_body (str body) :state :sent :halted true))
+(defn halt [conn] (assoc conn :halted true))
+(defn assign [conn k v] (assoc-in conn [:assigns k] v))
+(defn fetch_query_params [conn] conn)
 
 (ns Plug.Static)
 (defn init [opts]
@@ -2004,7 +2490,12 @@
   (list* 'proc.server/defserver name clauses))
 
 (ns BeamLisp.Reader)
-(defn read_string [s] (ec.edn/read-string (str s)))
+(defn read_string
+  ([s] (apply list (ec.edn/read-string-all (str s))))
+  ([s _file] (apply list (ec.edn/read-string-all (str s)))))
+(defn read_all
+  ([s] (apply list (ec.edn/read-string-all (str s))))
+  ([s _file] (apply list (ec.edn/read-string-all (str s)))))
 
 (ns erlang)
 (defn tuple_to_list [t]
@@ -2076,7 +2567,7 @@
 (defn info [ref] {:size (count @ref) :memory (* 8 (count @ref))})
 
 (ns BeamLisp.Env)
-(defn assert_execution_context! [& _args] :ok)
+(defn assert_execution_context! [& _args] nil)
 (defn intern
   ([ns-name var-name val] (ec.table/put :__ec_persistent_term__ [:intern (str ns-name) (str var-name)] val) val))
 (defn convey [f] (fn [thunk] (f thunk)))
@@ -2093,3 +2584,739 @@
     (fn [& args]
       (let [f (ec.ns/peek ns-s fn-s)]
         (if (fn? f) (apply f args) nil)))))
+
+;; ============================================================================
+;; 10. Wave 3 — Datom Engine, Agent Registry & LiveView Adapters
+;; ============================================================================
+
+(ns BeamLisp.Loader.Server)
+(defn worker_call [f] (f (fn [g] g)))
+
+(ns BeamLisp.Env)
+(defn ns_ready_in? [_scopes ns-name] (ec.sys/loaded-ns? (str ns-name)))
+(defn load_sdk_library! [ns-name] (ec.sys/ensure-loaded (str ns-name)))
+
+(ns BeamLisp.Ns.Rt)
+(defn unwrap-meta [x] x)
+
+;; ── Wave 3 Datom Host & Runtime Adapters ───────────────────────────────────
+
+(ns BeamLisp.Ns.Rt)
+(defn decimal? [x] (ec.core/decimal? x))
+(defn invocable? [x] (ec.core/ifn? x))
+(defn invoke [f args] (apply f args))
+(defn semantic-key [x] x)
+(defn k-reduce
+  ([f init coll]
+   (loop [xs (seq coll) acc init]
+     (if (nil? xs)
+       acc
+       (let [nxt (f acc (first xs))]
+         (if (reduced? nxt)
+           (unreduced nxt)
+           (recur (next xs) nxt))))))
+  ([f init coll _policy] (k-reduce f init coll))
+  ([f init coll _policy _mode] (k-reduce f init coll)))
+
+(ns BeamLisp.CompilerData)
+(defn check_closed_etf! [x] x)
+(defn check_first_order! ([x] x) ([x _opts] x))
+(defn check_persisted_data! [x] x)
+
+(ns BeamLisp.Record)
+(defn persisted_record? [x] (record? x))
+
+(ns BeamLisp.Execution)
+(defn observe [_kind _meta f] (if (fn? f) (f) f))
+
+(ns BeamLisp.Env)
+(defn env_id [] 1)
+(defn publication_epoch [] 1)
+(defn code_lease_active? [] false)
+(defn ns_ready? [ns-name] (ec.sys/loaded-ns? (str ns-name)))
+(defn source_data_decode_required? [] false)
+(defn decode_data_term! [x] (ec.bytes/term-decode x))
+(defn with_generation_lock [_id f] (f))
+(defn with_owned_code_execution ([f] (f)) ([_ f] (f)) ([_ _ f] (f)))
+(defn with_owned_generation_execution ([f] (f)) ([_ f] (f)) ([_ _ f] (f)))
+(defn retain_code! [& _args] :ok)
+(defn release_code! [& _args] :ok)
+(defn run_code! [_m f] (f))
+(defn fetch_exact! [ns-name var-name] (ec.ns/fetch (str ns-name) (str var-name)))
+(def ^:private __core_ops
+  {"=" = "not=" not= "<" < "<=" <= ">" > ">=" >=
+   "+" + "-" - "*" * "/" / "quot" quot "rem" rem
+   "inc" inc "dec" dec "min" min "max" max "abs" abs
+   "not" not "nil?" nil? "some?" some? "number?" number?
+   "int?" int? "integer?" integer? "string?" string? "keyword?" keyword?
+   "symbol?" symbol? "boolean" boolean "boolean?" boolean?
+   "str" str "name" name "namespace" namespace "count" count "empty?" empty?
+   "contains?" contains? "get" get "nth" nth "first" first "second" second "last" last
+   "re-find" (fn [re s] (ec.re/find re s)) "re-matches" (fn [re s] (ec.re/match? re s))})
+(defn source_public_fetch [ns-name var-name]
+  (let [vn (str var-name)
+        ns (str ns-name)]
+    (cond
+      (ec.str/contains? vn "/")
+      (let [parts (ec.str/split vn "/")
+            qns (first parts)
+            qfn (second parts)]
+        (if (ec.ns/has-var? qns qfn)
+          [:ok (ec.ns/fetch qns qfn)]
+          :error))
+      (ec.ns/has-var? ns vn) [:ok (ec.ns/fetch ns vn)]
+      (contains? __core_ops vn) [:ok (get __core_ops vn)]
+      (ec.ns/has-var? "ec.core" vn) [:ok (ec.ns/fetch "ec.core" vn)]
+      (ec.ns/has-var? "core" vn) [:ok (ec.ns/fetch "core" vn)]
+      :else :error)))
+(defn source_execution_observation! [& _args] {:ok true})
+(defn begin_native_command_boundary! [& _args] :ok)
+(defn end_native_command_boundary! [& _args] :ok)
+(defn assert_native_command_context! [& _args] :ok)
+(defn assert_native_command_turn! [& _args] :ok)
+(defn assert_native_command_bootstrap_context! [& _args] :ok)
+(defn assert_native_command_census_context! [& _args] :ok)
+(defn assert_native_command_retirement_context! [& _args] :ok)
+(defn assert_native_command_callback_inactive! [& _args] :ok)
+(defn assert_native_framework_execution! [& _args] :ok)
+(defn native_command_critical_active? [& _args] false)
+(defn with_native_command_callback! ([f] (f)) ([_opts f] (f)))
+(defn register_native_command! [& _args] :ok)
+(defn dispatch_native_command! [& _args] :legacy)
+(defn retire_native_command! [& _args] :ok)
+(defn refresh_native_command_cells! [& _args] :ok)
+(defn native_command_evidence! [& _args] {:ok true})
+(defn native_command_retirement_blocker! [& _args] nil)
+(defn native_command_unknown! [& _args] :ok)
+(defn native_process_start_evidence! [& _args] {:ok true})
+(defn namespace_generations ([] {}) ([_x] {}))
+
+(ns Code)
+(defn ensure_loaded? [m]
+  (or (ec.sys/loaded-ns? (str m))
+      (try (ec.sys/ensure-loaded (str m)) true (catch _ false))))
+
+(ns String)
+(defn valid? [s] (ec.bytes/valid-utf8? s))
+
+(ns Map)
+(defn merge [a b] (ec.core/map-merge (or a {}) (or b {})))
+
+(ns binary)
+(defn at [b pos] (ec.bytes/at b pos))
+(defn copy
+  ([b] (ec.bytes/copy b 1))
+  ([b n] (ec.bytes/copy b n)))
+(defn part
+  ([b pos len] (ec.str/binary-part b pos len))
+  ([b pos-len] (ec.str/binary-part b (elem pos-len 0) (elem pos-len 1))))
+(defn encode_unsigned
+  ([n] (ec.bytes/encode-unsigned n :big))
+  ([n endian] (ec.bytes/encode-unsigned n endian)))
+(defn decode_unsigned
+  ([b] (ec.bytes/decode-unsigned b :big))
+  ([b endian] (ec.bytes/decode-unsigned b endian)))
+(defn decode_hex [s] (ec.bytes/hex-decode s))
+(defn replace
+  ([subject pat rep] (ec.str/replace subject pat rep false))
+  ([subject pat rep opts]
+   (let [global? (and (or (list? opts) (vector? opts) (seq? opts))
+                      (some #(= :global %) opts))]
+     (ec.str/replace subject pat rep (boolean global?)))))
+
+(ns lists)
+(defn append
+  ([xs] (apply list (apply concat xs)))
+  ([a b] (apply list (concat a b))))
+(defn sort
+  ([xs] (apply list (ec.core/seq-sort xs)))
+  ([f xs] (apply list (ec.core/seq-sort f xs))))
+
+(ns maps)
+(defn new [] {})
+(defn get
+  ([k m] (ec.core/map-get m k))
+  ([k m default] (ec.core/map-get m k default)))
+(defn put [k v m] (assoc (or m {}) k v))
+(defn remove [k m] (ec.map/dissoc (or m {}) k))
+(defn is_key [k m] (contains? (or m {}) k))
+(defn keys [m] (apply list (ec.core/map-keys (or m {}))))
+(defn to_list [m] (apply list (map (fn [[k v]] (tuple k v)) (seq (or m {})))))
+(defn from_list [xs]
+  (reduce (fn [acc pair]
+            (assoc acc (if (tuple? pair) (elem pair 0) (first pair))
+                       (if (tuple? pair) (elem pair 1) (second pair))))
+          {} xs))
+(defn iterator [m] (to_list m))
+(defn next [it]
+  (if (empty? it)
+    :none
+    (let [pair (first it)]
+      (tuple (elem pair 0) (elem pair 1) (rest it)))))
+
+(ns erlang)
+(defn node ([] :enchant_native@local) ([_x] :enchant_native@local))
+(defn universaltime [] (calendar/universal_time))
+(defn garbage_collect [& _args] true)
+(defn yield [] true)
+(defn erase
+  ([] :ok)
+  ([k] (ec.proc/pdict-delete k)))
+(defn external_size [x] (count (str x)))
+(defn process_info [_pid item]
+  (case item
+    :memory (tuple :memory 4096)
+    :message_queue_len (tuple :message_queue_len 0)
+    :status (tuple :status :running)
+    :undefined))
+(defn fun_info ([_f] (list (tuple :type :local) (tuple :arity 1))) ([_f item] (tuple item (case item :module :ec_native :arity 1 :type :local nil))))
+(defn alias [& _opts] (ec.proc/make-ref))
+(defn unalias [_ref] true)
+(defn spawn_monitor [f]
+  (let [p (ec.proc/spawn f)
+        r (ec.proc/monitor p)]
+    (tuple p r)))
+(defn term_to_binary [x & _opts] (ec.bytes/term-encode x))
+(defn binary_to_term [b & _opts] (ec.bytes/term-decode b))
+(defn system_time
+  ([] (ec.time/unix-now :nanosecond))
+  ([unit] (ec.time/unix-now unit)))
+(defn iolist_to_binary [x] (ec.bytes/from-iolist x))
+
+(ns GenServer)
+(defn stop [_s & _rest] :ok)
+
+(ns erlang)
+(defn whereis [nm]
+  (or (ec.proc/whereis nm)
+      (ec.table/get :__ec_persistent_term__ [:agent nm] nil)
+      :undefined))
+
+(ns string)
+(defn split
+  ([s pat]
+   (let [idx (ec.str/index-of (str s) (str pat))]
+     (if (nil? idx)
+       (list (str s))
+       (list (ec.str/subs (str s) 0 idx) (ec.str/subs (str s) (+ idx (count (str pat))))))))
+  ([s pat where]
+   (if (= where :all)
+     (apply list (ec.str/split (str s) (str pat)))
+     (split s pat))))
+(defn trim [s & _rest] (ec.str/trim (str s)))
+(defn lowercase [s] (ec.str/downcase (str s)))
+(defn uppercase [s] (ec.str/upcase (str s)))
+(defn length [s] (ec.str/length (str s)))
+(defn find [s pat & _rest]
+  (let [idx (ec.str/index-of (str s) (str pat))]
+    (if (nil? idx) :nomatch (ec.str/subs (str s) idx))))
+
+(ns string)
+(defn slice
+  ([s start] (ec.str/subs (str s) start))
+  ([s start len] (ec.str/slice (str s) start len)))
+(defn replace
+  ([s pat rep] (ec.str/replace (str s) (str pat) (str rep) false))
+  ([s pat rep where] (ec.str/replace (str s) (str pat) (str rep) (= where :all))))
+
+(ns lists)
+(defn join [sep xs] (apply list (interpose sep xs)))
+(defn flatten [xs] (apply list (flatten xs)))
+(defn usort [xs] (apply list (distinct (ec.core/seq-sort xs))))
+(defn member [x xs] (boolean (some #(= % x) xs)))
+(defn nth [n xs] (nth (vec xs) (dec n)))
+(defn foldl [f acc xs] (reduce (fn [a x] (f x a)) acc xs))
+(defn map [f xs] (apply list (ec.core/seq-map f xs)))
+(defn filter [f xs] (apply list (ec.core/seq-filter f xs)))
+(defn any [f xs] (boolean (some f xs)))
+(defn all [f xs] (every? f xs))
+(defn keyfind [k n xs]
+  (or (some (fn [t] (when (and (tuple? t) (= (elem t (dec n)) k)) t)) xs)
+      false))
+
+(ns ets)
+(defn- unwrap-const [x]
+  (if (and (tuple? x) (= 2 (erlang/tuple_size x)) (= :const (elem x 0)))
+    (elem x 1)
+    x))
+(defn select_replace [tab spec]
+  (let [clause (erlang/hd spec)
+        guards (elem clause 1)
+        body (erlang/hd (elem clause 2))
+        ;; Extract {:const key} and {:const current} from guards when present
+        eq-guards (filter (fn [g] (and (tuple? g) (= :"=:=" (elem g 0)))) guards)
+        k-g (some (fn [g] (when (= :"$1" (elem g 1)) (unwrap-const (elem g 2)))) eq-guards)
+        v-g (some (fn [g] (when (= :"$2" (elem g 1)) (unwrap-const (elem g 2)))) eq-guards)
+        rep-tup (if (and (tuple? body) (= 1 (erlang/tuple_size body))) (elem body 0) body)
+        new-v (when (and (tuple? rep-tup) (>= (erlang/tuple_size rep-tup) 2)) (unwrap-const (elem rep-tup 1)))]
+    (if (some? k-g)
+      (let [cur (ec.table/get tab k-g :__ets_miss__)
+            cur-v (if (tuple? cur) (elem cur 1) cur)]
+        (if (and (not= cur :__ets_miss__) (or (nil? v-g) (= cur-v v-g)))
+          (do (ec.table/put tab k-g (tuple k-g new-v)) 1)
+          0))
+      0)))
+(defn select_delete [tab spec]
+  (let [clause (erlang/hd spec)
+        pat (elem clause 0)
+        want-arity (when (tuple? pat) (erlang/tuple_size pat))
+        rows (ec.table/entries tab)]
+    (reduce (fn [cnt pair]
+              (let [k (elem pair 0) v (elem pair 1)]
+                (if (or (nil? want-arity) (and (tuple? v) (= want-arity (erlang/tuple_size v))))
+                  (do (ec.table/delete tab k) (inc cnt))
+                  cnt)))
+            0 rows)))
+(defn match_delete [tab pat] (select_delete tab (list (tuple pat '() '(true)))))
+(defn select [tab _spec] (tab2list tab))
+
+(ns erlang)
+(defn map_size [m] (if (map? m) (count m) 0))
+
+(ns erlang)
+(defn function_exported [m f _arity]
+  (let [ms (name m)
+        clean (if (ec.str/starts-with? ms "Elixir.") (ec.str/subs ms 7) ms)]
+    (ec.ns/has-var? clean (name f))))
+
+(ns Atom)
+(defn to_string [a] (erlang/atom_to_binary a :utf8))
+
+(ns erlang)
+(defn nodes ([] (list)) ([_t] (list)))
+
+(ns clojure.edn)
+(defn read-string-all [s] (ec.edn/read-string-all s))
+
+(ns core)
+(defn sorted-map-of [entries] (into {} entries))
+(defn sorted-set-of [xs] (set xs))
+
+(ns BeamLisp.Env)
+(def ^:private __own_store (ec.table/new :ec_beam_lisp_env_own))
+(defn lookup_own [k]
+  (let [v (ec.table/get __own_store k :__not_found__)]
+    (if (= v :__not_found__) :error (tuple :ok v))))
+(defn put_key
+  ([k v] (ec.table/put __own_store k v) :ok)
+  ([_env k v] (ec.table/put __own_store k v) :ok))
+(defn with_scope_commit [_env f] (f))
+
+(ns code)
+(defn ensure_loaded [m] (if (= m :Elixir.BeamLisp.Native.Datom.StoreFjall) (tuple :module m) (tuple :error :nofile)))
+
+(ns global)
+(def ^:private __gnames (ec.table/new :__ec_global_names__))
+(defn set_lock [& _] true)
+(defn del_lock [& _] true)
+(defn whereis_name [k]
+  (let [p (ec.table/get __gnames k :undefined)]
+    (if (and (not= p :undefined) (ec.proc/alive? p)) p :undefined)))
+(defn register_name [k pid]
+  (let [cur (whereis_name k)]
+    (if (= cur :undefined)
+      (do (ec.table/put __gnames k pid) :yes)
+      :no)))
+(defn unregister_name [k] (ec.table/delete __gnames k) :ok)
+
+(ns Process)
+(defn register [pid nm] (ec.proc/register nm pid) true)
+(defn unregister [nm] (ec.proc/unregister nm) true)
+(defn whereis [nm] (let [p (ec.proc/whereis nm)] (if (nil? p) nil p)))
+
+(ns httpc)
+(defn request
+  ([url] (request :get (tuple url (list)) (list) (list)))
+  ([method req _http-opts _opts]
+   (try
+     (let [url (str (elem req 0))
+           m-str (ec.str/upcase (name method))
+           body (when (>= (erlang/tuple_size req) 4) (elem req 3))
+           res (ec.http/request {:method m-str :url url :body (or body "") :headers {}})
+           st (or (:status res) 200)
+           rb (or (:body res) "")]
+       (tuple :ok (tuple (tuple "HTTP/1.1" st "OK") (list) rb)))
+     (catch e (tuple :error e)))))
+
+(ns BeamLisp)
+(defn cwd [] (File/cwd!))
+
+(ns BeamLisp.SourceGraph)
+(defn header [src]
+  (let [info (ec.code/analyze-source "src.bl" (str src))]
+    [(:ns info) (vec (or (:requires info) []))]))
+(defn header* [src] (header src))
+(defn cycles [_ks _m] [])
+
+(ns unicode)
+(defn characters_to_list [s & _opts] (String/to_charlist (str s)))
+(defn characters_to_binary [x & _opts] (ec.str/from-unicode x))
+(defn characters_to_nfd_binary [s] (str s))
+(defn characters_to_nfc_binary [s] (str s))
+
+(ns Enum)
+(defn map [coll f] (apply list (core/map f coll)))
+(defn filter [coll pred] (apply list (core/filter pred coll)))
+(defn reject [coll pred] (apply list (core/remove pred coll)))
+(defn reduce
+  ([coll f] (core/reduce (fn [a x] (f x a)) coll))
+  ([coll acc f] (core/reduce (fn [a x] (f x a)) acc coll)))
+(defn each [coll f] (doseq [x coll] (f x)) :ok)
+(defn any?
+  ([coll] (boolean (some identity coll)))
+  ([coll pred] (boolean (some pred coll))))
+(defn all?
+  ([coll] (every? identity coll))
+  ([coll pred] (every? pred coll)))
+(defn count [coll] (core/count coll))
+(defn empty? [coll] (core/empty? coll))
+(defn member? [coll x] (boolean (some #(= % x) coll)))
+(defn find
+  ([coll pred] (some #(when (pred %) %) coll))
+  ([coll default pred] (let [r (some #(when (pred %) %) coll)] (if (nil? r) default r))))
+(defn uniq [coll] (apply list (distinct coll)))
+(defn sort
+  ([coll] (apply list (core/sort coll)))
+  ([coll cmp] (apply list (core/sort cmp coll))))
+(defn reverse [coll] (apply list (core/reverse coll)))
+(defn take [coll n] (apply list (core/take n coll)))
+(defn drop [coll n] (apply list (core/drop n coll)))
+(defn at
+  ([coll i] (nth coll i nil))
+  ([coll i default] (nth coll i default)))
+(defn flat_map [coll f] (apply list (mapcat f coll)))
+(defn with_index
+  ([coll] (with_index coll 0))
+  ([coll offset] (apply list (map-indexed (fn [i x] (tuple x (+ offset i))) coll))))
+(defn into [coll target] (core/into target coll))
+(defn to_list [coll] (apply list coll))
+
+(ns BeamLisp.Env)
+(defn isolated ([f] (f)) ([_opts f] (f)))
+(defn fork ([] 1) ([_p] 1) ([_p _opts] 1))
+(defn with_env [_e f] (f))
+(defn destroy [_e] :ok)
+(defn match [_pat] (list))
+(defn caps ([] :all) ([_e] :all))
+(defn allowed? ([_m] true) ([_e _m] true))
+
+(ns BeamLisp.Loader)
+(defn source_relatives [ns]
+  (let [base (ec.str/replace (str ns) "." "/")
+        alt (ec.str/replace base "-" "_")]
+    (apply list (distinct [(str base ".bl") (str alt ".bl") (str base ".bl.org") (str alt ".bl.org") (str base ".ec")]))))
+(defn search_dirs [] (apply list (ec.sys/load-paths)))
+(defn read_source [path] (File/read! path))
+
+(ns BeamLisp.AOTCache)
+(defn compiler_key [] "enchant-native-1")
+
+(ns persistent_term)
+(def ^:private __pt (ec.table/new :ec_persistent_term))
+(defn put [k v] (ec.table/put __pt k v) :ok)
+(defn get
+  ([k]
+   (let [v (ec.table/get __pt k :__pt_missing__)]
+     (if (= v :__pt_missing__)
+       (throw (ex-info (str "persistent_term badarg: " k) {}))
+       v)))
+  ([k default]
+   (let [v (ec.table/get __pt k :__pt_missing__)]
+     (if (= v :__pt_missing__) default v))))
+(defn erase [k] (ec.table/delete __pt k) true)
+
+(ns ThousandIsland)
+(defn listener_info [srv]
+  (let [p (if (map? srv) (:port srv) (ec.http/server-port srv))]
+    (tuple :ok (tuple (tuple 127 0 0 1) p))))
+
+(ns Supervisor)
+(defn stop [pid & _opts]
+  (try (ec.http/stop! (if (tuple? pid) (elem pid 1) pid)) (catch _ nil))
+  :ok)
+
+(ns atomics)
+(defn new [sz _opts]
+  (let [t (ec.table/new-anon)]
+    (dotimes [i sz] (ec.table/put t (inc i) 0))
+    t))
+(defn get [ref ix] (or (ec.table/get ref ix 0) 0))
+(defn put [ref ix v] (ec.table/put ref ix v) :ok)
+(defn add [ref ix incr] (ec.table/put ref ix (+ (get ref ix) incr)) :ok)
+(defn add_get [ref ix incr] (let [nv (+ (get ref ix) incr)] (ec.table/put ref ix nv) nv))
+(defn sub [ref ix decr] (add ref ix (- 0 decr)))
+(defn sub_get [ref ix decr] (add_get ref ix (- 0 decr)))
+(defn exchange [ref ix nv] (let [old (get ref ix)] (ec.table/put ref ix nv) old))
+(defn compare_exchange [ref ix exp nv]
+  (let [cur (get ref ix)]
+    (if (= cur exp) (do (ec.table/put ref ix nv) :ok) cur)))
+
+(ns logger)
+(defn remove_handler [_id] :ok)
+(defn add_handler [_id _mod _cfg] :ok)
+(defn set_primary_config [& _] :ok)
+(defn set_handler_config [& _] :ok)
+(defn get_handler_config [_id] (tuple :error :not_found))
+(defn get_primary_config [] {})
+(defn add_primary_filter [_id _f] :ok)
+(defn remove_primary_filter [_id] :ok)
+
+(ns logger)
+(defn get_handler_ids [] (list))
+
+
+(ns Port)
+(defn info
+  ([p] (when (erlang/is_port p) (list (tuple :name "port"))))
+  ([p _item] (when (erlang/is_port p) (tuple :name "port"))))
+(defn close [p] (ec.proc/port-close p) true)
+(defn command [p data] (erlang/port_command p data))
+
+(ns BeamLisp.Env)
+(defn selected_execution_graph_id [] nil)
+(defn selected_execution_graph_field [_f] nil)
+(defn executing_generation? [] false)
+(defn source_execution_active? [] false)
+(defn source_critical_target? [& _] false)
+(defn execution_origin [] nil)
+
+(ns global)
+(defn trans ([_id f] (f)) ([_id f _nodes] (f)) ([_id f _nodes _retries] (f)))
+
+
+(ns Base)
+(defn decode16
+  ([s] (decode16 s nil))
+  ([s _opts]
+   (let [t (ec.str/trim (str s))]
+     (if (and (even? (count t)) (ec.re/match? "^[0-9a-fA-F]*$" t))
+       (tuple :ok (ec.bytes/hex-decode t))
+       :error))))
+(defn decode16!
+  ([s] (decode16! s nil))
+  ([s opts]
+   (let [r (decode16 s opts)]
+     (if (and (tuple? r) (= :ok (elem r 0))) (elem r 1) (throw (ex-info "Base.decode16!: invalid hex" {}))))))
+
+(ns crypto)
+(defn generate_key
+  ([_alg _params] (ec.crypto/ed25519-keypair nil))
+  ([_alg _params priv] (ec.crypto/ed25519-keypair priv)))
+(defn sign [_alg _digest msg key]
+  (let [seed (if (seq? key) (first key) key)]
+    (ec.crypto/ed25519-sign msg seed)))
+(defn verify [_alg _digest msg sig key]
+  (let [pk (if (seq? key) (first key) key)]
+    (ec.crypto/ed25519-verify msg sig pk)))
+(defn mac [_type _sub key data]
+  (ec.crypto/hmac-sha256 key data))
+(defn hash_equals [a b] (ec.crypto/ct-eq a b))
+
+
+(ns ec.core)
+(defn tree-seq [branch? children root]
+  (if (branch? root)
+    (cons root (mapcat (fn [c] (tree-seq branch? children c)) (children root)))
+    (list root)))
+
+(ns reload.state)
+(def ^:private __rs_tbl (ec.table/new :__ec_reload_state__))
+(defn get
+  ([key] (get key nil))
+  ([key default]
+   (let [v (ec.table/get __rs_tbl key :__rs_missing__)]
+     (if (= v :__rs_missing__) default
+       (if (atom? v) @v v)))))
+(defn cell! [key initial]
+  (let [v (ec.table/get __rs_tbl key :__rs_missing__)]
+    (cond
+      (atom? v) v
+      (not= v :__rs_missing__)
+      (throw (ex-info "Runtime cell has a different value" {:kind :invalid-runtime-cell :resource key}))
+      :else
+      (let [c (atom initial)]
+        (ec.table/put __rs_tbl key c)
+        c))))
+(defn put! [key value]
+  (let [v (ec.table/get __rs_tbl key :__rs_missing__)]
+    (if (atom? v)
+      (reset! v value)
+      (do (ec.table/put __rs_tbl key value) value))))
+(defn bind! [cells]
+  (doseq [[k v] cells]
+    (ec.table/put __rs_tbl k v))
+  :ok)
+(defn get-and-update! [key initial action]
+  (let [cell (cell! key initial)]
+    (loop []
+      (let [before @cell
+            outcome (action before)
+            res (elem outcome 0)
+            after (elem outcome 1)]
+        (if (compare-and-set! cell before after) res (recur))))))
+(defn- local-key [key] (tuple :reload.state/local key))
+(defn local
+  ([key] (local key nil))
+  ([key default]
+   (let [entry (erlang/get (local-key key))]
+     (if (= :undefined entry) default (elem entry 0)))))
+(defn with-local [key value action]
+  (let [address (local-key key)
+        prior (erlang/put address (tuple value))]
+    (try (action)
+      (finally
+        (if (= :undefined prior) (erlang/erase address) (erlang/put address prior))))))
+
+
+(ns zlib)
+(defn compress [b] (ec.bytes/zlib-compress b))
+(defn uncompress [b] (ec.bytes/zlib-uncompress b))
+(defn gzip [b] (ec.bytes/gzip b))
+(defn gunzip [b] (ec.bytes/gunzip b))
+
+
+(ns proc.super)
+(defmacro defsupervisor [name & clauses]
+  (let [child-forms (vec (keep (fn [cl]
+                                 (when (and (or (list? cl) (seq? cl)) (= 'child (first cl)))
+                                   (let [id (second cl)
+                                         target (nth cl 2)
+                                         cargs (vec (drop 3 cl))]
+                                     {:id id :target target :args cargs})))
+                               clauses))]
+    (list 'def name
+          {:__ec_supervisor__ true
+           :name (str name)
+           :children (list 'fn [] child-forms)})))
+(defn children [s]
+  (or (ec.table/get :__ec_sup_children__ s nil) []))
+(defn child-of [s id]
+  (when-let [c (first (filter (fn [x] (= id (:id x))) (children s)))]
+    (:pid c)))
+(defn restart [s _id] :ok)
+
+
+(ns string)
+(defn to_integer [s]
+  (let [txt (if (string? s) s (ec.str/from-unicode s))
+        r (ec.str/parse-int txt)]
+    (if (tuple? r) r (tuple :error :no_integer))))
+(defn trim [s] (ec.str/trim (str s)))
+(defn lowercase [s] (ec.str/downcase (str s)))
+(defn uppercase [s] (ec.str/upcase (str s)))
+
+(ns erlang)
+(defn is_map_key [k m] (and (map? m) (contains? m k)))
+(defn map_get [k m] (get m k))
+
+(ns BeamLisp.Env)
+(defn adopt_sdk_runtime! [& _args] :ok)
+
+(ns BeamLisp.Env)
+(defn adopt_framework! [& _args] :ok)
+(defn adopt_runtime_floor! [& _args] :ok)
+
+(ns BeamLisp.Loader.Server)
+(defn run
+  ([f] (f))
+  ([f _timeout] (f)))
+(defn worker_call
+  ([f] (f (fn [g] g)))
+  ([_lane f] (f (fn [g] g)))
+  ([_lane f _timeout] (f (fn [g] g))))
+(defn lane [_r] nil)
+(defn lanes [] {})
+(defn stop_lane [_r] :ok)
+(defn start_link [& _] (tuple :ok (ec.proc/self)))
+
+(ns erlang)
+(defn system_info [k]
+  (case k
+    :schedulers_online 4
+    :schedulers 4
+    :logical_processors 4
+    :logical_processors_online 4
+    :wordsize 8
+    :otp_release "27"
+    :system_architecture "x86_64-pc-linux-gnu"
+    :process_count 32
+    :port_count 4
+    :atom_count 1024
+    :atom_limit 1048576
+    4))
+
+
+(ns Date)
+(defn- floor-div [a b]
+  (let [q (quot a b) r (rem a b)]
+    (if (and (not= r 0) (or (and (< a 0) (> b 0)) (and (> a 0) (< b 0)))) (dec q) q)))
+(defn- civil-from-unix-days [z0]
+  ;; Howard Hinnant civil_from_days: Unix epoch day 0 = 1970-01-01
+  (let [z (+ z0 719468)
+        era (floor-div z 146097)
+        doe (- z (* era 146097))
+        yoe (quot (- doe (quot doe 1460) (- (quot doe 36524)) (quot doe 146096)) 365)
+        y (+ yoe (* era 400))
+        doy (- doe (+ (* 365 yoe) (quot yoe 4) (- (quot yoe 100))))
+        mp (quot (+ (* 5 doy) 2) 153)
+        d (+ (- doy (quot (+ (* 153 mp) 2) 5)) 1)
+        m (if (< mp 10) (+ mp 3) (- mp 9))
+        yr (if (<= m 2) (inc y) y)]
+    {:__struct__ :Elixir.Date :year yr :month m :day d}))
+(defn- unix-days-from-civil [y0 m0 d]
+  (let [y (if (<= m0 2) (dec y0) y0)
+        era (floor-div y 400)
+        yoe (- y (* era 400))
+        mp (if (> m0 2) (- m0 3) (+ m0 9))
+        doy (+ (quot (+ (* 153 mp) 2) 5) (dec d))
+        doe (+ (* yoe 365) (quot yoe 4) (- (quot yoe 100)) doy)]
+    (- (+ (* era 146097) doe) 719468)))
+(defn new! [y m d] {:__struct__ :Elixir.Date :year y :month m :day d})
+(defn from_gregorian_days [gdays] (civil-from-unix-days (- gdays 719528)))
+(defn to_gregorian_days [d] (+ (unix-days-from-civil (:year d) (:month d) (:day d)) 719528))
+(defn utc_today [] (civil-from-unix-days (floor-div (erlang/system_time :millisecond) 86400000)))
+(defn add [d n] (civil-from-unix-days (+ (unix-days-from-civil (:year d) (:month d) (:day d)) n)))
+(defn diff [a b] (- (to_gregorian_days a) (to_gregorian_days b)))
+(defn- pad2 [n] (if (< n 10) (str "0" n) (str n)))
+(defn- pad4 [n] (let [s (str n)] (cond (>= (count s) 4) s (= (count s) 3) (str "0" s) (= (count s) 2) (str "00" s) :else (str "000" s))))
+(defn to_iso8601 [d] (str (pad4 (:year d)) "-" (pad2 (:month d)) "-" (pad2 (:day d))))
+(defn from_iso8601! [s]
+  (let [parts (ec.str/split (str s) "-")]
+    (new! (String/to_integer (nth parts 0))
+          (String/to_integer (nth parts 1))
+          (String/to_integer (nth parts 2)))))
+
+
+(ns DateTime)
+(defn- dt-pad2 [n] (let [v (or n 0)] (if (< v 10) (str "0" v) (str v))))
+(defn- dt-pad4 [n] (let [s (str (or n 0))] (cond (>= (count s) 4) s (= (count s) 3) (str "0" s) (= (count s) 2) (str "00" s) :else (str "000" s))))
+(defn from_unix
+  ([ts] (from_unix ts :second))
+  ([ts unit]
+   (let [r (ec.time/from-unix ts unit)]
+     (if (and (vector? r) (= :ok (first r)))
+       (tuple :ok (second r))
+       (tuple :error r)))))
+(defn from_unix!
+  ([ts] (from_unix! ts :second))
+  ([ts unit]
+   (let [r (ec.time/from-unix ts unit)]
+     (if (and (vector? r) (= :ok (first r)))
+       (second r)
+       (throw (ex-info "DateTime/from_unix! failed" {:ts ts :unit unit}))))))
+(defn to_iso8601 [dt]
+  (cond
+    (string? dt) dt
+    (and (map? dt) (some? (:year dt)))
+    (str (dt-pad4 (:year dt)) "-" (dt-pad2 (:month dt)) "-" (dt-pad2 (:day dt))
+         "T" (dt-pad2 (:hour dt)) ":" (dt-pad2 (:minute dt)) ":" (dt-pad2 (:second dt)) "Z")
+    :else (ec.time/iso8601 dt)))
+
+(ns calendar)
+(defn local_time [] (universal_time))
+(defn date_to_gregorian_days
+  ([tup] (Date/to_gregorian_days (Date/new! (elem tup 0) (elem tup 1) (elem tup 2))))
+  ([y m d] (Date/to_gregorian_days (Date/new! y m d))))
+(defn gregorian_days_to_date [days]
+  (let [d (Date/from_gregorian_days days)]
+    (tuple (:year d) (:month d) (:day d))))
