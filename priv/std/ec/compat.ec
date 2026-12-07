@@ -1074,8 +1074,10 @@
   ([f] (ec.proc/spawn f))
   ([m f args] (ec.proc/spawn (fn [] (apply (ec.ns/fetch (str m) (str f)) args)))))
 (defn spawn_link
-  ([f] (ec.proc/spawn f))
-  ([m f args] (ec.proc/spawn (fn [] (apply (ec.ns/fetch (str m) (str f)) args)))))
+  ([f] (ec.proc/spawn-link f))
+  ([m f args] (ec.proc/spawn-link (fn [] (apply (ec.ns/fetch (str m) (str f)) args)))))
+(defn link [pid] (ec.proc/link pid))
+(defn unlink [pid] (ec.proc/unlink pid))
 (defn send [target msg] (ec.proc/send target msg))
 (defn whereis [nm] (ec.proc/whereis nm))
 (defn register [nm pid] (ec.proc/register nm pid))
@@ -1846,7 +1848,7 @@
 
 (defn upgrade
   ([conn handlers] (ec.ws/upgrade conn handlers))
-  ([conn handlers _init-state] (ec.ws/upgrade conn handlers)))
+  ([conn handlers init-state] (ec.ws/upgrade conn handlers init-state)))
 (defn send!
   ([target payload] (ec.ws/send! target payload :text))
   ([target opcode payload] (ec.ws/send! target payload opcode)))
