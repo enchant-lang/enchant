@@ -203,8 +203,9 @@ pub fn cmd_gate(args: &[String], repo_root: &Path, core_path: &Path) -> Result<(
 
     // 1. check
     cmd_check(&targets)?;
-    // 2. lint
+    // 2. lint + static guarantee verify (purity, borrow-eligibility, dynamic-atom & monotone-leak checks)
     cmd_lint(&targets)?;
+    crate::analysis::verify::cmd_verify(&targets)?;
     // 3. radar (if .enchant-cache/code.ecidx exists and single file targets)
     let has_idx = repo_root.join(DEFAULT_ECIDX_PATH).is_file();
     let mut radar_ran = false;

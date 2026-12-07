@@ -234,6 +234,11 @@ impl DaemonState {
         }
     }
 
+    fn json_verify(&self, file: &str) -> String {
+        let fpath = self.repo_root.join(file);
+        crate::analysis::verify::json_verify_file(&fpath)
+    }
+
     fn json_probe(&self, file: &str, expr: Option<&str>) -> String {
         let fpath = self.repo_root.join(file);
         let core_p = self.repo_root.join("priv/boot/core.bl");
@@ -265,7 +270,8 @@ impl DaemonState {
                 {{\"name\":\"enchant_impact\",\"description\":\"Exact transitive reverse call-graph impact\"}},\
                 {{\"name\":\"enchant_radar\",\"description\":\"Live overlap/clone radar for edited file\"}},\
                 {{\"name\":\"enchant_check\",\"description\":\"Fast syntax + flat bl-ANF check\"}},\
-                {{\"name\":\"enchant_probe\",\"description\":\"Evaluate file or expression in <5ms with timing, purity & FBIP stats\"}}\
+                {{\"name\":\"enchant_probe\",\"description\":\"Evaluate file or expression in <5ms with timing, purity & FBIP stats\"}},\
+                {{\"name\":\"enchant_verify\",\"description\":\"Automatic static guarantees: purity, Perceus borrows, dynamic-atom & monotone-leak checks\"}}\
                 ]}}}}",
                 id
             ),
@@ -292,6 +298,10 @@ impl DaemonState {
                         let f = extract_json_str(body, "file").unwrap_or_default();
                         let ex = extract_json_str(body, "expr");
                         self.json_probe(&f, ex.as_deref())
+                    }
+                    "enchant_verify" => {
+                        let f = extract_json_str(body, "file").unwrap_or_default();
+                        self.json_verify(&f)
                     }
                     other => format!("{{\"error\":\"unknown tool {}\"}}", json_esc(other)),
                 };
@@ -337,6 +347,10 @@ impl DaemonState {
                 let f = url_decode(&qs_param(qs, "file").unwrap_or_default());
                 let ex = qs_param(qs, "expr").map(|s| url_decode(&s));
                 self.json_probe(&f, ex.as_deref())
+            }
+            ("GET", "/verify") => {
+                let f = url_decode(&qs_param(qs, "file").unwrap_or_default());
+                self.json_verify(&f)
             }
             ("POST", "/mcp") => self.handle_mcp_jsonrpc(body),
             _ => "{\"error\":\"not found\"}".into(),

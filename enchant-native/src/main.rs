@@ -9,6 +9,7 @@
 //!   4. Pre-linked demand-paged `.blimg` mmap snapshot + 64-byte Stackless Actors with Live Reload
 
 mod actor;
+mod analysis;
 mod anf;
 mod aot_cmp;
 mod boot_rt;
@@ -1058,6 +1059,7 @@ fn main() {
         "horizons" => horizons::run_all_horizons(Path::new(args.get(2).map(|s| s.as_str()).unwrap_or(".."))),
         "check" => tools::cmd_check(&args[2..]),
         "lint" => tools::cmd_lint(&args[2..]),
+        "verify" => analysis::verify::cmd_verify(&args[2..]),
         "index" => ecidx::cmd_index(&args[2..], Path::new(".")),
         "radar" => ecidx::cmd_radar(&args[2..], Path::new(".")),
         "drift" => ecidx::cmd_drift(&args[2..], Path::new(".")),
