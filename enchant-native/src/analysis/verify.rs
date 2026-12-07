@@ -277,23 +277,115 @@ pub fn json_verify_file(path: &Path) -> String {
     }
 }
 
-/// `ec verify <paths...> [--json] [--strict]`
+/// `ec verify <paths...> [--deep] [--json] [--strict]`
 pub fn cmd_verify(args: &[String]) -> Result<(), String> {
     let mut targets: Vec<String> = Vec::new();
     let mut json_mode = false;
     let mut strict = false;
+    let mut deep = false;
     for a in args {
         match a.as_str() {
             "--json" => json_mode = true,
             "--strict" => strict = true,
+            "--deep" => deep = true,
             s if !s.starts_with('-') => targets.push(s.to_string()),
             _ => {}
         }
     }
     if targets.is_empty() {
-        return Err("usage: ec verify <paths...> [--json] [--strict]".into());
+        return Err("usage: ec verify <paths...> [--deep] [--json] [--strict]".into());
     }
     let files = collect_target_files(&targets);
+    if deep {
+        let t0 = Instant::now();
+        let mut total_defs = 0usize;
+        let mut total_inv = 0usize;
+        let mut total_aara = 0usize;
+        let mut total_lin = 0usize;
+        let mut total_qtt = 0usize;
+        let mut total_witnesses = 0usize;
+        let mut total_base_warns = 0usize;
+        let mut total_cache = 0usize;
+        let mut per_file_json = Vec::new();
+
+        for f in &files {
+            let src = load_source_bytes(f)?;
+            let rep = crate::analysis::deep_verify::deep_verify_source_bytes(&f.display().to_string(), &src)?;
+            total_defs += rep.defs_analyzed;
+            total_inv += rep.kernel_proved_invariants;
+            total_aara += rep.kernel_proved_aara;
+            total_lin += rep.linear_qtt_params;
+            total_qtt += rep.total_qtt_params;
+            total_witnesses += rep.concolic_witnesses.len();
+            total_base_warns += rep.base_warnings;
+            total_cache += rep.cache_hits;
+            if json_mode {
+                per_file_json.push(crate::analysis::deep_verify::json_deep_verify_file(f));
+            } else {
+                for fr in &rep.fn_reports {
+                    for (ic, ok) in &fr.invariant_certs {
+                        println!(
+                            "  [PROVED:IC3/PDR] {} ({}) var={} inv=[{}, {}] <= i48 ({} frames, kernel={}, hash={})",
+                            rep.file, ic.fn_name, ic.var_name, ic.inv_lo, ic.inv_hi, ic.pdr_frames, ok, fr.proof_hash
+                        );
+                    }
+                    if let Some((ref ac, true)) = fr.aara_cert {
+                        println!(
+                            "  [PROVED:AARA]    {} ({}) max_heap <= {} B (alloc_sites={}, max_iters={}, kernel=true)",
+                            rep.file, ac.fn_name, ac.proven_max_bytes, ac.alloc_sites, ac.max_iters
+                        );
+                    }
+                }
+                for w in &rep.concolic_witnesses {
+                    println!(
+                        "  [WITNESS:{}] {} ({}) input=[{}] => {}",
+                        w.hazard, rep.file, w.fn_name, w.witness_input, w.explanation
+                    );
+                }
+            }
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mem = MemStats::read_self();
+        if json_mode {
+            println!(
+                "{{\"ok\":{},\"mode\":\"deep\",\"files\":{},\"defs\":{},\"kernel_proved_invariants\":{},\"kernel_proved_aara\":{},\"linear_qtt_params\":{},\"total_qtt_params\":{},\"concolic_witnesses\":{},\"base_warnings\":{},\"cache_hits\":{},\"ms\":{:.2},\"vm_hwm_mb\":{:.2},\"reports\":[{}]}}",
+                !(strict && (total_base_warns > 0 || total_witnesses > 0)),
+                files.len(),
+                total_defs,
+                total_inv,
+                total_aara,
+                total_lin,
+                total_qtt,
+                total_witnesses,
+                total_base_warns,
+                total_cache,
+                ms,
+                mem.hwm_mb(),
+                per_file_json.join(",")
+            );
+        } else {
+            println!(
+                "[ec verify --deep] {} files | defs={} | IC3/PDR invariants={} (kernel-checked) | AARA heap-bounds={} | QTT linear={}/{} | concolic witnesses={} | cache-hits={} | {:.2} ms | VmHWM={:.2} MB",
+                files.len(),
+                total_defs,
+                total_inv,
+                total_aara,
+                total_lin,
+                total_qtt,
+                total_witnesses,
+                total_cache,
+                ms,
+                mem.hwm_mb()
+            );
+        }
+        if strict && (total_base_warns > 0 || total_witnesses > 0) {
+            return Err(format!(
+                "ec verify --deep --strict failed: {} base warnings, {} concolic witnesses",
+                total_base_warns, total_witnesses
+            ));
+        }
+        return Ok(());
+    }
     let t0 = Instant::now();
     let mut total_defs = 0usize;
     let mut total_pure = 0usize;

@@ -1,11 +1,12 @@
-//! Static Analysis, E-Graph Saturation & Formal Verification (`enchant-native/src/analysis/`).
+//! Compiler & Static-Guarantee Analysis Modules (`enchant-native/src/analysis/`).
 //!
-//! Domain-organized compiler intelligence & automatic guarantee engines:
-//!   - `egglog`: Zero-dep union-find + hash-consed e-graph + Datalog lattice + Leapfrog WCOJ
-//!   - `verify`: Multi-stage automatic guarantee verifier over flat `bl-ANF` (`ec verify`,
-//!               `ec gate`, `ec daemon` MCP `enchant_verify`): purity, Abstract Interp i48 bounds,
-//!               Perceus borrow eligibility, dynamic-atom DoS, monotone-footprint leak smells,
-//!               IC3/PDR invariant synthesis, Graded QTT semiring & Concolic witnesses.
+//! Domain-organized verification and optimization primitives:
+//!   - `egglog`:       Zero-dependency E-Graph + Datalog lattice + Leapfrog WCOJ engine
+//!   - `verify`:       Automatic static-guarantee verifier (`ec verify`, `ec gate`, `ec daemon`)
+//!   - `proof_kernel`: Tiny independent trusted proof-checker kernel (IC3/PDR, AARA, QTT)
+//!   - `deep_verify`:  Multi-stage solver ladder (`ec verify --deep`: Interval + QTT + IC3/PDR + AARA + Concolic + SHA-256 memo)
 
+pub mod deep_verify;
 pub mod egglog;
+pub mod proof_kernel;
 pub mod verify;

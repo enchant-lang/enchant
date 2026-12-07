@@ -59,7 +59,7 @@
         (f)
         (recur (+ i 1))))
     (let [dt-ns (- (ec.time/monotonic :nanosecond) t0)
-          us-per (/ (/ dt-ns 1000.0) iters)]
+          us-per (if (> iters 0) (/ (/ dt-ns 1000.0) iters) 0.0)]
       {:label label :iters iters :us-per-iter us-per})))
 
 ;; ============================================================================

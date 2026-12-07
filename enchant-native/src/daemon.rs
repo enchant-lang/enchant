@@ -303,7 +303,12 @@ impl DaemonState {
                     }
                     "enchant_verify" => {
                         let f = extract_json_str(body, "file").unwrap_or_default();
-                        self.json_verify(&f)
+                        let deep = body.contains("\"deep\":true") || body.contains("\"deep\": true");
+                        if deep {
+                            crate::analysis::deep_verify::json_deep_verify_file(&self.repo_root.join(&f))
+                        } else {
+                            self.json_verify(&f)
+                        }
                     }
                     "enchant_hover" => {
                         let f = extract_json_str(body, "file").unwrap_or_default();
@@ -371,7 +376,12 @@ impl DaemonState {
             }
             ("GET", "/verify") => {
                 let f = url_decode(&qs_param(qs, "file").unwrap_or_default());
-                self.json_verify(&f)
+                let deep = qs_param(qs, "deep").map(|v| v == "1" || v == "true").unwrap_or(false);
+                if deep {
+                    crate::analysis::deep_verify::json_deep_verify_file(&self.repo_root.join(&f))
+                } else {
+                    self.json_verify(&f)
+                }
             }
             ("GET", "/hover") => {
                 let f = url_decode(&qs_param(qs, "file").unwrap_or_default());
