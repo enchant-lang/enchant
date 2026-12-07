@@ -613,12 +613,39 @@ fn write_http_response(stream: &mut TcpStream, resp: &Value) -> std::io::Result<
     stream.flush()
 }
 
+fn send_ws_frames_list(frames: &Value, w: &Arc<Mutex<TcpStream>>) -> bool {
+    if let Some(h) = frames.as_heap() {
+        if let crate::value::HeapPayload::Vec(items) = &h.payload {
+            let mut sent_any = false;
+            for item in items {
+                if let Some(ih) = item.as_heap() {
+                    if let crate::value::HeapPayload::Vec(pair) = &ih.payload {
+                        if pair.len() >= 2 {
+                            let op_name = pair[0].as_atom().map(atom_name).unwrap_or_else(|| "text".into());
+                            let op = if op_name == "binary" { 0x2 } else { 0x1 };
+                            let bytes = value_bytes(&pair[1]);
+                            let _ = write_ws_frame(&mut *w.lock().unwrap(), op, &bytes);
+                            sent_any = true;
+                        }
+                    }
+                }
+            }
+            if sent_any || items.is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn run_websocket_session(
     mut rt: EvalRuntime,
     ws_id: u64,
     mut reader_stream: TcpStream,
     writer_arc: Arc<Mutex<TcpStream>>,
     handlers: Value,
+    has_init: bool,
+    init_state_arg: Value,
 ) {
     let self_pid = rt.self_pid;
     let init_fn = handlers.map_get(&Value::keyword("init"));
@@ -626,10 +653,53 @@ fn run_websocket_session(
     let info_fn = handlers.map_get(&Value::keyword("handle-info"));
     let term_fn = handlers.map_get(&Value::keyword("terminate"));
 
+    let apply_ws_reply = |res: Value, st: Value, w: &Arc<Mutex<TcpStream>>| -> (Value, bool) {
+        if let Some(h) = res.as_heap() {
+            if let crate::value::HeapPayload::Vec(xs) = &h.payload {
+                if let Some(tag) = xs.first().and_then(|v| v.as_atom()) {
+                    let tn = atom_name(tag);
+                    if (tn == "push" || tn == "reply") && xs.len() >= 4 {
+                        let op_name = xs[1].as_atom().map(atom_name).unwrap_or_else(|| "text".into());
+                        let op = if op_name == "binary" { 0x2 } else { 0x1 };
+                        let bytes = value_bytes(&xs[2]);
+                        let _ = write_ws_frame(&mut *w.lock().unwrap(), op, &bytes);
+                        return (xs[3].clone(), false);
+                    }
+                    if tn == "push" && xs.len() == 3 {
+                        if !send_ws_frames_list(&xs[1], w) {
+                            let bytes = value_bytes(&xs[1]);
+                            let _ = write_ws_frame(&mut *w.lock().unwrap(), 0x1, &bytes);
+                        }
+                        return (xs[2].clone(), false);
+                    }
+                    if tn == "ok" && xs.len() >= 2 {
+                        return (xs[1].clone(), false);
+                    }
+                    if tn == "stop" {
+                        let _ = write_ws_frame(&mut *w.lock().unwrap(), 0x8, &[]);
+                        return (xs.get(1).cloned().unwrap_or(st), true);
+                    }
+                }
+            }
+        }
+        (res, false)
+    };
+
+    let init_arg = if has_init { init_state_arg } else { Value::reference(ws_id) };
     let mut state = if !init_fn.is_nil() {
-        match rt.apply_value(&init_fn, &[Value::reference(ws_id)]) {
-            Ok(v) => v,
-            Err(_) => Value::empty_map(),
+        match rt.apply_value(&init_fn, &[init_arg]) {
+            Ok(v) => {
+                let (st, stop) = apply_ws_reply(v, Value::empty_map(), &writer_arc);
+                if stop {
+                    web_hub().ws_writers.write().unwrap().remove(&ws_id);
+                    return;
+                }
+                st
+            }
+            Err(e) => {
+                eprintln!("[ec.ws] init error: {}", e);
+                Value::empty_map()
+            }
         }
     } else {
         Value::empty_map()
@@ -668,36 +738,7 @@ fn run_websocket_session(
         }
     });
 
-    // Helper to send reply frames returned as [:push opcode payload state] or [:reply opcode payload state] or [:ok state]
-    let apply_ws_reply = |res: Value, st: Value, w: &Arc<Mutex<TcpStream>>| -> (Value, bool) {
-        if let Some(h) = res.as_heap() {
-            if let crate::value::HeapPayload::Vec(xs) = &h.payload {
-                if let Some(tag) = xs.first().and_then(|v| v.as_atom()) {
-                    let tn = atom_name(tag);
-                    if (tn == "push" || tn == "reply") && xs.len() >= 4 {
-                        let op_name = xs[1].as_atom().map(atom_name).unwrap_or_else(|| "text".into());
-                        let op = if op_name == "binary" { 0x2 } else { 0x1 };
-                        let bytes = value_bytes(&xs[2]);
-                        let _ = write_ws_frame(&mut *w.lock().unwrap(), op, &bytes);
-                        return (xs[3].clone(), false);
-                    }
-                    if tn == "push" && xs.len() == 3 {
-                        let bytes = value_bytes(&xs[1]);
-                        let _ = write_ws_frame(&mut *w.lock().unwrap(), 0x1, &bytes);
-                        return (xs[2].clone(), false);
-                    }
-                    if tn == "ok" && xs.len() >= 2 {
-                        return (xs[1].clone(), false);
-                    }
-                    if tn == "stop" {
-                        let _ = write_ws_frame(&mut *w.lock().unwrap(), 0x8, &[]);
-                        return (xs.get(1).cloned().unwrap_or(st), true);
-                    }
-                }
-            }
-        }
-        (res, false)
-    };
+
 
     // Main WebSocket actor mailbox loop
     let Some(mb) = procs().mailbox(self_pid) else { return; };
@@ -728,12 +769,21 @@ fn run_websocket_session(
                         }
                         "ec.ws/in" if xs.len() >= 3 => {
                             if !in_fn.is_nil() {
-                                if let Ok(r) = rt.apply_value(&in_fn, &[xs[1].clone(), xs[2].clone(), state.clone()]) {
-                                    let (ns, stop) = apply_ws_reply(r, state, &writer_arc);
-                                    state = ns;
-                                    if stop {
-                                        break;
+                                let res = if has_init {
+                                    let frame = Value::vec(vec![xs[1].clone(), xs[2].clone()]);
+                                    rt.apply_value(&in_fn, &[frame, state.clone()])
+                                } else {
+                                    rt.apply_value(&in_fn, &[xs[1].clone(), xs[2].clone(), state.clone()])
+                                };
+                                match res {
+                                    Ok(r) => {
+                                        let (ns, stop) = apply_ws_reply(r, state, &writer_arc);
+                                        state = ns;
+                                        if stop {
+                                            break;
+                                        }
                                     }
+                                    Err(e) => eprintln!("[ec.ws] handle-in error: {}", e),
                                 }
                             }
                             continue;
@@ -744,12 +794,15 @@ fn run_websocket_session(
             }
         }
         if !info_fn.is_nil() {
-            if let Ok(r) = rt.apply_value(&info_fn, &[msg, state.clone()]) {
-                let (ns, stop) = apply_ws_reply(r, state, &writer_arc);
-                state = ns;
-                if stop {
-                    break;
+            match rt.apply_value(&info_fn, &[msg, state.clone()]) {
+                Ok(r) => {
+                    let (ns, stop) = apply_ws_reply(r, state, &writer_arc);
+                    state = ns;
+                    if stop {
+                        break;
+                    }
                 }
+                Err(e) => eprintln!("[ec.ws] handle-info error: {}", e),
             }
         }
     }
@@ -837,8 +890,10 @@ pub fn start_http_server(
                                             let ws_id = web_hub().next_conn.fetch_add(1, Ordering::Relaxed);
                                             web_hub().ws_writers.write().unwrap().insert(ws_id, Arc::clone(&writer_arc));
                                             let handlers = resp.map_get(&Value::keyword("handlers"));
+                                            let has_init = resp.map_get(&Value::keyword("__ec_ws_has_init__")).is_truthy();
+                                            let init_st = resp.map_get(&Value::keyword("init-state"));
                                             let raw_reader = reader.into_inner();
-                                            run_websocket_session(rt, ws_id, raw_reader, writer_arc, handlers);
+                                            run_websocket_session(rt, ws_id, raw_reader, writer_arc, handlers, has_init, init_st);
                                         }
                                     }
                                 } else {
@@ -1231,8 +1286,13 @@ pub fn dispatch_ec_web(
         "ec.ws/upgrade" => {
             let conn = args[0].clone();
             let handlers = args[1].clone();
-            let c = conn.map_assoc(Value::keyword("__ec_ws_upgrade__"), Value::bool(true));
-            c.map_assoc(Value::keyword("handlers"), handlers)
+            let mut c = conn.map_assoc(Value::keyword("__ec_ws_upgrade__"), Value::bool(true));
+            c = c.map_assoc(Value::keyword("handlers"), handlers);
+            if let Some(init_st) = args.get(2) {
+                c = c.map_assoc(Value::keyword("init-state"), init_st.clone());
+                c = c.map_assoc(Value::keyword("__ec_ws_has_init__"), Value::bool(true));
+            }
+            c
         }
         "ec.ws/send!" => {
             let target = &args[0];
