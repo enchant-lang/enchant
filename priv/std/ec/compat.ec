@@ -485,7 +485,11 @@
                    (let [head (first cl)]
                      (cond
                        (= head 'init)
-                       (assoc acc :init (list* 'fn (second cl) (drop 2 cl)))
+                       (let [params (second cl) body (drop 2 cl)]
+                         (assoc acc :init
+                                (if (and (vector? params) (empty? params))
+                                  (list 'fn (list '[_] (list* 'do body)) (list '[] (list* 'do body)))
+                                  (list* 'fn params body))))
                        (= head 'handle-call)
                        (update acc :calls conj [(second cl) (nth cl 2) (drop 3 cl)])
                        (= head 'handle-cast)
@@ -524,17 +528,28 @@
                                        []))
                                    (map-indexed vector pat)))
                       :else []))
+        split-when (fn [body]
+                     (if (= :when (first body))
+                       [(second body) (drop 2 body)]
+                       [nil body]))
+        build-clause (fn [target pat extra-binds body]
+                       (let [[guard real-body] (split-when body)
+                             binds (vec (concat (pat-binds target pat) extra-binds))
+                             pred (pat-pred target pat)
+                             full-pred (if (some? guard)
+                                         (list 'and pred (list 'let binds guard))
+                                         pred)]
+                         [full-pred (list* 'let binds real-body)]))
         build-call-fn (when (seq (:calls parsed))
                         (let [r (gensym "req") f (gensym "from") s (gensym "st")]
                           (list 'fn [r f s]
                                 (list* 'cond
                                        (concat
                                          (mapcat (fn [[pat [from-sym st-sym] body]]
-                                                   [(pat-pred r pat)
-                                                    (list* 'let (vec (concat (pat-binds r pat)
-                                                                             (if (= from-sym '_) [] [from-sym f])
-                                                                             (if (= st-sym '_) [] [st-sym s])))
-                                                           body)])
+                                                   (build-clause r pat
+                                                     (concat (if (= from-sym '_) [] [from-sym f])
+                                                             (if (= st-sym '_) [] [st-sym s]))
+                                                     body))
                                                  (:calls parsed))
                                          [:else (list :reply :ok s)])))))
         build-cast-fn (when (seq (:casts parsed))
@@ -543,10 +558,9 @@
                                 (list* 'cond
                                        (concat
                                          (mapcat (fn [[pat [st-sym] body]]
-                                                   [(pat-pred m pat)
-                                                    (list* 'let (vec (concat (pat-binds m pat)
-                                                                             (if (= st-sym '_) [] [st-sym s])))
-                                                           body)])
+                                                   (build-clause m pat
+                                                     (if (= st-sym '_) [] [st-sym s])
+                                                     body))
                                                  (:casts parsed))
                                          [:else (list :noreply s)])))))
         build-info-fn (when (seq (:infos parsed))
@@ -555,10 +569,9 @@
                                 (list* 'cond
                                        (concat
                                          (mapcat (fn [[pat [st-sym] body]]
-                                                   [(pat-pred m pat)
-                                                    (list* 'let (vec (concat (pat-binds m pat)
-                                                                             (if (= st-sym '_) [] [st-sym s])))
-                                                           body)])
+                                                   (build-clause m pat
+                                                     (if (= st-sym '_) [] [st-sym s])
+                                                     body))
                                                  (:infos parsed))
                                          [:else (list :noreply s)])))))]
     (list 'def name
@@ -1101,7 +1114,17 @@
         acc))))
 
 (ns BeamLisp.Refs)
-(defn spawn_exec [f] (ec.proc/spawn f))
+(defn spawn_exec
+  ([f] (ec.proc/spawn f))
+  ([f mode]
+   (cond
+     (= mode :monitor)
+     (let [p (ec.proc/spawn f)
+           r (ec.proc/monitor p)]
+       [p r])
+     (= mode :link) (ec.proc/spawn f)
+     (fn? mode) (ec.proc/spawn mode)
+     :else (ec.proc/spawn f))))
 (defn future_exec [f]
   (let [a (atom {:done false :val nil})]
     (ec.proc/spawn (fn [] (reset! a {:done true :val (f)})))
@@ -2216,6 +2239,10 @@
 (ns URI)
 (defn encode_www_form [s] (ec.http/url-encode (str s)))
 (defn decode_www_form [s] (ec.http/url-decode (str s)))
+(defn encode
+  ([s] (ec.str/replace (ec.http/url-encode (str s)) "+" "%20"))
+  ([s _pred] (ec.str/replace (ec.http/url-encode (str s)) "+" "%20")))
+(defn decode [s] (ec.http/url-decode (ec.str/replace (str s) "+" "%2B")))
 (defn decode_query
   ([qs] (decode_query qs {}))
   ([qs acc]
@@ -2570,7 +2597,7 @@
 (defn assert_execution_context! [& _args] nil)
 (defn intern
   ([ns-name var-name val] (ec.table/put :__ec_persistent_term__ [:intern (str ns-name) (str var-name)] val) val))
-(defn convey [f] (fn [thunk] (f thunk)))
+(defn convey [f] f)
 (defn callback_modules [_f] '())
 
 (ns ec.core)
@@ -2603,7 +2630,9 @@
 
 (ns BeamLisp.Ns.Rt)
 (defn decimal? [x] (ec.core/decimal? x))
-(defn invocable? [x] (ec.core/ifn? x))
+(defn invocable?
+  ([x] (ec.core/ifn? x))
+  ([x _arity] (ec.core/ifn? x)))
 (defn invoke [f args] (apply f args))
 (defn semantic-key [x] x)
 (defn k-reduce
@@ -2627,7 +2656,61 @@
 (defn persisted_record? [x] (record? x))
 
 (ns BeamLisp.Execution)
-(defn observe [_kind _meta f] (if (fn? f) (f) f))
+(def ^:private __exec_tbl (ec.table/new :ec_execution_registrations))
+(def ^:private __exec_seq (atom 0))
+(defn register!
+  ([f] (register! f nil))
+  ([f modules]
+   (let [id (swap! __exec_seq inc)
+         st {:id id :kind :execution-registration :status :active
+             :fn f :owner (ec.proc/self) :code-rows (if (coll? modules) (count modules) 0)
+             :modules modules :meta nil}]
+     (ec.table/put __exec_tbl id st)
+     id)))
+(defn observe
+  ([id] (ec.table/get __exec_tbl id {:id id :kind :execution-registration :status :cancelled}))
+  ([id field]
+   (let [st (observe id)]
+     (get st (if (keyword? field) field (keyword (str field))))))
+  ([_kind _meta f] (if (fn? f) (f) f)))
+(defn prepare-handoff! [id owner]
+  (let [st (observe id)]
+    (if (= :active (:status st))
+      (let [prep {:id id :owner owner :status :pending :accepted id}]
+        (ec.table/put __exec_tbl [:handoff id] prep)
+        prep)
+      {:id id :owner owner :status :cancelled})))
+(defn accept-handoff!
+  ([prepared] (accept-handoff! prepared nil))
+  ([prepared _request]
+   (let [id (or (:accepted prepared) (:id prepared))
+         st (observe id)]
+     (if (= :active (:status st))
+       (do
+         (ec.table/put __exec_tbl id (assoc st :owner (or (:owner prepared) (ec.proc/self))))
+         {:status :accepted :registration id})
+       {:status :cancelled}))))
+(defn handoff-status [prepared]
+  {:status (or (:status prepared) :pending)})
+(defn invoke! [id args]
+  (let [st (observe id)]
+    (if (and (= :active (:status st)) (fn? (:fn st)))
+      {:status :completed :value (apply (:fn st) (or args []))}
+      {:status :cancelled})))
+(defn close! [id]
+  (when-let [st (ec.table/get __exec_tbl id nil)]
+    (ec.table/put __exec_tbl id (assoc st :status :cancelled)))
+  :ok)
+(defn metadata! [id]
+  (:meta (observe id)))
+(defn put-metadata! [id v]
+  (when-let [st (ec.table/get __exec_tbl id nil)]
+    (ec.table/put __exec_tbl id (assoc st :meta v)))
+  v)
+(defn restrict! [id]
+  (when-let [st (ec.table/get __exec_tbl id nil)]
+    (ec.table/put __exec_tbl id (assoc st :restricted true)))
+  :ok)
 
 (ns BeamLisp.Env)
 (defn env_id [] 1)
@@ -2770,8 +2853,20 @@
     :status (tuple :status :running)
     :undefined))
 (defn fun_info ([_f] (list (tuple :type :local) (tuple :arity 1))) ([_f item] (tuple item (case item :module :ec_native :arity 1 :type :local nil))))
-(defn alias [& _opts] (ec.proc/make-ref))
-(defn unalias [_ref] true)
+(def ^:private __alias_tbl (ec.table/new :ec_erlang_aliases))
+(defn alias [& _opts]
+  (let [r (ec.proc/make-ref)]
+    (ec.table/put __alias_tbl r (ec.proc/self))
+    r))
+(defn unalias [r]
+  (ec.table/delete __alias_tbl r)
+  true)
+(defn send [dest msg]
+  (let [target (if (ec.proc/ref? dest)
+                 (ec.table/get __alias_tbl dest nil)
+                 dest)]
+    (when target (ec.proc/send target msg)))
+  msg)
 (defn spawn_monitor [f]
   (let [p (ec.proc/spawn f)
         r (ec.proc/monitor p)]
@@ -2925,18 +3020,47 @@
 (defn whereis [nm] (let [p (ec.proc/whereis nm)] (if (nil? p) nil p)))
 
 (ns httpc)
+(defn- to-str [x]
+  (cond
+    (nil? x) ""
+    (string? x) x
+    (or (list? x) (vector? x) (seq? x)) (ec.str/from-unicode x)
+    :else (str x)))
+(defn- parse-httpc-headers [hs ct]
+  (let [base (reduce (fn [m h]
+                       (cond
+                         (tuple? h) (assoc m (to-str (elem h 0)) (to-str (elem h 1)))
+                         (and (vector? h) (>= (count h) 2)) (assoc m (to-str (nth h 0)) (to-str (nth h 1)))
+                         :else m))
+                     {} (or hs (list)))]
+    (if (and ct (not= "" ct) (not (some (fn [[k _]] (= "content-type" (ec.str/downcase k))) (seq base))))
+      (assoc base "content-type" ct)
+      base)))
+(defn- extract-timeout [http-opts]
+  (or (some (fn [o]
+              (when (and (tuple? o) (or (= :timeout (elem o 0)) (= :connect_timeout (elem o 0))))
+                (let [v (elem o 1)] (when (int? v) v))))
+            (or http-opts (list)))
+      30000))
 (defn request
   ([url] (request :get (tuple url (list)) (list) (list)))
-  ([method req _http-opts _opts]
+  ([method req http-opts _opts]
    (try
-     (let [url (str (elem req 0))
+     (let [url (to-str (elem req 0))
            m-str (ec.str/upcase (name method))
+           raw-hdrs (when (>= (erlang/tuple_size req) 2) (elem req 1))
+           ct (when (>= (erlang/tuple_size req) 3) (to-str (elem req 2)))
            body (when (>= (erlang/tuple_size req) 4) (elem req 3))
-           res (ec.http/request {:method m-str :url url :body (or body "") :headers {}})
+           hdrs (parse-httpc-headers raw-hdrs ct)
+           timeout-ms (extract-timeout http-opts)
+           res (ec.http/request {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms})
            st (or (:status res) 200)
-           rb (or (:body res) "")]
-       (tuple :ok (tuple (tuple "HTTP/1.1" st "OK") (list) rb)))
-     (catch e (tuple :error e)))))
+           reason (or (:reason res) "OK")
+           rb (or (:body res) "")
+           rh (apply list (map (fn [[k v]] (tuple (String/to_charlist (str k)) (String/to_charlist (str v))))
+                               (seq (or (:headers res) {}))))]
+       (tuple :ok (tuple (tuple (String/to_charlist "HTTP/1.1") st (String/to_charlist reason)) rh rb)))
+     (catch e (tuple :error (ex-message e))))))
 
 (ns BeamLisp)
 (defn cwd [] (File/cwd!))
@@ -3052,17 +3176,52 @@
     (if (= cur exp) (do (ec.table/put ref ix nv) :ok) cur)))
 
 (ns logger)
-(defn remove_handler [_id] :ok)
-(defn add_handler [_id _mod _cfg] :ok)
-(defn set_primary_config [& _] :ok)
-(defn set_handler_config [& _] :ok)
-(defn get_handler_config [_id] (tuple :error :not_found))
-(defn get_primary_config [] {})
-(defn add_primary_filter [_id _f] :ok)
-(defn remove_primary_filter [_id] :ok)
-
-(ns logger)
-(defn get_handler_ids [] (list))
+(def ^:private __logger_tbl (ec.table/new :ec_logger_state))
+(defn get_primary_config []
+  (or (ec.table/get __logger_tbl :primary nil) {:level :info :filters (list)}))
+(defn set_primary_config
+  ([cfg] (ec.table/put __logger_tbl :primary (if (map? cfg) cfg {})) :ok)
+  ([k v]
+   (let [cur (get_primary_config)]
+     (ec.table/put __logger_tbl :primary (assoc cur k v))
+     :ok)))
+(defn add_handler [id mod cfg]
+  (let [m (merge {:id id :module mod :level :all :config {}} (if (map? cfg) cfg {}))]
+    (ec.table/put __logger_tbl [:handler id] m)
+    (let [ids (or (ec.table/get __logger_tbl :handler_ids nil) #{})]
+      (ec.table/put __logger_tbl :handler_ids (conj ids id)))
+    :ok))
+(defn remove_handler [id]
+  (ec.table/delete __logger_tbl [:handler id])
+  (let [ids (or (ec.table/get __logger_tbl :handler_ids nil) #{})]
+    (ec.table/put __logger_tbl :handler_ids (disj ids id)))
+  :ok)
+(defn get_handler_config [id]
+  (if-let [h (ec.table/get __logger_tbl [:handler id] nil)]
+    (tuple :ok h)
+    (tuple :error :not_found)))
+(defn set_handler_config
+  ([id cfg]
+   (if-let [h (ec.table/get __logger_tbl [:handler id] nil)]
+     (do (ec.table/put __logger_tbl [:handler id] (merge h (if (map? cfg) cfg {}))) :ok)
+     (tuple :error :not_found)))
+  ([id k v]
+   (if-let [h (ec.table/get __logger_tbl [:handler id] nil)]
+     (do (ec.table/put __logger_tbl [:handler id] (assoc h k v)) :ok)
+     (tuple :error :not_found))))
+(defn get_handler_ids []
+  (apply list (or (ec.table/get __logger_tbl :handler_ids nil) #{})))
+(defn add_primary_filter [fid f]
+  (let [cur (get_primary_config)
+        fs (filter (fn [x] (not= fid (erlang/element 1 x))) (or (:filters cur) (list)))]
+    (ec.table/put __logger_tbl :primary (assoc cur :filters (cons (tuple fid f) fs)))
+    :ok))
+(defn remove_primary_filter [fid]
+  (let [cur (get_primary_config)
+        fs (filter (fn [x] (not= fid (erlang/element 1 x))) (or (:filters cur) (list)))]
+    (ec.table/put __logger_tbl :primary (assoc cur :filters (apply list fs)))
+    :ok))
+(defn log [& _] :ok)
 
 
 (ns Port)
@@ -3320,3 +3479,96 @@
 (defn gregorian_days_to_date [days]
   (let [d (Date/from_gregorian_days days)]
     (tuple (:year d) (:month d) (:day d))))
+
+
+(ns crypto)
+(defn pbkdf2_hmac [_digest password salt iterations key-len]
+  (ec.crypto/pbkdf2-hmac password salt iterations key-len))
+
+(ns BeamLisp.BuildPlan)
+(defn as-list [xs] (if (list? xs) xs (apply list (or xs []))))
+(defn index-by [f xs]
+  (reduce (fn [m x] (let [k (f x)] (if (some? k) (assoc m k x) m))) {} (or xs [])))
+(defn ns-form? [form]
+  (and (or (list? form) (seq? form)) (= 'ns (first form))))
+(defn header-of [form]
+  (when (ns-form? form)
+    (let [nm (str (second form))]
+      [nm []])))
+(defn javascript-forms? [forms]
+  (boolean (some (fn [f] (and (ns-form? f) (ec.str/contains? (pr-str f) ":javascript"))) (or forms []))))
+(defn build-content-parts [content]
+  (let [s (str content)
+        h (ec.crypto/hex-encode (ec.crypto/sha256 s) :lower)
+        hdr (BeamLisp.SourceGraph/header s)]
+    {:hash h :iface h :inames [] :refs [] :headers (if (first hdr) (list hdr) (list)) :javascript? false}))
+(defn assemble [label parts]
+  (let [hdrs (or (:headers parts) (list))
+        h (or (first hdrs) [nil []])]
+    {:path label :ns (first h) :reqs (second h)
+     :hash (:hash parts) :iface (:iface parts)
+     :inames (or (:inames parts) []) :refs (or (:refs parts) [])}))
+(defn node-from [path content]
+  (assemble path (build-content-parts content)))
+(defn plan [nodes]
+  {:order (vec (or nodes [])) :cycles []})
+(defn node-signature [nodes]
+  (ec.crypto/hex-encode (ec.crypto/sha256 (pr-str (sort-by :path (or nodes [])))) :lower))
+(defn key_from_nodes [ns nodes]
+  (ec.crypto/hex-encode (ec.crypto/sha256 (str ns ":" (node-signature nodes))) :lower))
+(defn nodes_for [_ns _resolve seed _node-of] (vec (or seed [])))
+(defn nodes_from_resolver [_ns _resolver] [])
+
+
+(ns re)
+(defn split
+  ([s pat] (apply list (ec.re/split pat (str s))))
+  ([s pat _opts] (apply list (ec.re/split pat (str s)))))
+(defn run
+  ([s pat] (if-let [m (ec.re/find pat (str s))] (tuple :match (apply list m)) :nomatch))
+  ([s pat _opts] (if-let [m (ec.re/find pat (str s))] (tuple :match (apply list m)) :nomatch)))
+
+(ns BeamLisp.Env)
+(defn source_capture_context! [] {:env 1})
+(defn source_bind_context! [_tok] :ok)
+(defn source_with_env! [_e f] (f))
+(defn source_mailbox_context! [] :ok)
+(defn source_execution_active? [] false)
+(defn execution_origin [] :native)
+(defn source_critical_target? [_t _f] false)
+
+
+(ns erlang)
+(def ^:private __timer_tbl (ec.table/new :ec_erlang_timers))
+(defn send_after
+  ([ms dest msg] (send_after ms dest msg nil))
+  ([ms dest msg _opts]
+   (let [tref (ec.proc/make-ref)
+         wait-ms (if (integer? ms) (max 0 ms) 0)
+         deadline (+ (erlang/monotonic_time :millisecond) wait-ms)]
+     (ec.table/put __timer_tbl tref {:active true :deadline deadline})
+     (ec.proc/spawn
+       (fn []
+         (when (> wait-ms 0) (ec.time/sleep wait-ms))
+         (let [st (ec.table/get __timer_tbl tref nil)]
+           (when (and st (:active st))
+             (ec.table/delete __timer_tbl tref)
+             (let [target (if (or (keyword? dest) (symbol? dest) (string? dest))
+                            (ec.proc/whereis dest)
+                            dest)]
+               (when target (ec.proc/send target msg)))))))
+     tref)))
+(defn cancel_timer
+  ([tref] (cancel_timer tref nil))
+  ([tref _opts]
+   (if-let [st (ec.table/get __timer_tbl tref nil)]
+     (do
+       (ec.table/delete __timer_tbl tref)
+       (max 0 (- (:deadline st) (erlang/monotonic_time :millisecond))))
+     false)))
+
+
+(ns String)
+(defn normalize
+  ([s] (str s))
+  ([s _form] (str s)))

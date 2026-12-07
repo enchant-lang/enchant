@@ -230,6 +230,18 @@ impl EvalRuntime {
             if let Some(v) = w.ns_vars.get(target_ns).and_then(|m| m.get(&short_id)) {
                 return Some(v.clone());
             }
+            // Follow :refer re-exports (e.g., facade namespaces using `:refer :all`)
+            let mut cur_ns = target_ns;
+            for _ in 0..4 {
+                if let Some(next_ns) = w.ns_refers.get(cur_ns).and_then(|r| r.get(&short_id)) {
+                    if let Some(v) = w.ns_vars.get(next_ns).and_then(|m| m.get(&short_id)) {
+                        return Some(v.clone());
+                    }
+                    cur_ns = next_ns.as_str();
+                } else {
+                    break;
+                }
+            }
             let q = intern_atom(&format!("{}/{}", target_ns, short));
             if let Some(v) = w.globals.get(&q) {
                 return Some(v.clone());
@@ -445,11 +457,16 @@ impl EvalRuntime {
                 .insert(al.to_string(), ns_name.to_string());
         }
         if refer_all {
-            let keys: Vec<AtomId> = w
+            let mut keys: Vec<AtomId> = w
                 .ns_vars
                 .get(ns_name)
                 .map(|m| m.keys().copied().collect())
                 .unwrap_or_default();
+            if let Some(sub_refers) = w.ns_refers.get(ns_name) {
+                for &k in sub_refers.keys() {
+                    keys.push(k);
+                }
+            }
             let rm = w.ns_refers.entry(saved_ns.clone()).or_default();
             for k in keys {
                 rm.insert(k, ns_name.to_string());
@@ -1857,9 +1874,10 @@ impl EvalRuntime {
         let Some(cl) = chosen_clause else {
             let nm = uf.name.map(atom_name).unwrap_or_else(|| "fn".into());
             return Ok(EvalFlow::Throw(Value::string(&format!(
-                "FunctionClauseError: no matching clause for {}/{}",
+                "FunctionClauseError: no matching clause for {}/{} (ns={})",
                 nm,
-                args.len()
+                args.len(),
+                &uf.def_ns
             ))));
         };
         let mut frame = chosen_frame.unwrap();

@@ -28,6 +28,7 @@ mod lower_core;
 mod lower_js;
 mod ed25519_ec;
 mod zlib_ec;
+mod tls_ec;
 mod host_ec;
 mod store_ec;
 mod web_ec;

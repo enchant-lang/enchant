@@ -513,3 +513,27 @@ pub fn verify(pk: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
     let t = pt_pack(&p);
     ct_eq(&t, &sig[..32])
 }
+
+
+/// RFC 2898 PBKDF2-HMAC-SHA256.
+pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
+    let iters = iterations.max(1);
+    let blocks = (dk_len + 31) / 32;
+    let mut out = Vec::with_capacity(blocks * 32);
+    for block_idx in 1..=(blocks as u32) {
+        let mut sb = Vec::with_capacity(salt.len() + 4);
+        sb.extend_from_slice(salt);
+        sb.extend_from_slice(&block_idx.to_be_bytes());
+        let mut u = hmac_sha256(password, &sb);
+        let mut t = u;
+        for _ in 1..iters {
+            u = hmac_sha256(password, &u);
+            for i in 0..32 {
+                t[i] ^= u[i];
+            }
+        }
+        out.extend_from_slice(&t);
+    }
+    out.truncate(dk_len);
+    out
+}

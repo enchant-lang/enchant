@@ -7,7 +7,7 @@
 
 use crate::host_ec::{b64_encode, json_decode, json_encode, procs, value_bytes, value_to_string_loose};
 use crate::macro_eval::EvalRuntime;
-use crate::value::{atom_name, Value};
+use crate::value::{HeapPayload, atom_name, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -848,6 +848,86 @@ pub fn dispatch_ec_web(
             Value::keyword("ok")
         }
         "ec.http/port" => args[0].map_get(&Value::keyword("port")),
+        "ec.http/request" => {
+            let spec = &args[0];
+            let method = spec
+                .map_get(&Value::keyword("method"))
+                .as_str_owned()
+                .unwrap_or_else(|| "GET".to_string());
+            let url = spec
+                .map_get(&Value::keyword("url"))
+                .as_str_owned()
+                .ok_or("ec.http/request: missing :url")?;
+            let timeout_ms = spec
+                .map_get(&Value::keyword("timeout-ms"))
+                .as_int()
+                .unwrap_or(30_000)
+                .max(100) as u64;
+            let verify_peer = {
+                let v = spec.map_get(&Value::keyword("verify-peer"));
+                if v.is_nil() { true } else { v.is_truthy() }
+            };
+            let body_v = spec.map_get(&Value::keyword("body"));
+            let body_bytes: Vec<u8> = if body_v.is_nil() {
+                Vec::new()
+            } else if let Some(s) = body_v.as_str_owned() {
+                s.into_bytes()
+            } else if let Some(h) = body_v.as_heap() {
+                match &h.payload {
+                    HeapPayload::Bytes { buf, start, len } | HeapPayload::Str { buf, start, len } => {
+                        buf[*start as usize..(*start + *len) as usize].to_vec()
+                    }
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            let mut hdrs: Vec<(String, String)> = Vec::new();
+            let hval = spec.map_get(&Value::keyword("headers"));
+            if let Some(h) = hval.as_heap() {
+                match &h.payload {
+                    HeapPayload::ChampMap(m) => {
+                        let mut ps = Vec::new();
+                        m.collect_entries(&mut ps);
+                        for (k, v) in ps {
+                            hdrs.push((value_to_string_loose(&k), value_to_string_loose(&v)));
+                        }
+                    }
+                    HeapPayload::ShapeMap { .. } => {
+                        for (k, v) in hval.map_entries() {
+                            hdrs.push((value_to_string_loose(&k), value_to_string_loose(&v)));
+                        }
+                    }
+                    HeapPayload::Vec(xs) => {
+                        for item in xs.iter() {
+                            if let Some(ih) = item.as_heap() {
+                                if let HeapPayload::Vec(pair) = &ih.payload {
+                                    if pair.len() >= 2 {
+                                        hdrs.push((value_to_string_loose(&pair[0]), value_to_string_loose(&pair[1])));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let resp = crate::tls_ec::http_request(&method, &url, &hdrs, &body_bytes, timeout_ms, verify_peer)?;
+            let mut rmap = Value::empty_map();
+            rmap = rmap.map_assoc(Value::keyword("status"), Value::int(resp.status as i64));
+            rmap = rmap.map_assoc(Value::keyword("reason"), Value::string(&resp.reason));
+            let mut rhmap = Value::empty_map();
+            for (k, v) in resp.headers {
+                rhmap = rhmap.map_assoc(Value::string(&k), Value::string(&v));
+            }
+            rmap = rmap.map_assoc(Value::keyword("headers"), rhmap);
+            let bval = match std::str::from_utf8(&resp.body) {
+                Ok(s) => Value::string(s),
+                Err(_) => Value::bytes(&resp.body),
+            };
+            rmap = rmap.map_assoc(Value::keyword("body"), bval);
+            rmap
+        }
         "ec.http/url-encode" => Value::string(&url_encode(&value_to_string_loose(&args[0]))),
         "ec.http/url-decode" => Value::string(&url_decode(&value_to_string_loose(&args[0]))),
         "ec.http/sse-open!" => {

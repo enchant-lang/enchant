@@ -3623,6 +3623,14 @@ pub fn dispatch_ec_native(
                 Err(e) => Value::bytes(&e.into_bytes()),
             }
         }
+        "ec.crypto/pbkdf2-hmac" => {
+            let pw = value_bytes(&args[0]);
+            let salt = value_bytes(&args[1]);
+            let iters = args.get(2).and_then(|v| v.as_int()).unwrap_or(1000).max(1) as u32;
+            let dk_len = args.get(3).and_then(|v| v.as_int()).unwrap_or(32).clamp(1, 1024) as usize;
+            let dk = crate::ed25519_ec::pbkdf2_hmac_sha256(&pw, &salt, iters, dk_len);
+            Value::bytes(&dk)
+        }
         "ec.crypto/hmac-sha256" => {
             let key = value_bytes(&args[0]);
             let data = value_bytes(&args[1]);
