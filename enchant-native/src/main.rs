@@ -718,10 +718,20 @@ fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
             return p.to_path_buf();
         }
     }
-    if let Ok(env_p) = std::env::var("ENCHANT_CORE_BL") {
-        let pb = PathBuf::from(env_p);
-        if pb.is_file() {
-            return pb;
+    for var in ["ENCHANT_CORE_BL", "ENCHANT_CORE"] {
+        if let Ok(env_p) = std::env::var(var) {
+            let pb = PathBuf::from(env_p);
+            if pb.is_file() {
+                return pb;
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin_dir) = exe.parent() {
+            let share_core = bin_dir.join("../share/enchant-native/priv/boot/core.bl");
+            if share_core.is_file() {
+                return share_core;
+            }
         }
     }
     for cand in [
