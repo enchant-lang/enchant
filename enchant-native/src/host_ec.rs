@@ -2641,9 +2641,12 @@ impl ProcHub {
         };
         if let Some(p) = pid {
             if let Some(mb) = self.mailbox(p) {
-                let mut q = mb.queue.lock().unwrap();
-                q.push_back(msg.clone());
-                mb.cv.notify_all();
+                {
+                    let mut q = mb.queue.lock().unwrap();
+                    q.push_back(msg.clone());
+                    mb.cv.notify_all();
+                }
+                crate::runtime::fiber_sched::fiber_scheduler().notify_mailbox(p);
             }
         }
         msg
@@ -2725,6 +2728,7 @@ impl ProcHub {
             let mut aliases = self.aliases.write().unwrap();
             aliases.retain(|_, &mut p| p != pid);
         }
+        crate::runtime::fiber_sched::fiber_scheduler().unregister_actor(pid);
         // Remove exited process from ProcHub so Mailbox, unread queue, and pdict are freed!
         let mb_opt = self.procs.write().unwrap().remove(&pid);
         if let Some(mb) = mb_opt {
@@ -5374,6 +5378,25 @@ pub fn dispatch_ec_native(
             let raw = value_bytes(&args[0]);
             let v = crate::reactive::packed_tree::eval_bytes(&raw).map_err(|e| e.to_string())?;
             Value::int(v)
+        }
+        "ec.proc/sched-stats" => {
+            let st = crate::runtime::fiber_sched::fiber_scheduler().stats();
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("workers"), Value::int(st.workers as i64));
+            m = m.map_assoc(Value::keyword("live-fibers"), Value::int(st.live_fibers as i64));
+            m = m.map_assoc(Value::keyword("spawned-total"), Value::int(st.spawned_total as i64));
+            m = m.map_assoc(Value::keyword("dispatched-msgs"), Value::int(st.dispatched_msgs as i64));
+            m = m.map_assoc(Value::keyword("completed-tasks"), Value::int(st.completed_tasks as i64));
+            m
+        }
+        "ec.sys/io-uring-batch" => {
+            let n = args.first().and_then(|v| v.as_int()).unwrap_or(16).max(1) as u32;
+            let (ok, completed, features) = crate::runtime::io_uring_reactor::smoke_test_io_uring_batch(n);
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("ok"), Value::bool(ok));
+            m = m.map_assoc(Value::keyword("completed"), Value::int(completed as i64));
+            m = m.map_assoc(Value::keyword("features"), Value::int(features as i64));
+            m
         }
         "ec.sys/hw-caps" => {
             let (io_uring, io_uring_feats) = crate::runtime::io_probe::probe_io_uring();

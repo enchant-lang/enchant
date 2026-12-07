@@ -4410,6 +4410,53 @@ impl EvalRuntime {
                     Ok(val)
                 }
             }
+            "ec.proc/spawn-fiber" => {
+                if let Some(max_actors) = self.world.read().unwrap().caps.as_ref().and_then(|c| c.max_actors) {
+                    let live = crate::host_ec::procs().live_count_in_realm(self.realm_id);
+                    if live >= max_actors {
+                        return Err(format!(":capability-denied ec.proc/spawn-fiber max-actors={}", max_actors));
+                    }
+                }
+                let f = args[0].clone();
+                let (child_pid, _) = crate::host_ec::procs().alloc_pid_in_realm(self.realm_id);
+                let mut child_rt = self.spawn_child(child_pid);
+                crate::runtime::fiber_sched::fiber_scheduler().spawn_oneshot(move || {
+                    let res = child_rt.apply_value(&f, &[]);
+                    let reason = match res {
+                        Ok(_) => Value::keyword("normal"),
+                        Err(e) if e == "killed" => Value::keyword("killed"),
+                        Err(e) => Value::string(&e),
+                    };
+                    crate::host_ec::procs().finish_pid(child_pid, reason);
+                });
+                Ok(Value::pid(child_pid))
+            }
+            "ec.proc/spawn-actor" | "ec.proc/spawn-actor-link" => {
+                if let Some(max_actors) = self.world.read().unwrap().caps.as_ref().and_then(|c| c.max_actors) {
+                    let live = crate::host_ec::procs().live_count_in_realm(self.realm_id);
+                    if live >= max_actors {
+                        return Err(format!(":capability-denied {} max-actors={}", name, max_actors));
+                    }
+                }
+                let is_link = name == "ec.proc/spawn-actor-link";
+                let init_state = args.first().cloned().unwrap_or_else(Value::nil);
+                let handler = args.get(1).ok_or("ec.proc/spawn-actor expects (init-state handler-fn)")?.clone();
+                let (child_pid, _) = crate::host_ec::procs().alloc_pid_in_realm(self.realm_id);
+                if is_link {
+                    crate::host_ec::procs().link(self.self_pid, child_pid);
+                }
+                crate::runtime::fiber_sched::fiber_scheduler().register_actor(
+                    child_pid,
+                    self.realm_id,
+                    init_state,
+                    handler,
+                    Arc::clone(&self.world),
+                    Arc::clone(&self.world_ver),
+                    self.current_ns.clone(),
+                    self.silent,
+                );
+                Ok(Value::pid(child_pid))
+            }
             "ec.proc/spawn" | "spawn" | "ec.proc/spawn-link" => {
                 if let Some(max_actors) = self.world.read().unwrap().caps.as_ref().and_then(|c| c.max_actors) {
                     let live = crate::host_ec::procs().live_count_in_realm(self.realm_id);
@@ -5015,7 +5062,7 @@ fn as_list_items(val: &Value) -> Option<Vec<Value>> {
     }
 }
 
-fn as_vec_items(val: &Value) -> Option<Vec<Value>> {
+pub fn as_vec_items(val: &Value) -> Option<Vec<Value>> {
     if let Some(h) = val.as_heap() {
         if let HeapPayload::Vec(xs) = &h.payload {
             return Some(xs.clone());
