@@ -54,6 +54,7 @@ const TAG_REF: u8 = 21;
 const TAG_BOXED_CLOSURE: u8 = 22;
 const TAG_LAZY_THUNK: u8 = 23;
 const TAG_LAZY_REALIZED: u8 = 24;
+const TAG_REGEX: u8 = 25;
 
 #[derive(Clone, Debug)]
 pub struct ImageOptions {
@@ -284,7 +285,12 @@ impl<'a> Shaker<'a> {
                         }
                     }
                 }
-                HeapPayload::Set(_) | HeapPayload::ChampMap(_) => {
+                HeapPayload::Set(_) => {
+                    for k in v.set_elems() {
+                        self.trace_val(def_ns, &k, trace_syms);
+                    }
+                }
+                HeapPayload::ChampMap(_) => {
                     for (k, val) in v.map_entries() {
                         self.trace_val(def_ns, &k, trace_syms);
                         self.trace_val(def_ns, &val, trace_syms);
@@ -627,7 +633,12 @@ impl Writer {
                         }
                     }
                 }
-                HeapPayload::Set(_) | HeapPayload::ChampMap(_) => {
+                HeapPayload::Set(_) => {
+                    for k in v.set_elems() {
+                        self.collect_val(&k);
+                    }
+                }
+                HeapPayload::ChampMap(_) => {
                     for (k, val) in v.map_entries() {
                         self.collect_val(&k);
                         self.collect_val(&val);
@@ -819,10 +830,10 @@ impl Writer {
                     }
                 }
                 HeapPayload::Set(_) => {
-                    let entries = v.map_entries();
+                    let elems = v.set_elems();
                     self.u8(TAG_SET);
-                    self.varu32(entries.len() as u32);
-                    for (k, _) in &entries {
+                    self.varu32(elems.len() as u32);
+                    for k in &elems {
                         self.write_val(k)?;
                     }
                 }
@@ -896,6 +907,10 @@ impl Writer {
                     };
                     self.u8(tag);
                     self.write_val(&inner)?;
+                }
+                HeapPayload::Regex(pat) => {
+                    self.u8(TAG_REGEX);
+                    self.str(pat);
                 }
                 _ => return Err(format!("ecimg: unsupported heap payload {}", v)),
             }
@@ -1884,6 +1899,7 @@ impl<'a> ImgReader<'a> {
             TAG_REF => Value::reference(self.u64_le()?),
             TAG_LAZY_THUNK => Value::lazy_seq(self.read_val()?),
             TAG_LAZY_REALIZED => Value::alloc_lazy_realized(self.read_val()?),
+            TAG_REGEX => Value::regex(self.str_slice()?),
             _ => return Err(format!("ecimg: unknown value tag {}", tag)),
         })
     }
@@ -2311,11 +2327,51 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         caps: None,
     };
 
+    crate::host_ec::init_process_clock();
     Ok(EvalRuntime::from_shared(
         Arc::new(RwLock::new(world)),
         Arc::new(AtomicU64::new(1)),
         "user".to_string(),
         1,
-        true,
+        false,
     ))
+}
+
+/// Promote all pure read-only constant values (maps, vectors, long strings, tuples)
+/// in a `SharedWorld` into `TAG_IMMORTAL` so multi-core workers pay ZERO atomic RC
+/// traffic when reading shared `.ecimg` constants.
+pub fn promote_world_constants_immortal(world: &mut crate::macro_eval::SharedWorld) -> usize {
+    let mut promoted = 0usize;
+    let should_freeze = |v: &Value| -> bool {
+        if !v.is_ptr() {
+            return false;
+        }
+        matches!(
+            v.as_heap().map(|h| &h.payload),
+            Some(
+                crate::value::HeapPayload::Str { .. }
+                    | crate::value::HeapPayload::Bytes { .. }
+                    | crate::value::HeapPayload::Vec(_)
+                    | crate::value::HeapPayload::Tuple(_)
+                    | crate::value::HeapPayload::ShapeMap { .. }
+                    | crate::value::HeapPayload::ChampMap(_)
+                    | crate::value::HeapPayload::Int64(_)
+            )
+        )
+    };
+    for v in world.globals.values_mut() {
+        if should_freeze(v) {
+            *v = v.promote_immortal();
+            promoted += 1;
+        }
+    }
+    for ns_map in world.ns_vars.values_mut() {
+        for v in ns_map.values_mut() {
+            if should_freeze(v) {
+                *v = v.promote_immortal();
+                promoted += 1;
+            }
+        }
+    }
+    promoted
 }

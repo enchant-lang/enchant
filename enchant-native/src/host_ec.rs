@@ -5199,6 +5199,34 @@ pub fn dispatch_ec_native(
             let ok = args.first().and_then(|v| v.as_ref_id()).map(|r| procs().cancel_timer(r)).unwrap_or(false);
             Value::bool(ok)
         }
+        "ec.mem/freeze-world-constants!" => {
+            let n = crate::ecimg::promote_world_constants_immortal(&mut rt.world.write().unwrap());
+            Value::int(n as i64)
+        }
+        "ec.mem/slab-burst" => {
+            let count = args.first().and_then(|v| v.as_int()).unwrap_or(1000).max(0) as usize;
+            let cap = args.get(1).and_then(|v| v.as_int()).unwrap_or(256 * 1024).max(65536) as usize;
+            let mut arena = crate::runtime::modal_arena::RegionArena::new(cap);
+            let mut allocated = 0usize;
+            let mut hit_cap = false;
+            for _ in 0..count {
+                match arena.alloc_32() {
+                    Ok(_) => allocated += 1,
+                    Err(_) => {
+                        hit_cap = true;
+                        break;
+                    }
+                }
+            }
+            let bytes = arena.allocated_bytes;
+            let slabs_dropped = arena.kill_reclaim_all();
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("allocated"), Value::int(allocated as i64));
+            m = m.map_assoc(Value::keyword("bytes"), Value::int(bytes as i64));
+            m = m.map_assoc(Value::keyword("slabs-reclaimed"), Value::int(slabs_dropped as i64));
+            m = m.map_assoc(Value::keyword("cap-enforced"), Value::bool(hit_cap));
+            m
+        }
         "ec.mem/freeze-immortal" => {
             args.first().map(|v| v.promote_immortal()).unwrap_or_else(Value::nil)
         }

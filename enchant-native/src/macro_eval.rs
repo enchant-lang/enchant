@@ -4395,7 +4395,29 @@ impl EvalRuntime {
                     child_pid,
                     self.silent,
                 );
-                let eval_res = child_rt.apply_value(&thunk, &[]);
+                let want_mpk = opts.map_get(&Value::keyword("mpk?")).is_truthy();
+                let max_heap_bytes = opts
+                    .map_get(&Value::keyword("max-heap-bytes"))
+                    .as_int()
+                    .and_then(|n| if n > 0 { Some(n as usize) } else { None })
+                    .unwrap_or(64 * 1024);
+                let mut mpk_active = false;
+                let mut mpk_pkey: i64 = -1;
+
+                let eval_res = if want_mpk {
+                    let mut region = crate::runtime::mpk::MpkRealmRegion::allocate(max_heap_bytes)?;
+                    mpk_active = region.is_hardware_isolated();
+                    mpk_pkey = region.pkey_id().map(|k| k as i64).unwrap_or(-1);
+                    region.with_access(|slab| {
+                        // Stamp realm header into MPK-isolated page while unsealed via wrpkru
+                        if slab.len() >= 8 {
+                            slab[0..8].copy_from_slice(&rid.to_le_bytes());
+                        }
+                        child_rt.apply_value(&thunk, &[])
+                    })
+                } else {
+                    child_rt.apply_value(&thunk, &[])
+                };
                 crate::host_ec::procs().finish_pid(child_pid, Value::keyword("normal"));
                 if reap_after {
                     let _ = crate::host_ec::procs().reap_realm(rid);
@@ -4405,6 +4427,8 @@ impl EvalRuntime {
                     let mut m = Value::empty_map();
                     m = m.map_assoc(Value::keyword("realm-id"), Value::int(rid as i64));
                     m = m.map_assoc(Value::keyword("result"), val);
+                    m = m.map_assoc(Value::keyword("mpk-active"), Value::bool(mpk_active));
+                    m = m.map_assoc(Value::keyword("mpk-pkey"), Value::int(mpk_pkey));
                     Ok(m)
                 } else {
                     Ok(val)
