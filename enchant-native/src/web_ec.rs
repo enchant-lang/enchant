@@ -446,8 +446,10 @@ fn build_conn_value(
     body: &[u8],
 ) -> Value {
     let mut hmap = Value::empty_map();
+    let mut req_headers_list = Vec::with_capacity(headers.len());
     for (k, v) in headers {
         hmap = hmap.map_assoc(Value::string(k), Value::string(v));
+        req_headers_list.push(Value::tuple(vec![Value::string(k), Value::string(v)]));
     }
     let mut cmap = Value::empty_map();
     if let Some(cookie_hdr) = headers.get("cookie") {
@@ -479,6 +481,7 @@ fn build_conn_value(
     conn = conn.map_assoc(Value::keyword("query-string"), Value::string(query));
     conn = conn.map_assoc(Value::keyword("query"), qmap);
     conn = conn.map_assoc(Value::keyword("headers"), hmap);
+    conn = conn.map_assoc(Value::keyword("req_headers"), Value::list_from_slice(&req_headers_list));
     conn = conn.map_assoc(Value::keyword("cookies"), cmap);
     conn = conn.map_assoc(Value::keyword("body"), body_val);
     conn = conn.map_assoc(Value::keyword("private"), Value::empty_map());

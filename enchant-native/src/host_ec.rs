@@ -3851,6 +3851,11 @@ pub fn dispatch_ec_native(
             Value::reference(procs().send_after(target, msg, ms))
         }
         "ec.proc/sleep" => {
+            if args[0].as_atom().map(|a| atom_name(a) == "infinity").unwrap_or(false) {
+                loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            }
             let ms = args[0].as_int().unwrap_or(0).max(0) as u64;
             if ms > 0 {
                 std::thread::sleep(Duration::from_millis(ms));

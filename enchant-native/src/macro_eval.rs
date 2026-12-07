@@ -1097,8 +1097,8 @@ impl EvalRuntime {
         if let Some(h) = forced.as_heap() {
             match &h.payload {
                 HeapPayload::Cons(hd, _) => return Ok(hd.clone()),
-                HeapPayload::Vec(xs) => return Ok(xs.first().cloned().unwrap_or_else(Value::nil)),
-                HeapPayload::Set(xs) => return Ok(xs.first().cloned().unwrap_or_else(Value::nil)),
+                HeapPayload::Vec(xs) | HeapPayload::Set(xs) => return Ok(xs.first().cloned().unwrap_or_else(Value::nil)),
+                HeapPayload::Tuple(xs) => return Ok(xs.first().cloned().unwrap_or_else(Value::nil)),
                 HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
                     let entries = forced.map_entries();
                     return Ok(entries
@@ -1129,11 +1129,10 @@ impl EvalRuntime {
             match &h.payload {
                 HeapPayload::Cons(_, tl) => return Ok(tl.clone()),
                 HeapPayload::Vec(xs) | HeapPayload::Set(xs) => {
-                    return Ok(if xs.len() <= 1 {
-                        Value::empty_list()
-                    } else {
-                        Value::list_from_slice(&xs[1..])
-                    });
+                    return Ok(if xs.len() <= 1 { Value::empty_list() } else { Value::list_from_slice(&xs[1..]) });
+                }
+                HeapPayload::Tuple(xs) => {
+                    return Ok(if xs.len() <= 1 { Value::empty_list() } else { Value::list_from_slice(&xs[1..]) });
                 }
                 HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
                     let entries = forced.map_entries();
@@ -2471,6 +2470,7 @@ impl EvalRuntime {
                 if let Some(h) = args[0].as_heap() {
                     match &h.payload {
                         HeapPayload::Vec(xs) => return Ok(Some(Value::int(xs.len() as i64))),
+                        HeapPayload::Tuple(xs) => return Ok(Some(Value::int(xs.len() as i64))),
                         HeapPayload::Str { buf, start, len } => {
                             let s = std::str::from_utf8(&buf[*start as usize..(*start + *len) as usize]).unwrap_or("");
                             return Ok(Some(Value::int(s.chars().count() as i64)));
@@ -2490,6 +2490,7 @@ impl EvalRuntime {
                 if let Some(h) = args[0].as_heap() {
                     match &h.payload {
                         HeapPayload::Vec(xs) => return Ok(Some(xs.first().cloned().unwrap_or_else(Value::nil))),
+                        HeapPayload::Tuple(xs) => return Ok(Some(xs.first().cloned().unwrap_or_else(Value::nil))),
                         HeapPayload::Cons(hd, _) => return Ok(Some(hd.clone())),
                         _ => {}
                     }
@@ -2498,8 +2499,10 @@ impl EvalRuntime {
             }
             FastOp::Second if args.len() == 1 => {
                 if let Some(h) = args[0].as_heap() {
-                    if let HeapPayload::Vec(xs) = &h.payload {
-                        return Ok(Some(xs.get(1).cloned().unwrap_or_else(Value::nil)));
+                    match &h.payload {
+                        HeapPayload::Vec(xs) => return Ok(Some(xs.get(1).cloned().unwrap_or_else(Value::nil))),
+                        HeapPayload::Tuple(xs) => return Ok(Some(xs.get(1).cloned().unwrap_or_else(Value::nil))),
+                        _ => {}
                     }
                 }
                 Ok(None)
@@ -2512,11 +2515,10 @@ impl EvalRuntime {
                     match &h.payload {
                         HeapPayload::Cons(_, tl) => return Ok(Some(tl.clone())),
                         HeapPayload::Vec(xs) => {
-                            return Ok(Some(if xs.len() <= 1 {
-                                Value::empty_list()
-                            } else {
-                                Value::list_from_slice(&xs[1..])
-                            }));
+                            return Ok(Some(if xs.len() <= 1 { Value::empty_list() } else { Value::list_from_slice(&xs[1..]) }));
+                        }
+                        HeapPayload::Tuple(xs) => {
+                            return Ok(Some(if xs.len() <= 1 { Value::empty_list() } else { Value::list_from_slice(&xs[1..]) }));
                         }
                         _ => {}
                     }
@@ -2525,7 +2527,12 @@ impl EvalRuntime {
             }
             FastOp::Nth if args.len() == 2 || args.len() == 3 => {
                 if let (Some(h), Some(idx)) = (args[0].as_heap(), args[1].as_int()) {
-                    if let HeapPayload::Vec(xs) = &h.payload {
+                    let slice_opt: Option<&[Value]> = match &h.payload {
+                        HeapPayload::Vec(xs) => Some(xs.as_slice()),
+                        HeapPayload::Tuple(xs) => Some(xs.as_ref()),
+                        _ => None,
+                    };
+                    if let Some(xs) = slice_opt {
                         if idx >= 0 && (idx as usize) < xs.len() {
                             return Ok(Some(xs[idx as usize].clone()));
                         } else if args.len() == 3 {
@@ -2542,6 +2549,7 @@ impl EvalRuntime {
                 if let Some(h) = args[0].as_heap() {
                     match &h.payload {
                         HeapPayload::Vec(xs) => return Ok(Some(Value::bool(xs.is_empty()))),
+                        HeapPayload::Tuple(xs) => return Ok(Some(Value::bool(xs.is_empty()))),
                         HeapPayload::Cons(_, _) => return Ok(Some(Value::bool(false))),
                         HeapPayload::Str { len, .. } => return Ok(Some(Value::bool(*len == 0))),
                         _ => {}
@@ -4190,6 +4198,13 @@ impl EvalRuntime {
                     let qname = format!("{}/{}", m, f);
                     if let Some(resolved) = self.resolve_symbol(intern_atom(&qname)) {
                         self.apply_value(&resolved, &call_args)
+                    } else if let Some(stripped) = m.strip_prefix("Elixir.") {
+                        let sq = format!("{}/{}", stripped, f);
+                        if let Some(resolved) = self.resolve_symbol(intern_atom(&sq)) {
+                            self.apply_value(&resolved, &call_args)
+                        } else {
+                            self.apply_value(&Value::symbol(&sq), &call_args)
+                        }
                     } else {
                         self.apply_value(&Value::symbol(&qname), &call_args)
                     }

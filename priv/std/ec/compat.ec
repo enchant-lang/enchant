@@ -2355,12 +2355,15 @@
     (if (nil? v) (list) (if (list? v) v (list (str v))))))
 (defn delete_req_header [conn k]
   (update conn :headers dissoc (ec.str/downcase (str k))))
+(defn read_body
+  ([conn] (read_body conn nil))
+  ([conn _opts] (tuple :ok (or (:body conn) "") conn)))
 (defn put_resp_header [conn k v]
-  (assoc-in conn [:resp_headers (ec.str/downcase (str k))] (str v)))
+  (assoc-in conn [:resp-headers (ec.str/downcase (str k))] (str v)))
 (defn put_resp_content_type [conn ct]
   (put_resp_header conn "content-type" ct))
 (defn send_resp [conn status body]
-  (assoc conn :status status :resp_body (str body) :state :sent :halted true))
+  (assoc conn :status status :resp-body body :state :sent :halted true))
 (defn halt [conn] (assoc conn :halted true))
 (defn assign [conn k v] (assoc-in conn [:assigns k] v))
 (defn fetch_query_params [conn] conn)
@@ -3378,7 +3381,7 @@
 
 (ns erlang)
 (defn is_map_key [k m] (and (map? m) (contains? m k)))
-(defn map_get [k m] (get m k))
+(defn map_get [k m] (ec.core/map-get m k))
 
 (ns BeamLisp.Env)
 (defn adopt_sdk_runtime! [& _args] :ok)
@@ -3720,3 +3723,11 @@
   ([_] true)
   ([a b] (= a b))
   ([a b & more] (if (= a b) (apply == b more) false)))
+
+;; OTP 27 `:json` module adapter (`:json/decode`, `:json/encode`).
+(ns json)
+(defn decode
+  ([s] (ec.json/decode s))
+  ([s _acc _decoders] (tuple (ec.json/decode s) nil "")))
+(defn encode [x] (ec.json/encode x))
+(defn encode_value [x _enc] (ec.json/encode x))
