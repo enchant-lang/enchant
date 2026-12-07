@@ -2513,7 +2513,13 @@ impl EvalRuntime {
                 }
                 Ok(None)
             }
-            FastOp::StringP if args.len() == 1 => Ok(Some(Value::bool(args[0].as_str_owned().is_some()))),
+            FastOp::StringP if args.len() == 1 => Ok(Some(Value::bool(
+                args[0].is_short_str()
+                    || matches!(
+                        args[0].as_heap().map(|h| &h.payload),
+                        Some(HeapPayload::Str { .. } | HeapPayload::Bytes { .. })
+                    ),
+            ))),
             FastOp::KeywordP if args.len() == 1 => Ok(Some(Value::bool(args[0].as_atom().is_some()))),
             FastOp::VectorP if args.len() == 1 => Ok(Some(Value::bool(matches!(
                 args[0].as_heap().map(|h| &h.payload),
@@ -2955,11 +2961,13 @@ impl EvalRuntime {
                 args[0].as_atom().is_some() || args[0].as_bool().is_some() || args[0].is_nil(),
             )),
             "symbol?" => Ok(Value::bool(args[0].as_symbol().is_some())),
-            "string?" => Ok(Value::bool(args[0].as_str_owned().is_some())),
-            "erlang/is_binary" | "erlang/is_bitstring" => Ok(Value::bool(matches!(
-                args[0].as_heap().map(|h| &h.payload),
-                Some(HeapPayload::Str { .. } | HeapPayload::Bytes { .. })
-            ))),
+            "string?" | "erlang/is_binary" | "erlang/is_bitstring" => Ok(Value::bool(
+                args[0].is_short_str()
+                    || matches!(
+                        args[0].as_heap().map(|h| &h.payload),
+                        Some(HeapPayload::Str { .. } | HeapPayload::Bytes { .. })
+                    ),
+            )),
             "erlang/is_reference" => Ok(Value::bool(args[0].as_ref_id().is_some())),
             "erlang/is_pid" => Ok(Value::bool(args[0].as_pid().is_some())),
             "erlang/is_port" => Ok(Value::bool(args[0].as_port().is_some())),
@@ -3146,6 +3154,20 @@ impl EvalRuntime {
                 Ok(m)
             }
             "ex-message" | "BeamLisp.ExInfo/ex_message" => Ok(args[0].map_get(&Value::keyword("message"))),
+            "Exception/message" | "Elixir.Exception/message" => {
+                if args[0].is_short_str()
+                    || matches!(args[0].as_heap().map(|h| &h.payload), Some(HeapPayload::Str { .. }))
+                {
+                    Ok(args[0].clone())
+                } else {
+                    let msg = args[0].map_get(&Value::keyword("message"));
+                    if !msg.is_nil() {
+                        Ok(if msg.as_str_owned().is_some() { msg } else { Value::string(&format!("{}", msg)) })
+                    } else {
+                        Ok(Value::string(&format!("{}", args[0])))
+                    }
+                }
+            }
             "ex-data" | "BeamLisp.ExInfo/ex_data" => Ok(args[0].map_get(&Value::keyword("data"))),
             "BeamLisp.ExInfo/ex_original" => Ok(args[0].clone()),
             "tuple" => Ok(Value::tuple(args.to_vec())),
@@ -4060,7 +4082,7 @@ impl EvalRuntime {
                     Ok(Value::int(0))
                 }
             }
-            "erlang/make_ref" => Ok(self.gensym("ref")),
+            "erlang/make_ref" => Ok(Value::reference(crate::host_ec::procs().make_ref())),
             "BeamLisp.LazySeq/from_fun" | "BeamLisp.LazySeq/new" => {
                 if let Some(h) = args[0].as_heap() {
                     if matches!(h.payload, HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_)) {

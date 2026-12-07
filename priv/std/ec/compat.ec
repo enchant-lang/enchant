@@ -1158,9 +1158,40 @@
 (defn loaded_ns? [ns-name] (ec.sys/loaded-ns? ns-name))
 (defn local_var? [ns-name var-name] (ec.ns/has-var? ns-name var-name))
 (defn fetch! [ns-name var-name] (ec.ns/fetch ns-name var-name))
+(defn fetch [ns-name var-name]
+  (let [r (ec.ns/peek ns-name var-name)]
+    (if (and (tuple? r) (= :ok (elem r 0))) r :error)))
 (defn peek [ns-name var-name] (ec.ns/peek ns-name var-name))
 (defn alias_target [ns-name alias-name] (ec.ns/alias-target ns-name alias-name))
 (defn doc_string [_ns _sym] nil)
+(defn callable_scope [identity]
+  (let [scopes (ec.proc/pdict-get :bl_callable_scopes)]
+    (when (map? scopes)
+      (get scopes identity))))
+(defn with_callable_scope
+  ([identity methods action]
+   (with_callable_scope identity methods nil action))
+  ([identity methods _dependencies action]
+   (let [before (ec.proc/pdict-get :bl_callable_scopes)
+         next (assoc (if (map? before) before {}) identity methods)]
+     (try
+       (ec.proc/pdict-put :bl_callable_scopes next)
+       (action)
+       (finally
+         (if (nil? before)
+           (ec.proc/pdict-delete :bl_callable_scopes)
+           (ec.proc/pdict-put :bl_callable_scopes before)))))))
+
+(ns Exception)
+(defn message [e]
+  (cond
+    (string? e) e
+    (and (map? e) (string? (:message e))) (:message e)
+    (and (map? e) (some? (:message e))) (str (:message e))
+    :else (str e)))
+
+(ns Elixir.Exception)
+(defn message [e] (Exception/message e))
 
 (ns interop)
 ;; Native Enchant interop marker
@@ -1726,6 +1757,12 @@
                (ec.str/split raw "&")))
      c]))
 (defn form-params [conn] (first (form-params* conn)))
+(defn multipart-params* [conn]
+  (let [ct (or (req-header conn "content-type") "")]
+    (if (ec.str/starts-with? (ec.str/downcase ct) "multipart/form-data")
+      [(ec.http/parse-multipart ct (read-body conn)) conn]
+      (form-params* conn))))
+(defn multipart-params [conn] (first (multipart-params* conn)))
 
 (defn status
   ([conn] (or (:status conn) 200))

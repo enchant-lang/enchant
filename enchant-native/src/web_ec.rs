@@ -831,6 +831,117 @@ pub fn start_http_server(
 // 5. Native Dispatch (`ec.http/*`, `ec.ws/*`, `ec.pubsub/*`)
 // ============================================================================
 
+
+fn extract_multipart_boundary(content_type: &str) -> Option<String> {
+    for part in content_type.split(';').skip(1) {
+        let trimmed = part.trim();
+        if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("boundary=") {
+            let mut val = trimmed[9..].trim();
+            if val.len() >= 2 && val.starts_with('"') && val.ends_with('"') {
+                val = &val[1..val.len() - 1];
+            }
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn extract_quoted_param(header_val: &str, key: &str) -> Option<String> {
+    let needle = format!("{}=\"", key);
+    let lower = header_val.to_ascii_lowercase();
+    let idx = lower.find(&needle)?;
+    let rest = &header_val[idx + needle.len()..];
+    let end = rest.find('"').unwrap_or(rest.len());
+    Some(rest[..end].to_string())
+}
+
+fn parse_multipart(content_type: &str, body: &[u8]) -> Value {
+    let Some(boundary) = extract_multipart_boundary(content_type) else {
+        return Value::empty_map();
+    };
+    let delim = format!("--{}", boundary).into_bytes();
+    let mut out = Value::empty_map();
+    let Some(first) = find_bytes(body, &delim) else {
+        return out;
+    };
+    let mut pos = first + delim.len();
+    while pos < body.len() {
+        if body[pos..].starts_with(b"--") {
+            break;
+        }
+        if body[pos..].starts_with(b"\r\n") {
+            pos += 2;
+        } else if body[pos..].starts_with(b"\n") {
+            pos += 1;
+        }
+        let next_rel = match find_bytes(&body[pos..], &delim) {
+            Some(i) => i,
+            None => break,
+        };
+        let mut part = &body[pos..pos + next_rel];
+        if part.ends_with(b"\r\n") {
+            part = &part[..part.len() - 2];
+        } else if part.ends_with(b"\n") {
+            part = &part[..part.len() - 1];
+        }
+        pos += next_rel + delim.len();
+
+        let (hdr_bytes, payload) = if let Some(sep) = find_bytes(part, b"\r\n\r\n") {
+            (&part[..sep], &part[sep + 4..])
+        } else if let Some(sep) = find_bytes(part, b"\n\n") {
+            (&part[..sep], &part[sep + 2..])
+        } else {
+            continue;
+        };
+
+        let hdr_str = String::from_utf8_lossy(hdr_bytes);
+        let mut field_name: Option<String> = None;
+        let mut filename: Option<String> = None;
+        let mut part_ct: Option<String> = None;
+        for line in hdr_str.lines() {
+            if let Some((k, v)) = line.split_once(':') {
+                let kl = k.trim().to_ascii_lowercase();
+                let vt = v.trim();
+                if kl == "content-disposition" {
+                    field_name = extract_quoted_param(vt, "name");
+                    filename = extract_quoted_param(vt, "filename");
+                } else if kl == "content-type" {
+                    part_ct = Some(vt.to_string());
+                }
+            }
+        }
+        if let Some(name) = field_name {
+            let val_bytes = match std::str::from_utf8(payload) {
+                Ok(s) => Value::string(s),
+                Err(_) => Value::bytes(payload),
+            };
+            let entry = if let Some(fname) = filename {
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("filename"), Value::string(&fname));
+                m = m.map_assoc(
+                    Value::keyword("content-type"),
+                    part_ct.as_deref().map(Value::string).unwrap_or_else(Value::nil),
+                );
+                m = m.map_assoc(Value::keyword("bytes"), val_bytes);
+                m
+            } else {
+                val_bytes
+            };
+            out = out.map_assoc(Value::string(&name), entry);
+        }
+    }
+    out
+}
+
 pub fn dispatch_ec_web(
     rt: &EvalRuntime,
     name: &str,
@@ -1029,6 +1140,7 @@ pub fn dispatch_ec_web(
         }
         "ec.http/url-encode" => Value::string(&url_encode(&value_to_string_loose(&args[0]))),
         "ec.http/url-decode" => Value::string(&url_decode(&value_to_string_loose(&args[0]))),
+        "ec.http/parse-multipart" => parse_multipart(&value_to_string_loose(&args[0]), &value_bytes(&args[1])),
         "ec.http/sse-open!" => {
             let conn = &args[0];
             let conn_id = conn.map_get(&Value::keyword("__conn_id")).as_int().unwrap_or(0) as u64;
