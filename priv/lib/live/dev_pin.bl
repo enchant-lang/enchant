@@ -138,7 +138,8 @@
                tailnet-users (or (parse-tailnet-env (System/get_env "BL_DEV_PIN_TAILNET_USERS"))
                                  (when (seq (:tailnet-users dp)) (:tailnet-users dp))
                                  [user])
-               fb-dp (when (or (nil? (:tailnet-reporters dp)) (nil? (:tailnet-aliases dp)))
+               fb-dp (when (or (nil? (:tailnet-reporters dp)) (nil? (:tailnet-aliases dp))
+                               (nil? (:workspace-url dp)) (nil? (:workspace-label dp)))
                        (read-user-dev-pin-fallback))
                tailnet-reporters (or (parse-tailnet-env (System/get_env "BL_DEV_PIN_TAILNET_REPORTERS"))
                                      (when (vector? (:tailnet-reporters dp)) (:tailnet-reporters dp))
@@ -163,9 +164,13 @@
             :project-root project-root
             :project-name project-name
             :project-slug (slugify project-name)
-            :machine-url (or (not-empty (System/get_env "BL_DEV_PIN_MACHINE_URL"))
-                             (not-empty (:machine-url dp))
-                             "https://machine-next.othman.work")
+            :workspace-url (or (not-empty (System/get_env "BL_DEV_PIN_WORKSPACE_URL"))
+                               (not-empty (:workspace-url dp))
+                               (when (map? fb-dp) (not-empty (:workspace-url fb-dp))))
+            :workspace-label (or (not-empty (System/get_env "BL_DEV_PIN_WORKSPACE_LABEL"))
+                                 (not-empty (:workspace-label dp))
+                                 (when (map? fb-dp) (not-empty (:workspace-label fb-dp)))
+                                 "Workspace")
             :branch (git-branch project-root)}))))))
 
 ;; ── Tailnet & Loopback Identity Authorization ─────────────────────────
@@ -770,9 +775,10 @@
        :harness (canonical-harness (:harness cfg))
        :harnesses (if owner? ["Agy" "Claude" "Codex"] [])
        :source_map (and owner? (:source-map? cfg))
-       :machine_url (:machine-url cfg)
-       :machine_place_url (when-let [u (:machine-url cfg)]
-                            (str (Regex/replace (Regex/compile! "/+$") u "") "/places/" (:project-slug cfg)))})))
+       :workspace_url (:workspace-url cfg)
+       :workspace_label (when (:workspace-url cfg) (:workspace-label cfg))
+       :workspace_place_url (when-let [u (:workspace-url cfg)]
+                              (str (Regex/replace (Regex/compile! "/+$") u "") "/places/" (:project-slug cfg)))})))
 
 (defn- handle-source [conn cfg viewer]
   (let [[body conn] (web/read-body* conn)]

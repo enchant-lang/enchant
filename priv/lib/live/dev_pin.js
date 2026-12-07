@@ -701,7 +701,7 @@
     renderMarkers();
 
     const cfg = state.config || {
-      project: 'Enchant', topic: 'pin/app', owner: 'othman', role: 'owner',
+      project: 'Enchant', topic: 'pin/app', owner: 'owner', role: 'owner',
       viewer: 'dev', harnesses: ['Agy', 'Claude', 'Codex'], can_launch: true, can_view_source: true
     };
     const ownerMode = cfg.role !== 'reporter';
@@ -711,7 +711,7 @@
     let panelHtml = '';
     if (state.panel === 'compose') {
       const hint = buildSourceHint(state.selected || document.body);
-      const srcLine = cfg.can_view_source ? formatSrcShort(state.sourceInfo, hint.src) : `Sending to @${cfg.owner || 'othman'} · as @${cfg.viewer}`;
+      const srcLine = cfg.can_view_source ? formatSrcShort(state.sourceInfo, hint.src) : `Sending to @${cfg.owner || 'owner'} · as @${cfg.viewer}`;
       const snippet = cfg.can_view_source && state.sourceInfo && state.sourceInfo.found && Array.isArray(state.sourceInfo.snippet)
         ? `<div class="lp-code">${state.sourceInfo.snippet.map((l) =>
             `<div class="lp-code-line${l.focus ? ' focus' : ''}"><span class="lp-code-ln">${l.line}</span><span>${esc(l.text)}</span></div>`
@@ -734,7 +734,7 @@
               <span class="lp-dot"></span>
               <span class="lp-proj">${esc(cfg.project)}</span>
               <span class="lp-meta-pill">${ownerMode ? '#' + esc(cfg.topic) : '@' + esc(cfg.viewer)}</span>
-              ${cfg.machine_place_url ? `<a class="lp-meta-pill" href="${esc(cfg.machine_place_url)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">Team Machine ↗</a>` : ''}
+              ${cfg.workspace_place_url ? `<a class="lp-meta-pill" href="${esc(cfg.workspace_place_url)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">${esc(cfg.workspace_label || 'Workspace')} ↗</a>` : ''}
             </div>
             <button type="button" class="lp-close" data-act="close" aria-label="Close">×</button>
           </div>
@@ -762,7 +762,7 @@
             </div>
             <textarea class="lp-textarea" placeholder="${cfg.can_launch
               ? 'What should change here? (⌘↵ inbox · ⌘⇧↵ inbox + launch · ⌘B batch)'
-              : 'Describe what should change here… (⌘B add to batch · ⌘↵ send to ' + esc(cfg.owner || 'othman') + ')'}">${esc(state.note)}</textarea>
+              : 'Describe what should change here… (⌘B add to batch · ⌘↵ send to ' + esc(cfg.owner || 'owner') + ')'}">${esc(state.note)}</textarea>
             <div class="lp-row">
               ${cfg.can_launch ? `
                 <label class="lp-toggle">
@@ -775,7 +775,7 @@
           <div class="lp-foot">
             <button type="button" class="lp-btn${!cfg.can_launch ? ' accent' : ''}" data-act="add-batch" ${state.busy ? 'disabled' : ''}>+ Batch${batchCount ? ` (${batchCount})` : ''}</button>
             <div style="display:flex;gap:6px;">
-              <button type="button" class="lp-btn ${cfg.can_launch ? 'accent' : 'launch'}" data-act="send" ${state.busy ? 'disabled' : ''}>${cfg.can_launch ? 'Send to Inbox' : 'Send to @' + esc(cfg.owner || 'othman')}</button>
+              <button type="button" class="lp-btn ${cfg.can_launch ? 'accent' : 'launch'}" data-act="send" ${state.busy ? 'disabled' : ''}>${cfg.can_launch ? 'Send to Inbox' : 'Send to @' + esc(cfg.owner || 'owner')}</button>
               ${cfg.can_launch ? `<button type="button" class="lp-btn launch" data-act="send-launch" ${state.busy ? 'disabled' : ''}>⚡ Launch</button>` : ''}
             </div>
           </div>
@@ -816,7 +816,7 @@
           <div class="lp-foot">
             <button type="button" class="lp-btn" data-act="clear-batch" ${batchCount === 0 || state.busy ? 'disabled' : ''}>Clear</button>
             <div style="display:flex;gap:6px;">
-              <button type="button" class="lp-btn accent" data-act="send-batch" ${batchCount === 0 || state.busy ? 'disabled' : ''}>${cfg.can_launch ? 'Send Batch' : `Send ${batchCount} to @${esc(cfg.owner || 'othman')}`}</button>
+              <button type="button" class="lp-btn accent" data-act="send-batch" ${batchCount === 0 || state.busy ? 'disabled' : ''}>${cfg.can_launch ? 'Send Batch' : `Send ${batchCount} to @${esc(cfg.owner || 'owner')}`}</button>
               ${cfg.can_launch ? `<button type="button" class="lp-btn launch" data-act="launch-batch" ${batchCount === 0 || state.busy ? 'disabled' : ''}>⚡ 1 Session (${batchCount})</button>` : ''}
             </div>
           </div>
