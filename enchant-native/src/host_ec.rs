@@ -3769,6 +3769,23 @@ fn encode_packed_expr_val(v: &Value, pt: &mut crate::reactive::packed_tree::Pack
     Err("ec.packed/encode-expr expects int or [:lit/:add/:sub/:mul/:xor ...]".into())
 }
 
+fn value_to_f64_vec(v: &Value) -> Result<Vec<f64>, String> {
+    let items = crate::macro_eval::as_vec_items(v).ok_or("expected vector of numbers")?;
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        let x = it
+            .as_float()
+            .or_else(|| it.as_int().map(|i| i as f64))
+            .ok_or("expected float or int element")?;
+        out.push(x);
+    }
+    Ok(out)
+}
+
+fn f64_vec_to_value(xs: Vec<f64>) -> Value {
+    Value::vec(xs.into_iter().map(Value::float).collect())
+}
+
 fn inspect_source_to_value(src_str: &str) -> Result<Value, String> {
     use crate::reader::{FormKind, LineIndex, Reader, ReaderArena};
     let src = src_str.as_bytes();
@@ -5245,6 +5262,37 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("live-atoms"), Value::int(crate::value::atom_live_count() as i64));
             m = m.map_assoc(Value::keyword("live-procs"), Value::int(procs().live_count() as i64));
             m
+        }
+        "ec.ml/dot" => {
+            let a = value_to_f64_vec(&args[0])?;
+            let b = value_to_f64_vec(&args[1])?;
+            Value::float(crate::runtime::tensor_simd::dot_f64(&a, &b))
+        }
+        "ec.ml/matmul" => {
+            let a = value_to_f64_vec(&args[0])?;
+            let b = value_to_f64_vec(&args[1])?;
+            let m = args[2].as_int().unwrap_or(0).max(0) as usize;
+            let k = args[3].as_int().unwrap_or(0).max(0) as usize;
+            let n = args[4].as_int().unwrap_or(0).max(0) as usize;
+            let c = crate::runtime::tensor_simd::matmul_f64(&a, &b, m, k, n)?;
+            f64_vec_to_value(c)
+        }
+        "ec.ml/relu" => {
+            let a = value_to_f64_vec(&args[0])?;
+            f64_vec_to_value(crate::runtime::tensor_simd::relu_f64(&a))
+        }
+        "ec.ml/linear-backward-native" => {
+            let x = value_to_f64_vec(&args[0])?;
+            let w = value_to_f64_vec(&args[1])?;
+            let dy = value_to_f64_vec(&args[2])?;
+            let m = args[3].as_int().unwrap_or(0).max(0) as usize;
+            let k = args[4].as_int().unwrap_or(0).max(0) as usize;
+            let n = args[5].as_int().unwrap_or(0).max(0) as usize;
+            let (dx, dw) = crate::runtime::tensor_simd::linear_backward_f64(&x, &w, &dy, m, k, n)?;
+            let mut out = Value::empty_map();
+            out = out.map_assoc(Value::keyword("dx"), f64_vec_to_value(dx));
+            out = out.map_assoc(Value::keyword("dw"), f64_vec_to_value(dw));
+            out
         }
         "ec.anf/inspect" => {
             let src = value_to_string_loose(&args[0]);

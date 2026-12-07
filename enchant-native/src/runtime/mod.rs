@@ -16,3 +16,4 @@ pub mod timing_wheel;
 pub mod worker_pool;
 pub mod fiber_sched;
 pub mod io_uring_reactor;
+pub mod tensor_simd;

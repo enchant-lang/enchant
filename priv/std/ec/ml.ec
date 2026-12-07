@@ -1,12 +1,14 @@
 (ns ec.ml)
 
 ;; ============================================================================
-;; ec.ml — Practical Native ML Primitives in Pure Enchant
+;; ec.ml — Practical Native ML Primitives in Enchant + AVX2 FMA Micro-Kernels
 ;;
-;;   - `check-matmul-vram`: static tensor shape + peak GPU VRAM bound verifier
-;;   - `linear-backward`:   continuation-passing reverse-mode AD for linear MSE
-;;   - `train-linear`:      deterministic training loop recording bitemporal lineage
-;;   - `verify-proposal`:   neuro-symbolic gate admitting only checker-verified outputs
+;;   - `check-matmul-vram`:    static tensor shape + peak GPU VRAM bound verifier
+;;   - `linear-backward`:      continuation-passing reverse-mode AD for linear MSE
+;;   - `train-linear`:         deterministic training loop (guarded for empty dataset!)
+;;   - `dense-forward-avx2`:   256-bit AVX2 FMA matrix forward + optional fused ReLU
+;;   - `dense-backward-avx2`:  exact native AVX2 reverse-mode gradients (dX, dW)
+;;   - `verify-proposal`:      neuro-symbolic gate admitting only checker-verified outputs
 ;; ============================================================================
 
 (defn check-matmul-vram
@@ -50,21 +52,37 @@
     {:loss loss :dw (:da g-mul) :db db}))
 
 (defn train-linear [init-w init-b dataset lr epochs]
-  (loop [ep 0 w init-w b init-b lineage []]
-    (if (>= ep epochs)
-      {:w w :b b :lineage lineage}
-      (let [acc (reduce (fn [a [x y]]
-                          (let [g (linear-backward w b x y)]
-                            {:loss (+ (:loss a) (:loss g))
-                             :dw (+ (:dw a) (:dw g))
-                             :db (+ (:db a) (:db g))}))
-                        {:loss 0.0 :dw 0.0 :db 0.0}
-                        dataset)
-            n (count dataset)
-            nw (- w (* lr (/ (:dw acc) n)))
-            nb (- b (* lr (/ (:db acc) n)))
-            avg-loss (/ (:loss acc) n)]
-        (recur (+ ep 1) nw nb (conj lineage {:epoch ep :loss avg-loss :w nw :b nb}))))))
+  (let [n (count dataset)]
+    (if (> n 0)
+      (loop [ep 0 w init-w b init-b lineage []]
+        (if (>= ep epochs)
+          {:w w :b b :lineage lineage}
+          (let [acc (reduce (fn [a [x y]]
+                              (let [g (linear-backward w b x y)]
+                                {:loss (+ (:loss a) (:loss g))
+                                 :dw (+ (:dw a) (:dw g))
+                                 :db (+ (:db a) (:db g))}))
+                            {:loss 0.0 :dw 0.0 :db 0.0}
+                            dataset)
+                nw (- w (* lr (/ (:dw acc) n)))
+                nb (- b (* lr (/ (:db acc) n)))
+                avg-loss (/ (:loss acc) n)]
+            (recur (+ ep 1) nw nb (conj lineage {:epoch ep :loss avg-loss :w nw :b nb})))))
+      {:w init-w :b init-b :lineage []})))
+
+(defn dense-forward-avx2
+  "Shape-checked AVX2 FMA dense layer `Y = X[m,k] · W[k,n]`, with optional fused ReLU."
+  [x w m k n apply-relu?]
+  (let [chk (check-matmul-vram [m k] [k n] 8 67108864)]
+    (when (not (:ok chk))
+      (throw (str "ec.ml/dense-forward-avx2: " chk)))
+    (let [y (ec.ml/matmul x w m k n)]
+      (if apply-relu? (ec.ml/relu y) y))))
+
+(defn dense-backward-avx2
+  "Exact native AVX2 FMA reverse-mode AD for dense layer `Y = X · W` -> `{:dx :dw}`."
+  [x w dy m k n]
+  (ec.ml/linear-backward-native x w dy m k n))
 
 (defn verify-proposal
   "Neuro-symbolic gate: only admits a model-generated proposal if `checker-fn` proves it valid."
