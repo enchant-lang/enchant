@@ -1180,6 +1180,19 @@ impl ReParser {
                                 'r' => '\r',
                                 't' => '\t',
                                 'e' => '\x1b',
+                                'x' => {
+                                    if self.pos + 2 <= self.chars.len() {
+                                        let hex: String = self.chars[self.pos..self.pos + 2].iter().collect();
+                                        if let Ok(v) = u8::from_str_radix(&hex, 16) {
+                                            self.pos += 2;
+                                            v as char
+                                        } else {
+                                            'x'
+                                        }
+                                    } else {
+                                        'x'
+                                    }
+                                }
                                 o => o,
                             }
                         } else {
