@@ -41,6 +41,7 @@ mod mem;
 mod native_store;
 mod numeric;
 mod reactor;
+mod reactive;
 mod runtime;
 mod reader;
 mod realm;
