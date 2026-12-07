@@ -165,7 +165,7 @@
             :project-slug (slugify project-name)
             :machine-url (or (not-empty (System/get_env "BL_DEV_PIN_MACHINE_URL"))
                              (not-empty (:machine-url dp))
-                             "https://work.tailcb5318.ts.net:18130")
+                             "https://machine-next.othman.work")
             :branch (git-branch project-root)}))))))
 
 ;; ── Tailnet & Loopback Identity Authorization ─────────────────────────
