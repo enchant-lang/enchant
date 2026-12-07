@@ -3885,6 +3885,10 @@ pub fn dispatch_ec_native(
         }
 
         // ── ec.re/* ──────────────────────────────────────────────────
+        "ec.re/regex?" => Value::bool(matches!(
+            args.first().and_then(|v| v.as_heap()).map(|h| &h.payload),
+            Some(HeapPayload::Regex(_))
+        )),
         "ec.re/compile" => {
             let pat = value_to_string_loose(&args[0]);
             let opts = args.get(1).map(value_to_string_loose).unwrap_or_default();

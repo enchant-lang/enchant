@@ -1404,6 +1404,8 @@
 
 (ns clojure.re)
 (defn re-pattern [s] (ec.re/compile s))
+(defn regex? [x] (ec.re/regex? x))
+(defn re-quote-replacement [s] (ec.str/replace (ec.str/replace (str s) "\\" "\\\\") "$" "\\$"))
 (defn re-find [re s] (core/re-find re s))
 (defn re-matches [re s] (core/re-matches re s))
 (defn re-seq [re s] (core/re-seq re s))
