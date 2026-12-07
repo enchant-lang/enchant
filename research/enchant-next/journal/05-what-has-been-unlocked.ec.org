@@ -1,14 +1,18 @@
-# Engineering Journal 05 — What Has Been Unlocked (and Why It Changes Everything)
+#+TITLE: Engineering Journal 05 — What Has Been Unlocked (and Why It Changes Everything)
+#+AUTHOR: Enchant Native Engineering
+#+DATE: 2026-12-07
+#+OPTIONS: toc:3 num:nil
 
-**Date:** 2026-12-07
-**Binary:** `/home/othman/.local/bin/enchant-native` (`4.8 MB`, 0 external Cargo crates, `~5 MB` baseline RSS)
-**Shipped Frontiers:** 11 productized frontiers across 31 modular test suites (`1.63 s` full sweep) & 30 Rust unit tests
 
----
+*Date:* 2026-12-07
+*Binary:* ~/home/othman/.local/bin/enchant-native~ (~4.8 MB~, 0 external Cargo crates, ~~5 MB~ baseline RSS)
+*Shipped Frontiers:* 11 productized frontiers across 31 modular test suites (~1.63 s~ full sweep) & 30 Rust unit tests
 
-## 1. The Thesis: Collapsing Ten Disconnected Worlds Into One 4.8 MB Lisp Machine
+-----
 
-In almost every mainstream software stack, building a serious real-time, distributed, AI-assisted, GPU-accelerated application forces you to glue together **eight to ten separate runtimes, languages, and build pipelines**:
+** 1. The Thesis: Collapsing Ten Disconnected Worlds Into One 4.8 MB Lisp Machine
+
+In almost every mainstream software stack, building a serious real-time, distributed, AI-assisted, GPU-accelerated application forces you to glue together *eight to ten separate runtimes, languages, and build pipelines*:
 
 - Python or TypeScript for application logic
 - C++, Rust, CUDA, or GLSL + LLVM for native CPU/GPU performance
@@ -18,22 +22,22 @@ In almost every mainstream software stack, building a serious real-time, distrib
 - Datomic, Kafka, or Redis for bitemporal history, pub/sub, and incremental views
 - OpenTelemetry + manual log archaeology for distributed debugging
 
-Every boundary between those systems charges a **serialization tax, a cold-start tax, a memory tax, and a correctness gap** (the invariants your UI checks are not the invariants your database proves, which are not the facts your compiler optimizes with).
+Every boundary between those systems charges a *serialization tax, a cold-start tax, a memory tax, and a correctness gap* (the invariants your UI checks are not the invariants your database proves, which are not the facts your compiler optimizes with).
 
-**Enchant collapses that entire stack into a single `4.8 MB` native runtime** where Rust sits strictly at the thin silicon edge (W^X machine code, `io_uring`, hardware MPK, AVX2 FMA, lazy `dlopen` Vulkan) and **every higher-level paradigm is written in self-hosted, homoiconic, formally verified Enchant**.
+*Enchant collapses that entire stack into a single ~4.8 MB~ native runtime* where Rust sits strictly at the thin silicon edge (W^X machine code, ~io_uring~, hardware MPK, AVX2 FMA, lazy ~dlopen~ Vulkan) and *every higher-level paradigm is written in self-hosted, homoiconic, formally verified Enchant*.
 
-What makes this genuinely extraordinary is not any single feature in isolation — it is **what happens when they multiply each other inside the same process**.
+What makes this genuinely extraordinary is not any single feature in isolation — it is *what happens when they multiply each other inside the same process*.
 
----
+-----
 
-## 2. Six Concrete Capabilities Now Unlocked (With Live Examples)
+** 2. Six Concrete Capabilities Now Unlocked (With Live Examples)
 
-### Capability A — Write Ordinary Dynamic Lisp, Automatically Hit Native x86_64 + Live Hot-Reload
-*(Frontiers 1 & 9: 3-Tier Adaptive JIT + Tier-1.5 Epoch-Guarded Inlining + `ec.auto-tier` + `ec.tune`)*
+*** Capability A — Write Ordinary Dynamic Lisp, Automatically Hit Native x86_64 + Live Hot-Reload
+*(Frontiers 1 & 9: 3-Tier Adaptive JIT + Tier-1.5 Epoch-Guarded Inlining + ~ec.auto-tier~ + ~ec.tune~)*
 
 You write clean, unannotated dynamic Enchant — no CFFI, no Rust structs, no type annotations:
 
-```clojure
+#+begin_src enchant
 (defn score-step [x w]
   (+ (* x w) 1))
 
@@ -57,18 +61,18 @@ You write clean, unannotated dynamic Enchant — no CFFI, no Rust structs, no ty
 
 ;; And overflow NEVER silently corrupts ints: hardware `jo deopt` hands off to exact BigInt!
 (score-step 3000000000 4000000000) ;; => 12000000000000000001
-```
+#+end_src
 
-**Why it's cool:** You never choose between Lisp's live interactive plasticity and native speed — and when an inner parameter needs online optimization, `ec.tune` runs AVX2 reverse-mode AD, certifies `[safe-lo, safe-hi]` through the 150-LOC trusted proof kernel, and hot-pins the winning integer directly into a zero-lookup x86_64 immediate (`mov rax, imm64; ret`) in `0.18 ms`.
+*Why it's cool:* You never choose between Lisp's live interactive plasticity and native speed — and when an inner parameter needs online optimization, ~ec.tune~ runs AVX2 reverse-mode AD, certifies ~[safe-lo, safe-hi]~ through the 150-LOC trusted proof kernel, and hot-pins the winning integer directly into a zero-lookup x86_64 immediate (~mov rax, imm64; ret~) in ~0.18 ms~.
 
----
+-----
 
-### Capability B — Zero-Bundler Reactive Web Apps & Offline Local-First Sync With Shared Lenses
-*(Frontiers 2, 3 & 10: `io_uring` HTTP + `ec.ws-hub` + `ec.live-dom` + `ec.sync`)*
+*** Capability B — Zero-Bundler Reactive Web Apps & Offline Local-First Sync With Shared Lenses
+*(Frontiers 2, 3 & 10: ~io_uring~ HTTP + ~ec.ws-hub~ + ~ec.live-dom~ + ~ec.sync~)*
 
-One `12 MB` process serves kernel-`io_uring` HTTP, thousands of 160-byte stackless WebSocket fibers (with atomic CAS `swap!`), fused $O(|\Delta|)$ DBSP DOM patches, validated bidirectional browser edits (`putback`), bitemporal time-travel (`as-of`), AND offline local-first Edge sync — with **zero Node.js, zero React, zero Vite, zero GraphQL**:
+One ~12 MB~ process serves kernel-~io_uring~ HTTP, thousands of 160-byte stackless WebSocket fibers (with atomic CAS ~swap!~), fused $O(|\Delta|)$ DBSP DOM patches, validated bidirectional browser edits (~putback~), bitemporal time-travel (~as-of~), AND offline local-first Edge sync — with *zero Node.js, zero React, zero Vite, zero GraphQL*:
 
-```clojure
+#+begin_src enchant
 (require '[ec.live-dom :as dom]
          '[ec.sync     :as sync]
          '[ec.ws-hub   :as hub])
@@ -92,18 +96,18 @@ One `12 MB` process serves kernel-`io_uring` HTTP, thousands of 160-byte stackle
 (def edge (sync/make-replica [{:op :group-sum :group-fn :region :val-fn :amt}]))
 (sync/apply-local! edge [[:add :ord/2 :row {:id :ord/2 :region :eu :amt 250}]]) ; 0.1 ms offline!
 (sync/sync-now! edge "http://127.0.0.1:8080") ; streams 336 B binary delta -> bit-identical world!
-```
+#+end_src
 
-**Why it's cool:** Frontend, backend, database, cache, and offline sync stop being five separate architectures with five diverging validation layers. It is literally one bitemporal dataflow graph running at `~11 ms` end-to-end.
+*Why it's cool:* Frontend, backend, database, cache, and offline sync stop being five separate architectures with five diverging validation layers. It is literally one bitemporal dataflow graph running at ~~11 ms~ end-to-end.
 
----
+-----
 
-### Capability C — Bitemporal DBSP ↔ Vulkan GPU Computing With Zero Startup Tax
-*(Frontiers 5 & 11: Pure-Enchant `ec.spirv` + Lazy `ec.gpu/*` + `ec.gpu-image`)*
+*** Capability C — Bitemporal DBSP ↔ Vulkan GPU Computing With Zero Startup Tax
+*(Frontiers 5 & 11: Pure-Enchant ~ec.spirv~ + Lazy ~ec.gpu/*~ + ~ec.gpu-image~)*
 
-Non-GPU CLI and server commands pay **0 MB** GPU RSS (`~4.9 MB` total). The instant a workload crosses into dense GPU compute, Enchant lazily `dlopen`s `libvulkan.so.1`, compiles **pure-Enchant SPIR-V 1.3 SSBO shaders** (zero `glslc`, zero `shaderc`, zero Vulkan crates!), and pairs them with immutable bitemporal snapshots:
+Non-GPU CLI and server commands pay *0 MB* GPU RSS (~~4.9 MB~ total). The instant a workload crosses into dense GPU compute, Enchant lazily ~dlopen~s ~libvulkan.so.1~, compiles *pure-Enchant SPIR-V 1.3 SSBO shaders* (zero ~glslc~, zero ~shaderc~, zero Vulkan crates!), and pairs them with immutable bitemporal snapshots:
 
-```clojure
+#+begin_src enchant
 (require '[ec.gpu-image :as gi])
 
 ;; Allocates DEVICE_LOCAL VRAM SSBOs on NVIDIA GTX 1660 Ti & compiles pure-Enchant :affine SPIR-V!
@@ -129,18 +133,18 @@ Non-GPU CLI and server commands pay **0 MB** GPU RSS (`~4.9 MB` total). The inst
 
 ;; 5. Live validated parameter steering via `ec.image/putback` lens:
 (gi/steer-params! m (:scale (:winner res)) 1.0 (fn [s] (and (>= s 0.1) (<= s 100.0))))
-```
+#+end_src
 
-**Why it's cool:** Immutable bitemporal snapshots solve the hardest GPU architecture problem (CPU↔GPU race conditions and full PCIe re-uploads) structurally — and storing shaders as bitemporal datoms makes GPU debugging reproducible down to the cryptographic hash `(tx, valid-time, spirv-hash)`.
+*Why it's cool:* Immutable bitemporal snapshots solve the hardest GPU architecture problem (CPU↔GPU race conditions and full PCIe re-uploads) structurally — and storing shaders as bitemporal datoms makes GPU debugging reproducible down to the cryptographic hash ~(tx, valid-time, spirv-hash)~.
 
----
+-----
 
-### Capability D — Formal Proofs as a Live Hardware Optimization Bus
-*(Frontier 7: Per-Fn QTT Linearity + Dual-Key Hardware MPK Zero-Copy Mesh `ec.mesh`)*
+*** Capability D — Formal Proofs as a Live Hardware Optimization Bus
+*(Frontier 7: Per-Fn QTT Linearity + Dual-Key Hardware MPK Zero-Copy Mesh ~ec.mesh~)*
 
-Most languages treat static analysis as a linter that complains at you in CI. In Enchant, **proofs directly unlock faster hardware paths**:
+Most languages treat static analysis as a linter that complains at you in CI. In Enchant, *proofs directly unlock faster hardware paths*:
 
-```clojure
+#+begin_src enchant
 (require '[ec.mesh :as mesh])
 
 (def src "(ns app.mesh)
@@ -154,18 +158,18 @@ Most languages treat static analysis as a linter that complains at you in CI. In
 ;; Dual-key Hardware MPK (pkey_a=1, pkey_b=2, real kernel SIGSEGV enforcement on illegal read!):
 ;; Measured O(1) handoff: 23.4 ns (246x faster than 4 KB TCP, 12,804x faster than 1 MB TCP!)
 (mesh/send-mesh! r1 {:order-id 9001 :items [10 20 30 40]})
-```
+#+end_src
 
-**Why it's cool:** The exact same proof engine that warns you in `ec lsp` about `DIV_BY_ZERO` also sizes your MPK heap budget (`ec.realm-policy`), grants 23 ns zero-copy cross-tenant memory handoffs (`ec.mesh`), certifies safe gradient-descent tuning (`ec.tune`), and validates GPU memoization (`ec.gpu-image`).
+*Why it's cool:* The exact same proof engine that warns you in ~ec lsp~ about ~DIV_BY_ZERO~ also sizes your MPK heap budget (~ec.realm-policy~), grants 23 ns zero-copy cross-tenant memory handoffs (~ec.mesh~), certifies safe gradient-descent tuning (~ec.tune~), and validates GPU memoization (~ec.gpu-image~).
 
----
+-----
 
-### Capability E — Self-Contained Distributed Clusters With Built-In Chaos Proofs & Causal Time-Travel
-*(Frontiers 4 & 8: `ec.cluster` + `ec.cluster-debug` + `ec.choreography` + `ec.sim`)*
+*** Capability E — Self-Contained Distributed Clusters With Built-In Chaos Proofs & Causal Time-Travel
+*(Frontiers 4 & 8: ~ec.cluster~ + ~ec.cluster-debug~ + ~ec.choreography~ + ~ec.sim~)*
 
 Zero Kubernetes, zero etcd, zero Jaeger required to build, test, fuzz, and time-travel-debug a replicated distributed database:
 
-```clojure
+#+begin_src enchant
 (require '[ec.cluster       :as cl]
          '[ec.cluster-debug :as cdbg])
 
@@ -184,18 +188,18 @@ Zero Kubernetes, zero etcd, zero Jaeger required to build, test, fuzz, and time-
 (def dag    (cdbg/stitch-causal-dag recorder))
 (def root   (cdbg/trace-ancestry dag anomaly-event))
 (def shrunk (cdbg/shrink-distributed-anomaly! noisy-trace split-read?))
-```
+#+end_src
 
-**Why it's cool:** Distributed bugs that normally take days to reproduce from scattered logs collapse into a 3-event deterministic `ec.sim` repro in `~15 ms`.
+*Why it's cool:* Distributed bugs that normally take days to reproduce from scattered logs collapse into a 3-event deterministic ~ec.sim~ repro in ~~15 ms~.
 
----
+-----
 
-### Capability F — A Shared Living Medium for Humans and AI Agents
-*(Frontiers 5 & 6: `ec.living-workspace` + `ec.agent-loop` + `ec lsp` + `ec mcp`)*
+*** Capability F — A Shared Living Medium for Humans and AI Agents
+*(Frontiers 5 & 6: ~ec.living-workspace~ + ~ec.agent-loop~ + ~ec lsp~ + ~ec mcp~)*
 
 Humans and AI coding agents no longer pass dead text diffs back and forth:
 
-```clojure
+#+begin_src enchant
 (require '[ec.living-workspace :as lw]
          '[ec.verify-rules     :as rules]
          '[ec.workbench        :as wb])
@@ -219,19 +223,19 @@ Humans and AI coding agents no longer pass dead text diffs back and forth:
   :reject-422 5000
   (fn [] (wb/signal-condition {:type :domain-ambiguity :id "card-7" :arg 7500})))
 ;; Human clicks `:clamp-5000` -> the exact suspended fiber resumes in place & commits Tx 3!
-```
+#+end_src
 
-**Why it's cool:** Instead of waiting 2 seconds per Docker container or reviewing broken LLM diffs, agents run hardware-isolated proof-gated branches in **< 1 ms**, surface only mathematically verified code, and ask humans *only* for real product decisions via live resumable restarts.
+*Why it's cool:* Instead of waiting 2 seconds per Docker container or reviewing broken LLM diffs, agents run hardware-isolated proof-gated branches in *< 1 ms*, surface only mathematically verified code, and ask humans *only* for real product decisions via live resumable restarts.
 
----
+-----
 
-## 3. Summary Table: The Multiplicative Architecture
+** 3. Summary Table: The Multiplicative Architecture
 
-| Traditional Stack (8+ Systems) | Enchant Native (`4.8 MB`, 0 External Crates) | Measured Win |
-|---|---|---|
-| Dynamic interpreter vs C/Rust rewrite | Live 3-tier JIT + Tier-1.5 epoch-guarded inlining | **256.9×** vs AST, **14.1×** vs Tier-0, **1.92 ns** live hot-reload |
-| OS threads + epoll + JS bundler + Redux | Linux `io_uring` + 160 B fibers (`ec.ws-hub`) + `ec.live-dom` + `ec.sync` | 500 fibers in **13.4 ms** (`12.6 MB` VmHWM), **336 B** sync deltas |
-| CUDA/GLSL + manual double-buffered fences | Pure-Enchant `ec.spirv` + lazy Vulkan `ec.gpu-image` | **21.5×** faster $O(\|\Delta\|)$ VRAM sync, **97 µs** speculative GPU worlds, **0 MB** idle RSS |
-| Loopback gRPC/TCP between local services | QTT-linear dual-key Hardware MPK `ec.mesh` | **23.4 ns** handoff (**12,804×** faster than 1 MB TCP), real `SIGSEGV` isolation |
-| Docker sandboxes + manual diff review | Hardware-MPK `ec.living-workspace` + `ec.agent-loop` + resumable restarts | **~0.9 ms/branch** (~2,000× faster than containers), 0 unverified commits |
-| Scattered logs + manual bug reproduction | `ec.cluster` + `ec.cluster-debug` HLC DAG + `ec.sim` shrink | 12→3 minimal causal repro + 200/200 partition seeds in milliseconds |
+| Traditional Stack (8+ Systems) | Enchant Native (~4.8 MB~, 0 External Crates) | Measured Win |
+|---+---+---|
+| Dynamic interpreter vs C/Rust rewrite | Live 3-tier JIT + Tier-1.5 epoch-guarded inlining | *256.9×* vs AST, *14.1×* vs Tier-0, *1.92 ns* live hot-reload |
+| OS threads + epoll + JS bundler + Redux | Linux ~io_uring~ + 160 B fibers (~ec.ws-hub~) + ~ec.live-dom~ + ~ec.sync~ | 500 fibers in *13.4 ms* (~12.6 MB~ VmHWM), *336 B* sync deltas |
+| CUDA/GLSL + manual double-buffered fences | Pure-Enchant ~ec.spirv~ + lazy Vulkan ~ec.gpu-image~ | *21.5×* faster $O(\|\Delta\|)$ VRAM sync, *97 µs* speculative GPU worlds, *0 MB* idle RSS |
+| Loopback gRPC/TCP between local services | QTT-linear dual-key Hardware MPK ~ec.mesh~ | *23.4 ns* handoff (*12,804×* faster than 1 MB TCP), real ~SIGSEGV~ isolation |
+| Docker sandboxes + manual diff review | Hardware-MPK ~ec.living-workspace~ + ~ec.agent-loop~ + resumable restarts | *~0.9 ms/branch* (~2,000× faster than containers), 0 unverified commits |
+| Scattered logs + manual bug reproduction | ~ec.cluster~ + ~ec.cluster-debug~ HLC DAG + ~ec.sim~ shrink | 12→3 minimal causal repro + 200/200 partition seeds in milliseconds |
