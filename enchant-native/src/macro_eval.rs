@@ -3838,6 +3838,27 @@ impl EvalRuntime {
                             }
                             return Ok(Value::bool(true));
                         }
+                        HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                            for (k, v) in coll.map_entries() {
+                                let pair = Value::vec(vec![k, v]);
+                                if !self.apply_value(pred, &[pair])?.is_truthy() {
+                                    return Ok(Value::bool(false));
+                                }
+                            }
+                            return Ok(Value::bool(true));
+                        }
+                        HeapPayload::Str { .. } => {
+                            if let Some(st) = coll.as_str_owned() {
+                                for ch in st.chars() {
+                                    let mut buf = [0u8; 4];
+                                    let cs = ch.encode_utf8(&mut buf);
+                                    if !self.apply_value(pred, &[Value::string(cs)])?.is_truthy() {
+                                        return Ok(Value::bool(false));
+                                    }
+                                }
+                            }
+                            return Ok(Value::bool(true));
+                        }
                         _ => {}
                     }
                 }
