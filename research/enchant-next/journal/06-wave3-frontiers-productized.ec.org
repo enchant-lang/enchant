@@ -1,0 +1,68 @@
+#+TITLE: Engineering Journal 06 — Wave-3 Frontiers Productized (Frontiers 12–15) & Next Horizons
+#+AUTHOR: Enchant Native Engineering
+#+DATE: 2026-12-07
+#+OPTIONS: toc:3 num:nil
+
+* 1. Wave-3 Production Summary (Minimal Rust, Maximal Pure Enchant)
+
+Commits: ~f05e71475~ (Frontiers 12, 13, 14) · ~99ca7d918~ (Frontier 15) · ~0e6201951~ (Journals 03–05 in ~.ec.org~)
+External Cargo Dependencies Added: *0* (zero external crates across all 15 shipped frontiers!)
+
+| Frontier | Production Artifacts | Measured Live Silicon Result (NVIDIA GTX 1660 Ti + x86_64 MPK) |
+|----------+----------------------+----------------------------------------------------------------|
+| *12. True O(\|Delta\|) GPU DBSP* | ~runtime/vulkan_compute.rs~ (~vkCmdDispatchIndirect~, ~patch-scattered!~), ~ec.spirv/emit-dirty-ssbo-kernel~, ~ec.gpu-image/patch-dirty-indirect!~ | 64 MB VRAM (16.77M floats), 64 scattered dirty entities: *52.2 us* (*813.7x* faster than naive 42.5 ms, *11.8x* faster than F11 616 us!); production test ~dirty_gpu_dbsp_test.ec~: 16 scattered entities via 1 workgroup (*82.9 us* dispatch, *43.1 us* DMA). |
+| *13. MPK x Vulkan Zero-Copy DMA + LRU* | ~runtime/mpk.rs~ (~MpkLruPool~), ~runtime/vulkan_compute.rs~ (~VK_EXT_external_memory_host~), ~ec.mesh/{touch-realm-lru!,lru-stats,send-mpk-gpu!}~ | *MpkLruPool* multiplexes 64 logical realms over 8 hardware pkeys (~pkey 1..8~) leaving ~pkey 9..15~ free; live *NVIDIA GTX 1660 Ti* DMA reads directly from CPU-~wrpkru~-SEALED (~pkey=9~) host page with ZERO staging ~memcpy~ (*499.9 us*, 100% bit-exact!). |
+| *14. Pure-Enchant AST -> SPIR-V 1.3 DSL* | ~ec.spirv/{f64->ieee754-f32-u32,compile-expr-kernel}~ (100% pure Enchant!) | Compiles arbitrary nested ~+~, ~-~, ~*~, ~/~ expressions + IEEE-754 f32 literals directly to executable SPIR-V 1.3 (~840 B~ / ~836 B~) & runs live on GTX 1660 Ti (*39.3–67.8 us*, 100% bit-exact CPU parity!). |
+| *15. Self-Healing Autonomous Cluster* | ~priv/std/ec/immune.ec~ (*0 lines of Rust!*) | Closed-loop immune system: HLC causal shrink + 3 parallel hardware-MPK repair branches + live GTX 1660 Ti speculative policy sweep + HTTP human-in-the-loop restart -> atomic 3-node TCP 2PC hot-patch (*163.1 ms*!). |
+
+-----
+
+* 2. Crucial Hardware Discovery Caught During Productization
+
+When productizing Frontier 13 (~ec.gpu/mpk-zero-copy-dma~), calling ~vkAllocateMemory~ with ~VkImportMemoryHostPointerInfoEXT~ *after* ~MpkRealmRegion::with_access~ had already sealed the host page via ~wrpkru~ caused the Linux kernel's ~get_user_pages()~ inside the NVIDIA driver to reject pinning the sealed page!
+
+*The Physical Law We Proved on Live Silicon:*
+1. *Pin while unsealed:* Call ~vkAllocateMemory~ (~VK_EXT_external_memory_host~) inside the owning realm's ~with_access~ window while its PKRU key is open so Linux ~get_user_pages()~ pins the backing physical frames cleanly.
+2. *Seal on CPU, stream on GPU:* The instant ~with_access~ exits, hardware ~wrpkru~ *seals* the host page (~SIGSEGV~ to every other CPU thread/realm in the process!), while the NVIDIA GPU continues DMA-ing directly out of those pinned physical pages via PCIe/IOMMU with *zero staging memcpy*!
+
+#+begin_src enchant
+;; Production usage: QTT-linear gate -> CPU-PKRU-sealed zero-copy GPU DMA!
+(require '[ec.mesh :as mesh])
+
+(def src "(ns app.gpu-tenant) (defn linear-pack [x] (+ x 1))")
+(mesh/send-mpk-gpu! src "linear-pack" [1.0 2.5 4.0 8.5])
+;; => {:ok true :available true :hw-mpk true :pkey 9 :exact-match true :gpu "NVIDIA GeForce GTX 1660 Ti" ...}
+#+end_src
+
+-----
+
+* 3. Practical Examples Across Frontiers 12, 14 & 15
+
+#+begin_src enchant
+;; Frontier 12: True O(|Delta|) scattered GPU DBSP via vkCmdDispatchIndirect (ONLY 1 workgroup!)
+(require '[ec.gpu-image :as gi])
+(gi/patch-dirty-indirect! mirror [[77 100.0] [4077 101.0] [8077 102.0]])
+
+;; Frontier 14: Compile arbitrary pure-Enchant formula -> SPIR-V 1.3 -> LIVE Vulkan GPU!
+(require '[ec.spirv :as spirv])
+(def sh (spirv/compile-expr-kernel [:+ [:* [:+ [:* :x :x] [:* :x 2.0]] :scale] :bias] 64))
+(ec.gpu/dispatch! (:bytes sh) [b-in b-params b-out] 2)
+
+;; Frontier 15: Closed-loop self-healing cluster (`ec.immune`)
+(require '[ec.immune :as imm])
+(def diag (imm/diagnose-and-shrink rec anomaly-ev noisy-trace pred))
+(def mpk  (imm/verify-candidates-mpk! candidates rules))
+(def gpu  (imm/select-policy-on-gpu! gpu-mirror policy-branches 0 1 loss-fn))
+(imm/propose-human-gated-patch! workspace nodes "immune-1" :tx-v2 patch-datoms 2000)
+#+end_src
+
+-----
+
+* 4. Expanded & Brand-New Frontiers Discovered From Wave-3 (Frontiers 16–21)
+
+1. *Frontier 16 — Auto-Adjoint Differentiable Pure-Enchant SPIR-V Shaders:* Add a ~40-line symbolic reverse-mode AD pass right before ~ec.spirv/compile-expr-kernel~ so every pure numeric Enchant AST automatically compiles into *both* a forward GPU kernel and its fused exact backward gradient shader (~dL/dx~, ~dL/dscale~, ~dL/dbias~) — zero PyTorch, zero Triton, zero LLVM.
+2. *Frontier 17 — Full GPU-Resident Incremental DBSP Reductions & Joins:* Extend ~emit-dirty-ssbo-kernel~ + ~vkCmdDispatchIndirect~ with ~OpGroupNonUniformFAdd~ / atomic reductions so incremental ~group-sum~ and ~join~ materialize directly inside VRAM over 100M+ rows in ~< 100 us~.
+3. *Frontier 18 — Persistent Pinned MPK-Sealed Tenant GPU Rings (Pin-Once, Seal-Forever):* Because ~get_user_pages()~ only needs PKRU open once at ring-allocation time, a multi-tenant server can allocate 8–15 persistent MPK-protected tenant rings once, pin them into Vulkan once, and then seal/unseal individual tenant rings in *7.8 ns* (~wrpkru~) per request while streaming zero-copy directly into batched GPU compute queues!
+4. *Frontier 19 — Persistent Zero-Cold-Start ~ec gpu-daemon~ Sidecar:* Amortizes the one-time ~160–200 ms cold NVIDIA ~dlopen~ + ~+90 MB~ driver RSS across short-lived CLI/agent tools, delivering ~50 us~ GPU compute at ~5 MB client RSS.
+5. *Frontier 20 — Multi-Node Sharded Bitemporal GPU Clusters:* Combine ~ec.cluster~ 2PC + ~ec.gpu-image/patch-dirty-indirect!~ so each node owns a horizontally sharded bitemporal VRAM slice with ~ec.cluster-debug~ HLC causal time-travel and ~ec.sim~ partition proofs.
+6. *Frontier 21 — Control-Flow & Loop Lowering in Pure-Enchant SPIR-V (~if~/~loop~ + ~bl-ANF~ Bridge):* Feed ~ec.anf/inspect~'s flat ~bl-ANF~ directly into ~ec.spirv/compile-expr-kernel~ with ~OpSelectionMerge~ / ~OpLoopMerge~ structured CFG blocks, allowing ordinary unannotated pure numeric ~(defn ...)~ functions to run seamlessly across *all 6 tiers* (AST -> Tier-0 -> Tier-1.5 x86_64 -> AVX2 -> Multi-Core -> Vulkan GPU) chosen automatically by proof-directed cost modeling!
