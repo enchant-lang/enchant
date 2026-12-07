@@ -21,6 +21,40 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use std::time::{Duration, Instant};
 
+
+static HICCUP_SRC_MAP: std::sync::OnceLock<std::sync::RwLock<HashMap<u64, Arc<str>>>> = std::sync::OnceLock::new();
+
+fn hiccup_src_map() -> &'static std::sync::RwLock<HashMap<u64, Arc<str>>> {
+    HICCUP_SRC_MAP.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
+}
+
+fn is_hiccup_source_tag(kw: &str) -> bool {
+    let base = kw.split(|c| c == '.' || c == '#').next().unwrap_or(kw);
+    matches!(
+        base,
+        "div" | "section" | "article" | "header" | "footer" | "main" | "aside" | "nav"
+            | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+            | "p" | "span" | "a" | "button" | "form" | "input" | "textarea" | "select" | "label"
+            | "ul" | "ol" | "li" | "table" | "thead" | "tbody" | "tr" | "th" | "td"
+            | "figure" | "figcaption" | "img" | "dialog" | "details" | "summary"
+            | "pre" | "code" | "blockquote" | "dl" | "dt" | "dd" | "svg"
+    )
+}
+
+fn compute_line_starts(src: &[u8]) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (i, &b) in src.iter().enumerate() {
+        if b == b'\n' {
+            starts.push(i + 1);
+        }
+    }
+    starts
+}
+
+fn offset_to_line(starts: &[usize], offset: usize) -> usize {
+    starts.partition_point(|&s| s <= offset)
+}
+
 pub const EMBEDDED_COMPAT_EC: &str = include_str!("../../priv/std/ec/compat.ec");
 pub const EMBEDDED_PURE_COMPAT_EC: &str = include_str!("../../priv/std/ec/compat/pure.ec");
 
@@ -876,10 +910,15 @@ impl EvalRuntime {
             let src = crate::literate::load_source_bytes(&path)?;
             let mut ra = ReaderArena::new();
             let forms = Reader::read_all(&src, &mut ra).map_err(|e| format!("{}: {}", path.display(), e.msg))?;
+            let line_starts = compute_line_starts(&src);
+            let rel_src = std::env::current_dir()
+                .ok()
+                .and_then(|cwd| path.strip_prefix(&cwd).ok().map(|p| p.to_string_lossy().to_string()))
+                .unwrap_or_else(|| path.to_string_lossy().to_string());
             self.set_current_ns(ns_name.to_string());
             let env = EnvFrame::default();
             for fid in &forms {
-                let v = Self::form_to_value(&src, &ra, *fid);
+                let v = Self::form_to_value_with_src(&src, &ra, *fid, Some((&rel_src, &line_starts)));
                 let _ = self.eval_val(&v, &env)?;
             }
         }
@@ -975,8 +1014,17 @@ impl EvalRuntime {
 
     /// Convert a flat ReaderArena form into an 8-byte NaN-boxed Value (incl. BigInt & Decimal!).
     pub fn form_to_value(src: &[u8], arena: &ReaderArena, fid: FormId) -> Value {
+        Self::form_to_value_with_src(src, arena, fid, None)
+    }
+
+    pub fn form_to_value_with_src(
+        src: &[u8],
+        arena: &ReaderArena,
+        fid: FormId,
+        file_ctx: Option<(&str, &[usize])>,
+    ) -> Value {
         match arena.forms[fid.0 as usize] {
-            FormKind::Meta { target, .. } => Self::form_to_value(src, arena, target),
+            FormKind::Meta { target, .. } => Self::form_to_value_with_src(src, arena, target, file_ctx),
             FormKind::Nil => Value::nil(),
             FormKind::Bool(b) => Value::bool(b),
             FormKind::Int(n) => Value::int(n),
@@ -1002,25 +1050,38 @@ impl EvalRuntime {
                 let items: Vec<Value> = arena
                     .child_slice(start, len)
                     .iter()
-                    .map(|&c| Self::form_to_value(src, arena, c))
+                    .map(|&c| Self::form_to_value_with_src(src, arena, c, file_ctx))
                     .collect();
                 Value::list_from_slice(&items)
             }
             FormKind::Vector { start, len } => {
-                let items: Vec<Value> = arena
-                    .child_slice(start, len)
+                let children = arena.child_slice(start, len);
+                let items: Vec<Value> = children
                     .iter()
-                    .map(|&c| Self::form_to_value(src, arena, c))
+                    .map(|&c| Self::form_to_value_with_src(src, arena, c, file_ctx))
                     .collect();
-                Value::vec(items)
+                let v = Value::vec(items);
+                if let (Some((file_path, line_starts)), Some(&first_c)) = (file_ctx, children.first()) {
+                    if let FormKind::Keyword(kw_ref) = arena.forms[first_c.0 as usize] {
+                        let kw_name = arena.slice_str(src, kw_ref);
+                        if is_hiccup_source_tag(kw_name) {
+                            let line = offset_to_line(line_starts, arena.spans[fid.0 as usize].start as usize);
+                            let tag: Arc<str> = Arc::from(format!("{}:{}", file_path, line));
+                            if let Ok(mut w) = hiccup_src_map().write() {
+                                w.insert(v.raw_bits(), tag);
+                            }
+                        }
+                    }
+                }
+                v
             }
             FormKind::Map { start, len } => {
                 let items = arena.child_slice(start, len);
                 let mut m = Value::empty_map();
                 let mut i = 0;
                 while i + 1 < items.len() {
-                    let k = Self::form_to_value(src, arena, items[i]);
-                    let v = Self::form_to_value(src, arena, items[i + 1]);
+                    let k = Self::form_to_value_with_src(src, arena, items[i], file_ctx);
+                    let v = Self::form_to_value_with_src(src, arena, items[i + 1], file_ctx);
                     m = m.map_assoc(k, v);
                     i += 2;
                 }
@@ -1030,11 +1091,11 @@ impl EvalRuntime {
                 let items: Vec<Value> = arena
                     .child_slice(start, len)
                     .iter()
-                    .map(|&c| Self::form_to_value(src, arena, c))
+                    .map(|&c| Self::form_to_value_with_src(src, arena, c, file_ctx))
                     .collect();
                 Value::set(items)
             }
-            FormKind::Tagged { payload, .. } => Self::form_to_value(src, arena, payload),
+            FormKind::Tagged { payload, .. } => Self::form_to_value_with_src(src, arena, payload, file_ctx),
         }
     }
 
@@ -1394,6 +1455,27 @@ impl EvalRuntime {
                         match self.eval_flow(x, env)? {
                             EvalFlow::Val(v) => out.push(v),
                             other => return Ok(other),
+                        }
+                    }
+                    if !out.is_empty() && crate::host_ec::hiccup_source_map_enabled(self.self_pid) {
+                        if let Some(src_tag) = hiccup_src_map()
+                            .read()
+                            .ok()
+                            .and_then(|r| r.get(&form.raw_bits()).cloned())
+                        {
+                            if let Some(kw) = out[0].as_atom() {
+                                if is_hiccup_source_tag(&atom_name(kw)) {
+                                    let k_src = Value::keyword("data-bl-src");
+                                    if out.len() >= 2 && matches!(out[1].as_heap().map(|h| &h.payload), Some(HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. })) {
+                                        if out[1].map_get(&k_src).is_nil() {
+                                            out[1] = out[1].clone().map_assoc(k_src, Value::string(&src_tag));
+                                        }
+                                    } else {
+                                        let m = Value::empty_map().map_assoc(k_src, Value::string(&src_tag));
+                                        out.insert(1, m);
+                                    }
+                                }
+                            }
                         }
                     }
                     return Ok(EvalFlow::Val(Value::vec(out)));
@@ -4343,7 +4425,11 @@ impl EvalRuntime {
                 }
                 let mut child_rt = self.spawn_child(child_pid);
                 #[cfg(not(target_arch = "wasm32"))]
-                let _ = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
+                #[cfg(target_os = "android")]
+                let stack_sz = 2 * 1024 * 1024;
+                #[cfg(not(target_os = "android"))]
+                let stack_sz = 8 * 1024 * 1024;
+                let _ = std::thread::Builder::new().stack_size(stack_sz).spawn(move || {
                     let res = child_rt.apply_value(&f, &[]);
                     let reason = match res {
                         Ok(_) => Value::keyword("normal"),

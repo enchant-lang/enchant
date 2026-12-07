@@ -163,6 +163,9 @@
             :project-root project-root
             :project-name project-name
             :project-slug (slugify project-name)
+            :machine-url (or (not-empty (System/get_env "BL_DEV_PIN_MACHINE_URL"))
+                             (not-empty (:machine-url dp))
+                             "https://work.tailcb5318.ts.net:18130")
             :branch (git-branch project-root)}))))))
 
 ;; ── Tailnet & Loopback Identity Authorization ─────────────────────────
@@ -766,7 +769,10 @@
        :auto_launch (and owner? (:auto-launch? cfg))
        :harness (canonical-harness (:harness cfg))
        :harnesses (if owner? ["Agy" "Claude" "Codex"] [])
-       :source_map (and owner? (:source-map? cfg))})))
+       :source_map (and owner? (:source-map? cfg))
+       :machine_url (:machine-url cfg)
+       :machine_place_url (when-let [u (:machine-url cfg)]
+                            (str (Regex/replace (Regex/compile! "/+$") u "") "/places/" (:project-slug cfg)))})))
 
 (defn- handle-source [conn cfg viewer]
   (let [[body conn] (web/read-body* conn)]

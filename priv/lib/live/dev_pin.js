@@ -734,6 +734,7 @@
               <span class="lp-dot"></span>
               <span class="lp-proj">${esc(cfg.project)}</span>
               <span class="lp-meta-pill">${ownerMode ? '#' + esc(cfg.topic) : '@' + esc(cfg.viewer)}</span>
+              ${cfg.machine_place_url ? `<a class="lp-meta-pill" href="${esc(cfg.machine_place_url)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">Team Machine ↗</a>` : ''}
             </div>
             <button type="button" class="lp-close" data-act="close" aria-label="Close">×</button>
           </div>
