@@ -5459,12 +5459,14 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("compiled-fns"), Value::int(crate::jit_cnp::AUTO_TIER_COMPILED.load(Ordering::Relaxed) as i64));
             m = m.map_assoc(Value::keyword("jit-calls"), Value::int(crate::jit_cnp::AUTO_TIER_CALLS.load(Ordering::Relaxed) as i64));
             m = m.map_assoc(Value::keyword("deopts"), Value::int(crate::jit_cnp::AUTO_TIER_DEOPTS.load(Ordering::Relaxed) as i64));
+            m = m.map_assoc(Value::keyword("inlined-fns"), Value::int(crate::jit_cnp::AUTO_TIER_INLINED.load(Ordering::Relaxed) as i64));
             m
         }
         "ec.jit/reset-tier-stats!" => {
             crate::jit_cnp::AUTO_TIER_COMPILED.store(0, Ordering::Relaxed);
             crate::jit_cnp::AUTO_TIER_CALLS.store(0, Ordering::Relaxed);
             crate::jit_cnp::AUTO_TIER_DEOPTS.store(0, Ordering::Relaxed);
+            crate::jit_cnp::AUTO_TIER_INLINED.store(0, Ordering::Relaxed);
             Value::keyword("ok")
         }
         "ec.jit/specialize-const" => {

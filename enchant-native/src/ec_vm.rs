@@ -1060,9 +1060,166 @@ fn ensure_reg_window(regs: &mut Vec<Value>, bp: usize, num_regs: usize) {
     }
 }
 
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+fn shift_op_regs(op: &Op, ro: u16, co: u16) -> Option<Op> {
+    Some(match *op {
+        Op::LoadConst(d, ci) => Op::LoadConst(d + ro, ci + co),
+        Op::Move(d, s) => Op::Move(d + ro, s + ro),
+        Op::Add(d, a, b) => Op::Add(d + ro, a + ro, b + ro),
+        Op::Sub(d, a, b) => Op::Sub(d + ro, a + ro, b + ro),
+        Op::Mul(d, a, b) => Op::Mul(d + ro, a + ro, b + ro),
+        Op::Max(d, a, b) => Op::Max(d + ro, a + ro, b + ro),
+        Op::Min(d, a, b) => Op::Min(d + ro, a + ro, b + ro),
+        Op::Lt(d, a, b) => Op::Lt(d + ro, a + ro, b + ro),
+        Op::Le(d, a, b) => Op::Le(d + ro, a + ro, b + ro),
+        Op::Gt(d, a, b) => Op::Gt(d + ro, a + ro, b + ro),
+        Op::Ge(d, a, b) => Op::Ge(d + ro, a + ro, b + ro),
+        Op::Eq(d, a, b) => Op::Eq(d + ro, a + ro, b + ro),
+        Op::Neq(d, a, b) => Op::Neq(d + ro, a + ro, b + ro),
+        Op::Not(d, s) => Op::Not(d + ro, s + ro),
+        Op::Jump(off) => Op::Jump(off),
+        Op::JumpIfFalse(r, off) => Op::JumpIfFalse(r + ro, off),
+        Op::JumpIfTrue(r, off) => Op::JumpIfTrue(r + ro, off),
+        Op::Return(r) => Op::Return(r + ro),
+        _ => return None,
+    })
+}
+
+/// Tier-1.5 Speculative Leaf Inliner: expands pure `Op::CallUserFn` calls inside
+/// a hot `ArityChunk` directly into caller registers so Option C x86_64 JIT can
+/// compile the entire caller+callee loop with a single hoisted `world_ver` epoch guard!
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+fn try_inline_leaf_calls(rt: &mut EvalRuntime, ch: &ArityChunk) -> Option<(ArityChunk, bool)> {
+    let has_call = ch.code.iter().any(|op| matches!(op, Op::CallUserFn(..)));
+    if !has_call {
+        return None;
+    }
+    let mut new_consts = ch.consts.clone();
+    let mut next_reg = ch.num_regs;
+    let mut expanded_ops: Vec<Op> = Vec::with_capacity(ch.code.len() * 2);
+    let mut old_to_new_pc: Vec<usize> = Vec::with_capacity(ch.code.len() + 1);
+    let mut orig_jumps: Vec<(usize, usize)> = Vec::new(); // (new_pc_idx, old_target_pc)
+
+    for (old_pc, op) in ch.code.iter().enumerate() {
+        old_to_new_pc.push(expanded_ops.len());
+        match *op {
+            Op::CallUserFn(fid, dst, base, argc) => {
+                let callee_bc = rt.get_bc_fn_cached(fid as usize).or_else(|| {
+                    let uf = rt.get_user_fn_cached(fid as usize);
+                    crate::ec_vm::compile_user_fn(rt, &uf).map(Arc::new)
+                })?;
+                let cai = callee_bc.select_index(argc as usize)?;
+                let cch = &callee_bc.arities[cai];
+                if cch.is_variadic || cch.code.len() > 48 || cch.code.is_empty() {
+                    return None;
+                }
+                let ro = next_reg;
+                let co = new_consts.len() as u16;
+                if (ro as usize + cch.num_regs as usize) > 64 {
+                    return None;
+                }
+                next_reg += cch.num_regs;
+                new_consts.extend_from_slice(&cch.consts);
+                // Copy call arguments into callee param regs [ro..ro+argc]
+                for i in 0..(argc as u16) {
+                    expanded_ops.push(Op::Move(ro + i, base + i));
+                }
+                let c_start = expanded_ops.len();
+                let mut ret_jumps: Vec<usize> = Vec::new();
+                // Pre-check all callee ops are pure leaf ops and emit them
+                let mut c_pc_map: Vec<usize> = Vec::with_capacity(cch.code.len());
+                let mut c_jumps: Vec<(usize, usize)> = Vec::new();
+                for (cpc, cop) in cch.code.iter().enumerate() {
+                    c_pc_map.push(expanded_ops.len());
+                    match *cop {
+                        Op::Return(r) => {
+                            expanded_ops.push(Op::Move(dst, ro + r));
+                            ret_jumps.push(expanded_ops.len());
+                            expanded_ops.push(Op::Jump(0));
+                        }
+                        Op::Jump(off) => {
+                            let tgt = (cpc as isize + off as isize) as usize;
+                            if tgt >= cch.code.len() { return None; }
+                            c_jumps.push((expanded_ops.len(), tgt));
+                            expanded_ops.push(Op::Jump(0));
+                        }
+                        Op::JumpIfFalse(r, off) => {
+                            let tgt = (cpc as isize + off as isize) as usize;
+                            if tgt >= cch.code.len() { return None; }
+                            c_jumps.push((expanded_ops.len(), tgt));
+                            expanded_ops.push(Op::JumpIfFalse(ro + r, 0));
+                        }
+                        Op::JumpIfTrue(r, off) => {
+                            let tgt = (cpc as isize + off as isize) as usize;
+                            if tgt >= cch.code.len() { return None; }
+                            c_jumps.push((expanded_ops.len(), tgt));
+                            expanded_ops.push(Op::JumpIfTrue(ro + r, 0));
+                        }
+                        _ => {
+                            expanded_ops.push(shift_op_regs(cop, ro, co)?);
+                        }
+                    }
+                }
+                let after_inline = expanded_ops.len();
+                let _ = c_start;
+                for (jpos, tgt_cpc) in c_jumps {
+                    let delta = (c_pc_map[tgt_cpc] as i32) - (jpos as i32);
+                    match &mut expanded_ops[jpos] {
+                        Op::Jump(o) | Op::JumpIfFalse(_, o) | Op::JumpIfTrue(_, o) => *o = delta,
+                        _ => {}
+                    }
+                }
+                for rpos in ret_jumps {
+                    let delta = (after_inline as i32) - (rpos as i32);
+                    expanded_ops[rpos] = Op::Jump(delta);
+                }
+            }
+            Op::Jump(off) => {
+                let tgt = (old_pc as isize + off as isize) as usize;
+                if tgt >= ch.code.len() { return None; }
+                orig_jumps.push((expanded_ops.len(), tgt));
+                expanded_ops.push(Op::Jump(0));
+            }
+            Op::JumpIfFalse(r, off) => {
+                let tgt = (old_pc as isize + off as isize) as usize;
+                if tgt >= ch.code.len() { return None; }
+                orig_jumps.push((expanded_ops.len(), tgt));
+                expanded_ops.push(Op::JumpIfFalse(r, 0));
+            }
+            Op::JumpIfTrue(r, off) => {
+                let tgt = (old_pc as isize + off as isize) as usize;
+                if tgt >= ch.code.len() { return None; }
+                orig_jumps.push((expanded_ops.len(), tgt));
+                expanded_ops.push(Op::JumpIfTrue(r, 0));
+            }
+            ref other => expanded_ops.push(other.clone()),
+        }
+    }
+    old_to_new_pc.push(expanded_ops.len());
+    for (jpos, old_tgt) in orig_jumps {
+        let new_tgt = old_to_new_pc[old_tgt];
+        let delta = (new_tgt as i32) - (jpos as i32);
+        match &mut expanded_ops[jpos] {
+            Op::Jump(o) | Op::JumpIfFalse(_, o) | Op::JumpIfTrue(_, o) => *o = delta,
+            _ => {}
+        }
+    }
+    Some((
+        ArityChunk {
+            arity: ch.arity,
+            is_variadic: false,
+            num_regs: next_reg,
+            consts: new_consts,
+            code: expanded_ops,
+            jit_slot: Arc::new(AutoTierSlot::new()),
+        },
+        true,
+    ))
+}
+
 #[inline]
 #[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
-fn try_auto_tier_call(ch: &ArityChunk, args: &[Value]) -> Option<Value> {
+fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> Option<Value> {
     use std::sync::atomic::Ordering;
     let slot = &ch.jit_slot;
     let st = slot.state.load(Ordering::Relaxed);
@@ -1071,9 +1228,14 @@ fn try_auto_tier_call(ch: &ArityChunk, args: &[Value]) -> Option<Value> {
     }
     let calls = slot.calls.fetch_add(1, Ordering::Relaxed) + 1;
     if st == 0 && calls >= 60 {
-        let compiled_opt = slot
-            .compiled
-            .get_or_init(|| crate::jit_cnp::compile_bc_arity_x64(ch));
+        let compiled_opt = slot.compiled.get_or_init(|| {
+            if let Some((inlined, true)) = try_inline_leaf_calls(rt, ch) {
+                let epoch = rt.world_ver.load(Ordering::Acquire).max(1);
+                crate::jit_cnp::compile_bc_arity_x64(&inlined, epoch)
+            } else {
+                crate::jit_cnp::compile_bc_arity_x64(ch, 0)
+            }
+        });
         if compiled_opt.is_some() {
             slot.state.store(1, Ordering::Release);
         } else {
@@ -1092,7 +1254,8 @@ fn try_auto_tier_call(ch: &ArityChunk, args: &[Value]) -> Option<Value> {
                 }
             }
             let mut deopt_flag = 0u64;
-            let out = (jit.fn_ptr)(raw_args.as_ptr(), &mut deopt_flag);
+            let epoch_ptr = rt.world_ver.as_ptr() as *const u64;
+            let out = (jit.fn_ptr)(raw_args.as_ptr(), &mut deopt_flag, epoch_ptr);
             if deopt_flag == 0 {
                 crate::jit_cnp::AUTO_TIER_CALLS.fetch_add(1, Ordering::Relaxed);
                 return Some(if jit.returns_bool {
@@ -1113,7 +1276,7 @@ fn try_auto_tier_call(ch: &ArityChunk, args: &[Value]) -> Option<Value> {
 
 #[inline]
 #[cfg(not(all(not(target_arch = "wasm32"), target_arch = "x86_64")))]
-fn try_auto_tier_call(_ch: &ArityChunk, _args: &[Value]) -> Option<Value> {
+fn try_auto_tier_call(_rt: &mut EvalRuntime, _ch: &ArityChunk, _args: &[Value]) -> Option<Value> {
     None
 }
 
@@ -1128,7 +1291,7 @@ pub fn exec_bc_fn(
         .select_index(args.len())
         .ok_or_else(|| format!("vm: wrong arity {}", args.len()))?;
 
-    if let Some(val) = try_auto_tier_call(&entry_bc.arities[cur_arity_idx], args) {
+    if let Some(val) = try_auto_tier_call(rt, &entry_bc.arities[cur_arity_idx], args) {
         return Ok(val);
     }
 
@@ -1734,7 +1897,8 @@ pub fn exec_bc_fn(
                     if let Some(callee_ai) = callee_bc.select_index(argc_u) {
                         let callee_ch = &callee_bc.arities[callee_ai];
                         // Hot leaf Option C x86_64 fast-path: zero VmFrame push!
-                        if let Some(val) = try_auto_tier_call(callee_ch, &rt.vm_regs[arg_start..arg_start + argc_u]) {
+                        let call_slice: Vec<Value> = rt.vm_regs[arg_start..arg_start + argc_u].to_vec();
+                        if let Some(val) = try_auto_tier_call(rt, callee_ch, &call_slice) {
                             rt.vm_regs[bp + dst as usize] = val;
                             pc += 1;
                             continue;

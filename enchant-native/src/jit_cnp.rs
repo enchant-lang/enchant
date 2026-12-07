@@ -2548,10 +2548,12 @@ mod gen_pinned_tests {
 pub static AUTO_TIER_COMPILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static AUTO_TIER_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static AUTO_TIER_DEOPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static AUTO_TIER_INLINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub struct AutoTierJitCode {
     _module: CnpModule,
-    pub fn_ptr: extern "C" fn(*const i64, *mut u64) -> i64,
+    pub fn_ptr: extern "C" fn(*const i64, *mut u64, *const u64) -> i64,
+    pub expected_epoch: u64,
     pub arity: usize,
     pub returns_bool: bool,
     pub code_bytes: usize,
@@ -2575,7 +2577,7 @@ impl std::fmt::Debug for AutoTierJitCode {
 /// machine code with inline hardware-`OF` deopt guards. Returns `None` if the chunk
 /// uses any dynamic/heap/call opcode or ambiguous int/bool register.
 #[cfg(target_arch = "x86_64")]
-pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk) -> Option<std::sync::Arc<AutoTierJitCode>> {
+pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u64) -> Option<std::sync::Arc<AutoTierJitCode>> {
     use crate::ec_vm::Op;
     if chunk.is_variadic || chunk.arity as usize > 8 || chunk.num_regs as usize > 64 || chunk.code.is_empty() {
         return None;
@@ -2760,6 +2762,16 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk) -> Option<std::syn
     let mut jump_patches: Vec<(usize, usize)> = Vec::new(); // (patch_pos_of_rel32, target_pc)
     let mut deopt_patches: Vec<usize> = Vec::new();         // patch_pos_of_rel32 -> deopt_label
 
+    // Tier-1.5 Hoisted Hot-Reload Epoch Guard: `cmp [rdx], expected_epoch; jne deopt` (~1.9 ns!)
+    if expected_epoch != 0 {
+        b.code.extend_from_slice(&[0x48, 0xB8]); // movabs rax, expected_epoch
+        b.code.extend_from_slice(&expected_epoch.to_le_bytes());
+        b.code.extend_from_slice(&[0x48, 0x39, 0x02]); // cmp [rdx], rax
+        b.code.extend_from_slice(&[0x0F, 0x85]);       // jne rel32 -> deopt_label
+        deopt_patches.push(b.code.len());
+        b.code.extend_from_slice(&0i32.to_le_bytes());
+    }
+
     for (pc, op) in chunk.code.iter().enumerate() {
         op_offsets.push(b.code.len());
         match *op {
@@ -2901,13 +2913,17 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk) -> Option<std::syn
     }
 
     let m = b.finalize(t0).ok()?;
-    let fn_ptr: extern "C" fn(*const i64, *mut u64) -> i64 = unsafe { std::mem::transmute(m.ptr) };
+    let fn_ptr: extern "C" fn(*const i64, *mut u64, *const u64) -> i64 = unsafe { std::mem::transmute(m.ptr) };
     let code_bytes = m.code_bytes;
     let compile_us = m.compile_us;
     AUTO_TIER_COMPILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if expected_epoch != 0 {
+        AUTO_TIER_INLINED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     Some(std::sync::Arc::new(AutoTierJitCode {
         _module: m,
         fn_ptr,
+        expected_epoch,
         arity: chunk.arity as usize,
         returns_bool,
         code_bytes,
@@ -2916,6 +2932,6 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk) -> Option<std::syn
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-pub fn compile_bc_arity_x64(_chunk: &crate::ec_vm::ArityChunk) -> Option<std::sync::Arc<AutoTierJitCode>> {
+pub fn compile_bc_arity_x64(_chunk: &crate::ec_vm::ArityChunk, _expected_epoch: u64) -> Option<std::sync::Arc<AutoTierJitCode>> {
     None
 }

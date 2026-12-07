@@ -515,6 +515,7 @@ impl EvalRuntime {
                 self.multi_syms.insert(k);
             }
             self.bc_cache = w.bc_fns.clone();
+            self.fn_hot_calls.clear();
             self.cache_ver = ver;
         }
     }
@@ -557,6 +558,7 @@ impl EvalRuntime {
 
     #[inline]
     pub fn get_bc_fn_cached(&mut self, idx: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
+        if cfg!(target_os = "android") { return None; }
         self.sync_cache();
         self.bc_cache.get(idx).and_then(|o| o.clone())
     }
@@ -564,6 +566,7 @@ impl EvalRuntime {
     /// Lazy Tier-0 promotion: compile hot user fns to register bytecode on call #4,
     /// which then auto-tiers to Option C x86_64 machine code on call #64!
     pub fn maybe_promote_bc_fn(&mut self, fid: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
+        if cfg!(target_os = "android") { return None; }
         if fid >= self.fn_hot_calls.len() {
             self.fn_hot_calls.resize(fid + 1, 0);
         }
@@ -632,10 +635,19 @@ impl EvalRuntime {
     pub fn define_var(&self, sym: AtomId, val: Value) {
         let mut w = self.world.write().unwrap();
         let nm = atom_name(sym);
-        w.ns_vars
+        let was_redef = w
+            .ns_vars
             .entry(self.current_ns.clone())
             .or_default()
-            .insert(sym, val.clone());
+            .insert(sym, val.clone())
+            .is_some();
+        if was_redef {
+            // Hot-reload invalidation: clear cached Tier-0/Tier-1.5 bytecode so
+            // callers immediately pick up the newly redefined function!
+            for slot in &mut w.bc_fns {
+                *slot = None;
+            }
+        }
         if !nm.contains('/') {
             let q = intern_atom(&format!("{}/{}", self.current_ns, nm));
             w.globals.insert(q, val.clone());
