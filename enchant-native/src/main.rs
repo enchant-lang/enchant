@@ -1072,9 +1072,9 @@ fn main() {
             let core_p = discover_core_bl(core_override.as_deref());
             workbench::cmd_watch(&args[2..], Path::new("."), &core_p)
         }
-        "test-phase1" => {
+        "test" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            workbench::cmd_test_phase1(&core_p)
+            workbench::cmd_test(&args[2..], &core_p)
         }
         "ask" => {
             let (idx_p, filtered) = split_index_flag(&args[2..]);

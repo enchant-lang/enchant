@@ -46,11 +46,11 @@
   true)
 
 (defn bench-iters [label f iters]
-  (let [t0 (ec.time/monotonic-ns)]
+  (let [t0 (ec.time/monotonic :nanosecond)]
     (loop [i 0]
       (when (< i iters)
         (f)
         (recur (+ i 1))))
-    (let [dt-ns (- (ec.time/monotonic-ns) t0)
+    (let [dt-ns (- (ec.time/monotonic :nanosecond) t0)
           us-per (/ (/ dt-ns 1000.0) iters)]
       {:label label :iters iters :us-per-iter us-per})))
