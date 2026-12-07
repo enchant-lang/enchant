@@ -1,0 +1,124 @@
+{
+  "schema": "enchant.next.prototypes.v1",
+  "peak_vm_hwm_mb": 43.55,
+  "proto1_modal_memory": {
+    "cycle_leaked_objs": 0,
+    "stale_handle_caught": true,
+    "watcher_fired_count": 1,
+    "immortal_ns_per_op": 0.974,
+    "local_rc_ns_per_op": 2.627,
+    "shared_atomic_8t_ns_per_op": 371.394,
+    "immortal_8t_ns_per_op": 2.163,
+    "transfer_deep_copy_us": 119.67,
+    "transfer_freeze_us": 44.17,
+    "transfer_linear_iso_us": 0.033,
+    "arena_kill_reclaim_us": 19.364,
+    "sync_drop_500k_us": 5505.63,
+    "deferred_drop_max_step_us": 17.850
+  },
+  "proto2_effect_actors_dst": {
+    "actor_cb_bytes": 128,
+    "actors_250k_rss_delta_mb": 40.08,
+    "bytes_per_actor_rss": 168.1,
+    "churn_1m_ms": 51.70,
+    "churn_leaked_slots": 0,
+    "vecdeque_scan_20k_us": 25.10,
+    "indexed_recv_20k_us": 0.0957,
+    "preemptive_kill_us": 0.022,
+    "ward_reaped_unlinked": 50,
+    "dst_seeds_passed": 1000,
+    "dst_bug_replay_exact": true
+  },
+  "proto3_io_reactor": {
+    "io_uring_supported": true,
+    "io_uring_features": 262143,
+    "poll5ms_p50_us": 4004.4,
+    "poll5ms_p99_us": 4073.3,
+    "reactor_p50_us": 47.96,
+    "reactor_p99_us": 74.81,
+    "reactor_rps": 17583.1,
+    "wheel_100k_timers_ms": 2.88,
+    "dirty_io_fast_5k_actors_us": 0.03,
+    "dirty_io_40_ops_ms": 21.09
+  },
+  "proto4_egglog_perceus": {
+    "egglog_rounds": 3,
+    "egglog_cost_before": 120,
+    "egglog_cost_after": 4,
+    "egglog_saturate_us": 10.03,
+    "perceus_rc_eliminated_pct": 100.0,
+    "perceus_allocs_eliminated_pct": 100.0,
+    "bounded_server_max_heap_bytes": 8480,
+    "leaking_server_rejected": true,
+    "solver_memo_hit": true
+  },
+  "proto5_guardless_local_heartbeat": {
+    "box_tree_ms": 3.688,
+    "local_packed_ms": 1.173,
+    "local_speedup": 3.14,
+    "local_mem_mb": 2.50,
+    "hashmap_route_ns": 14.81,
+    "guardless_jit_route_ns": 2.43,
+    "guardless_speedup": 6.09,
+    "gen_v1_retired_cleanly": true,
+    "scan_16m_seq_ms": 11.72,
+    "scan_16m_par_monoid_ms": 3.15,
+    "scan_par_speedup": 3.72,
+    "heartbeat_tree_ms": 1.33,
+    "seq_tree_ms": 2.67
+  },
+  "proto6_calm_ocap_lenses": {
+    "calm_all_coord_ms": 40000.00,
+    "calm_split_ms": 6017.00,
+    "calm_speedup": 6.65,
+    "ifc_safe_passed": true,
+    "ifc_leak_rejected": true,
+    "flight_recorder_ns_per_event": 1.356,
+    "cambria_lens_verified_states": 1000
+  },
+  "proto7_selfhost_boundary": {
+    "generic_aot_rust_ms": 3.745,
+    "specialized_selfhost_ms": 2.167,
+    "futamura_speedup": 1.73,
+    "unfused_3crates_us": 251.6,
+    "fused_cross_lib_us": 47.4,
+    "cross_lib_fusion_speedup": 5.30,
+    "fused_bytes_exact": true
+  },
+  "proto8_dbsp_wcoj": {
+    "dbsp_full_recompute_ms": 233.12,
+    "dbsp_incremental_ms": 0.0541,
+    "dbsp_speedup": 4305.6,
+    "dbsp_exact": true,
+    "wcoj_pairwise_ms": 4.61,
+    "wcoj_leapfrog_ms": 0.130,
+    "wcoj_speedup": 35.53,
+    "wcoj_pairwise_intermediates": 500800,
+    "wcoj_triangles_exact": 800
+  },
+  "proto9_solvers_ai_pdr_qtt": {
+    "ai_bounds_and_i48_proved": true,
+    "ai_us": 0.17,
+    "pdr_rounds": 1,
+    "pdr_kernel_verified": true,
+    "qtt_erased_proofs": 1,
+    "qtt_static_linear_fbip": 2,
+    "qtt_privacy_overflow_caught": true
+  },
+  "proto10_choreography_mpk_concolic": {
+    "chor_ok_branch_deadlock_free": true,
+    "chor_deny_branch_deadlock_free": true,
+    "chor_msgs_ok": 5,
+    "concolic_steps": 3,
+    "concolic_us": 0.04,
+    "hardware_mpk_supported": true
+  },
+  "proto11_autodiff_fbip_resumable": {
+    "ml_unfused_alloc_us": 68.66,
+    "ml_fused_fbip_us": 60.34,
+    "ml_fused_fbip_speedup": 1.14,
+    "ml_bit_exact": true,
+    "suspend_patch_resume_ns": 0.00,
+    "resumed_total_exact": true
+  }
+}
