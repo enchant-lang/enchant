@@ -19,27 +19,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
-static ATOM_WATCHES_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static ATOM_WATCHES: OnceLock<std::sync::Mutex<HashMap<usize, Vec<(Value, Value)>>>> = OnceLock::new();
-
-fn atom_watches_map() -> &'static std::sync::Mutex<HashMap<usize, Vec<(Value, Value)>>> {
-    ATOM_WATCHES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-}
-
-fn snapshot_atom_watches(ptr: usize) -> Vec<(Value, Value)> {
-    if !ATOM_WATCHES_ACTIVE.load(Ordering::Acquire) {
-        return Vec::new();
-    }
-    atom_watches_map()
-        .lock()
-        .unwrap()
-        .get(&ptr)
-        .cloned()
-        .unwrap_or_default()
-}
 use std::time::{Duration, Instant};
 
 pub const EMBEDDED_COMPAT_EC: &str = include_str!("../../priv/std/ec/compat.ec");
+pub const EMBEDDED_PURE_COMPAT_EC: &str = include_str!("../../priv/std/ec/compat/pure.ec");
 
 #[derive(Clone)]
 pub struct FnClause {
@@ -236,6 +219,7 @@ pub struct SharedWorld {
     pub ns_aliases: HashMap<String, HashMap<String, String>>,
     pub ns_refers: HashMap<String, HashMap<AtomId, String>>,
     pub user_fns: Vec<Arc<UserFn>>,
+    pub bc_fns: Vec<Option<Arc<crate::ec_vm::BytecodeFn>>>,
     pub macros: HashMap<AtomId, usize>,
     pub ns_macros: HashMap<String, HashMap<AtomId, usize>>,
     pub multimethods: HashMap<AtomId, (Value, Vec<(Value, Value)>)>,
@@ -244,6 +228,9 @@ pub struct SharedWorld {
     pub loaded_ns: HashSet<String>,
     pub load_paths: Vec<PathBuf>,
     pub ns_paths: HashMap<String, PathBuf>,
+    pub realm_id: u64,
+    pub env_overlay: HashMap<String, String>,
+    pub cwd: Option<PathBuf>,
 }
 
 pub struct EvalRuntime {
@@ -252,6 +239,9 @@ pub struct EvalRuntime {
     pub current_ns: String,
     pub current_ns_id: AtomId,
     pub self_pid: u64,
+    pub realm_id: u64,
+    pub eval_ticks: u64,
+    pub fuel_limit: Option<u64>,
     pub gensym_id: u64,
     pub macro_expansions: usize,
     pub call_depth: usize,
@@ -263,6 +253,8 @@ pub struct EvalRuntime {
     proto_syms: HashSet<AtomId>,
     multi_syms: HashSet<AtomId>,
     fn_cache: Vec<Arc<UserFn>>,
+    bc_cache: Vec<Option<Arc<crate::ec_vm::BytecodeFn>>>,
+    pub vm_regs: Vec<Value>,
 }
 
 impl EvalRuntime {
@@ -274,6 +266,7 @@ impl EvalRuntime {
             ns_aliases: HashMap::with_capacity(64),
             ns_refers: HashMap::with_capacity(64),
             user_fns: Vec::with_capacity(512),
+            bc_fns: Vec::with_capacity(512),
             macros: HashMap::with_capacity(128),
             ns_macros: HashMap::with_capacity(64),
             multimethods: HashMap::new(),
@@ -287,6 +280,9 @@ impl EvalRuntime {
                 PathBuf::from("."),
             ],
             ns_paths: HashMap::new(),
+            realm_id: 0,
+            env_overlay: HashMap::new(),
+            cwd: None,
         };
         Self {
             world: Arc::new(RwLock::new(world)),
@@ -294,6 +290,9 @@ impl EvalRuntime {
             current_ns: "user".to_string(),
             current_ns_id: intern_atom("user"),
             self_pid: 1,
+            realm_id: 0,
+            eval_ticks: 0,
+            fuel_limit: None,
             gensym_id: 0,
             macro_expansions: 0,
             call_depth: 0,
@@ -305,6 +304,8 @@ impl EvalRuntime {
             proto_syms: HashSet::new(),
             multi_syms: HashSet::new(),
             fn_cache: Vec::new(),
+            bc_cache: Vec::new(),
+            vm_regs: Vec::with_capacity(256),
         }
     }
 
@@ -316,12 +317,16 @@ impl EvalRuntime {
         silent: bool,
     ) -> Self {
         let ns_id = intern_atom(&current_ns);
+        let realm_id = world.read().unwrap().realm_id;
         Self {
             world,
             world_ver,
             current_ns,
             current_ns_id: ns_id,
             self_pid: pid,
+            realm_id,
+            eval_ticks: 0,
+            fuel_limit: None,
             gensym_id: pid.wrapping_mul(10000),
             macro_expansions: 0,
             call_depth: 0,
@@ -333,6 +338,8 @@ impl EvalRuntime {
             proto_syms: HashSet::new(),
             multi_syms: HashSet::new(),
             fn_cache: Vec::new(),
+            bc_cache: Vec::new(),
+            vm_regs: Vec::with_capacity(256),
         }
     }
 
@@ -372,6 +379,7 @@ impl EvalRuntime {
             for &k in w.multimethods.keys() {
                 self.multi_syms.insert(k);
             }
+            self.bc_cache = w.bc_fns.clone();
             self.cache_ver = ver;
         }
     }
@@ -410,6 +418,12 @@ impl EvalRuntime {
             self.fn_cache.extend(w.user_fns[self.fn_cache.len()..].iter().cloned());
         }
         Arc::clone(&w.user_fns[idx])
+    }
+
+    #[inline]
+    pub fn get_bc_fn_cached(&mut self, idx: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
+        self.sync_cache();
+        self.bc_cache.get(idx).and_then(|o| o.clone())
     }
 
     #[inline]
@@ -472,6 +486,7 @@ impl EvalRuntime {
         let mut w = self.world.write().unwrap();
         let idx = w.user_fns.len();
         w.user_fns.push(Arc::new(uf));
+        w.bc_fns.push(None);
         idx
     }
 
@@ -1083,7 +1098,7 @@ impl EvalRuntime {
         loop {
             let thunk_val = if let Some(h) = cur.as_heap() {
                 if let HeapPayload::LazySeq(cell) = &h.payload {
-                    let g = cell.lock().unwrap();
+                    let mut g = cell.lock().unwrap();
                     match &*g {
                         LazyState::Realized(v) => {
                             let realized = v.clone();
@@ -1091,7 +1106,18 @@ impl EvalRuntime {
                             cur = realized;
                             continue;
                         }
-                        LazyState::Thunk(tv) => Some((Arc::clone(cell), tv.clone())),
+                        LazyState::Realizing => {
+                            drop(g);
+                            return Err("lazy-seq: re-entrant realization cycle detected".into());
+                        }
+                        LazyState::Thunk(_) => {
+                            let prev = std::mem::replace(&mut *g, LazyState::Realizing);
+                            if let LazyState::Thunk(tv) = prev {
+                                Some((Arc::clone(cell), tv))
+                            } else {
+                                None
+                            }
+                        }
                     }
                 } else {
                     None
@@ -1242,6 +1268,17 @@ impl EvalRuntime {
     }
 
     fn eval_flow_tail(&mut self, form: &Value, env: &EnvFrame, tail: bool) -> Result<EvalFlow, String> {
+        self.eval_ticks = self.eval_ticks.wrapping_add(1);
+        if (self.eval_ticks & 0xFF) == 0 {
+            if let Some(lim) = self.fuel_limit {
+                if self.eval_ticks > lim {
+                    return Err("fuel_budget_exceeded".into());
+                }
+            }
+            if self.self_pid > 1 && crate::host_ec::procs().is_killed(self.self_pid) {
+                return Err("killed".into());
+            }
+        }
         if let Some(sym) = form.as_symbol() {
             if let Some(v) = env.get(sym) {
                 return Ok(EvalFlow::Val(v.clone()));
@@ -1645,11 +1682,11 @@ impl EvalRuntime {
                         EvalFlow::Val(x) => x,
                         other => return Ok(other),
                     };
+                    if v.is_atom_ref() {
+                        return Ok(EvalFlow::Val(crate::value::atom_deref(&v)?));
+                    }
                     if let Some(h) = v.as_heap() {
                         match &h.payload {
-                            HeapPayload::AtomCell(cell) => {
-                                return Ok(EvalFlow::Val(cell.lock().unwrap().clone()));
-                            }
                             HeapPayload::Reduced(inner) => {
                                 return Ok(EvalFlow::Val(inner.clone()));
                             }
@@ -1956,6 +1993,14 @@ impl EvalRuntime {
         if let Some(h) = v.as_heap() {
             match &h.payload {
                 HeapPayload::Closure { func_id, .. } => {
+                    {
+                        let w = self.world.read().unwrap();
+                        if let Some(Some(bc)) = w.bc_fns.get(*func_id as usize) {
+                            if bc.accepts_arity(argc) {
+                                return true;
+                            }
+                        }
+                    }
                     let uf = self.get_user_fn(*func_id as usize);
                     return uf.clauses.iter().any(|c| {
                         if c.variadic.is_some() {
@@ -2343,6 +2388,12 @@ impl EvalRuntime {
         if let Some(h) = callee.as_heap() {
             match &h.payload {
                 HeapPayload::Closure { func_id, .. } => {
+                    if let Some(bc) = self.get_bc_fn_cached(*func_id as usize) {
+                        if bc.accepts_arity(args.len()) {
+                            let res = crate::ec_vm::exec_bc_fn(self, &bc, args)?;
+                            return Ok(EvalFlow::Val(res));
+                        }
+                    }
                     let uf = self.get_user_fn_cached(*func_id as usize);
                     return self.call_user_fn_flow(&uf, args, Some(callee.clone()));
                 }
@@ -3065,83 +3116,32 @@ impl EvalRuntime {
                 }
                 Ok(args[0].clone())
             }
-            "atom" => Ok(Value::atom_cell(args[0].clone())),
-            "atom?" => Ok(Value::bool(
-                args.first()
-                    .and_then(|v| v.as_heap())
-                    .map(|h| matches!(h.payload, HeapPayload::AtomCell(_)))
-                    .unwrap_or(false),
-            )),
+            "atom" => Ok(Value::atom_cell_in_realm(args[0].clone(), self.realm_id)),
+            "atom?" => Ok(Value::bool(args.first().map(|v| v.is_atom_ref()).unwrap_or(false))),
             "reset!" => {
-                if let Some(h) = args[0].as_heap() {
-                    if let HeapPayload::AtomCell(cell) = &h.payload {
-                        let ptr = Arc::as_ptr(cell) as usize;
-                        let old_val = {
-                            let mut guard = cell.lock().unwrap();
-                            let prev = guard.clone();
-                            *guard = args[1].clone();
-                            prev
-                        };
-                        let watches = snapshot_atom_watches(ptr);
-                        for (wk, wf) in watches {
-                            let _ = self.apply_value(&wf, &[wk, args[0].clone(), old_val.clone(), args[1].clone()]);
-                        }
-                        return Ok(args[1].clone());
-                    }
+                let (old_val, watches) = crate::value::atom_reset(&args[0], args[1].clone())?;
+                for (wk, wf) in watches {
+                    let _ = self.apply_value(&wf, &[wk, args[0].clone(), old_val.clone(), args[1].clone()]);
                 }
-                Err("reset! expects atom".into())
+                Ok(args[1].clone())
             }
             "swap!" => {
-                if let Some(h) = args[0].as_heap() {
-                    if let HeapPayload::AtomCell(cell) = &h.payload {
-                        let ptr = Arc::as_ptr(cell) as usize;
-                        let cur = cell.lock().unwrap().clone();
-                        let mut call_args = vec![cur.clone()];
-                        call_args.extend_from_slice(&args[2..]);
-                        let next = self.apply_value(&args[1], &call_args)?;
-                        *cell.lock().unwrap() = next.clone();
-                        let watches = snapshot_atom_watches(ptr);
-                        for (wk, wf) in watches {
-                            let _ = self.apply_value(&wf, &[wk, args[0].clone(), cur.clone(), next.clone()]);
-                        }
-                        return Ok(next);
-                    }
+                let cur = crate::value::atom_deref(&args[0])?;
+                let mut call_args = vec![cur.clone()];
+                call_args.extend_from_slice(&args[2..]);
+                let next = self.apply_value(&args[1], &call_args)?;
+                let (old_val, watches) = crate::value::atom_reset(&args[0], next.clone())?;
+                for (wk, wf) in watches {
+                    let _ = self.apply_value(&wf, &[wk, args[0].clone(), old_val.clone(), next.clone()]);
                 }
-                Err("swap! expects atom".into())
+                Ok(next)
             }
             "add-watch" => {
-                if let Some(h) = args[0].as_heap() {
-                    if let HeapPayload::AtomCell(cell) = &h.payload {
-                        let ptr = Arc::as_ptr(cell) as usize;
-                        ATOM_WATCHES_ACTIVE.store(true, Ordering::Release);
-                        let mut map = atom_watches_map().lock().unwrap();
-                        let entry = map.entry(ptr).or_default();
-                        if let Some(existing) = entry.iter_mut().find(|(k, _)| *k == args[1]) {
-                            existing.1 = args[2].clone();
-                        } else {
-                            entry.push((args[1].clone(), args[2].clone()));
-                        }
-                        return Ok(args[0].clone());
-                    }
-                }
+                let _ = crate::value::atom_add_watch(&args[0], args[1].clone(), args[2].clone());
                 Ok(args[0].clone())
             }
             "remove-watch" => {
-                if let Some(h) = args[0].as_heap() {
-                    if let HeapPayload::AtomCell(cell) = &h.payload {
-                        let ptr = Arc::as_ptr(cell) as usize;
-                        if ATOM_WATCHES_ACTIVE.load(Ordering::Acquire) {
-                            let mut map = atom_watches_map().lock().unwrap();
-                            if let Some(entry) = map.get_mut(&ptr) {
-                                entry.retain(|(k, _)| *k != args[1]);
-                                if entry.is_empty() {
-                                    map.remove(&ptr);
-                                }
-                            }
-                        }
-                        return Ok(args[0].clone());
-                    }
-                }
+                crate::value::atom_remove_watch(&args[0], &args[1]);
                 Ok(args[0].clone())
             }
             "ex-info" | "BeamLisp.ExInfo/ex_info" => {
@@ -4152,18 +4152,34 @@ impl EvalRuntime {
                 }
                 Ok(Value::nil())
             }
-            "ec.proc/spawn" | "spawn" => {
+            "ec.proc/spawn" | "spawn" | "ec.proc/spawn-link" => {
+                let is_link = name == "ec.proc/spawn-link";
                 let f = args[0].clone();
-                let (child_pid, _) = crate::host_ec::procs().alloc_pid();
+                let (child_pid, _) = crate::host_ec::procs().alloc_pid_in_realm(self.realm_id);
+                if is_link {
+                    crate::host_ec::procs().link(self.self_pid, child_pid);
+                }
                 let mut child_rt = self.spawn_child(child_pid);
-                let _ = std::thread::Builder::new().stack_size(4 * 1024 * 1024).spawn(move || {
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
                     let res = child_rt.apply_value(&f, &[]);
                     let reason = match res {
                         Ok(_) => Value::keyword("normal"),
+                        Err(e) if e == "killed" => Value::keyword("killed"),
                         Err(e) => Value::string(&e),
                     };
                     crate::host_ec::procs().finish_pid(child_pid, reason);
                 });
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let res = child_rt.apply_value(&f, &[]);
+                    let reason = match res {
+                        Ok(_) => Value::keyword("normal"),
+                        Err(e) if e == "killed" => Value::keyword("killed"),
+                        Err(e) => Value::string(&e),
+                    };
+                    crate::host_ec::procs().finish_pid(child_pid, reason);
+                }
                 Ok(Value::pid(child_pid))
             }
             "ec.datom/encode-int" => {
@@ -4881,51 +4897,127 @@ impl EvalRuntime {
             .mailbox(self.self_pid)
             .ok_or("receive: no mailbox for current process")?;
 
-        let mut checked_len;
-        loop {
-            let snapshot: Vec<Value> = {
-                let q = mb.queue.lock().unwrap();
-                q.iter().cloned().collect()
+        // Phase 1: Check if ALL receive clauses match constant head AtomId tags (e.g. `[:reply ...]`, `(tuple :DOWN ...)`).
+        // If so, probe IndexedMailboxQueue in O(1) instead of scanning or cloning unrelated messages!
+        let mut fast_tags: Option<Vec<u32>> = if clauses.is_empty() { None } else { Some(Vec::with_capacity(clauses.len())) };
+        for cl in &clauses {
+            let tag_opt = if let Some(h) = cl.pat.as_heap() {
+                match &h.payload {
+                    HeapPayload::Vec(xs) => xs.first().and_then(|v| v.as_atom()).map(|a| a.0),
+                    HeapPayload::Tuple(xs) => xs.first().and_then(|v| v.as_atom()).map(|a| a.0),
+                    HeapPayload::Cons(hd, tl) => {
+                        if hd.as_symbol().map(atom_name).as_deref() == Some("tuple") {
+                            if let Some(th) = tl.as_heap() {
+                                if let HeapPayload::Cons(first_arg, _) = &th.payload {
+                                    first_arg.as_atom().map(|a| a.0)
+                                } else { None }
+                            } else { None }
+                        } else { None }
+                    }
+                    _ => None,
+                }
+            } else {
+                None
             };
-            for (msg_idx, msg) in snapshot.iter().enumerate() {
-                for cl in &clauses {
-                    let mut cenv = EnvFrame::child(env, 2);
-                    if self.try_match_pattern(&cl.pat, msg, &mut cenv)? {
-                        let guard_ok = if let Some(ref g) = cl.guard {
-                            self.eval_val(g, &cenv)?.is_truthy()
-                        } else {
-                            true
-                        };
-                        if guard_ok {
-                            {
-                                let mut q = mb.queue.lock().unwrap();
-                                if msg_idx < q.len() {
-                                    q.remove(msg_idx);
-                                }
+            if let (Some(ref mut tags), Some(tid)) = (&mut fast_tags, tag_opt) {
+                tags.push(tid);
+            } else {
+                fast_tags = None;
+                break;
+            }
+        }
+
+        let mut min_seq_checked: u64 = 1;
+        let mut checked_idx: usize = 0;
+        loop {
+            if mb.kill_flag.load(Ordering::Acquire) {
+                return Err("killed".into());
+            }
+            if let Some(ref tags) = fast_tags {
+                let (cands, has_more, next_watermark) = {
+                    let mut q = mb.queue.lock().unwrap();
+                    q.candidates_for_tags(tags, min_seq_checked, 16)
+                };
+                for (seq, msg) in &cands {
+                    for cl in &clauses {
+                        let mut cenv = EnvFrame::child(env, 2);
+                        if self.try_match_pattern(&cl.pat, msg, &mut cenv)? {
+                            let guard_ok = if let Some(ref g) = cl.guard {
+                                self.eval_val(g, &cenv)?.is_truthy()
+                            } else {
+                                true
+                            };
+                            if guard_ok {
+                                let _ = mb.queue.lock().unwrap().remove_by_seq(*seq);
+                                return self.eval_flow_tail(&cl.body, &cenv, tail);
                             }
-                            return self.eval_flow_tail(&cl.body, &cenv, tail);
                         }
                     }
                 }
-            }
-            checked_len = snapshot.len();
-
-            if let Some(dl) = deadline {
-                let now = Instant::now();
-                if now >= dl {
-                    let (_, ref abody) = after_clause.unwrap();
-                    return self.eval_do_tail(abody, env, tail);
-                }
-                let rem = dl - now;
-                let q = mb.queue.lock().unwrap();
-                if q.len() > checked_len {
+                min_seq_checked = next_watermark;
+                if has_more {
                     continue;
                 }
-                let (_g, _) = mb.cv.wait_timeout(q, rem).unwrap();
+                if let Some(dl) = deadline {
+                    let now = Instant::now();
+                    if now >= dl {
+                        let (_, ref abody) = after_clause.unwrap();
+                        return self.eval_do_tail(abody, env, tail);
+                    }
+                    let rem = dl - now;
+                    let q = mb.queue.lock().unwrap();
+                    if q.next_seq() > min_seq_checked || mb.kill_flag.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let (_g, _) = mb.cv.wait_timeout(q, rem).unwrap();
+                } else {
+                    let mut q = mb.queue.lock().unwrap();
+                    while q.next_seq() <= min_seq_checked && !mb.kill_flag.load(Ordering::Acquire) {
+                        q = mb.cv.wait(q).unwrap();
+                    }
+                }
             } else {
-                let mut q = mb.queue.lock().unwrap();
-                while q.len() <= checked_len {
-                    q = mb.cv.wait(q).unwrap();
+                // Zero-Vec-clone in-place index scan for wildcard/general patterns!
+                let cur_len = mb.queue.lock().unwrap().len();
+                let mut idx = checked_idx;
+                while idx < cur_len {
+                    let item = mb.queue.lock().unwrap().get_at(idx);
+                    let Some((seq, msg)) = item else { break; };
+                    for cl in &clauses {
+                        let mut cenv = EnvFrame::child(env, 2);
+                        if self.try_match_pattern(&cl.pat, &msg, &mut cenv)? {
+                            let guard_ok = if let Some(ref g) = cl.guard {
+                                self.eval_val(g, &cenv)?.is_truthy()
+                            } else {
+                                true
+                            };
+                            if guard_ok {
+                                let _ = mb.queue.lock().unwrap().remove_by_seq(seq);
+                                return self.eval_flow_tail(&cl.body, &cenv, tail);
+                            }
+                        }
+                    }
+                    idx += 1;
+                }
+                checked_idx = cur_len;
+
+                if let Some(dl) = deadline {
+                    let now = Instant::now();
+                    if now >= dl {
+                        let (_, ref abody) = after_clause.unwrap();
+                        return self.eval_do_tail(abody, env, tail);
+                    }
+                    let rem = dl - now;
+                    let q = mb.queue.lock().unwrap();
+                    if q.len() > checked_idx || mb.kill_flag.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let (_g, _) = mb.cv.wait_timeout(q, rem).unwrap();
+                } else {
+                    let mut q = mb.queue.lock().unwrap();
+                    while q.len() <= checked_idx && !mb.kill_flag.load(Ordering::Acquire) {
+                        q = mb.cv.wait(q).unwrap();
+                    }
                 }
             }
         }

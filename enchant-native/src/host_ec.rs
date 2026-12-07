@@ -1538,6 +1538,45 @@ impl EcRegex {
         })
     }
 
+    fn unwrap_single_atom(node: &ReNode, mut flags: ReFlags) -> Option<(&ReNode, ReFlags)> {
+        let mut cur = node;
+        loop {
+            match cur {
+                ReNode::Literal(_) | ReNode::Any | ReNode::Class { .. } => return Some((cur, flags)),
+                ReNode::Group { index: None, inner, case_insensitive, dot_all, multi_line } => {
+                    if let Some(v) = case_insensitive { flags.ci = *v; }
+                    if let Some(v) = dot_all { flags.dot_all = *v; }
+                    if let Some(v) = multi_line { flags.ml = *v; }
+                    cur = inner;
+                }
+                ReNode::Seq(items) if items.len() == 1 => {
+                    cur = &items[0];
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    #[inline]
+    fn match_single_atom(node: &ReNode, ch: char, flags: ReFlags) -> bool {
+        match node {
+            ReNode::Literal(c) => match_char_ci(ch, *c, flags.ci),
+            ReNode::Any => flags.dot_all || ch != '\n',
+            ReNode::Class { negated, items } => match_class(ch, *negated, items, flags.ci),
+            _ => false,
+        }
+    }
+
+    fn is_start_anchored(node: &ReNode, multi_line: bool) -> bool {
+        match node {
+            ReNode::StartText => true,
+            ReNode::StartLine => !multi_line,
+            ReNode::Seq(items) => items.first().map_or(false, |n| Self::is_start_anchored(n, multi_line)),
+            ReNode::Group { inner, multi_line: ml, .. } => Self::is_start_anchored(inner, ml.unwrap_or(multi_line)),
+            _ => false,
+        }
+    }
+
     fn eval_repeat(
         inner: &ReNode,
         min: usize,
@@ -1552,7 +1591,46 @@ impl EcRegex {
         cont: &mut dyn FnMut(usize, &mut Vec<Option<(usize, usize)>>, &mut usize) -> Option<usize>,
     ) -> Option<usize>
     {
-        let can_more = max.map_or(true, |m| count < m);
+        // Fast O(1)-stack iterative path for single-char atoms (Literal, Any, Class, and unwrapped non-capturing groups).
+        if count == 0 {
+            if let Some((atom, aflags)) = Self::unwrap_single_atom(inner, flags) {
+                let avail = chars.len().saturating_sub(pos);
+                let limit = max.map_or(avail, |m| m.min(avail));
+                let mut matched = 0usize;
+                while matched < limit && Self::match_single_atom(atom, chars[pos + matched], aflags) {
+                    matched += 1;
+                }
+                if matched < min {
+                    return None;
+                }
+                if lazy {
+                    for k in min..=matched {
+                        *steps += 1;
+                        if *steps > 200_000 { return None; }
+                        let saved = caps.clone();
+                        if let Some(r) = cont(pos + k, caps, steps) {
+                            return Some(r);
+                        }
+                        *caps = saved;
+                    }
+                    return None;
+                } else {
+                    for k in (min..=matched).rev() {
+                        *steps += 1;
+                        if *steps > 200_000 { return None; }
+                        let saved = caps.clone();
+                        if let Some(r) = cont(pos + k, caps, steps) {
+                            return Some(r);
+                        }
+                        *caps = saved;
+                    }
+                    return None;
+                }
+            }
+        }
+
+        // Guard recursion depth for compound repeats so no input can ever overflow the thread stack.
+        let can_more = max.map_or(true, |m| count < m) && count < 192;
         if lazy {
             if count >= min {
                 let saved = caps.clone();
@@ -1597,7 +1675,8 @@ impl EcRegex {
 
     pub fn find_first(&self, text: &str) -> Option<Vec<Option<String>>> {
         let chars: Vec<char> = text.chars().collect();
-        for start in 0..=chars.len() {
+        let max_start = if Self::is_start_anchored(&self.root, self.multi_line) { 0 } else { chars.len() };
+        for start in 0..=max_start {
             if let Some((_, caps)) = self.exec_at(&chars, start) {
                 let out = caps
                     .into_iter()
@@ -1613,7 +1692,8 @@ impl EcRegex {
         let chars: Vec<char> = text.chars().collect();
         let mut byte_offs: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
         byte_offs.push(text.len());
-        for start in 0..=chars.len() {
+        let max_start = if Self::is_start_anchored(&self.root, self.multi_line) { 0 } else { chars.len() };
+        for start in 0..=max_start {
             if let Some((_, caps)) = self.exec_at(&chars, start) {
                 let out = caps
                     .into_iter()
@@ -2066,20 +2146,159 @@ pub fn tables() -> &'static TableStore {
 // 7. Actors, Mailboxes, Monitors, Timers, OS Ports & AF_UNIX/TCP Sockets
 // ============================================================================
 
+/// Phase 1: Tag-Indexed FIFO Mailbox Queue (O(1) selective receive for tagged tuples/vecs,
+/// zero Vec-clone snapshots on receive, exact FIFO ordering preserved via monotonic seq_id!).
+pub struct IndexedMailboxQueue {
+    next_seq: u64,
+    items: VecDeque<(u64, Value)>,
+    by_tag: HashMap<u32, VecDeque<u64>>, // head AtomId -> FIFO queue of seq_ids
+}
+
+impl IndexedMailboxQueue {
+    fn new() -> Self {
+        Self {
+            next_seq: 1,
+            items: VecDeque::new(),
+            by_tag: HashMap::new(),
+        }
+    }
+
+    #[inline]
+    fn extract_head_atom(v: &Value) -> Option<u32> {
+        let h = v.as_heap()?;
+        match &h.payload {
+            HeapPayload::Tuple(xs) => xs.first().and_then(|x| x.as_atom()).map(|a| a.0),
+            HeapPayload::Vec(xs) => xs.first().and_then(|x| x.as_atom()).map(|a| a.0),
+            _ => None,
+        }
+    }
+
+    pub fn push_back(&mut self, msg: Value) {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        if let Some(tag_id) = Self::extract_head_atom(&msg) {
+            self.by_tag.entry(tag_id).or_default().push_back(seq);
+        }
+        self.items.push_back((seq, msg));
+    }
+
+    pub fn pop_front(&mut self) -> Option<Value> {
+        let (seq, v) = self.items.pop_front()?;
+        if let Some(tag_id) = Self::extract_head_atom(&v) {
+            if let Some(q) = self.by_tag.get_mut(&tag_id) {
+                while let Some(&front) = q.front() {
+                    if front <= seq { q.pop_front(); } else { break; }
+                }
+                if q.is_empty() { self.by_tag.remove(&tag_id); }
+            }
+        }
+        Some(v)
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    #[inline]
+    pub fn get_at(&self, idx: usize) -> Option<(u64, Value)> {
+        self.items.get(idx).map(|(s, v)| (*s, v.clone()))
+    }
+
+    /// Strictly O(1) bounded-batch candidate lookup for selective receive clauses!
+    /// Takes at most `limit` oldest matching `(seq_id, Value)` entries >= `min_seq` in exact FIFO order,
+    /// avoiding O(N^2) cloning when draining thousands of same-tag messages!
+    /// Returns `(candidates, has_more_past_batch, next_seq_watermark)`.
+    pub fn candidates_for_tags(&mut self, tags: &[u32], min_seq: u64, limit: usize) -> (Vec<(u64, Value)>, bool, u64) {
+        let mut seqs: Vec<u64> = Vec::new();
+        let mut has_more = false;
+        for &t in tags {
+            if let Some(q) = self.by_tag.get(&t) {
+                // Binary search first entry >= min_seq inside sorted FIFO tag queue!
+                let start = q.partition_point(|&s| s < min_seq);
+                let take = (q.len().saturating_sub(start)).min(limit);
+                if start + take < q.len() {
+                    has_more = true;
+                }
+                for i in start..(start + take) {
+                    seqs.push(q[i]);
+                }
+            }
+        }
+        if seqs.is_empty() {
+            return (Vec::new(), false, self.next_seq);
+        }
+        seqs.sort_unstable();
+        seqs.dedup();
+        if seqs.len() > limit {
+            seqs.truncate(limit);
+            has_more = true;
+        }
+        let watermark = if has_more {
+            seqs.last().copied().unwrap_or(min_seq) + 1
+        } else {
+            self.next_seq
+        };
+        let mut out = Vec::with_capacity(seqs.len());
+        for s in seqs {
+            if let Ok(pos) = self.items.binary_search_by_key(&s, |(sq, _)| *sq) {
+                out.push((s, self.items[pos].1.clone()));
+            }
+        }
+        (out, has_more, watermark)
+    }
+
+    pub fn remove_by_seq(&mut self, seq: u64) -> Option<Value> {
+        let pos = self.items.binary_search_by_key(&seq, |(sq, _)| *sq).ok()?;
+        let (_, v) = self.items.remove(pos)?;
+        if let Some(tag_id) = Self::extract_head_atom(&v) {
+            if let Some(q) = self.by_tag.get_mut(&tag_id) {
+                q.retain(|&s| s != seq);
+                if q.is_empty() { self.by_tag.remove(&tag_id); }
+            }
+        }
+        Some(v)
+    }
+
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    pub fn clear_and_shrink(&mut self) {
+        self.items.clear();
+        self.items.shrink_to_fit();
+        self.by_tag.clear();
+        self.by_tag.shrink_to_fit();
+    }
+}
+
 pub struct Mailbox {
-    pub queue: Mutex<VecDeque<Value>>,
+    pub queue: Mutex<IndexedMailboxQueue>,
     pub cv: Condvar,
     pub alive: AtomicBool,
+    pub kill_flag: AtomicBool,
+    pub trap_exit: AtomicBool,
+    pub realm_id: AtomicU64,
+    pub links: Mutex<Vec<u64>>,
     pub monitors: Mutex<Vec<(u64, u64)>>, // (ref_id, watcher_pid)
     pub pdict: Mutex<HashMap<Value, Value>>,
 }
 
 impl Mailbox {
-    fn new() -> Self {
+    fn new(realm_id: u64) -> Self {
         Self {
-            queue: Mutex::new(VecDeque::new()),
+            queue: Mutex::new(IndexedMailboxQueue::new()),
             cv: Condvar::new(),
             alive: AtomicBool::new(true),
+            kill_flag: AtomicBool::new(false),
+            trap_exit: AtomicBool::new(false),
+            realm_id: AtomicU64::new(realm_id),
+            links: Mutex::new(Vec::new()),
             monitors: Mutex::new(Vec::new()),
             pdict: Mutex::new(HashMap::new()),
         }
@@ -2120,7 +2339,9 @@ pub struct ProcHub {
     next_ref: AtomicU64,
     next_sock: AtomicU64,
     next_port: AtomicU64,
+    next_realm: AtomicU64,
     procs: RwLock<HashMap<u64, Arc<Mailbox>>>,
+    monitors_by_ref: RwLock<HashMap<u64, u64>>, // ref_id -> target_pid for O(1) demonitor!
     names: RwLock<HashMap<AtomId, u64>>,
     aliases: RwLock<HashMap<u64, u64>>,
     sockets: RwLock<HashMap<u64, Arc<SocketHandle>>>,
@@ -2130,13 +2351,15 @@ pub struct ProcHub {
 impl ProcHub {
     fn new() -> Self {
         let mut procs = HashMap::new();
-        procs.insert(1, Arc::new(Mailbox::new()));
+        procs.insert(1, Arc::new(Mailbox::new(0)));
         Self {
             next_pid: AtomicU64::new(2),
             next_ref: AtomicU64::new(1),
             next_sock: AtomicU64::new(1),
             next_port: AtomicU64::new(1),
+            next_realm: AtomicU64::new(1),
             procs: RwLock::new(procs),
+            monitors_by_ref: RwLock::new(HashMap::new()),
             names: RwLock::new(HashMap::new()),
             aliases: RwLock::new(HashMap::new()),
             sockets: RwLock::new(HashMap::new()),
@@ -2144,11 +2367,113 @@ impl ProcHub {
         }
     }
 
+    pub fn alloc_realm_id(&self) -> u64 {
+        self.next_realm.fetch_add(1, Ordering::Relaxed)
+    }
+
     pub fn alloc_pid(&self) -> (u64, Arc<Mailbox>) {
+        self.alloc_pid_in_realm(0)
+    }
+
+    pub fn alloc_pid_in_realm(&self, realm_id: u64) -> (u64, Arc<Mailbox>) {
         let pid = self.next_pid.fetch_add(1, Ordering::Relaxed);
-        let mb = Arc::new(Mailbox::new());
+        let mb = Arc::new(Mailbox::new(realm_id));
         self.procs.write().unwrap().insert(pid, Arc::clone(&mb));
         (pid, mb)
+    }
+
+    pub fn live_count(&self) -> usize {
+        self.procs.read().unwrap().len()
+    }
+
+    pub fn is_killed(&self, pid: u64) -> bool {
+        self.mailbox(pid)
+            .map(|mb| mb.kill_flag.load(Ordering::Acquire))
+            .unwrap_or(false)
+    }
+
+    pub fn set_trap_exit(&self, pid: u64, flag: bool) -> bool {
+        if let Some(mb) = self.mailbox(pid) {
+            mb.trap_exit.swap(flag, Ordering::AcqRel)
+        } else {
+            false
+        }
+    }
+
+    /// Bidirectional OTP link between `a` and `b`.
+    pub fn link(&self, a: u64, b: u64) -> bool {
+        if a == b {
+            return true;
+        }
+        let (Some(mba), Some(mbb)) = (self.mailbox(a), self.mailbox(b)) else {
+            // Target already dead -> notify `a` with noproc if trapping, else exit `a`
+            if let Some(mba) = self.mailbox(a) {
+                if mba.trap_exit.load(Ordering::Acquire) {
+                    let msg = Value::tuple(vec![
+                        Value::keyword("EXIT"),
+                        Value::pid(b),
+                        Value::keyword("noproc"),
+                    ]);
+                    self.send(&Value::pid(a), msg);
+                } else {
+                    self.finish_pid(a, Value::keyword("noproc"));
+                }
+            }
+            return false;
+        };
+        if !mbb.alive.load(Ordering::Acquire) {
+            if mba.trap_exit.load(Ordering::Acquire) {
+                let msg = Value::tuple(vec![
+                    Value::keyword("EXIT"),
+                    Value::pid(b),
+                    Value::keyword("noproc"),
+                ]);
+                self.send(&Value::pid(a), msg);
+            } else {
+                self.finish_pid(a, Value::keyword("noproc"));
+            }
+            return false;
+        }
+        {
+            let mut la = mba.links.lock().unwrap();
+            if !la.contains(&b) { la.push(b); }
+        }
+        {
+            let mut lb = mbb.links.lock().unwrap();
+            if !lb.contains(&a) { lb.push(a); }
+        }
+        true
+    }
+
+    pub fn unlink(&self, a: u64, b: u64) {
+        if let Some(mba) = self.mailbox(a) {
+            mba.links.lock().unwrap().retain(|&p| p != b);
+        }
+        if let Some(mbb) = self.mailbox(b) {
+            mbb.links.lock().unwrap().retain(|&p| p != a);
+        }
+    }
+
+    /// Ward structural reaping: terminates & reaps 100% of actors (even unlinked!) in `realm_id`
+    /// plus disposes all realm-scoped acyclic TAG_ATOM_REF handles.
+    pub fn reap_realm(&self, realm_id: u64) -> usize {
+        if realm_id == 0 {
+            return 0;
+        }
+        let pids: Vec<u64> = {
+            let procs = self.procs.read().unwrap();
+            procs
+                .iter()
+                .filter(|(_, mb)| mb.realm_id.load(Ordering::Acquire) == realm_id)
+                .map(|(&pid, _)| pid)
+                .collect()
+        };
+        let n = pids.len();
+        for pid in pids {
+            self.finish_pid(pid, Value::keyword("killed"));
+        }
+        let _ = crate::value::dispose_realm_atoms(realm_id);
+        n
     }
 
     pub fn mailbox(&self, pid: u64) -> Option<Arc<Mailbox>> {
@@ -2215,6 +2540,7 @@ impl ProcHub {
         if let Some(mb) = self.mailbox(target) {
             if mb.alive.load(Ordering::Acquire) {
                 mb.monitors.lock().unwrap().push((r, watcher));
+                self.monitors_by_ref.write().unwrap().insert(r, target);
                 return r;
             }
         }
@@ -2230,15 +2556,23 @@ impl ProcHub {
         r
     }
 
+    /// Phase 1: Strictly O(1) demonitor via `monitors_by_ref` reverse index!
     pub fn demonitor(&self, ref_id: u64) {
-        let procs = self.procs.read().unwrap();
-        for mb in procs.values() {
-            let mut mons = mb.monitors.lock().unwrap();
-            mons.retain(|(r, _)| *r != ref_id);
+        let target_opt = self.monitors_by_ref.write().unwrap().remove(&ref_id);
+        if let Some(target) = target_opt {
+            if let Some(mb) = self.mailbox(target) {
+                let mut mons = mb.monitors.lock().unwrap();
+                mons.retain(|(r, _)| *r != ref_id);
+            }
         }
     }
 
+    /// Exit/kill a process: sets `kill_flag` (preempts loops & wakes blocked `receive`),
+    /// frees mailbox/queue/pdict, cleans O(1) monitor index, notifies monitors (:DOWN),
+    /// and propagates bidirectional OTP links (`:EXIT` if trapping, else cascades exit!).
     pub fn finish_pid(&self, pid: u64, reason: Value) {
+        let is_kill = reason.as_atom().map(atom_name).as_deref() == Some("kill");
+        let is_normal = reason.as_atom().map(atom_name).as_deref() == Some("normal");
         // Unregister any names and aliases pointing to this pid
         {
             let mut names = self.names.write().unwrap();
@@ -2251,11 +2585,11 @@ impl ProcHub {
         // Remove exited process from ProcHub so Mailbox, unread queue, and pdict are freed!
         let mb_opt = self.procs.write().unwrap().remove(&pid);
         if let Some(mb) = mb_opt {
+            mb.kill_flag.store(true, Ordering::Release);
             mb.alive.store(false, Ordering::Release);
             {
                 let mut q = mb.queue.lock().unwrap();
-                q.clear();
-                q.shrink_to_fit();
+                q.clear_and_shrink();
             }
             {
                 let mut pd = mb.pdict.lock().unwrap();
@@ -2263,19 +2597,51 @@ impl ProcHub {
                 pd.shrink_to_fit();
             }
             mb.cv.notify_all();
+
+            // Notify monitors (:DOWN) and clean O(1) reverse index
             let mons: Vec<(u64, u64)> = {
                 let mut g = mb.monitors.lock().unwrap();
                 std::mem::take(&mut *g)
             };
+            if !mons.is_empty() {
+                let mut mbr = self.monitors_by_ref.write().unwrap();
+                for (r, _) in &mons {
+                    mbr.remove(r);
+                }
+            }
+            let effective_reason = if is_kill { Value::keyword("killed") } else { reason.clone() };
             for (r, watcher) in mons {
                 let down = Value::tuple(vec![
                     Value::keyword("DOWN"),
                     Value::reference(r),
                     Value::keyword("process"),
                     Value::pid(pid),
-                    reason.clone(),
+                    effective_reason.clone(),
                 ]);
                 self.send(&Value::pid(watcher), down);
+            }
+
+            // Propagate bidirectional OTP links!
+            let peers: Vec<u64> = {
+                let mut lg = mb.links.lock().unwrap();
+                std::mem::take(&mut *lg)
+            };
+            for peer in peers {
+                if let Some(pmb) = self.mailbox(peer) {
+                    pmb.links.lock().unwrap().retain(|&p| p != pid);
+                    if !is_normal || is_kill {
+                        if pmb.trap_exit.load(Ordering::Acquire) {
+                            let exit_msg = Value::tuple(vec![
+                                Value::keyword("EXIT"),
+                                Value::pid(pid),
+                                effective_reason.clone(),
+                            ]);
+                            self.send(&Value::pid(peer), exit_msg);
+                        } else {
+                            self.finish_pid(peer, effective_reason.clone());
+                        }
+                    }
+                }
             }
         }
         maybe_trim_heap();
@@ -4361,10 +4727,48 @@ pub fn dispatch_ec_native(
         "ec.proc/exit" => {
             if let Some(pid) = args[0].as_pid() {
                 let reason = args.get(1).cloned().unwrap_or_else(|| Value::keyword("normal"));
+                let is_kill = reason.as_atom().map(atom_name).as_deref() == Some("kill");
+                if !is_kill {
+                    if let Some(mb) = procs().mailbox(pid) {
+                        if mb.trap_exit.load(Ordering::Acquire) {
+                            let msg = Value::tuple(vec![
+                                Value::keyword("EXIT"),
+                                Value::pid(self_pid),
+                                reason,
+                            ]);
+                            procs().send(&Value::pid(pid), msg);
+                            return Ok(Some(Value::bool(true)));
+                        }
+                    }
+                }
                 procs().finish_pid(pid, reason);
             }
             Value::bool(true)
         }
+        "ec.proc/link" => {
+            let ok = args.first().and_then(|v| v.as_pid()).map(|t| procs().link(self_pid, t)).unwrap_or(false);
+            Value::bool(ok)
+        }
+        "ec.proc/unlink" => {
+            if let Some(t) = args.first().and_then(|v| v.as_pid()) {
+                procs().unlink(self_pid, t);
+            }
+            Value::bool(true)
+        }
+        "ec.proc/trap-exit" => {
+            let flag = args.first().map(|v| v.is_truthy()).unwrap_or(false);
+            Value::bool(procs().set_trap_exit(self_pid, flag))
+        }
+        "ec.proc/live-count" => Value::int(procs().live_count() as i64),
+        "ec.proc/reap-realm" => {
+            let rid = args.first().and_then(|v| v.as_int()).unwrap_or(0) as u64;
+            Value::int(procs().reap_realm(rid) as i64)
+        }
+        "ec.atom/dispose!" => {
+            let ok = args.first().map(crate::value::atom_dispose).unwrap_or(false);
+            Value::bool(ok)
+        }
+        "ec.atom/live-count" => Value::int(crate::value::atom_live_count() as i64),
         "ec.proc/pdict-get" => {
             if let Some(mb) = procs().mailbox(self_pid) {
                 mb.pdict

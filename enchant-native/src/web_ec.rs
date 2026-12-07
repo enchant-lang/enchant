@@ -11,7 +11,45 @@ use crate::value::{HeapPayload, atom_name, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
+
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct WebEpollEvent {
+    events: u32,
+    u64_data: u64,
+}
+
+#[repr(C)]
+struct WebUCred {
+    pid: i32,
+    uid: u32,
+    gid: u32,
+}
+
+extern "C" {
+    fn epoll_create1(flags: i32) -> i32;
+    fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: *mut WebEpollEvent) -> i32;
+    fn epoll_wait(epfd: i32, events: *mut WebEpollEvent, maxevents: i32, timeout: i32) -> i32;
+    fn close(fd: i32) -> i32;
+    fn geteuid() -> u32;
+    fn getsockopt(sockfd: i32, level: i32, optname: i32, optval: *mut std::ffi::c_void, optlen: *mut u32) -> i32;
+}
+
+fn verify_peer_same_uid(fd: i32) -> bool {
+    let mut cred = WebUCred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+    let mut len = std::mem::size_of::<WebUCred>() as u32;
+    // SOL_SOCKET = 1, SO_PEERCRED = 17 on Linux x86_64/arm64
+    let rc = unsafe {
+        getsockopt(fd, 1, 17, &mut cred as *mut WebUCred as *mut std::ffi::c_void, &mut len)
+    };
+    if rc != 0 {
+        return false;
+    }
+    cred.uid == unsafe { geteuid() }
+}
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -749,6 +787,13 @@ pub fn start_http_server(
     let silent = rt_template.silent;
 
     std::thread::spawn(move || {
+        let lfd = listener.as_raw_fd();
+        let epfd = unsafe { epoll_create1(0x80000) }; // EPOLL_CLOEXEC
+        if epfd >= 0 {
+            let mut ev = WebEpollEvent { events: 0x001, u64_data: lfd as u64 }; // EPOLLIN
+            unsafe { epoll_ctl(epfd, 1, lfd, &mut ev); }
+        }
+        let mut evs = [WebEpollEvent { events: 0, u64_data: 0 }; 4];
         while !stop_flag.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((stream, _peer)) => {
@@ -756,7 +801,7 @@ pub fn start_http_server(
                     let world_ver_c = Arc::clone(&world_ver);
                     let ns_c = def_ns.clone();
                     let handler_c = handler.clone();
-                    let _ = std::thread::Builder::new().stack_size(4 * 1024 * 1024).spawn(move || {
+                    let _ = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
                         let peer_addr = stream.peer_addr().ok();
@@ -765,7 +810,8 @@ pub fn start_http_server(
                         let Ok(Some((method, path, query, headers, body))) = parse_http_request(&mut reader) else {
                             return;
                         };
-                        let (child_pid, _) = procs().alloc_pid();
+                        let realm_id = world_c.read().unwrap().realm_id;
+                        let (child_pid, _) = procs().alloc_pid_in_realm(realm_id);
                         let mut rt = EvalRuntime::from_shared(world_c, world_ver_c, ns_c, child_pid, silent);
                         let conn_id = web_hub().next_conn.fetch_add(1, Ordering::Relaxed);
                         let writer_arc = Arc::new(Mutex::new(writer_stream));
@@ -811,10 +857,18 @@ pub fn start_http_server(
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
+                    if epfd >= 0 {
+                        // Phase 1: Zero-sleep epoll_wait! Wakes in microseconds on incoming TCP SYN!
+                        unsafe { epoll_wait(epfd, evs.as_mut_ptr(), 4, 50); }
+                    } else {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                 }
                 Err(_) => break,
             }
+        }
+        if epfd >= 0 {
+            unsafe { close(epfd); }
         }
         web_hub().servers.write().unwrap().remove(&id);
     });
@@ -1241,6 +1295,7 @@ struct MountedTenant {
     generation: u64,
     loaded_ms: f64,
     server_id: Option<u64>,
+    realm_id: u64,
 }
 
 pub fn cmd_realm(args: &[String], core_path: &Path) -> Result<(), String> {
@@ -1290,6 +1345,7 @@ pub fn cmd_realm(args: &[String], core_path: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(&sock);
     let listener = UnixListener::bind(&sock)
         .map_err(|e| format!("ec realm bind({}): {}", sock.display(), e))?;
+    let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
 
     let tenants: Arc<Mutex<HashMap<String, MountedTenant>>> = Arc::new(Mutex::new(HashMap::new()));
     let core_owned = core_path.to_path_buf();
@@ -1297,7 +1353,14 @@ pub fn cmd_realm(args: &[String], core_path: &Path) -> Result<(), String> {
     // Helper to mount/reload a tenant script into its own isolated EvalRuntime
     let mount_tenant = |name: &str, t_root: &Path, t_entry: &Path, gen: u64| -> Result<MountedTenant, String> {
         let t0 = Instant::now();
+        let rid = procs().alloc_realm_id();
         let mut rt = EvalRuntime::new(false);
+        rt.realm_id = rid;
+        {
+            let mut w = rt.world.write().unwrap();
+            w.realm_id = rid;
+            w.cwd = Some(t_root.to_path_buf());
+        }
         if let Some(priv_dir) = core_owned.parent().and_then(|p| p.parent()) {
             rt.add_load_path(priv_dir.join("compat"));
             rt.add_load_path(priv_dir.join("build"));
@@ -1330,6 +1393,7 @@ pub fn cmd_realm(args: &[String], core_path: &Path) -> Result<(), String> {
             generation: gen,
             loaded_ms: t0.elapsed().as_secs_f64() * 1000.0,
             server_id,
+            realm_id: rid,
         })
     };
 
@@ -1348,6 +1412,10 @@ pub fn cmd_realm(args: &[String], core_path: &Path) -> Result<(), String> {
 
     for stream_res in listener.incoming() {
         let Ok(mut stream) = stream_res else { break; };
+        if !verify_peer_same_uid(stream.as_raw_fd()) {
+            let _ = writeln!(stream, "{{\"ok\":false,\"error\":\"unauthorized peer uid\"}}");
+            continue;
+        }
         let mut reader = BufReader::new(match stream.try_clone() {
             Ok(s) => s,
             Err(_) => continue,
@@ -1398,6 +1466,7 @@ pub fn cmd_realm(args: &[String], core_path: &Path) -> Result<(), String> {
                                 h.stop_flag.store(true, Ordering::Release);
                             }
                         }
+                        let _ = procs().reap_realm(old.realm_id);
                         old.generation
                     } else {
                         0
