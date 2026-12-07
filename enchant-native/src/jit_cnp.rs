@@ -2536,3 +2536,386 @@ mod gen_pinned_tests {
         assert_eq!((s2.fn_ptr)(), 9001);
     }
 }
+
+// ============================================================================
+// Live Hot-Function Auto-Tiering Option C Compiler for `ec_vm::ArityChunk`
+// ============================================================================
+//
+// Compiles pure integer/branch `ec_vm::ArityChunk` bytecode into W^X x86_64
+// machine code on call #64 with inline hardware-`OF` (`jo deopt`) overflow
+// guards and 100% exact Enchant truthiness (only bool-typed regs tested by jumps).
+
+pub static AUTO_TIER_COMPILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static AUTO_TIER_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static AUTO_TIER_DEOPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub struct AutoTierJitCode {
+    _module: CnpModule,
+    pub fn_ptr: extern "C" fn(*const i64, *mut u64) -> i64,
+    pub arity: usize,
+    pub returns_bool: bool,
+    pub code_bytes: usize,
+    pub compile_us: f64,
+}
+
+unsafe impl Send for AutoTierJitCode {}
+unsafe impl Sync for AutoTierJitCode {}
+
+impl std::fmt::Debug for AutoTierJitCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AutoTierJitCode")
+            .field("arity", &self.arity)
+            .field("returns_bool", &self.returns_bool)
+            .field("code_bytes", &self.code_bytes)
+            .finish()
+    }
+}
+
+/// Compile a pure fixed-arity integer/branch `ec_vm::ArityChunk` into native x86_64
+/// machine code with inline hardware-`OF` deopt guards. Returns `None` if the chunk
+/// uses any dynamic/heap/call opcode or ambiguous int/bool register.
+#[cfg(target_arch = "x86_64")]
+pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk) -> Option<std::sync::Arc<AutoTierJitCode>> {
+    use crate::ec_vm::Op;
+    if chunk.is_variadic || chunk.arity as usize > 8 || chunk.num_regs as usize > 64 || chunk.code.is_empty() {
+        return None;
+    }
+
+    // Pass 1: Sound CFG dataflow type verification over registers
+    // Lattice per register: 0=uninit, 1=int, 2=bool, 3=conflict(top).
+    // Overwrites `dst` on assignment so reused temporary registers across
+    // `if` / `loop` / `recur` stay exact while preserving 100% Enchant truthiness!
+    let nregs = (chunk.num_regs as usize).max(chunk.arity as usize).max(1);
+    let nops = chunk.code.len();
+    let mut in_state: Vec<Option<Vec<u8>>> = vec![None; nops];
+    let mut entry = vec![0u8; nregs];
+    for i in 0..(chunk.arity as usize) {
+        entry[i] = 1; // parameters guarded as int at call entry!
+    }
+    in_state[0] = Some(entry);
+    let mut worklist: Vec<usize> = vec![0];
+    let mut ret_ty: Option<u8> = None;
+
+    let join_into = |target: usize, st: &[u8], in_state: &mut [Option<Vec<u8>>], wl: &mut Vec<usize>| -> bool {
+        if target >= in_state.len() {
+            return false;
+        }
+        match &mut in_state[target] {
+            None => {
+                in_state[target] = Some(st.to_vec());
+                wl.push(target);
+            }
+            Some(prev) => {
+                let mut changed = false;
+                for (p, &v) in prev.iter_mut().zip(st.iter()) {
+                    let j = if *p == 0 {
+                        v
+                    } else if v == 0 || *p == v {
+                        *p
+                    } else {
+                        3
+                    };
+                    if j != *p {
+                        *p = j;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    wl.push(target);
+                }
+            }
+        }
+        true
+    };
+
+    while let Some(pc) = worklist.pop() {
+        let mut st = match &in_state[pc] {
+            Some(v) => v.clone(),
+            None => continue,
+        };
+        match chunk.code[pc] {
+            Op::LoadConst(dst, ci) => {
+                let c = chunk.consts.get(ci as usize)?;
+                let ty = if c.as_int().is_some() {
+                    1u8
+                } else if c.as_bool().is_some() {
+                    2u8
+                } else {
+                    return None;
+                };
+                st[dst as usize] = ty;
+                if !join_into(pc + 1, &st, &mut in_state, &mut worklist) {
+                    return None;
+                }
+            }
+            Op::Move(dst, src) => {
+                let sty = st[src as usize];
+                if sty != 1 && sty != 2 {
+                    return None;
+                }
+                st[dst as usize] = sty;
+                if !join_into(pc + 1, &st, &mut in_state, &mut worklist) {
+                    return None;
+                }
+            }
+            Op::Add(d, a, b) | Op::Sub(d, a, b) | Op::Mul(d, a, b) | Op::Max(d, a, b) | Op::Min(d, a, b) => {
+                if st[a as usize] != 1 || st[b as usize] != 1 {
+                    return None;
+                }
+                st[d as usize] = 1;
+                if !join_into(pc + 1, &st, &mut in_state, &mut worklist) {
+                    return None;
+                }
+            }
+            Op::Lt(d, a, b) | Op::Le(d, a, b) | Op::Gt(d, a, b) | Op::Ge(d, a, b) | Op::Eq(d, a, b) | Op::Neq(d, a, b) => {
+                if st[a as usize] != 1 || st[b as usize] != 1 {
+                    return None;
+                }
+                st[d as usize] = 2;
+                if !join_into(pc + 1, &st, &mut in_state, &mut worklist) {
+                    return None;
+                }
+            }
+            Op::Not(d, s) => {
+                if st[s as usize] != 2 {
+                    return None;
+                }
+                st[d as usize] = 2;
+                if !join_into(pc + 1, &st, &mut in_state, &mut worklist) {
+                    return None;
+                }
+            }
+            Op::Jump(off) => {
+                let target = pc as isize + off as isize;
+                if target < 0 || !join_into(target as usize, &st, &mut in_state, &mut worklist) {
+                    return None;
+                }
+            }
+            Op::JumpIfFalse(r, off) | Op::JumpIfTrue(r, off) => {
+                // Strictly require boolean condition so Enchant truthiness (`0` is truthy!) is 100% preserved!
+                if st[r as usize] != 2 {
+                    return None;
+                }
+                let target = pc as isize + off as isize;
+                if target < 0
+                    || !join_into(target as usize, &st, &mut in_state, &mut worklist)
+                    || !join_into(pc + 1, &st, &mut in_state, &mut worklist)
+                {
+                    return None;
+                }
+            }
+            Op::Return(r) => {
+                let ty = st[r as usize];
+                if ty != 1 && ty != 2 {
+                    return None;
+                }
+                if let Some(prev) = ret_ty {
+                    if prev != ty {
+                        return None;
+                    }
+                } else {
+                    ret_ty = Some(ty);
+                }
+            }
+            _ => return None,
+        }
+    }
+    let returns_bool = ret_ty? == 2;
+
+    // Pass 2: Emit W^X x86_64 machine code with 2-pass rel32 jump & deopt patching!
+    let t0 = Instant::now();
+    let mut b = CnpBuilder::new();
+    b.fn_entries.push(0);
+    b.fn_name_to_id.insert("bc_auto_tier".into(), 0);
+
+    let frame_bytes = (((nregs * 8) + 15) & !15) as i32;
+    let emit_load_reg = |code: &mut Vec<u8>, reg_idx: u16, dst_rax_or_rcx: u8| {
+        // mov rax/rcx, [rsp + disp32]
+        let disp = (reg_idx as i32) * 8;
+        let modrm = if dst_rax_or_rcx == 0 { 0x84 } else { 0x8C }; // rax=0, rcx=1, sib=rsp
+        code.extend_from_slice(&[0x48, 0x8B, modrm, 0x24]);
+        code.extend_from_slice(&disp.to_le_bytes());
+    };
+    let emit_store_rax = |code: &mut Vec<u8>, reg_idx: u16| {
+        let disp = (reg_idx as i32) * 8;
+        code.extend_from_slice(&[0x48, 0x89, 0x84, 0x24]);
+        code.extend_from_slice(&disp.to_le_bytes());
+    };
+
+    // Prologue: push rbx; sub rsp, frame_bytes; mov rbx, rsi (deopt_out)
+    b.code.push(0x53); // push rbx
+    b.code.extend_from_slice(&[0x48, 0x81, 0xEC]); // sub rsp, imm32
+    b.code.extend_from_slice(&frame_bytes.to_le_bytes());
+    b.code.extend_from_slice(&[0x48, 0x89, 0xF3]); // mov rbx, rsi
+
+    // Copy args[0..arity] from [rdi + i*8] into [rsp + i*8]
+    for i in 0..(chunk.arity as u16) {
+        let disp = (i as i32) * 8;
+        b.code.extend_from_slice(&[0x48, 0x8B, 0x87]); // mov rax, [rdi + disp32]
+        b.code.extend_from_slice(&disp.to_le_bytes());
+        emit_store_rax(&mut b.code, i);
+    }
+
+    let mut op_offsets: Vec<usize> = Vec::with_capacity(chunk.code.len() + 1);
+    let mut jump_patches: Vec<(usize, usize)> = Vec::new(); // (patch_pos_of_rel32, target_pc)
+    let mut deopt_patches: Vec<usize> = Vec::new();         // patch_pos_of_rel32 -> deopt_label
+
+    for (pc, op) in chunk.code.iter().enumerate() {
+        op_offsets.push(b.code.len());
+        match *op {
+            Op::LoadConst(dst, ci) => {
+                let c = &chunk.consts[ci as usize];
+                let imm = if let Some(n) = c.as_int() {
+                    n
+                } else {
+                    if c.as_bool().unwrap_or(false) { 1 } else { 0 }
+                };
+                b.code.extend_from_slice(&[0x48, 0xB8]); // movabs rax, imm64
+                b.code.extend_from_slice(&imm.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Move(dst, src) => {
+                emit_load_reg(&mut b.code, src, 0);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Add(dst, lhs, rhs) => {
+                emit_load_reg(&mut b.code, lhs, 0);
+                emit_load_reg(&mut b.code, rhs, 1);
+                b.code.extend_from_slice(&[0x48, 0x01, 0xC8]); // add rax, rcx
+                b.code.extend_from_slice(&[0x0F, 0x80]);       // jo rel32
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Sub(dst, lhs, rhs) => {
+                emit_load_reg(&mut b.code, lhs, 0);
+                emit_load_reg(&mut b.code, rhs, 1);
+                b.code.extend_from_slice(&[0x48, 0x29, 0xC8]); // sub rax, rcx
+                b.code.extend_from_slice(&[0x0F, 0x80]);       // jo rel32
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Mul(dst, lhs, rhs) => {
+                emit_load_reg(&mut b.code, lhs, 0);
+                emit_load_reg(&mut b.code, rhs, 1);
+                b.code.extend_from_slice(&[0x48, 0x0F, 0xAF, 0xC1]); // imul rax, rcx
+                b.code.extend_from_slice(&[0x0F, 0x80]);             // jo rel32
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Max(dst, lhs, rhs) | Op::Min(dst, lhs, rhs) => {
+                emit_load_reg(&mut b.code, lhs, 0);
+                emit_load_reg(&mut b.code, rhs, 1);
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]); // cmp rax, rcx
+                let cc = if matches!(op, Op::Max(..)) { 0x4C } else { 0x4F }; // cmovl / cmovg
+                b.code.extend_from_slice(&[0x48, 0x0F, cc, 0xC1]);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Lt(d, a, c) | Op::Le(d, a, c) | Op::Gt(d, a, c) | Op::Ge(d, a, c) | Op::Eq(d, a, c) | Op::Neq(d, a, c) => {
+                emit_load_reg(&mut b.code, a, 0);
+                emit_load_reg(&mut b.code, c, 1);
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]); // cmp rax, rcx
+                let setcc = match op {
+                    Op::Lt(..) => 0x9C,
+                    Op::Le(..) => 0x9E,
+                    Op::Gt(..) => 0x9F,
+                    Op::Ge(..) => 0x9D,
+                    Op::Eq(..) => 0x94,
+                    Op::Neq(..) => 0x95,
+                    _ => unreachable!(),
+                };
+                b.code.extend_from_slice(&[0x0F, setcc, 0xC0]);       // setcc al
+                b.code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]); // movzx rax, al
+                emit_store_rax(&mut b.code, d);
+            }
+            Op::Not(dst, src) => {
+                emit_load_reg(&mut b.code, src, 0);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);       // test rax, rax
+                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);       // sete al
+                b.code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]); // movzx rax, al
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Jump(off) => {
+                let target = (pc as isize + off as isize) as usize;
+                if target >= chunk.code.len() {
+                    return None;
+                }
+                b.code.push(0xE9); // jmp rel32
+                jump_patches.push((b.code.len(), target));
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+            }
+            Op::JumpIfFalse(r, off) => {
+                let target = (pc as isize + off as isize) as usize;
+                if target >= chunk.code.len() {
+                    return None;
+                }
+                emit_load_reg(&mut b.code, r, 0);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
+                b.code.extend_from_slice(&[0x0F, 0x84]);       // je rel32
+                jump_patches.push((b.code.len(), target));
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+            }
+            Op::JumpIfTrue(r, off) => {
+                let target = (pc as isize + off as isize) as usize;
+                if target >= chunk.code.len() {
+                    return None;
+                }
+                emit_load_reg(&mut b.code, r, 0);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
+                b.code.extend_from_slice(&[0x0F, 0x85]);       // jne rel32
+                jump_patches.push((b.code.len(), target));
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+            }
+            Op::Return(r) => {
+                emit_load_reg(&mut b.code, r, 0);
+                b.code.extend_from_slice(&[0x48, 0xC7, 0x03, 0x00, 0x00, 0x00, 0x00]); // mov qword [rbx], 0
+                b.code.extend_from_slice(&[0x48, 0x81, 0xC4]); // add rsp, frame_bytes
+                b.code.extend_from_slice(&frame_bytes.to_le_bytes());
+                b.code.push(0x5B); // pop rbx
+                b.code.push(0xC3); // ret
+            }
+            _ => return None,
+        }
+    }
+
+    // Deopt epilogue
+    let deopt_label = b.code.len();
+    b.code.extend_from_slice(&[0x48, 0xC7, 0x03, 0x01, 0x00, 0x00, 0x00]); // mov qword [rbx], 1
+    b.code.extend_from_slice(&[0x48, 0x31, 0xC0]); // xor rax, rax
+    b.code.extend_from_slice(&[0x48, 0x81, 0xC4]); // add rsp, frame_bytes
+    b.code.extend_from_slice(&frame_bytes.to_le_bytes());
+    b.code.push(0x5B); // pop rbx
+    b.code.push(0xC3); // ret
+
+    // Patch all rel32 jumps and overflow deopts
+    for (pos, target_pc) in jump_patches {
+        let target_off = op_offsets[target_pc];
+        let rel = (target_off as isize - (pos as isize + 4)) as i32;
+        b.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+    for pos in deopt_patches {
+        let rel = (deopt_label as isize - (pos as isize + 4)) as i32;
+        b.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+
+    let m = b.finalize(t0).ok()?;
+    let fn_ptr: extern "C" fn(*const i64, *mut u64) -> i64 = unsafe { std::mem::transmute(m.ptr) };
+    let code_bytes = m.code_bytes;
+    let compile_us = m.compile_us;
+    AUTO_TIER_COMPILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(std::sync::Arc::new(AutoTierJitCode {
+        _module: m,
+        fn_ptr,
+        arity: chunk.arity as usize,
+        returns_bool,
+        code_bytes,
+        compile_us,
+    }))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn compile_bc_arity_x64(_chunk: &crate::ec_vm::ArityChunk) -> Option<std::sync::Arc<AutoTierJitCode>> {
+    None
+}

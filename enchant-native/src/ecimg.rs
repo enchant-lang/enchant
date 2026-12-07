@@ -2070,6 +2070,7 @@ impl<'a> ImgReader<'a> {
                 num_regs,
                 consts,
                 code,
+                jit_slot: Arc::new(crate::ec_vm::AutoTierSlot::new()),
             });
         }
         Ok(BytecodeFn { arities })

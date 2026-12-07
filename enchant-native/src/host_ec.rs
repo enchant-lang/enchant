@@ -5353,6 +5353,19 @@ pub fn dispatch_ec_native(
                 }
             }
         }
+        "ec.jit/tier-stats" => {
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("compiled-fns"), Value::int(crate::jit_cnp::AUTO_TIER_COMPILED.load(Ordering::Relaxed) as i64));
+            m = m.map_assoc(Value::keyword("jit-calls"), Value::int(crate::jit_cnp::AUTO_TIER_CALLS.load(Ordering::Relaxed) as i64));
+            m = m.map_assoc(Value::keyword("deopts"), Value::int(crate::jit_cnp::AUTO_TIER_DEOPTS.load(Ordering::Relaxed) as i64));
+            m
+        }
+        "ec.jit/reset-tier-stats!" => {
+            crate::jit_cnp::AUTO_TIER_COMPILED.store(0, Ordering::Relaxed);
+            crate::jit_cnp::AUTO_TIER_CALLS.store(0, Ordering::Relaxed);
+            crate::jit_cnp::AUTO_TIER_DEOPTS.store(0, Ordering::Relaxed);
+            Value::keyword("ok")
+        }
         "ec.jit/specialize-const" => {
             let init = args[0].as_int().unwrap_or(0);
             let id = jit_const_hub().create(realm_id, init);

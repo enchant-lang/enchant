@@ -85,6 +85,28 @@ pub enum Op {
     Return(u16),                        // src
 }
 
+#[derive(Debug)]
+pub struct AutoTierSlot {
+    pub calls: std::sync::atomic::AtomicU32,
+    pub deopts: std::sync::atomic::AtomicU32,
+    /// 0 = Tier-0, 1 = Tier-1 compiled, 2 = ineligible/blacklisted
+    pub state: std::sync::atomic::AtomicU8,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub compiled: std::sync::OnceLock<Option<Arc<crate::jit_cnp::AutoTierJitCode>>>,
+}
+
+impl AutoTierSlot {
+    pub fn new() -> Self {
+        Self {
+            calls: std::sync::atomic::AtomicU32::new(0),
+            deopts: std::sync::atomic::AtomicU32::new(0),
+            state: std::sync::atomic::AtomicU8::new(0),
+            #[cfg(not(target_arch = "wasm32"))]
+            compiled: std::sync::OnceLock::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ArityChunk {
     /// Fixed positional parameter count (excluding rest parameter if `is_variadic`).
@@ -94,6 +116,7 @@ pub struct ArityChunk {
     pub num_regs: u16,
     pub consts: Vec<Value>,
     pub code: Vec<Op>,
+    pub jit_slot: Arc<AutoTierSlot>,
 }
 
 #[derive(Debug, Clone)]
@@ -949,6 +972,7 @@ fn compile_clause(
         num_regs: compiler.max_reg + 1,
         consts: compiler.consts,
         code: compiler.code,
+        jit_slot: Arc::new(AutoTierSlot::new()),
     })
 }
 
@@ -1036,6 +1060,63 @@ fn ensure_reg_window(regs: &mut Vec<Value>, bp: usize, num_regs: usize) {
     }
 }
 
+#[inline]
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+fn try_auto_tier_call(ch: &ArityChunk, args: &[Value]) -> Option<Value> {
+    use std::sync::atomic::Ordering;
+    let slot = &ch.jit_slot;
+    let st = slot.state.load(Ordering::Relaxed);
+    if st == 2 || ch.is_variadic || args.len() > 8 {
+        return None;
+    }
+    let calls = slot.calls.fetch_add(1, Ordering::Relaxed) + 1;
+    if st == 0 && calls >= 60 {
+        let compiled_opt = slot
+            .compiled
+            .get_or_init(|| crate::jit_cnp::compile_bc_arity_x64(ch));
+        if compiled_opt.is_some() {
+            slot.state.store(1, Ordering::Release);
+        } else {
+            slot.state.store(2, Ordering::Release);
+            return None;
+        }
+    }
+    if slot.state.load(Ordering::Acquire) == 1 {
+        if let Some(Some(ref jit)) = slot.compiled.get() {
+            let mut raw_args = [0i64; 8];
+            for (i, v) in args.iter().enumerate() {
+                if let Some(n) = v.as_int() {
+                    raw_args[i] = n;
+                } else {
+                    return None;
+                }
+            }
+            let mut deopt_flag = 0u64;
+            let out = (jit.fn_ptr)(raw_args.as_ptr(), &mut deopt_flag);
+            if deopt_flag == 0 {
+                crate::jit_cnp::AUTO_TIER_CALLS.fetch_add(1, Ordering::Relaxed);
+                return Some(if jit.returns_bool {
+                    Value::bool(out != 0)
+                } else {
+                    Value::int(out)
+                });
+            } else {
+                crate::jit_cnp::AUTO_TIER_DEOPTS.fetch_add(1, Ordering::Relaxed);
+                if slot.deopts.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
+                    slot.state.store(2, Ordering::Release);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[inline]
+#[cfg(not(all(not(target_arch = "wasm32"), target_arch = "x86_64")))]
+fn try_auto_tier_call(_ch: &ArityChunk, _args: &[Value]) -> Option<Value> {
+    None
+}
+
 /// Execute a compiled `BytecodeFn` iteratively on `rt.vm_regs` (zero per-call heap
 /// allocations for nested bytecode calls, zero Rust stack recursion).
 pub fn exec_bc_fn(
@@ -1046,6 +1127,11 @@ pub fn exec_bc_fn(
     let mut cur_arity_idx = entry_bc
         .select_index(args.len())
         .ok_or_else(|| format!("vm: wrong arity {}", args.len()))?;
+
+    if let Some(val) = try_auto_tier_call(&entry_bc.arities[cur_arity_idx], args) {
+        return Ok(val);
+    }
+
     let mut cur_bc = Arc::clone(entry_bc);
 
     // Re-entrant base pointer on `rt.vm_regs` so CallDynamic -> bytecode works safely!
@@ -1230,7 +1316,15 @@ pub fn exec_bc_fn(
                 let va = &rt.vm_regs[bp + a as usize];
                 let vb = &rt.vm_regs[bp + b as usize];
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
-                    (Some(x), Some(y)) => Value::int(x.wrapping_add(y)),
+                    (Some(x), Some(y)) => match x.checked_add(y) {
+                        Some(z) => Value::int(z),
+                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(x as i128 + y as i128).to_string()).unwrap()),
+                    },
+                    _ if va.as_float().is_none() && vb.as_float().is_none() && (va.as_bigint().is_some() || vb.as_bigint().is_some()) => {
+                        let ba = va.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
+                        let bb = vb.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
+                        Value::bigint(ba.add(&bb))
+                    }
                     _ => Value::float(num_as_f64(va) + num_as_f64(vb)),
                 };
                 pc += 1;
@@ -1239,7 +1333,15 @@ pub fn exec_bc_fn(
                 let va = &rt.vm_regs[bp + a as usize];
                 let vb = &rt.vm_regs[bp + b as usize];
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
-                    (Some(x), Some(y)) => Value::int(x.wrapping_sub(y)),
+                    (Some(x), Some(y)) => match x.checked_sub(y) {
+                        Some(z) => Value::int(z),
+                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(x as i128 - y as i128).to_string()).unwrap()),
+                    },
+                    _ if va.as_float().is_none() && vb.as_float().is_none() && (va.as_bigint().is_some() || vb.as_bigint().is_some()) => {
+                        let ba = va.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
+                        let bb = vb.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
+                        Value::bigint(ba.sub(&bb))
+                    }
                     _ => Value::float(num_as_f64(va) - num_as_f64(vb)),
                 };
                 pc += 1;
@@ -1248,7 +1350,15 @@ pub fn exec_bc_fn(
                 let va = &rt.vm_regs[bp + a as usize];
                 let vb = &rt.vm_regs[bp + b as usize];
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
-                    (Some(x), Some(y)) => Value::int(x.wrapping_mul(y)),
+                    (Some(x), Some(y)) => match x.checked_mul(y) {
+                        Some(z) => Value::int(z),
+                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(x as i128 * y as i128).to_string()).unwrap()),
+                    },
+                    _ if va.as_float().is_none() && vb.as_float().is_none() && (va.as_bigint().is_some() || vb.as_bigint().is_some()) => {
+                        let ba = va.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
+                        let bb = vb.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
+                        Value::bigint(ba.mul(&bb))
+                    }
                     _ => Value::float(num_as_f64(va) * num_as_f64(vb)),
                 };
                 pc += 1;
@@ -1617,11 +1727,20 @@ pub fn exec_bc_fn(
             Op::CallUserFn(fid, dst, base, argc) => {
                 let arg_start = bp + base as usize;
                 let argc_u = argc as usize;
-                if let Some(callee_bc) = rt.get_bc_fn_cached(fid as usize) {
+                let callee_bc_opt = rt
+                    .get_bc_fn_cached(fid as usize)
+                    .or_else(|| rt.maybe_promote_bc_fn(fid as usize));
+                if let Some(callee_bc) = callee_bc_opt {
                     if let Some(callee_ai) = callee_bc.select_index(argc_u) {
+                        let callee_ch = &callee_bc.arities[callee_ai];
+                        // Hot leaf Option C x86_64 fast-path: zero VmFrame push!
+                        if let Some(val) = try_auto_tier_call(callee_ch, &rt.vm_regs[arg_start..arg_start + argc_u]) {
+                            rt.vm_regs[bp + dst as usize] = val;
+                            pc += 1;
+                            continue;
+                        }
                         // Zero-allocation iterative frame push directly on `rt.vm_regs`!
                         let new_bp = bp + ch.num_regs as usize;
-                        let callee_ch = &callee_bc.arities[callee_ai];
                         ensure_reg_window(&mut rt.vm_regs, new_bp, callee_ch.num_regs as usize);
                         let fixed = callee_ch.arity as usize;
                         for i in 0..fixed {

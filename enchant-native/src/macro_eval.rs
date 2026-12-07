@@ -385,6 +385,7 @@ pub struct EvalRuntime {
     multi_syms: HashSet<AtomId>,
     fn_cache: Vec<Arc<UserFn>>,
     bc_cache: Vec<Option<Arc<crate::ec_vm::BytecodeFn>>>,
+    fn_hot_calls: Vec<u32>,
     pub vm_regs: Vec<Value>,
 }
 
@@ -437,6 +438,7 @@ impl EvalRuntime {
             multi_syms: HashSet::new(),
             fn_cache: Vec::new(),
             bc_cache: Vec::new(),
+            fn_hot_calls: Vec::new(),
             vm_regs: Vec::with_capacity(256),
         }
     }
@@ -471,6 +473,7 @@ impl EvalRuntime {
             multi_syms: HashSet::new(),
             fn_cache: Vec::new(),
             bc_cache: Vec::new(),
+            fn_hot_calls: Vec::new(),
             vm_regs: Vec::with_capacity(256),
         }
     }
@@ -556,6 +559,38 @@ impl EvalRuntime {
     pub fn get_bc_fn_cached(&mut self, idx: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
         self.sync_cache();
         self.bc_cache.get(idx).and_then(|o| o.clone())
+    }
+
+    /// Lazy Tier-0 promotion: compile hot user fns to register bytecode on call #4,
+    /// which then auto-tiers to Option C x86_64 machine code on call #64!
+    pub fn maybe_promote_bc_fn(&mut self, fid: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
+        if fid >= self.fn_hot_calls.len() {
+            self.fn_hot_calls.resize(fid + 1, 0);
+        }
+        let c = self.fn_hot_calls[fid];
+        if c == u32::MAX {
+            return None;
+        }
+        let next = c + 1;
+        self.fn_hot_calls[fid] = next;
+        if next < 4 {
+            return None;
+        }
+        self.fn_hot_calls[fid] = u32::MAX;
+        let uf_tmp = self.get_user_fn_cached(fid);
+        let compiled_bc = crate::ec_vm::compile_user_fn(self, &uf_tmp)?;
+        let arc_bc = Arc::new(compiled_bc);
+        {
+            let mut w = self.world.write().unwrap();
+            if fid < w.bc_fns.len() {
+                w.bc_fns[fid] = Some(Arc::clone(&arc_bc));
+            }
+        }
+        if fid < self.bc_cache.len() {
+            self.bc_cache[fid] = Some(Arc::clone(&arc_bc));
+        }
+        self.bump_world_ver();
+        Some(arc_bc)
     }
 
     #[inline]
@@ -2433,6 +2468,17 @@ impl EvalRuntime {
         // Subsequent tail-call hops trampoline in O(1) stack & drop prior frames immediately!
         let mut res = self.call_user_fn_inner(uf, args, self_val);
         while let Ok(EvalFlow::TailCall(next_callee, next_args)) = res {
+            if let Some(h) = next_callee.as_heap() {
+                if let HeapPayload::Closure { func_id, .. } = &h.payload {
+                    let fid = *func_id as usize;
+                    if let Some(bc) = self.get_bc_fn_cached(fid).or_else(|| self.maybe_promote_bc_fn(fid)) {
+                        if bc.accepts_arity(next_args.len()) {
+                            res = crate::ec_vm::exec_bc_fn(self, &bc, &next_args).map(EvalFlow::Val);
+                            continue;
+                        }
+                    }
+                }
+            }
             let next_uf: Option<Arc<UserFn>> = if let Some(h) = next_callee.as_heap() {
                 match &h.payload {
                     HeapPayload::Closure { func_id, .. } => {
@@ -2568,13 +2614,20 @@ impl EvalRuntime {
         if let Some(h) = callee.as_heap() {
             match &h.payload {
                 HeapPayload::Closure { func_id, .. } => {
-                    if let Some(bc) = self.get_bc_fn_cached(*func_id as usize) {
+                    let fid = *func_id as usize;
+                    if let Some(bc) = self.get_bc_fn_cached(fid) {
                         if bc.accepts_arity(args.len()) {
                             let res = crate::ec_vm::exec_bc_fn(self, &bc, args)?;
                             return Ok(EvalFlow::Val(res));
                         }
                     }
-                    let uf = self.get_user_fn_cached(*func_id as usize);
+                    if let Some(arc_bc) = self.maybe_promote_bc_fn(fid) {
+                        if arc_bc.accepts_arity(args.len()) {
+                            let res = crate::ec_vm::exec_bc_fn(self, &arc_bc, args)?;
+                            return Ok(EvalFlow::Val(res));
+                        }
+                    }
+                    let uf = self.get_user_fn_cached(fid);
                     return self.call_user_fn_flow(&uf, args, Some(callee.clone()));
                 }
                 HeapPayload::BoxedClosure(arc) => {
