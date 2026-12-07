@@ -2379,6 +2379,7 @@ impl ProcHub {
         let pid = self.next_pid.fetch_add(1, Ordering::Relaxed);
         let mb = Arc::new(Mailbox::new(realm_id));
         self.procs.write().unwrap().insert(pid, Arc::clone(&mb));
+        crate::runtime::flight_recorder::record(crate::runtime::flight_recorder::EVENT_SPAWN, pid as u32, realm_id as u16);
         (pid, mb)
     }
 
@@ -2585,6 +2586,7 @@ impl ProcHub {
         // Remove exited process from ProcHub so Mailbox, unread queue, and pdict are freed!
         let mb_opt = self.procs.write().unwrap().remove(&pid);
         if let Some(mb) = mb_opt {
+            crate::runtime::flight_recorder::record(if is_kill { crate::runtime::flight_recorder::EVENT_KILL } else { crate::runtime::flight_recorder::EVENT_EXIT }, pid as u32, 0);
             mb.kill_flag.store(true, Ordering::Release);
             mb.alive.store(false, Ordering::Release);
             {
@@ -2647,15 +2649,16 @@ impl ProcHub {
         maybe_trim_heap();
     }
 
+    /// Schedule a delayed message on the single-thread hierarchical TimerService (0 OS threads per timer!).
     pub fn send_after(&self, target: Value, msg: Value, delay_ms: u64) -> u64 {
         let r = self.make_ref();
-        std::thread::spawn(move || {
-            if delay_ms > 0 {
-                std::thread::sleep(Duration::from_millis(delay_ms));
-            }
-            procs().send(&target, msg);
-        });
+        crate::runtime::timing_wheel::timer_service().schedule(r, target, msg, delay_ms);
         r
+    }
+
+    /// Cancel a pending `send_after` timer in O(1).
+    pub fn cancel_timer(&self, ref_id: u64) -> bool {
+        crate::runtime::timing_wheel::timer_service().cancel(ref_id)
     }
 
     // ── Sockets (`ec.net/*`) ─────────────────────────────────────────
@@ -4685,6 +4688,37 @@ pub fn dispatch_ec_native(
             let msg = args[1].clone();
             let ms = args[2].as_int().unwrap_or(0).max(0) as u64;
             Value::reference(procs().send_after(target, msg, ms))
+        }
+        "ec.proc/cancel-timer" => {
+            let ok = args.first().and_then(|v| v.as_ref_id()).map(|r| procs().cancel_timer(r)).unwrap_or(false);
+            Value::bool(ok)
+        }
+        "ec.sys/hw-caps" => {
+            let (io_uring, io_uring_feats) = crate::runtime::io_probe::probe_io_uring();
+            let mpk = crate::runtime::mpk::is_mpk_supported();
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("io-uring"), Value::bool(io_uring));
+            m = m.map_assoc(Value::keyword("io-uring-features"), Value::int(io_uring_feats as i64));
+            m = m.map_assoc(Value::keyword("mpk"), Value::bool(mpk));
+            m
+        }
+        "ec.trace/reset!" => {
+            crate::runtime::flight_recorder::reset();
+            Value::bool(true)
+        }
+        "ec.trace/snapshot" => {
+            let limit = args.first().and_then(|v| v.as_int()).unwrap_or(64).clamp(1, 4096) as usize;
+            let evs = crate::runtime::flight_recorder::snapshot(limit);
+            let mut out = Vec::with_capacity(evs.len());
+            for ev in evs {
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("ts-ns"), Value::int(ev.ts_ns as i64));
+                m = m.map_assoc(Value::keyword("subject"), Value::int(ev.subject_id as i64));
+                m = m.map_assoc(Value::keyword("kind"), Value::keyword(crate::runtime::flight_recorder::event_kind_name(ev.kind)));
+                m = m.map_assoc(Value::keyword("detail"), Value::int(ev.detail as i64));
+                out.push(m);
+            }
+            Value::vec(out)
         }
         "ec.proc/sleep" => {
             if args[0].as_atom().map(|a| atom_name(a) == "infinity").unwrap_or(false) {
