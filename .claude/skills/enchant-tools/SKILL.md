@@ -1,6 +1,6 @@
 ---
 name: enchant-tools
-description: Practical tools and workflows for deep code understanding, live Lisp-Machine experimentation, proof-carrying LSP/MCP navigation, structural & transactional editing, multi-tenant realm isolation, reactive DBSP views, and automatic formal guarantees when building Enchant / Beam-Lisp applications (.ec, .ec.org, .bl, .bl.org). Covers `ec lsp`, `ec ask`, `ec similar`, `ec probe`, `ec eval`, `ec watch`, `ec test`, `ec verify --deep`, `ec gate`, `ec radar`, `ec drift`, `ec daemon` (HTTP + MCP), `ec.workbench` (resumable conditions, atomic multi-file transactions, `defexample`), `ec.dbsp/*`, `ec.realm/run-isolated`, `ec.mem/freeze-immortal`, `ec.sim`, `ec.verify`, `ec.choreography`, `ec.image`, and `ec.trace`.
+description: Practical tools and workflows for deep code understanding, live Lisp-Machine experimentation, proof-carrying LSP/MCP navigation, structural & transactional editing, multi-tenant realm isolation, reactive DBSP views, and automatic formal guarantees when building Enchant / Beam-Lisp applications (.ec, .ec.org, .bl, .bl.org). Covers `ec lsp`, `ec mcp`, `ec ask`, `ec similar`, `ec probe`, `ec eval`, `ec watch`, `ec test`, `ec verify --deep`, `ec gate`, `ec radar`, `ec drift`, `ec daemon` (HTTP + MCP), `ec.workbench` (resumable conditions, atomic multi-file transactions, `defexample`), `ec.dbsp/*`, `ec.realm/run-isolated`, `ec.mem/freeze-immortal`, `ec.sim`, `ec.verify`, `ec.choreography`, `ec.image`, and `ec.trace`.
 ---
 
 # Enchant Practical Development Toolbelt — Deep Understanding, Live Experimentation & Automatic Guarantees
@@ -184,11 +184,13 @@ $EC gate --no-radar --run path/to/file.ec
 
 ---
 
-## 6. Persistent Editor & AI Agent Daemon (`ec daemon` — HTTP + MCP JSON-RPC 2.0)
+## 6. Native MCP Server (`ec mcp` stdio & `ec daemon` HTTP + MCP JSON-RPC 2.0)
 
-Keep the full codebase index hot in memory once for sub-5 ms editor & AI agent workflows:
+Connect any MCP-capable harness (Claude Code, Codex, Gemini/Antigravity) directly via stdio (`ec mcp`) with zero background daemon required, or keep the full codebase index hot over HTTP (`ec daemon`):
 ```sh
-$EC daemon --port 7420 --index .enchant-cache/code.ecidx
+$EC mcp                                                    # stdio JSON-RPC 2.0 MCP server (auto-loads .enchant-cache/code.ecidx if present)
+$EC mcp --self-test                                        # verify stdio handshake & all 8 MCP tools
+$EC daemon --port 7420 --index .enchant-cache/code.ecidx   # persistent HTTP + POST /mcp daemon
 ```
 Available HTTP endpoints & MCP JSON-RPC 2.0 tools (`POST /mcp`):
 - `GET /health` — index size & RSS

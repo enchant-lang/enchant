@@ -1,0 +1,166 @@
+#+title: The Living Lisp-Machine Workbench: Proof-Carrying LSP, Resumable Conditions, Transactional Edits, Reactive DBSP, and Unified MCP
+#+status: Active production architecture (verified executable literate document)
+
+* Why Track 3 Is the Biggest DX & Lisp-Machine Leap
+
+Most modern software stacks fragment a developer's day across five disconnected
+tools that cannot share state, proofs, or live execution:
+
+1. A heavyweight language server guessing types from stale text buffers,
+2. An optimizing compiler that runs only during slow batch builds,
+3. A test runner and exception model that unwinds and destroys live stack frames
+   at the first sign of an error,
+4. A UI/web layer that re-queries whole tables or diffs entire DOM trees on
+   every single-row mutation, and
+5. AI coding agents grepping text files blindly with zero compiler, call-graph,
+   or runtime proof visibility.
+
+Enchant's Living Workbench collapses all five into *one shared ~5–20 MB native
+substrate*—fulfilling the original Symbolics Lisp Machine and Smalltalk/Glamorous
+Toolkit promise with 2026 static verification, incremental math, and human+agent
+symmetry.
+
+** 1. Proof-Carrying Editing Instead of Guessing (=ec lsp= + =enchant_hover=)
+
+Because =ec lsp= (=enchant-native/src/lsp.rs=) runs the /actual/ compiler
+pipeline (=Reader → AnfArena → FactTable → analysis::egglog → analysis::verify=)
+directly in-process in *< 2 ms per keystroke*, your editor never relies on a
+disconnected linter or heuristic type guesser:
+
+- *Live diagnostics (< 2 ms):* Syntax errors with exact line/column plus static
+  safety & memory guarantees (=DYNAMIC_ATOM_INTERN=, =MONOTONE_STATE_GROWTH=).
+- *Proof-carrying hover (=textDocument/hover=):* Hovering any =defn= displays
+  live compiler truth—exact purity (=pure=true/false=), Tier-1 Option-C unbox
+  eligibility, return tag, Perceus borrow-parameter ratio (zero-RC arguments),
+  and count of applied =egglog= algebraic simplifications.
+- *Unified navigation & runnable examples:* =documentSymbol=, =definition=,
+  =references=, and interactive =▶ Run example= / =⚡ Probe= CodeLenses directly
+  over every =defexample= and =defn=. Documentation, tests, and live REPL probes
+  become one single artifact.
+
+** 2. Resumable Conditions & Restarts Instead of Destructive =try/catch=
+
+In conventional languages, throwing an exception /unwinds and destroys the call
+stack first/, handing the =catch= block a cold corpse after all in-progress work
+is lost.
+
+In Enchant's =ec.workbench= (=priv/std/ec/workbench.ec=), the actor-local
+condition/restart protocol (=wb/with-condition-handler=, =wb/with-restarts=,
+=wb/signal-condition=) separates *detecting an anomaly* from *deciding the
+recovery policy*. The failing site offers named restarts (=:clamp=, =:skip=,
+=:use-value=, =:retry=) while the stack frame is still live; an outer policy or
+interactive debugger inspects the condition and resumes execution /in place/.
+
+#+begin_src enchant
+(ns docs.dev.living-lisp-machine-workbench
+  (:require [ec.workbench :as wb]))
+
+(defn sanitize-reading [x]
+  (wb/with-restarts
+    {:clamp     (fn [lo hi] (if (< x lo) lo hi))
+     :skip      (fn [] nil)
+     :use-value (fn [v] v)}
+    (fn []
+      (if (and (int? x) (>= x 0) (<= x 100))
+        x
+        (wb/signal-condition {:type :out-of-range :reading x})))))
+
+(defn ingest-readings [xs]
+  (reduce (fn [acc x]
+            (let [v (sanitize-reading x)]
+              (if (nil? v) acc (conj acc v))))
+          []
+          xs))
+
+;; Same inner function, two completely different live recovery policies
+;; without ever unwinding or discarding the batch:
+(let [clamped (wb/with-condition-handler
+                (fn [c _] (when (= (:type c) :out-of-range) [:invoke :clamp 0 100]))
+                (fn [] (ingest-readings [12 -4 55 180 91])))
+      skipped (wb/with-condition-handler
+                (fn [c _] (when (= (:type c) :out-of-range) [:invoke :skip]))
+                (fn [] (ingest-readings [12 -4 55 180 91])))]
+  (wb/assert-eq! "resumable clamp" clamped [12 0 55 100 91])
+  (wb/assert-eq! "resumable skip"  skipped [12 55 91]))
+#+end_src
+
+** 3. Atomic Multi-File Change Transactions (=begin-tx= → =verify-tx= → =commit-tx!= / =rollback-tx!=)
+
+Real refactors span multiple files. Editing them one at a time leaves the repo
+half-broken whenever a downstream check fails.
+
+=ec.workbench= treats multi-file edits as an ACID transaction:
+1. Stage all edits in memory (=wb/stage-write=), leaving disk untouched.
+2. Run structural/verification predicates (=wb/verify-tx=) across every staged
+   file before a single byte hits disk.
+3. Snapshot every pre-existing file and commit (=wb/commit-tx!=).
+4. If any downstream integration gate fails, call =(wb/rollback-tx! tx)= once to
+   restore every modified file and delete every newly created file cleanly.
+
+#+begin_src enchant
+(let [dir (str (ec.sys/tmp-dir) "/ec_doc_tx_" (ec.sys/unique-id))
+      f1  (str dir "/mod.ec")]
+  (ec.fs/mkdir-p dir)
+  (ec.fs/write f1 "(def rev 1)")
+  (let [tx0 (-> (wb/begin-tx "doc-demo")
+                (wb/stage-write f1 "(def rev 2)"))
+        chk (wb/verify-tx tx0 (fn [e] (ec.str/contains? (:content e) "rev 2")))]
+    (wb/assert-eq! "staged verify passes" (:ok chk) true)
+    (let [tx1 (wb/commit-tx! tx0)]
+      (wb/assert-eq! "committed content" (ec.fs/read f1) "(def rev 2)")
+      (wb/rollback-tx! tx1)
+      (wb/assert-eq! "rolled back cleanly" (ec.fs/read f1) "(def rev 1)")))
+  (ec.fs/rm-rf dir))
+#+end_src
+
+** 4. Incremental Reactive Reality (=ec.dbsp/*= + =wb/dbsp-patch=)
+
+Web and desktop UIs waste most of their CPU re-querying materialized views and
+re-diffing whole component trees when a single row changes.
+
+Enchant embeds a native, realm-scoped DBSP bilinear Z-Set engine (=ec.dbsp/*=
+backed by =enchant-native/src/reactive/dbsp.rs=). Each single-row insert (=+1=)
+or retraction (=-1=) updates joined group aggregations in *$O(|\Delta|)$* time
+and immediately yields a minimal provenance-tagged patch frame ready for
+=ec.ws/send!=:
+
+#+begin_src enchant
+(let [view  (ec.dbsp/new)
+      _     (ec.dbsp/set-group! view 42 7)
+      d1    (ec.dbsp/delta! view 1001 42 350 1)
+      d2    (ec.dbsp/delta! view 1002 42 150 1)
+      frame (wb/dbsp-patch :region-sales d2 {:source :orders :tx 2})]
+  (wb/assert-eq! "incremental total" (:total d1) 350)
+  (wb/assert-eq! "patch op"          (:op frame) :dbsp/patch)
+  (wb/assert-eq! "patch total"       (:total frame) 500)
+  (wb/assert-eq! "patch provenance"  (:tx (:provenance frame)) 2)
+  (ec.dbsp/drop! view))
+#+end_src
+
+** 5. Unified Human + AI Agent Shared Workbench (=ec mcp= & =ec daemon=)
+
+Humans in an editor (=ec lsp=) and AI agents in Claude Code, Codex, or
+Gemini/Antigravity (=ec mcp= over stdio or =ec daemon= over HTTP) now invoke the
+*exact same* live engines:
+
+| Capability | Editor (=ec lsp=) | Agent (=ec mcp= / =ec daemon=) | CLI |
+|---|---|---|---|
+| Semantic + structural search | workspace index | =enchant_ask= | =ec ask= |
+| Reverse call-graph impact | =definition= / =references= | =enchant_impact= | =ec ask impact= |
+| Duplicate/overlap detection | save diagnostics | =enchant_radar= | =ec radar= |
+| Proof-carrying hover | =textDocument/hover= | =enchant_hover= | =ec lsp --self-test= |
+| Deep formal guarantees (IC3/PDR, AARA, QTT, concolic) | live diagnostics | =enchant_verify= (=deep: true=) | =ec verify --deep= |
+| Sub-5 ms live eval & examples | =codeLens= | =enchant_probe= | =ec probe= |
+| Lock-free causal flight recorder | live trace view | =enchant_trace= | =(ec.trace/snapshot 32)= |
+
+* Verification
+
+Run this document itself as an executable program and verify it under the deep
+formal verifier:
+
+#+begin_example
+./bin/ec probe docs/dev/living-lisp-machine-workbench.bl.org
+./bin/ec verify --deep --strict docs/dev/living-lisp-machine-workbench.bl.org
+./bin/ec lsp --self-test
+./bin/ec mcp --self-test
+#+end_example

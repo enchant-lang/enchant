@@ -241,7 +241,11 @@ impl DaemonState {
 
     fn json_probe(&self, file: &str, expr: Option<&str>) -> String {
         let fpath = self.repo_root.join(file);
-        let core_p = self.repo_root.join("priv/boot/core.bl");
+        let mut core_p = self.repo_root.join("priv/boot/core.bl");
+        if !core_p.exists() {
+            let fallback = PathBuf::from("/home/othman/code/undefine/beam-lisp--execution-protocol/priv/boot/core.bl");
+            if fallback.exists() { core_p = fallback; }
+        }
         match crate::workbench::probe_file_eval(&fpath, expr, &core_p, Some(2_000_000)) {
             Ok((val, elapsed_us, defs, pure_defs, fbip_hits, _)) => format!(
                 "{{\"ok\":true,\"file\":\"{}\",\"value\":\"{}\",\"elapsed_us\":{:.1},\"defs\":{},\"pure_defs\":{},\"fbip_reuse_hits\":{}}}",
@@ -256,24 +260,35 @@ impl DaemonState {
         }
     }
 
-    fn handle_mcp_jsonrpc(&self, body: &str) -> String {
-        let id = extract_json_str_or_num(body, "id").unwrap_or_else(|| "1".into());
+    fn handle_mcp_jsonrpc_opt(&self, body: &str) -> Option<String> {
         let method = extract_json_str(body, "method").unwrap_or_default();
-        match method.as_str() {
-            "initialize" => format!(
-                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"2024-11-05\",\"serverInfo\":{{\"name\":\"enchant-native\",\"version\":\"0.1.0\"}},\"capabilities\":{{\"tools\":{{}}}}}}}}",
-                id
-            ),
+        let id_opt = extract_json_str_or_num(body, "id");
+        // JSON-RPC notifications (e.g. `notifications/initialized`) have no id and MUST NOT return a response.
+        if method.starts_with("notifications/") || id_opt.is_none() {
+            return None;
+        }
+        let id = id_opt.unwrap();
+        let resp = match method.as_str() {
+            "initialize" => {
+                let proto = extract_json_str(body, "protocolVersion")
+                    .unwrap_or_else(|| "2024-11-05".to_string());
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"{}\",\"serverInfo\":{{\"name\":\"enchant-native\",\"version\":\"0.1.0\"}},\"capabilities\":{{\"tools\":{{}}}}}}}}",
+                    id,
+                    json_esc(&proto)
+                )
+            }
+            "ping" => format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{}}}}", id),
             "tools/list" => format!(
                 "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"tools\":[\
-                {{\"name\":\"enchant_ask\",\"description\":\"ANF-TriHybrid semantic+BM25+structural code search\"}},\
-                {{\"name\":\"enchant_impact\",\"description\":\"Exact transitive reverse call-graph impact\"}},\
-                {{\"name\":\"enchant_radar\",\"description\":\"Live overlap/clone radar for edited file\"}},\
-                {{\"name\":\"enchant_check\",\"description\":\"Fast syntax + flat bl-ANF check\"}},\
-                {{\"name\":\"enchant_probe\",\"description\":\"Evaluate file or expression in <5ms with timing, purity & FBIP stats\"}},\
-                {{\"name\":\"enchant_verify\",\"description\":\"Automatic static guarantees: purity, Perceus borrows, dynamic-atom & monotone-leak checks\"}},\
-                {{\"name\":\"enchant_hover\",\"description\":\"Live proof-carrying hover for a symbol at file:line:col (purity, borrow-params, egglog rewrites)\"}},\
-                {{\"name\":\"enchant_trace\",\"description\":\"Snapshot the lock-free 16B Flight Recorder ring buffer of recent actor/runtime events\"}}\
+                {{\"name\":\"enchant_ask\",\"description\":\"ANF-TriHybrid semantic+BM25+structural code search across the indexed Enchant codebase\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"query\":{{\"type\":\"string\",\"description\":\"Natural-language or structural code query\"}},\"k\":{{\"type\":\"integer\",\"description\":\"Max results (default 5)\"}},\"pure\":{{\"type\":\"boolean\",\"description\":\"Only return proven-pure functions\"}}}},\"required\":[\"query\"]}}}},\
+                {{\"name\":\"enchant_impact\",\"description\":\"Exact transitive reverse call-graph impact for a function\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"target\":{{\"type\":\"string\",\"description\":\"Qualified symbol name (e.g. datom.tx/validate)\"}}}},\"required\":[\"target\"]}}}},\
+                {{\"name\":\"enchant_radar\",\"description\":\"Live overlap and near-duplicate clone radar for an edited file\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}}}},\"required\":[\"file\"]}}}},\
+                {{\"name\":\"enchant_check\",\"description\":\"Fast millisecond syntax + flat bl-ANF static check\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}}}},\"required\":[\"file\"]}}}},\
+                {{\"name\":\"enchant_probe\",\"description\":\"Evaluate an Enchant file or live expression in <5ms with timing, purity & FBIP reuse stats\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}},\"expr\":{{\"type\":\"string\",\"description\":\"Optional live expression to evaluate after loading file\"}}}},\"required\":[\"file\"]}}}},\
+                {{\"name\":\"enchant_verify\",\"description\":\"Automatic formal guarantees: purity, Perceus borrows, dynamic-atom & monotone-leak checks; set deep=true for IC3/PDR invariants, AARA heap bounds, QTT linearity & concolic witnesses\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}},\"deep\":{{\"type\":\"boolean\",\"description\":\"Enable deep 6-stage verification (IC3/PDR, AARA, QTT, concolic witnesses)\"}}}},\"required\":[\"file\"]}}}},\
+                {{\"name\":\"enchant_hover\",\"description\":\"Live proof-carrying hover for a symbol at file:line:col (purity, unbox eligibility, Perceus borrow-params, egglog rewrites)\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}},\"line\":{{\"type\":\"integer\",\"description\":\"1-based line number\"}},\"col\":{{\"type\":\"integer\",\"description\":\"1-based column number\"}}}},\"required\":[\"file\",\"line\",\"col\"]}}}},\
+                {{\"name\":\"enchant_trace\",\"description\":\"Snapshot the lock-free 16B Flight Recorder ring buffer of recent actor/runtime events\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{}}}}}}\
                 ]}}}}",
                 id
             ),
@@ -282,7 +297,9 @@ impl DaemonState {
                 let payload = match name.as_str() {
                     "enchant_ask" => {
                         let q = extract_json_str(body, "query").unwrap_or_default();
-                        self.json_ask(&q, 5, false)
+                        let k = extract_json_str_or_num(body, "k").and_then(|s| s.parse().ok()).unwrap_or(5);
+                        let pure = body.contains("\"pure\":true") || body.contains("\"pure\": true");
+                        self.json_ask(&q, k, pure)
                     }
                     "enchant_impact" => {
                         let t = extract_json_str(body, "target").unwrap_or_default();
@@ -312,8 +329,12 @@ impl DaemonState {
                     }
                     "enchant_hover" => {
                         let f = extract_json_str(body, "file").unwrap_or_default();
-                        let line = extract_json_str(body, "line").and_then(|s| s.parse().ok()).unwrap_or(1u32);
-                        let col = extract_json_str(body, "col").and_then(|s| s.parse().ok()).unwrap_or(1u32);
+                        let line = extract_json_str_or_num(body, "line")
+                            .and_then(|s| s.trim_matches('"').parse().ok())
+                            .unwrap_or(1u32);
+                        let col = extract_json_str_or_num(body, "col")
+                            .and_then(|s| s.trim_matches('"').parse().ok())
+                            .unwrap_or(1u32);
                         crate::lsp::hover_symbol_proof_json(&self.repo_root.join(&f), line, col)
                     }
                     "enchant_trace" => {
@@ -341,7 +362,13 @@ impl DaemonState {
                 "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32601,\"message\":\"method not found\"}}}}",
                 id
             ),
-        }
+        };
+        Some(resp)
+    }
+
+    fn handle_mcp_jsonrpc(&self, body: &str) -> String {
+        self.handle_mcp_jsonrpc_opt(body)
+            .unwrap_or_else(|| "{\"jsonrpc\":\"2.0\",\"result\":null}".into())
     }
 
     fn route_http(&self, req: &str) -> String {
@@ -807,4 +834,130 @@ fn extract_json_str_or_num(json: &str, key: &str) -> Option<String> {
     } else {
         Some(num)
     }
+}
+
+/// Build a `DaemonState` for stdio MCP: loads `.enchant-cache/code.ecidx` if present,
+/// or starts cleanly in <2ms with an empty search index so single-file tools
+/// (`enchant_verify`, `enchant_hover`, `enchant_probe`, `enchant_check`, `enchant_trace`)
+/// work immediately in any directory.
+fn build_mcp_state(index_path: &Path, repo_root: &Path) -> DaemonState {
+    let idx = if index_path.exists() {
+        load_fast_readonly(index_path).map(|(i, _)| i).unwrap_or_else(|_| CodeSearchIndex::from_records(Vec::new(), 0, false, 0.0))
+    } else {
+        CodeSearchIndex::from_records(Vec::new(), 0, false, 0.0)
+    };
+    DaemonState::new(idx, repo_root.to_path_buf())
+}
+
+/// Self-test verifying stdio newline-delimited MCP JSON-RPC 2.0 handshake + all tools.
+pub fn run_mcp_stdio_self_test(repo_root: &Path) -> Result<(), String> {
+    let idx_path = repo_root.join(DEFAULT_ECIDX_PATH);
+    let state = build_mcp_state(&idx_path, repo_root);
+
+    let init_r = state
+        .handle_mcp_jsonrpc_opt(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"self-test","version":"1.0"}}}"#)
+        .ok_or("mcp self-test: missing initialize response")?;
+    if !init_r.contains("\"protocolVersion\":\"2025-03-26\"") {
+        return Err(format!("mcp self-test: bad initialize response: {}", init_r));
+    }
+
+    // Notifications must produce None
+    let notif = state.handle_mcp_jsonrpc_opt(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    if notif.is_some() {
+        return Err("mcp self-test: notification must not return a response".into());
+    }
+
+    let tools_r = state
+        .handle_mcp_jsonrpc_opt(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#)
+        .ok_or("mcp self-test: missing tools/list response")?;
+    for t in [
+        "enchant_ask",
+        "enchant_impact",
+        "enchant_radar",
+        "enchant_check",
+        "enchant_probe",
+        "enchant_verify",
+        "enchant_hover",
+        "enchant_trace",
+    ] {
+        if !tools_r.contains(t) {
+            return Err(format!("mcp self-test: missing tool {}", t));
+        }
+    }
+    if !tools_r.contains("\"inputSchema\"") {
+        return Err("mcp self-test: tools/list missing inputSchema".into());
+    }
+
+    let verify_r = state
+        .handle_mcp_jsonrpc_opt(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"enchant_verify","arguments":{"file":"test/ec/compiler/deep_verify_test.ec","deep":true}}}"#,
+        )
+        .ok_or("mcp self-test: missing enchant_verify response")?;
+    if !verify_r.contains("kernel_proved_invariants") {
+        return Err(format!("mcp self-test: bad deep verify response: {}", verify_r));
+    }
+
+    let hover_r = state
+        .handle_mcp_jsonrpc_opt(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"enchant_hover","arguments":{"file":"test/ec/compiler/deep_verify_test.ec","line":10,"col":8}}}"#,
+        )
+        .ok_or("mcp self-test: missing enchant_hover response")?;
+    if !hover_r.contains("Enchant Proof Provenance") {
+        return Err(format!("mcp self-test: bad hover response: {}", hover_r));
+    }
+
+    println!("[ec mcp --self-test] PASSED: stdio JSON-RPC 2.0 handshake, notifications, 8 inputSchema tools, deep verify & proof hover verified!");
+    Ok(())
+}
+
+/// Entrypoint for `ec mcp [--index PATH] [--root DIR] [--self-test]`.
+/// Serves MCP JSON-RPC 2.0 over newline-delimited stdio (standard for Claude Code, Codex, Gemini/Antigravity).
+pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
+    let mut index_path: Option<PathBuf> = None;
+    let mut root = default_root.to_path_buf();
+    let mut self_test = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--self-test" => self_test = true,
+            "--index" if i + 1 < args.len() => {
+                index_path = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            "--root" if i + 1 < args.len() => {
+                root = PathBuf::from(&args[i + 1]);
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if self_test {
+        return run_mcp_stdio_self_test(&root);
+    }
+
+    let idx_p = index_path.unwrap_or_else(|| root.join(DEFAULT_ECIDX_PATH));
+    let state = build_mcp_state(&idx_p, &root);
+
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut reader = std::io::BufReader::new(stdin.lock());
+    let mut writer = stdout.lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = std::io::BufRead::read_line(&mut reader, &mut line).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(resp) = state.handle_mcp_jsonrpc_opt(trimmed) {
+            writeln!(writer, "{}", resp).map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }

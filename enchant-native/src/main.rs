@@ -9,6 +9,7 @@
 //!   4. Pre-linked demand-paged `.blimg` mmap snapshot + 64-byte Stackless Actors with Live Reload
 
 mod actor;
+mod android_jni;
 mod analysis;
 mod anf;
 mod aot_cmp;
@@ -1116,6 +1117,7 @@ fn main() {
             }
         }
         "daemon" => daemon::cmd_daemon(&args[2..], Path::new(".")),
+        "mcp" => daemon::cmd_mcp(&args[2..], Path::new(".")),
         "realm" => {
             let core_p = discover_core_bl(core_override.as_deref());
             web_ec::cmd_realm(&args[2..], &core_p)
