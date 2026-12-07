@@ -837,12 +837,28 @@ pub fn dispatch_ec_web(
                 .unwrap_or(0);
             Value::int(port)
         }
+        "ec.http/server-alive?" => {
+            let id = args[0]
+                .as_int()
+                .or_else(|| args[0].map_get(&Value::keyword("id")).as_int())
+                .or_else(|| args[0].as_ref_id().map(|r| r as i64))
+                .unwrap_or(0) as u64;
+            let alive = web_hub()
+                .servers
+                .read()
+                .unwrap()
+                .get(&id)
+                .map(|h| !h.stop_flag.load(Ordering::Acquire))
+                .unwrap_or(false);
+            Value::bool(alive)
+        }
         "ec.http/stop!" => {
             let id = args[0]
                 .as_int()
                 .or_else(|| args[0].map_get(&Value::keyword("id")).as_int())
+                .or_else(|| args[0].as_ref_id().map(|r| r as i64))
                 .unwrap_or(0) as u64;
-            if let Some(h) = web_hub().servers.read().unwrap().get(&id).cloned() {
+            if let Some(h) = web_hub().servers.write().unwrap().remove(&id) {
                 h.stop_flag.store(true, Ordering::Release);
             }
             Value::keyword("ok")

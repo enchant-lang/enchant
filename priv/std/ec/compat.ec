@@ -692,8 +692,15 @@
   ([s sep] (ec.str/split s sep))
   ([s sep opts] (ec.str/split s sep opts)))
 (defn replace
-  ([s pat rep] (ec.str/replace s pat rep))
-  ([s pat rep opts] (ec.str/replace s pat rep opts)))
+  ([s pat rep]
+   (if (string? pat)
+     (ec.str/replace s pat rep)
+     (ec.re/replace pat s rep true)))
+  ([s pat rep opts]
+   (if (string? pat)
+     (ec.str/replace s pat rep opts)
+     (let [g (if (map? opts) (not= false (:global opts)) true)]
+       (ec.re/replace pat s rep g)))))
 (defn starts_with? [s prefix] (ec.str/starts-with? s prefix))
 (defn ends_with? [s suffix] (ec.str/ends-with? s suffix))
 (defn contains? [s sub] (ec.str/contains? s sub))
@@ -836,7 +843,12 @@
 (defn sleep [ms] (ec.proc/sleep ms))
 (defn whereis [nm] (ec.proc/whereis nm))
 (defn send_after [pid msg ms] (ec.proc/send-after pid msg ms))
-(defn alive? [pid] (ec.proc/alive? pid))
+(defn alive? [pid]
+  (cond
+    (nil? pid) false
+    (ec.proc/pid? pid) (ec.proc/alive? pid)
+    (and (map? pid) (= :ec.http/server (:__type pid))) (ec.http/server-alive? pid)
+    :else false))
 (defn monitor [pid] (ec.proc/monitor pid))
 (defn demonitor [ref] (ec.proc/demonitor ref))
 (defn get
@@ -3572,3 +3584,132 @@
 (defn normalize
   ([s] (str s))
   ([s _form] (str s)))
+
+
+(ns os)
+(defn getpid []
+  (String/to_charlist (ec.sys/pid)))
+
+(ns vm.manager)
+(def MANAGER :ec_vm_manager)
+(defn start [& _opts] :ok)
+(defn ensure [spec] (ec.realm/create spec))
+(defn open [spec] (ec.realm/create spec))
+(defn get-vm [id] (ec.realm/get (str id)))
+(defn list-vms [] (ec.realm/list))
+(defn validate-spec! [spec] spec)
+(defn validate-root! [root] root)
+(defn observe-sources [& _] {})
+(defn drain [id]
+  (let [svcs (ec.realm/drain! (str id))]
+    (doseq [s svcs]
+      (when-let [pid (:pid s)]
+        (when (Process/alive? pid)
+          (try (erlang/send pid [:stop (ec.proc/self) (ec.proc/make-ref)]) (catch _ nil))))))
+  :ok)
+(defn shutdown []
+  (doseq [r (ec.realm/list)]
+    (drain (:id r)))
+  :ok)
+
+(ns vm.service)
+(defn- service-loop [value stop-fn]
+  (receive
+    [:ready from ref]
+    (do (erlang/send from [:ready ref value])
+        (service-loop value stop-fn))
+    [:apply from ref action]
+    (let [res (try {:ok (action value)} (catch e {:error e}))]
+      (erlang/send from [:applied ref res])
+      (service-loop value stop-fn))
+    [:stop from ref]
+    (do (try (when (fn? stop-fn) (stop-fn value)) (catch _ nil))
+        (erlang/send from [:stopped ref]))
+    [:vm-service-stop from ref]
+    (do (try (when (fn? stop-fn) (stop-fn value)) (catch _ nil))
+        (erlang/send from [:vm-service-stopped ref]))))
+
+(defn value [pid]
+  (let [ref (ec.proc/make-ref)
+        mon (ec.proc/monitor pid)]
+    (erlang/send pid [:ready (ec.proc/self) ref])
+    (receive
+      [:ready seen v] :when (= seen ref)
+      (do (ec.proc/demonitor mon) {:pid pid :value v})
+      [:DOWN seen :process _ reason] :when (= seen mon)
+      (throw (ex-info "Service failed before readiness" {:reason reason}))
+      (after 30000
+        (ec.proc/demonitor mon)
+        (throw (ex-info "Service readiness timed out" {:pid pid}))))))
+
+(defn lookup [realm slot]
+  (when-let [entry (ec.realm/get-service (str realm) (name slot))]
+    (when (Process/alive? (:pid entry))
+      (try (value (:pid entry)) (catch _ nil)))))
+
+(defn apply! [pid action]
+  (let [ref (ec.proc/make-ref)
+        mon (ec.proc/monitor pid)]
+    (erlang/send pid [:apply (ec.proc/self) ref action])
+    (receive
+      [:applied seen res] :when (= seen ref)
+      (do (ec.proc/demonitor mon)
+          (if (contains? res :error) (throw (:error res)) (:ok res)))
+      [:DOWN seen :process _ reason] :when (= seen mon)
+      (throw (ex-info "Service operation interrupted" {:reason reason})))))
+
+(defn acquire [realm slot identity init-fn stop-fn]
+  (let [rid (str realm)
+        sname (name slot)
+        existing (ec.realm/get-service rid sname)]
+    (if (and existing (Process/alive? (:pid existing)) (= (:identity existing) identity))
+      (value (:pid existing))
+      (let [parent (ec.proc/self)
+            init-ref (ec.proc/make-ref)
+            pid (ec.proc/spawn
+                  (fn []
+                    (try
+                      (let [val (init-fn)]
+                        (erlang/send parent [:ec-svc-up init-ref (ec.proc/self) val])
+                        (service-loop val stop-fn))
+                      (catch e
+                        (erlang/send parent [:ec-svc-err init-ref e])))))
+            mon (ec.proc/monitor pid)]
+        (receive
+          [:ec-svc-up seen child val] :when (= seen init-ref)
+          (do
+            (ec.proc/demonitor mon)
+            (ec.realm/put-service! rid sname {:pid child :identity identity :value val})
+            {:pid child :value val})
+          [:ec-svc-err seen e] :when (= seen init-ref)
+          (do
+            (ec.proc/demonitor mon)
+            (throw e))
+          [:DOWN seen :process _ reason] :when (= seen mon)
+          (throw (ex-info "Service startup exited" {:reason reason}))
+          (after 30000
+            (ec.proc/demonitor mon)
+            (throw (ex-info "Service startup timed out" {:realm rid :slot sname}))))))))
+
+(defn stop! [pid]
+  (if (not (Process/alive? pid))
+    :ok
+    (let [ref (ec.proc/make-ref)
+          mon (ec.proc/monitor pid)]
+      (erlang/send pid [:stop (ec.proc/self) ref])
+      (receive
+        [:stopped seen] :when (= seen ref)
+        (do (ec.proc/demonitor mon) :ok)
+        [:DOWN seen :process _ _] :when (= seen mon)
+        :ok
+        (after 5000
+          (ec.proc/demonitor mon)
+          :ok)))))
+
+
+(ns erlang)
+(defn list_to_integer
+  ([x] (let [r (ec.str/parse-int (if (string? x) x (ec.str/from-unicode x)))]
+         (cond (tuple? r) (elem r 0) (vector? r) (first r) :else r)))
+  ([x base] (let [r (ec.str/parse-int (if (string? x) x (ec.str/from-unicode x)) base)]
+              (cond (tuple? r) (elem r 0) (vector? r) (first r) :else r))))

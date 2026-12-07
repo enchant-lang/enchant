@@ -2724,6 +2724,37 @@ fn stat_to_map(meta: &fs::Metadata) -> Value {
 /// Execute any `ec.*` native capability primitive.
 /// Returns `Ok(Some(val))` if handled, `Ok(None)` if not an `ec.*` primitive,
 /// or `Err(msg)` on runtime error (convertible to Enchant exception by caller).
+
+// ============================================================================
+// Native Multi-Tenant Realms (`ec.realm/*`)
+// ============================================================================
+
+#[derive(Clone)]
+struct RealmEntry {
+    spec: Value,
+    services: HashMap<String, Value>,
+}
+
+fn realm_hub() -> &'static RwLock<HashMap<String, RealmEntry>> {
+    static HUB: OnceLock<RwLock<HashMap<String, RealmEntry>>> = OnceLock::new();
+    HUB.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn realm_to_value(id: &str, entry: &RealmEntry) -> Value {
+    let mut svcs = Value::empty_map();
+    for (slot, val) in &entry.services {
+        svcs = svcs.map_assoc(Value::keyword(slot), val.clone());
+    }
+    let mut m = entry.spec.clone();
+    if m.is_nil() {
+        m = Value::empty_map();
+    }
+    m = m.map_assoc(Value::keyword("id"), Value::string(id));
+    m = m.map_assoc(Value::keyword("state"), Value::keyword("running"));
+    m = m.map_assoc(Value::keyword("services"), svcs);
+    m
+}
+
 pub fn dispatch_ec_native(
     name: &str,
     args: &[Value],
@@ -3912,6 +3943,77 @@ pub fn dispatch_ec_native(
             procs().port_command(id, &value_bytes(&args[1]))?;
             Value::bool(true)
         }
+
+        // ── ec.realm/* (native isolated multi-tenant realm registry) ─
+        "ec.realm/create" => {
+            let spec = args[0].clone();
+            let id = value_to_string_loose(&spec.map_get(&Value::keyword("id")));
+            if id.is_empty() {
+                return Err("ec.realm/create requires :id".into());
+            }
+            let mut hub = realm_hub().write().unwrap();
+            let entry = hub.entry(id.clone()).or_insert_with(|| RealmEntry {
+                spec: spec.clone(),
+                services: HashMap::new(),
+            });
+            entry.spec = spec;
+            realm_to_value(&id, entry)
+        }
+        "ec.realm/get" => {
+            let id = value_to_string_loose(&args[0]);
+            let hub = realm_hub().read().unwrap();
+            match hub.get(&id) {
+                Some(entry) => realm_to_value(&id, entry),
+                None => Value::nil(),
+            }
+        }
+        "ec.realm/list" => {
+            let hub = realm_hub().read().unwrap();
+            let items: Vec<Value> = hub
+                .iter()
+                .map(|(id, entry)| realm_to_value(id, entry))
+                .collect();
+            Value::vec(items)
+        }
+        "ec.realm/put-service!" => {
+            let id = value_to_string_loose(&args[0]);
+            let slot = value_to_string_loose(&args[1]);
+            let val = args[2].clone();
+            let mut hub = realm_hub().write().unwrap();
+            let entry = hub.entry(id.clone()).or_insert_with(|| RealmEntry {
+                spec: Value::empty_map(),
+                services: HashMap::new(),
+            });
+            entry.services.insert(slot, val.clone());
+            val
+        }
+        "ec.realm/get-service" => {
+            let id = value_to_string_loose(&args[0]);
+            let slot = value_to_string_loose(&args[1]);
+            let hub = realm_hub().read().unwrap();
+            hub.get(&id)
+                .and_then(|e| e.services.get(&slot))
+                .cloned()
+                .unwrap_or_else(Value::nil)
+        }
+        "ec.realm/del-service!" => {
+            let id = value_to_string_loose(&args[0]);
+            let slot = value_to_string_loose(&args[1]);
+            let mut hub = realm_hub().write().unwrap();
+            if let Some(entry) = hub.get_mut(&id) {
+                entry.services.remove(&slot);
+            }
+            Value::keyword("ok")
+        }
+        "ec.realm/drain!" => {
+            let id = value_to_string_loose(&args[0]);
+            let removed = realm_hub().write().unwrap().remove(&id);
+            match removed {
+                Some(entry) => Value::vec(entry.services.into_values().collect()),
+                None => Value::vec(Vec::new()),
+            }
+        }
+
         "ec.proc/port-close" => {
             if let Some(id) = args[0].as_port() {
                 procs().port_close(id);
