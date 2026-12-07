@@ -2434,3 +2434,105 @@ pub fn verify_cnp_dynamic_stencils() -> Result<String, String> {
         m.code_bytes, m.compile_us, v_str
     ))
 }
+
+// ============================================================================
+// Guardless Generation-Pinned Constant Specialization (Epoch-Retired Stencils)
+// ============================================================================
+//
+// Specializes read-only configuration/route lookups directly into an executable
+// machine-code immediate (`mov rax, imm64; ret`) pinned to a monotonic generation
+// counter. Callers execute zero hashmap lookups while `gen` is unchanged; on
+// update, the generation bumps and old executable pages retire safely via `Arc`.
+
+pub struct GenPinnedStencil {
+    pub generation: u64,
+    _module: CnpModule,
+    pub fn_ptr: extern "C" fn() -> i64,
+}
+
+unsafe impl Send for GenPinnedStencil {}
+unsafe impl Sync for GenPinnedStencil {}
+
+pub struct GenPinnedConstant {
+    generation: std::sync::atomic::AtomicU64,
+    value: std::sync::atomic::AtomicI64,
+    cached: std::sync::RwLock<Option<std::sync::Arc<GenPinnedStencil>>>,
+}
+
+impl GenPinnedConstant {
+    pub fn new(initial: i64) -> Self {
+        Self {
+            generation: std::sync::atomic::AtomicU64::new(1),
+            value: std::sync::atomic::AtomicI64::new(initial),
+            cached: std::sync::RwLock::new(None),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn update(&self, new_val: i64) -> u64 {
+        self.value.store(new_val, std::sync::atomic::Ordering::Release);
+        let next_gen = self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        *self.cached.write().unwrap() = None;
+        next_gen
+    }
+
+    /// Return a generation-pinned native x86_64 stencil baking the current constant
+    /// directly as an immediate (`movabs rax, imm64; ret`), compiling once per generation.
+    #[cfg(target_arch = "x86_64")]
+    pub fn get_or_specialize(&self) -> Result<std::sync::Arc<GenPinnedStencil>, String> {
+        let cur_gen = self.generation();
+        if let Some(ref st) = *self.cached.read().unwrap() {
+            if st.generation == cur_gen {
+                return Ok(std::sync::Arc::clone(st));
+            }
+        }
+        let val = self.value.load(std::sync::atomic::Ordering::Acquire);
+        let t0 = Instant::now();
+        let mut b = CnpBuilder::new();
+        b.fn_entries.push(b.code.len());
+        b.fn_name_to_id.insert("pinned_const".into(), 0);
+        b.code.extend_from_slice(&[0x48, 0xB8]);
+        b.code.extend_from_slice(&val.to_le_bytes());
+        b.emit_ret();
+        let m = b.finalize(t0)?;
+        let fn_ptr: extern "C" fn() -> i64 = unsafe { std::mem::transmute(m.ptr) };
+        let st = std::sync::Arc::new(GenPinnedStencil {
+            generation: cur_gen,
+            _module: m,
+            fn_ptr,
+        });
+        *self.cached.write().unwrap() = Some(std::sync::Arc::clone(&st));
+        Ok(st)
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod gen_pinned_tests {
+    use super::*;
+
+    #[test]
+    fn gen_pinned_const_specializes_and_retires_cleanly_on_bump() {
+        let cell = GenPinnedConstant::new(42);
+        let s1 = cell.get_or_specialize().expect("specialize gen 1");
+        assert_eq!(s1.generation, 1);
+        assert_eq!((s1.fn_ptr)(), 42);
+
+        // Cache hit returns identical Arc with zero recompilation
+        let s1_hit = cell.get_or_specialize().expect("cache hit");
+        assert!(std::sync::Arc::ptr_eq(&s1, &s1_hit));
+
+        // Update bumps generation, compiles new stencil, while s1 remains safe until dropped
+        let g2 = cell.update(9001);
+        assert_eq!(g2, 2);
+        let s2 = cell.get_or_specialize().expect("specialize gen 2");
+        assert_eq!(s2.generation, 2);
+        assert_eq!((s2.fn_ptr)(), 9001);
+        assert_eq!((s1.fn_ptr)(), 42); // Old Arc still valid until dropped!
+        drop(s1);
+        drop(s1_hit);
+        assert_eq!((s2.fn_ptr)(), 9001);
+    }
+}

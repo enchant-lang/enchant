@@ -268,7 +268,7 @@ pub fn hash_value(v: &Value, h: u32) -> u32 {
     if let Some(a) = v.as_atom() {
         return hash_atom(&atom_name(a), h);
     }
-    if !v.is_ptr() {
+    if !v.is_heap_ref() {
         if let Some(s) = v.as_str_owned() {
             return hash_bytes(s.as_bytes(), h);
         }

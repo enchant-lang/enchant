@@ -7,6 +7,8 @@
 pub const TAG_LIT: u8 = 0;
 pub const TAG_ADD: u8 = 1;
 pub const TAG_XOR: u8 = 2;
+pub const TAG_SUB: u8 = 3;
+pub const TAG_MUL: u8 = 4;
 
 pub struct PackedTree {
     pub bytes: Vec<u8>,
@@ -50,9 +52,25 @@ impl PackedTree {
                 let r = self.eval_at(off)?;
                 Ok(l ^ r)
             }
+            TAG_SUB => {
+                let l = self.eval_at(off)?;
+                let r = self.eval_at(off)?;
+                Ok(l.wrapping_sub(r))
+            }
+            TAG_MUL => {
+                let l = self.eval_at(off)?;
+                let r = self.eval_at(off)?;
+                Ok(l.wrapping_mul(r))
+            }
             _ => Err("packed_tree: invalid tag"),
         }
     }
+}
+
+pub fn eval_bytes(bytes: &[u8]) -> Result<i64, &'static str> {
+    let pt = PackedTree { bytes: bytes.to_vec() };
+    let mut off = 0usize;
+    pt.eval_at(&mut off)
 }
 
 #[cfg(test)]

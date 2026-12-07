@@ -46,19 +46,24 @@ pub struct FnSummary {
     pub unbox_eligible: bool,
     pub parallel_fork_join: bool,
     pub fused_map_fold: bool,
+    pub egglog_rewrites: usize,
+    pub borrow_params: Vec<bool>,
 }
 
 pub struct FactTable {
     pub facts: Vec<NodeFact>,
     pub summaries: Vec<FnSummary>,
     pub fusions_applied: usize,
+    pub egglog_rewrites: usize,
 }
 
 impl FactTable {
     /// Analyze all nodes and apply checked rewrites (like map/fold fusion) in place.
     pub fn analyze_and_optimize(arena: &mut AnfArena, defs: &[NodeId]) -> Self {
         let mut fusions_applied = 0usize;
-        // First pass: checked strict-map-fold fusion over every defn body.
+        let mut total_egglog_rewrites = 0usize;
+        let mut fn_egglog_rewrites: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        // First pass: checked strict-map-fold fusion + egglog algebraic saturation over every defn body.
         for &def_id in defs {
             if let AnfNode::Def { init, .. } = arena.node(def_id) {
                 if let AnfNode::Fn(fn_idx) = arena.node(init) {
@@ -68,6 +73,13 @@ impl FactTable {
                         let new_max = arena.fns[fn_idx as usize].max_slot + extra_slots;
                         arena.fns[fn_idx as usize].max_slot = new_max;
                         fusions_applied += 1;
+                    }
+                    let cur_body = arena.fns[fn_idx as usize].body;
+                    let (opt_body, rw) = egglog_optimize_anf(arena, cur_body);
+                    if rw > 0 {
+                        arena.fns[fn_idx as usize].body = opt_body;
+                        total_egglog_rewrites += rw;
+                        fn_egglog_rewrites.insert(fn_idx, rw);
                     }
                 }
             }
@@ -111,6 +123,12 @@ impl FactTable {
                     let parallel_fork_join =
                         unbox_eligible && self_calls >= 2 && is_fork_join_add(arena, fdesc.body, name);
 
+                    let borrow_params: Vec<bool> = fdesc
+                        .params
+                        .iter()
+                        .map(|&(_, slot)| !slot_escapes_anf(arena, fdesc.body, slot))
+                        .collect();
+
                     summaries.push(FnSummary {
                         fn_idx,
                         name: fname,
@@ -121,6 +139,8 @@ impl FactTable {
                         parallel_fork_join,
                         fused_map_fold: fusions_applied > 0
                             && arena.sym_str(name) == "mapped",
+                        egglog_rewrites: *fn_egglog_rewrites.get(&fn_idx).unwrap_or(&0),
+                        borrow_params,
                     });
                 }
             }
@@ -130,6 +150,7 @@ impl FactTable {
             facts,
             summaries,
             fusions_applied,
+            egglog_rewrites: total_egglog_rewrites,
         }
     }
 }
@@ -579,4 +600,138 @@ fn is_fork_join_add(arena: &AnfArena, body: NodeId, self_name: SymId) -> bool {
         }
     }
     false
+}
+
+/// Check whether a parameter slot escapes into a closure, collection constructor, or return value.
+/// Non-escaping parameters are Perceus borrow-eligible (zero RC traffic at call sites).
+fn slot_escapes_anf(arena: &AnfArena, id: NodeId, target_slot: u16) -> bool {
+    match arena.node(id) {
+        AnfNode::Var { slot, .. } => slot == target_slot,
+        AnfNode::Arith { .. } => false,
+        AnfNode::Let { init, body, .. } => {
+            slot_escapes_anf(arena, init, target_slot) || slot_escapes_anf(arena, body, target_slot)
+        }
+        AnfNode::If { then_br, else_br, .. } => {
+            slot_escapes_anf(arena, then_br, target_slot)
+                || slot_escapes_anf(arena, else_br, target_slot)
+        }
+        AnfNode::Loop { body, .. } => slot_escapes_anf(arena, body, target_slot),
+        AnfNode::Do { stmts_start, stmts_len } => {
+            let stmts = arena.child_slice(stmts_start, stmts_len);
+            stmts
+                .last()
+                .map(|&last| slot_escapes_anf(arena, last, target_slot))
+                .unwrap_or(false)
+        }
+        AnfNode::Fn(fn_idx) => {
+            let body = arena.fns[fn_idx as usize].body;
+            slot_escapes_anf(arena, body, target_slot)
+        }
+        _ => false,
+    }
+}
+
+/// Lower an ANF arithmetic subtree into `analysis::egglog::EgglogGraph`, run equality
+/// saturation, and rewrite strictly lower-cost algebraic identities (`x+0`, `x*1`, `x*0`, const fold).
+fn egglog_optimize_anf(arena: &mut AnfArena, id: NodeId) -> (NodeId, usize) {
+    use crate::analysis::egglog::{ENode, EgglogGraph};
+    let span = arena.span(id);
+    match arena.node(id) {
+        AnfNode::Arith { op: op @ (ArithOp::Add | ArithOp::Mul), lhs, rhs } => {
+            let (oa, rwa) = egglog_optimize_anf(arena, lhs);
+            let (ob, rwb) = egglog_optimize_anf(arena, rhs);
+            let mut eg = EgglogGraph::new();
+            let mut var_map: std::collections::HashMap<String, NodeId> = std::collections::HashMap::new();
+            let mut lower = |nid: NodeId, eg: &mut EgglogGraph| -> usize {
+                match arena.node(nid) {
+                    AnfNode::Lit(LitVal::Int(k)) => eg.add(ENode::Const(k)),
+                    _ => {
+                        let key = format!("n{}", nid.0);
+                        var_map.insert(key.clone(), nid);
+                        eg.add(ENode::Var(key))
+                    }
+                }
+            };
+            let ea = lower(oa, &mut eg);
+            let eb = lower(ob, &mut eg);
+            let root = match op {
+                ArithOp::Add => eg.add(ENode::Add(ea, eb)),
+                ArithOp::Mul => eg.add(ENode::Mul(ea, eb)),
+                _ => unreachable!(),
+            };
+            eg.saturate();
+            let (best, cost) = eg.extract_best(root);
+            if cost < 2 {
+                match best {
+                    ENode::Const(k) => {
+                        let lit_id = arena.push(AnfNode::Lit(LitVal::Int(k)), span);
+                        return (lit_id, rwa + rwb + 1);
+                    }
+                    ENode::Var(v) => {
+                        if let Some(&orig) = var_map.get(&v) {
+                            return (orig, rwa + rwb + 1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if oa != lhs || ob != rhs {
+                let rebuilt = arena.push(AnfNode::Arith { op, lhs: oa, rhs: ob }, span);
+                return (rebuilt, rwa + rwb);
+            }
+            (id, rwa + rwb)
+        }
+        AnfNode::Let { sym, slot, init, body } => {
+            let (oi, rwi) = egglog_optimize_anf(arena, init);
+            let (ob, rwb) = egglog_optimize_anf(arena, body);
+            if oi != init || ob != body {
+                let n = arena.push(AnfNode::Let { sym, slot, init: oi, body: ob }, span);
+                (n, rwi + rwb)
+            } else {
+                (id, 0)
+            }
+        }
+        AnfNode::If { test, then_br, else_br } => {
+            let (ot, rwt) = egglog_optimize_anf(arena, test);
+            let (oth, rwth) = egglog_optimize_anf(arena, then_br);
+            let (oel, rwel) = egglog_optimize_anf(arena, else_br);
+            if ot != test || oth != then_br || oel != else_br {
+                let n = arena.push(AnfNode::If { test: ot, then_br: oth, else_br: oel }, span);
+                (n, rwt + rwth + rwel)
+            } else {
+                (id, 0)
+            }
+        }
+        AnfNode::Loop { binds_start, binds_len, body } => {
+            let (ob, rwb) = egglog_optimize_anf(arena, body);
+            if ob != body {
+                let n = arena.push(AnfNode::Loop { binds_start, binds_len, body: ob }, span);
+                (n, rwb)
+            } else {
+                (id, 0)
+            }
+        }
+        _ => (id, 0),
+    }
+}
+
+#[cfg(test)]
+mod egglog_facts_tests {
+    use super::*;
+    use crate::anf::Compiler;
+    use crate::reader::{Reader, ReaderArena};
+
+    #[test]
+    fn facts_applies_egglog_algebraic_identities_and_borrow_params() {
+        let src = b"(defn simplify-demo [x] (+ (* x 1) (+ 0 (* 3 4))))";
+        let mut rarena = ReaderArena::new();
+        let forms = Reader::read_all(src, &mut rarena).unwrap();
+        let mut arena = AnfArena::new();
+        let unit = Compiler::compile_unit(src, &rarena, &forms, &mut arena);
+        let ft = FactTable::analyze_and_optimize(&mut arena, &unit.defs);
+        assert!(ft.egglog_rewrites >= 2, "expected >=2 egglog rewrites, got {}", ft.egglog_rewrites);
+        assert_eq!(ft.summaries.len(), 1);
+        assert!(ft.summaries[0].pure);
+        assert_eq!(ft.summaries[0].borrow_params, vec![true]);
+    }
 }

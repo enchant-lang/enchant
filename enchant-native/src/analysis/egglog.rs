@@ -168,6 +168,42 @@ impl EgglogGraph {
                                 }
                             }
                         }
+                        ENode::Add(a, b) => {
+                            let ra = self.find(a);
+                            let rb = self.find(b);
+                            let ca = self.classes[ra].iter().find_map(|n| if let ENode::Const(k) = n { Some(*k) } else { None });
+                            let cb = self.classes[rb].iter().find_map(|n| if let ENode::Const(k) = n { Some(*k) } else { None });
+                            if let (Some(ka), Some(kb)) = (ca, cb) {
+                                to_add.push((cid, ENode::Const(ka.wrapping_add(kb))));
+                            } else if cb == Some(0) {
+                                for n in self.classes[ra].clone() {
+                                    to_add.push((cid, n));
+                                }
+                            } else if ca == Some(0) {
+                                for n in self.classes[rb].clone() {
+                                    to_add.push((cid, n));
+                                }
+                            }
+                        }
+                        ENode::Mul(a, b) => {
+                            let ra = self.find(a);
+                            let rb = self.find(b);
+                            let ca = self.classes[ra].iter().find_map(|n| if let ENode::Const(k) = n { Some(*k) } else { None });
+                            let cb = self.classes[rb].iter().find_map(|n| if let ENode::Const(k) = n { Some(*k) } else { None });
+                            if let (Some(ka), Some(kb)) = (ca, cb) {
+                                to_add.push((cid, ENode::Const(ka.wrapping_mul(kb))));
+                            } else if ca == Some(0) || cb == Some(0) {
+                                to_add.push((cid, ENode::Const(0)));
+                            } else if cb == Some(1) {
+                                for n in self.classes[ra].clone() {
+                                    to_add.push((cid, n));
+                                }
+                            } else if ca == Some(1) {
+                                for n in self.classes[rb].clone() {
+                                    to_add.push((cid, n));
+                                }
+                            }
+                        }
                         ENode::FusedFilterMapReduce { op_id, fn_id, pred_id, init, xs } => {
                             if self.facts[cid].pure && self.facts[cid].associative_op {
                                 to_add.push((

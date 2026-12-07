@@ -3612,6 +3612,54 @@ fn realm_to_value(id: &str, entry: &RealmEntry) -> Value {
     m
 }
 
+fn encode_packed_expr_val(v: &Value, pt: &mut crate::reactive::packed_tree::PackedTree) -> Result<(), String> {
+    if let Some(n) = v.as_int() {
+        pt.push_lit(n);
+        return Ok(());
+    }
+    if let Some(h) = v.as_heap() {
+        let xs_opt: Option<&[Value]> = match &h.payload { crate::value::HeapPayload::Vec(v) => Some(v.as_slice()), crate::value::HeapPayload::Tuple(t) => Some(t.as_ref()), _ => None };
+        if let Some(xs) = xs_opt {
+            if let Some(tag_v) = xs.first() {
+                let tag = tag_v.as_atom().map(atom_name).unwrap_or_default();
+                match tag.as_str() {
+                    "lit" if xs.len() == 2 => {
+                        let n = xs[1].as_int().ok_or("ec.packed/encode-expr :lit expects int")?;
+                        pt.push_lit(n);
+                        return Ok(());
+                    }
+                    "add" if xs.len() == 3 => {
+                        pt.push_op(crate::reactive::packed_tree::TAG_ADD);
+                        encode_packed_expr_val(&xs[1], pt)?;
+                        encode_packed_expr_val(&xs[2], pt)?;
+                        return Ok(());
+                    }
+                    "sub" if xs.len() == 3 => {
+                        pt.push_op(crate::reactive::packed_tree::TAG_SUB);
+                        encode_packed_expr_val(&xs[1], pt)?;
+                        encode_packed_expr_val(&xs[2], pt)?;
+                        return Ok(());
+                    }
+                    "mul" if xs.len() == 3 => {
+                        pt.push_op(crate::reactive::packed_tree::TAG_MUL);
+                        encode_packed_expr_val(&xs[1], pt)?;
+                        encode_packed_expr_val(&xs[2], pt)?;
+                        return Ok(());
+                    }
+                    "xor" if xs.len() == 3 => {
+                        pt.push_op(crate::reactive::packed_tree::TAG_XOR);
+                        encode_packed_expr_val(&xs[1], pt)?;
+                        encode_packed_expr_val(&xs[2], pt)?;
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Err("ec.packed/encode-expr expects int or [:lit/:add/:sub/:mul/:xor ...]".into())
+}
+
 fn resolve_realm_fs_path(
     rt: &crate::macro_eval::EvalRuntime,
     raw: &str,
@@ -4801,6 +4849,35 @@ pub fn dispatch_ec_native(
         "ec.proc/cancel-timer" => {
             let ok = args.first().and_then(|v| v.as_ref_id()).map(|r| procs().cancel_timer(r)).unwrap_or(false);
             Value::bool(ok)
+        }
+        "ec.mem/freeze-immortal" => {
+            args.first().map(|v| v.promote_immortal()).unwrap_or_else(Value::nil)
+        }
+        "ec.mem/immortal?" => {
+            Value::bool(args.first().map(|v| v.is_immortal()).unwrap_or(false))
+        }
+        "ec.mem/reset-fbip-stats!" => {
+            crate::value::reset_fbip_counters();
+            Value::keyword("ok")
+        }
+        "ec.mem/stats" => {
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("fbip-reuse-hits"), Value::int(crate::value::FBIP_REUSE_HITS.load(Ordering::Relaxed) as i64));
+            m = m.map_assoc(Value::keyword("fbip-clones"), Value::int(crate::value::FBIP_CLONES.load(Ordering::Relaxed) as i64));
+            m = m.map_assoc(Value::keyword("immortal-objects"), Value::int(crate::value::IMMORTAL_OBJECTS.load(Ordering::Relaxed) as i64));
+            m = m.map_assoc(Value::keyword("live-atoms"), Value::int(crate::value::atom_live_count() as i64));
+            m = m.map_assoc(Value::keyword("live-procs"), Value::int(procs().live_count() as i64));
+            m
+        }
+        "ec.packed/encode-expr" => {
+            let mut pt = crate::reactive::packed_tree::PackedTree::new();
+            encode_packed_expr_val(&args[0], &mut pt)?;
+            Value::bytes(&pt.bytes)
+        }
+        "ec.packed/eval" => {
+            let raw = value_bytes(&args[0]);
+            let v = crate::reactive::packed_tree::eval_bytes(&raw).map_err(|e| e.to_string())?;
+            Value::int(v)
         }
         "ec.sys/hw-caps" => {
             let (io_uring, io_uring_feats) = crate::runtime::io_probe::probe_io_uring();

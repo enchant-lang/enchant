@@ -145,6 +145,50 @@ impl DeferredDropQueue {
     }
 }
 
+
+impl ModalHeader {
+    #[inline]
+    pub fn mode(&self) -> u8 {
+        self.meta & 0x0F
+    }
+
+    #[inline]
+    pub fn promote_shared(&mut self) {
+        self.meta = (self.meta & 0xF0) | MODE_SHARED;
+    }
+
+    #[inline]
+    pub fn promote_immortal(&mut self) {
+        self.meta = (self.meta & 0xF0) | MODE_IMMORTAL;
+        self.rc = u32::MAX / 2;
+    }
+}
+
+/// Pony/OxCaml `iso` linear ownership wrapper: guarantees unique move-only handoff
+/// across actor mailboxes with zero deep-copy and zero shared-RC contention.
+pub struct LinearTransfer<T: Send> {
+    inner: Box<T>,
+    origin_realm: u64,
+}
+
+impl<T: Send> LinearTransfer<T> {
+    pub fn wrap(val: T, origin_realm: u64) -> Self {
+        Self {
+            inner: Box::new(val),
+            origin_realm,
+        }
+    }
+
+    pub fn origin_realm(&self) -> u64 {
+        self.origin_realm
+    }
+
+    /// Consume the linear transfer and hand exclusive ownership to the receiving actor.
+    pub fn take(self) -> T {
+        *self.inner
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +221,14 @@ mod tests {
         assert_eq!(q.len(), 34);
         assert_eq!(q.drain_step(&mut a, 64), 34);
         assert_eq!(a.live_objs, 0);
+    }
+    #[test]
+    fn linear_transfer_moves_uniquely_without_copy() {
+        let iso = LinearTransfer::wrap(vec![10u64, 20, 30, 40], 7);
+        assert_eq!(iso.origin_realm(), 7);
+        let ptr_before = iso.inner.as_ptr() as usize;
+        let received = iso.take();
+        assert_eq!(received.as_ptr() as usize, ptr_before);
+        assert_eq!(received, vec![10, 20, 30, 40]);
     }
 }

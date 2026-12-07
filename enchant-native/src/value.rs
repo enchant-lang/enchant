@@ -79,6 +79,7 @@ const TAG_SHORT_STR: u64 = 0x7FFB_0000_0000_0000;
 const TAG_SYM: u64 = 0x7FFC_0000_0000_0000;
 const TAG_ATOM_REF: u64 = 0x7FFD_0000_0000_0000; // Phase 1: 48-bit non-owning generational AtomHandle (0 cycles!)
 const TAG_PTR: u64 = 0xFFF8_0000_0000_0000;
+const TAG_IMMORTAL: u64 = 0xFFF9_0000_0000_0000; // Read-only immortal heap obj (0 atomic RC in Clone/Drop!)
 
 const SPECIAL_NIL: u64 = TAG_SPECIAL | 0;
 const SPECIAL_FALSE: u64 = TAG_SPECIAL | 1;
@@ -91,6 +92,7 @@ const I48_MAX: i64 = (1i64 << 47) - 1;
 // Perceus FBIP empirical counters
 pub static FBIP_REUSE_HITS: AtomicU64 = AtomicU64::new(0);
 pub static FBIP_CLONES: AtomicU64 = AtomicU64::new(0);
+pub static IMMORTAL_OBJECTS: AtomicU64 = AtomicU64::new(0);
 
 pub fn reset_fbip_counters() {
     FBIP_REUSE_HITS.store(0, Ordering::Relaxed);
@@ -1162,17 +1164,99 @@ impl Value {
     }
 
     #[inline]
+    pub fn is_immortal(&self) -> bool {
+        (self.0 & TAG_MASK) == TAG_IMMORTAL
+    }
+
+    #[inline]
+    pub fn is_heap_ref(&self) -> bool {
+        self.is_ptr() || self.is_immortal()
+    }
+
+    #[inline]
     fn ptr(&self) -> *mut HeapObj {
         (self.0 & PAYLOAD_MASK) as usize as *mut HeapObj
     }
 
     #[inline]
     pub fn as_heap(&self) -> Option<&HeapObj> {
-        if self.is_ptr() {
+        if self.is_heap_ref() {
             Some(unsafe { &*self.ptr() })
         } else {
             None
         }
+    }
+
+    /// Allocate a read-only immortal heap object tagged with `TAG_IMMORTAL`.
+    /// `Clone` and `Drop` perform ZERO atomic RC traffic on immortal values!
+    fn alloc_immortal(payload: HeapPayload) -> Self {
+        let boxed = Box::new(HeapObj {
+            rc: RcCount::new(u32::MAX / 2),
+            payload,
+        });
+        let ptr = Box::into_raw(boxed) as usize as u64;
+        debug_assert!((ptr & !PAYLOAD_MASK) == 0, "48-bit virtual address assumed");
+        IMMORTAL_OBJECTS.fetch_add(1, Ordering::Relaxed);
+        Self(TAG_IMMORTAL | ptr)
+    }
+
+    /// Deep-promote any heap Value into an immortal read-only `TAG_IMMORTAL` object
+    /// (`persistent_term`-style constant pool: zero atomic RC traffic across all cores).
+    pub fn promote_immortal(&self) -> Self {
+        if !self.is_ptr() {
+            return self.clone();
+        }
+        let h = unsafe { &*self.ptr() };
+        let frozen_payload = match &h.payload {
+            HeapPayload::Int64(n) => HeapPayload::Int64(*n),
+            HeapPayload::BigInt(bi) => HeapPayload::BigInt(bi.clone()),
+            HeapPayload::Decimal(d) => HeapPayload::Decimal(d.clone()),
+            HeapPayload::Str { buf, start, len } => HeapPayload::Str {
+                buf: Arc::clone(buf),
+                start: *start,
+                len: *len,
+            },
+            HeapPayload::Bytes { buf, start, len } => HeapPayload::Bytes {
+                buf: Arc::clone(buf),
+                start: *start,
+                len: *len,
+            },
+            HeapPayload::Cons(hd, tl) => {
+                HeapPayload::Cons(hd.promote_immortal(), tl.promote_immortal())
+            }
+            HeapPayload::Vec(xs) => {
+                HeapPayload::Vec(xs.iter().map(|v| v.promote_immortal()).collect())
+            }
+            HeapPayload::Tuple(xs) => {
+                HeapPayload::Tuple(xs.iter().map(|v| v.promote_immortal()).collect())
+            }
+            HeapPayload::ShapeMap { shape, values } => HeapPayload::ShapeMap {
+                shape: *shape,
+                values: values.iter().map(|v| v.promote_immortal()).collect(),
+            },
+            HeapPayload::ChampMap(node) => {
+                fn freeze_champ(n: &ChampNode) -> ChampNode {
+                    ChampNode {
+                        data_map: n.data_map,
+                        node_map: n.node_map,
+                        entries: n
+                            .entries
+                            .iter()
+                            .map(|(k, v)| (k.promote_immortal(), v.promote_immortal()))
+                            .collect(),
+                        children: n
+                            .children
+                            .iter()
+                            .map(|c| Arc::new(freeze_champ(c)))
+                            .collect(),
+                        count: n.count,
+                    }
+                }
+                HeapPayload::ChampMap(freeze_champ(node))
+            }
+            _ => return self.clone(),
+        };
+        Self::alloc_immortal(frozen_payload)
     }
 
     #[inline]
@@ -1286,9 +1370,9 @@ impl Value {
     /// Perceus FBIP `assoc`: if uniquely owned (rc == 1), updates CHAMP in-place!
     pub fn map_assoc(self, key: Value, val: Value) -> Value {
         let key = key.canonical_key();
-        if self.is_ptr() {
+        if self.is_heap_ref() {
             let ptr = self.ptr();
-            let is_unique = unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
+            let is_unique = self.is_ptr() && unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
             if is_unique {
                 if let HeapPayload::ChampMap(ref mut node) = unsafe { &mut (*ptr).payload } {
                     FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
@@ -1396,9 +1480,9 @@ impl Value {
 
     /// Perceus FBIP `conj` on Vec: pushes in-place when rc == 1!
     pub fn vec_conj(self, item: Value) -> Value {
-        if self.is_ptr() {
+        if self.is_heap_ref() {
             let ptr = self.ptr();
-            let is_unique = unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
+            let is_unique = self.is_ptr() && unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
             if is_unique {
                 if let HeapPayload::Vec(ref mut v) = unsafe { &mut (*ptr).payload } {
                     FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
@@ -1685,7 +1769,7 @@ impl Hash for Value {
             0usize.hash(state);
             return;
         }
-        if !self.is_ptr() {
+        if !self.is_heap_ref() {
             self.0.hash(state);
             return;
         }
