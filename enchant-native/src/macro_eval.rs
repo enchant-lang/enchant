@@ -3359,15 +3359,20 @@ impl EvalRuntime {
                 Ok(args[1].clone())
             }
             "swap!" => {
-                let cur = crate::value::atom_deref(&args[0])?;
-                let mut call_args = vec![cur.clone()];
-                call_args.extend_from_slice(&args[2..]);
-                let next = self.apply_value(&args[1], &call_args)?;
-                let (old_val, watches) = crate::value::atom_reset(&args[0], next.clone())?;
-                for (wk, wf) in watches {
-                    let _ = self.apply_value(&wf, &[wk, args[0].clone(), old_val.clone(), next.clone()]);
+                loop {
+                    let (cur, ver) = crate::value::atom_deref_versioned(&args[0])?;
+                    let mut call_args = vec![cur];
+                    call_args.extend_from_slice(&args[2..]);
+                    let next = self.apply_value(&args[1], &call_args)?;
+                    if let Some((old_val, watches)) =
+                        crate::value::atom_cas_versioned(&args[0], ver, next.clone())?
+                    {
+                        for (wk, wf) in watches {
+                            let _ = self.apply_value(&wf, &[wk, args[0].clone(), old_val.clone(), next.clone()]);
+                        }
+                        break Ok(next);
+                    }
                 }
-                Ok(next)
             }
             "add-watch" => {
                 let _ = crate::value::atom_add_watch(&args[0], args[1].clone(), args[2].clone());

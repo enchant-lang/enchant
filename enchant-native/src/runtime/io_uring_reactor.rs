@@ -6,7 +6,7 @@
 //! and `IORING_OP_WRITE`, falling back cleanly on non-Linux or older kernels.
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod linux_uring {
+pub mod linux_uring {
     use std::ffi::{c_int, c_void};
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -26,6 +26,8 @@ mod linux_uring {
 
     pub const IORING_OP_NOP: u8 = 0;
     pub const IORING_OP_ACCEPT: u8 = 13;
+    pub const IORING_OP_LINK_TIMEOUT: u8 = 15;
+    pub const IOSQE_IO_LINK: u8 = 1 << 2;
     pub const IORING_OP_READ: u8 = 22;
     pub const IORING_OP_WRITE: u8 = 23;
 
@@ -284,6 +286,52 @@ mod linux_uring {
             }
             Ok(out)
         }
+
+        /// Perform a single kernel-async `IORING_OP_ACCEPT` linked with `IORING_OP_LINK_TIMEOUT`
+        /// so server shutdown flags wake cleanly within `timeout_ms` without any `epoll_wait` syscall.
+        pub fn accept_one_timeout_ms(&mut self, listen_fd: i32, timeout_ms: u32) -> Result<Option<i32>, String> {
+            #[repr(C)]
+            struct KernelTimespec {
+                tv_sec: i64,
+                tv_nsec: i64,
+            }
+            let ts = KernelTimespec {
+                tv_sec: (timeout_ms / 1000) as i64,
+                tv_nsec: ((timeout_ms % 1000) as i64) * 1_000_000,
+            };
+            let mut sqe_acc = IoUringSqe::default();
+            sqe_acc.opcode = IORING_OP_ACCEPT;
+            sqe_acc.flags = IOSQE_IO_LINK;
+            sqe_acc.fd = listen_fd;
+            sqe_acc.user_data = 0xACC1;
+            self.push_sqe(sqe_acc);
+
+            let mut sqe_to = IoUringSqe::default();
+            sqe_to.opcode = IORING_OP_LINK_TIMEOUT;
+            sqe_to.fd = -1;
+            sqe_to.addr = (&ts as *const KernelTimespec) as u64;
+            sqe_to.len = 1;
+            sqe_to.user_data = 0x71DE;
+            self.push_sqe(sqe_to);
+
+            let mut seen = 0usize;
+            let mut accept_res: Option<i32> = None;
+            while seen < 2 {
+                let cqes = self.submit_and_wait(1)?;
+                for c in cqes {
+                    seen += 1;
+                    if c.user_data == 0xACC1 {
+                        accept_res = Some(c.res);
+                    }
+                }
+            }
+            match accept_res {
+                Some(fd) if fd >= 0 => Ok(Some(fd)),
+                // -ECANCELED (-125), -ETIME (-62), -EAGAIN (-11), -EINTR (-4)
+                Some(-125) | Some(-62) | Some(-11) | Some(-4) | None => Ok(None),
+                Some(err) => Err(format!("io_uring accept errno {}", err)),
+            }
+        }
     }
 
     impl Drop for IoUringRing {
@@ -358,5 +406,26 @@ mod tests {
             done.extend(ring.submit_and_wait(1).expect("io_uring rw"));
         }
         assert_eq!(&rbuf[..msg.len()], msg);
+    }
+
+    #[test]
+    fn io_uring_accept_timeout_handles_idle_and_live_conn() {
+        let Ok(mut ring) = linux_uring::IoUringRing::new(32) else {
+            return;
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // 1. Idle timeout returns Ok(None) cleanly
+        let idle = ring.accept_one_timeout_ms(listener.as_raw_fd(), 15).unwrap();
+        assert!(idle.is_none());
+
+        // 2. Live connection returns Ok(Some(fd)) cleanly
+        let _client = TcpStream::connect(addr).unwrap();
+        let accepted = ring.accept_one_timeout_ms(listener.as_raw_fd(), 200).unwrap();
+        let fd = accepted.expect("expected accepted fd");
+        assert!(fd >= 0);
+        let _guard = unsafe { TcpStream::from_raw_fd(fd) };
     }
 }

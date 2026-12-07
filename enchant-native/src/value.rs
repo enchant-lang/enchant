@@ -431,6 +431,7 @@ pub enum LazyState {
 struct AtomSlot {
     gen: u16,
     alive: bool,
+    version: u64,
     realm_id: u64,
     val: Value,
     watches: Vec<(Value, Value)>,
@@ -477,6 +478,7 @@ pub fn atom_alloc(init: Value, realm_id: u64) -> Value {
     let (slot, gen) = if let Some(idx) = hub.free.pop() {
         let s = &mut hub.slots[idx as usize];
         s.alive = true;
+        s.version = 0;
         s.realm_id = realm_id;
         s.val = init;
         s.watches.clear();
@@ -486,6 +488,7 @@ pub fn atom_alloc(init: Value, realm_id: u64) -> Value {
         hub.slots.push(AtomSlot {
             gen: 1,
             alive: true,
+            version: 0,
             realm_id,
             val: init,
             watches: Vec::new(),
@@ -514,8 +517,39 @@ pub fn atom_reset(v: &Value, new_val: Value) -> Result<(Value, Vec<(Value, Value
         return Err("stale atom handle".to_string());
     }
     let old = std::mem::replace(&mut s.val, new_val);
+    s.version = s.version.wrapping_add(1);
     let watches = s.watches.clone();
     Ok((old, watches))
+}
+
+pub fn atom_deref_versioned(v: &Value) -> Result<(Value, u64), String> {
+    let (gen, slot) = decode_atom_ref(v.0).ok_or_else(|| "swap! expects atom".to_string())?;
+    let hub = atom_hub().lock().unwrap();
+    let s = hub.slots.get(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
+    if !s.alive || s.gen != gen {
+        return Err("stale atom handle".to_string());
+    }
+    Ok((s.val.clone(), s.version))
+}
+
+pub fn atom_cas_versioned(
+    v: &Value,
+    expected_version: u64,
+    new_val: Value,
+) -> Result<Option<(Value, Vec<(Value, Value)>)>, String> {
+    let (gen, slot) = decode_atom_ref(v.0).ok_or_else(|| "swap! expects atom".to_string())?;
+    let mut hub = atom_hub().lock().unwrap();
+    let s = hub.slots.get_mut(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
+    if !s.alive || s.gen != gen {
+        return Err("stale atom handle".to_string());
+    }
+    if s.version != expected_version {
+        return Ok(None);
+    }
+    let old = std::mem::replace(&mut s.val, new_val);
+    s.version = s.version.wrapping_add(1);
+    let watches = s.watches.clone();
+    Ok(Some((old, watches)))
 }
 
 pub fn atom_add_watch(v: &Value, key: Value, f: Value) -> Result<(), String> {

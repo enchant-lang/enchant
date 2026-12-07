@@ -299,6 +299,9 @@ pub fn reap_pubsub_realm(realm_id: u64) -> usize {
 }
 
 static HTTP_WORKERS: OnceLock<crate::runtime::worker_pool::WorkerPool> = OnceLock::new();
+static IO_URING_ACCEPTS: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_REACTOR_URING: AtomicBool = AtomicBool::new(false);
+
 fn http_worker_pool() -> &'static crate::runtime::worker_pool::WorkerPool {
     HTTP_WORKERS.get_or_init(|| {
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
@@ -865,17 +868,59 @@ pub fn start_http_server(
     let def_ns = rt_template.current_ns.clone();
     let silent = rt_template.silent;
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let mut uring_opt = crate::runtime::io_uring_reactor::linux_uring::IoUringRing::new(32).ok();
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let mut uring_opt: Option<()> = None;
+
+    let reactor_kw = if uring_opt.is_some() {
+        ACTIVE_REACTOR_URING.store(true, Ordering::Release);
+        "io-uring"
+    } else {
+        "epoll"
+    };
+
     std::thread::spawn(move || {
         let lfd = listener.as_raw_fd();
-        let epfd = unsafe { epoll_create1(0x80000) }; // EPOLL_CLOEXEC
-        if epfd >= 0 {
-            let mut ev = WebEpollEvent { events: 0x001, u64_data: lfd as u64 }; // EPOLLIN
-            unsafe { epoll_ctl(epfd, 1, lfd, &mut ev); }
-        }
+        let epfd = if uring_opt.is_none() {
+            let fd = unsafe { epoll_create1(0x80000) }; // EPOLL_CLOEXEC
+            if fd >= 0 {
+                let mut ev = WebEpollEvent { events: 0x001, u64_data: lfd as u64 }; // EPOLLIN
+                unsafe { epoll_ctl(fd, 1, lfd, &mut ev); }
+            }
+            fd
+        } else {
+            -1
+        };
         let mut evs = [WebEpollEvent { events: 0, u64_data: 0 }; 4];
         while !stop_flag.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((stream, _peer)) => {
+            let accepted_stream: std::io::Result<TcpStream> = {
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                {
+                    if let Some(ref mut ring) = uring_opt {
+                        match ring.accept_one_timeout_ms(lfd, 25) {
+                            Ok(Some(cfd)) => {
+                                IO_URING_ACCEPTS.fetch_add(1, Ordering::Relaxed);
+                                Ok(unsafe { std::os::unix::io::FromRawFd::from_raw_fd(cfd) })
+                            }
+                            Ok(None) => continue,
+                            Err(_) => {
+                                // Cleanly fall back to nonblocking accept on unexpected kernel error
+                                uring_opt = None;
+                                listener.accept().map(|(s, _)| s)
+                            }
+                        }
+                    } else {
+                        listener.accept().map(|(s, _)| s)
+                    }
+                }
+                #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                {
+                    listener.accept().map(|(s, _)| s)
+                }
+            };
+            match accepted_stream {
+                Ok(stream) => {
                     let world_c = Arc::clone(&world);
                     let world_ver_c = Arc::clone(&world_ver);
                     let ns_c = def_ns.clone();
@@ -972,6 +1017,7 @@ pub fn start_http_server(
     info = info.map_assoc(Value::keyword("id"), Value::int(id as i64));
     info = info.map_assoc(Value::keyword("host"), Value::string(host));
     info = info.map_assoc(Value::keyword("port"), Value::int(actual_port as i64));
+    info = info.map_assoc(Value::keyword("reactor"), Value::keyword(reactor_kw));
     Ok(info)
 }
 
@@ -1114,6 +1160,14 @@ pub fn dispatch_ec_web(
             m = m.map_assoc(Value::keyword("dispatched"), Value::int(st.dispatched as i64));
             m = m.map_assoc(Value::keyword("completed"), Value::int(st.completed as i64));
             m = m.map_assoc(Value::keyword("rejected"), Value::int(st.rejected as i64));
+            m = m.map_assoc(
+                Value::keyword("reactor"),
+                Value::keyword(if ACTIVE_REACTOR_URING.load(Ordering::Acquire) { "io-uring" } else { "epoll" }),
+            );
+            m = m.map_assoc(
+                Value::keyword("io-uring-accepts"),
+                Value::int(IO_URING_ACCEPTS.load(Ordering::Relaxed) as i64),
+            );
             m
         }
         "ec.http/serve!" => {
