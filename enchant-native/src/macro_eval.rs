@@ -18,6 +18,25 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
+
+static ATOM_WATCHES_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ATOM_WATCHES: OnceLock<std::sync::Mutex<HashMap<usize, Vec<(Value, Value)>>>> = OnceLock::new();
+
+fn atom_watches_map() -> &'static std::sync::Mutex<HashMap<usize, Vec<(Value, Value)>>> {
+    ATOM_WATCHES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn snapshot_atom_watches(ptr: usize) -> Vec<(Value, Value)> {
+    if !ATOM_WATCHES_ACTIVE.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    atom_watches_map()
+        .lock()
+        .unwrap()
+        .get(&ptr)
+        .cloned()
+        .unwrap_or_default()
+}
 use std::time::{Duration, Instant};
 
 pub const EMBEDDED_COMPAT_EC: &str = include_str!("../../priv/std/ec/compat.ec");
@@ -1097,7 +1116,8 @@ impl EvalRuntime {
         if let Some(h) = forced.as_heap() {
             match &h.payload {
                 HeapPayload::Cons(hd, _) => return Ok(hd.clone()),
-                HeapPayload::Vec(xs) | HeapPayload::Set(xs) => return Ok(xs.first().cloned().unwrap_or_else(Value::nil)),
+                HeapPayload::Vec(xs) => return Ok(xs.first().cloned().unwrap_or_else(Value::nil)),
+                HeapPayload::Set(_) => return Ok(forced.set_elems().into_iter().next().unwrap_or_else(Value::nil)),
                 HeapPayload::Tuple(xs) => return Ok(xs.first().cloned().unwrap_or_else(Value::nil)),
                 HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
                     let entries = forced.map_entries();
@@ -1128,7 +1148,11 @@ impl EvalRuntime {
         if let Some(h) = forced.as_heap() {
             match &h.payload {
                 HeapPayload::Cons(_, tl) => return Ok(tl.clone()),
-                HeapPayload::Vec(xs) | HeapPayload::Set(xs) => {
+                HeapPayload::Vec(xs) => {
+                    return Ok(if xs.len() <= 1 { Value::empty_list() } else { Value::list_from_slice(&xs[1..]) });
+                }
+                HeapPayload::Set(_) => {
+                    let xs = forced.set_elems();
                     return Ok(if xs.len() <= 1 { Value::empty_list() } else { Value::list_from_slice(&xs[1..]) });
                 }
                 HeapPayload::Tuple(xs) => {
@@ -1173,8 +1197,12 @@ impl EvalRuntime {
                         cur = tl.clone();
                         continue;
                     }
-                    HeapPayload::Vec(xs) | HeapPayload::Set(xs) => {
+                    HeapPayload::Vec(xs) => {
                         out.extend_from_slice(xs);
+                        break;
+                    }
+                    HeapPayload::Set(_) => {
+                        out.extend(forced.set_elems());
                         break;
                     }
                     HeapPayload::Tuple(xs) => {
@@ -1228,9 +1256,10 @@ impl EvalRuntime {
                     }
                     return Ok(EvalFlow::Val(Value::vec(out)));
                 }
-                HeapPayload::Set(xs) => {
+                HeapPayload::Set(_) => {
+                    let xs = form.set_elems();
                     let mut out = Vec::with_capacity(xs.len());
-                    for x in xs {
+                    for x in &xs {
                         match self.eval_flow(x, env)? {
                             EvalFlow::Val(v) => out.push(v),
                             other => return Ok(other),
@@ -2015,9 +2044,10 @@ impl EvalRuntime {
                     }
                     return Ok(m);
                 }
-                HeapPayload::Set(xs) => {
+                HeapPayload::Set(_) => {
+                    let xs = form.set_elems();
                     let mut out = Vec::with_capacity(xs.len());
-                    for item in xs {
+                    for item in &xs {
                         if let Some(sub) = as_list_items(item) {
                             if sub.len() == 2 && is_list_head(item, "unquote-splicing") {
                                 let spliced = self.eval_val(&sub[1], env)?;
@@ -2116,9 +2146,9 @@ impl EvalRuntime {
     }
 
     fn call_user_fn_flow(&mut self, uf: &UserFn, args: &[Value], self_val: Option<Value>) -> Result<EvalFlow, String> {
-        if self.call_depth >= 512 {
+        if self.call_depth >= 384 {
             let nm = uf.name.map(atom_name).unwrap_or_else(|| "<anon>".into());
-            return Err(format!("max call depth (512) exceeded in {}/{}", uf.def_ns, nm));
+            return Err(format!("max call depth (384) exceeded in {}/{}", uf.def_ns, nm));
         }
         self.call_depth += 1;
         let same_ns = self.current_ns_id == uf.def_ns_id;
@@ -2250,9 +2280,9 @@ impl EvalRuntime {
                         return Ok(EvalFlow::Val(v));
                     }
                 }
-                HeapPayload::Set(xs) => {
+                HeapPayload::Set(_) => {
                     if let Some(k) = args.first() {
-                        let hit = xs.iter().find(|x| *x == k).cloned().unwrap_or_else(Value::nil);
+                        let hit = callee.set_get(k).unwrap_or_else(Value::nil);
                         return Ok(EvalFlow::Val(hit));
                     }
                 }
@@ -2324,7 +2354,7 @@ impl EvalRuntime {
                 | "not=" | "not" | "list" | "list*" | "reader-macro!" | "even?" | "odd?" | "vec" | "vector" | "cons" | "first" | "rest" | "next"
                 | "second" | "concat" | "reverse" | "count" | "empty?" | "nth" | "conj" | "assoc"
                 | "get" | "str" | "map" | "mapv" | "filter" | "reduce" | "apply" | "take" | "drop"
-                | "iterate" | "repeat" | "range" | "atom" | "atom?" | "reset!" | "swap!" | "println"
+                | "iterate" | "repeat" | "range" | "atom" | "atom?" | "reset!" | "swap!" | "add-watch" | "remove-watch" | "println"
         )
     }
 
@@ -2420,10 +2450,8 @@ impl EvalRuntime {
                     match &h.payload {
                         HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
                             let v = m.map_get(&args[1]);
-                            if v.is_nil() && args.len() == 3 {
-                                if !m.map_entries().iter().any(|(k, _)| k == &args[1]) {
-                                    return Ok(Some(args[2].clone()));
-                                }
+                            if v.is_nil() && args.len() == 3 && !m.map_contains_key(&args[1]) {
+                                return Ok(Some(args[2].clone()));
                             }
                             return Ok(Some(v));
                         }
@@ -2475,9 +2503,9 @@ impl EvalRuntime {
                             let s = std::str::from_utf8(&buf[*start as usize..(*start + *len) as usize]).unwrap_or("");
                             return Ok(Some(Value::int(s.chars().count() as i64)));
                         }
-                        HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
-                            return Ok(Some(Value::int(args[0].map_entries().len() as i64)));
-                        }
+                        HeapPayload::Set(n) => return Ok(Some(Value::int(n.count as i64))),
+                        HeapPayload::ChampMap(n) => return Ok(Some(Value::int(n.count as i64))),
+                        HeapPayload::ShapeMap { values, .. } => return Ok(Some(Value::int(values.len() as i64))),
                         _ => {}
                     }
                 }
@@ -2938,7 +2966,17 @@ impl EvalRuntime {
             "reset!" => {
                 if let Some(h) = args[0].as_heap() {
                     if let HeapPayload::AtomCell(cell) = &h.payload {
-                        *cell.lock().unwrap() = args[1].clone();
+                        let ptr = Arc::as_ptr(cell) as usize;
+                        let old_val = {
+                            let mut guard = cell.lock().unwrap();
+                            let prev = guard.clone();
+                            *guard = args[1].clone();
+                            prev
+                        };
+                        let watches = snapshot_atom_watches(ptr);
+                        for (wk, wf) in watches {
+                            let _ = self.apply_value(&wf, &[wk, args[0].clone(), old_val.clone(), args[1].clone()]);
+                        }
                         return Ok(args[1].clone());
                     }
                 }
@@ -2947,15 +2985,55 @@ impl EvalRuntime {
             "swap!" => {
                 if let Some(h) = args[0].as_heap() {
                     if let HeapPayload::AtomCell(cell) = &h.payload {
+                        let ptr = Arc::as_ptr(cell) as usize;
                         let cur = cell.lock().unwrap().clone();
-                        let mut call_args = vec![cur];
+                        let mut call_args = vec![cur.clone()];
                         call_args.extend_from_slice(&args[2..]);
                         let next = self.apply_value(&args[1], &call_args)?;
                         *cell.lock().unwrap() = next.clone();
+                        let watches = snapshot_atom_watches(ptr);
+                        for (wk, wf) in watches {
+                            let _ = self.apply_value(&wf, &[wk, args[0].clone(), cur.clone(), next.clone()]);
+                        }
                         return Ok(next);
                     }
                 }
                 Err("swap! expects atom".into())
+            }
+            "add-watch" => {
+                if let Some(h) = args[0].as_heap() {
+                    if let HeapPayload::AtomCell(cell) = &h.payload {
+                        let ptr = Arc::as_ptr(cell) as usize;
+                        ATOM_WATCHES_ACTIVE.store(true, Ordering::Release);
+                        let mut map = atom_watches_map().lock().unwrap();
+                        let entry = map.entry(ptr).or_default();
+                        if let Some(existing) = entry.iter_mut().find(|(k, _)| *k == args[1]) {
+                            existing.1 = args[2].clone();
+                        } else {
+                            entry.push((args[1].clone(), args[2].clone()));
+                        }
+                        return Ok(args[0].clone());
+                    }
+                }
+                Ok(args[0].clone())
+            }
+            "remove-watch" => {
+                if let Some(h) = args[0].as_heap() {
+                    if let HeapPayload::AtomCell(cell) = &h.payload {
+                        let ptr = Arc::as_ptr(cell) as usize;
+                        if ATOM_WATCHES_ACTIVE.load(Ordering::Acquire) {
+                            let mut map = atom_watches_map().lock().unwrap();
+                            if let Some(entry) = map.get_mut(&ptr) {
+                                entry.retain(|(k, _)| *k != args[1]);
+                                if entry.is_empty() {
+                                    map.remove(&ptr);
+                                }
+                            }
+                        }
+                        return Ok(args[0].clone());
+                    }
+                }
+                Ok(args[0].clone())
             }
             "ex-info" | "BeamLisp.ExInfo/ex_info" => {
                 let mut m = Value::empty_map();
@@ -3046,9 +3124,13 @@ impl EvalRuntime {
                 if let Some(h) = forced.as_heap() {
                     match &h.payload {
                         HeapPayload::Cons(_, _) => return Ok(forced),
-                        HeapPayload::Vec(xs) | HeapPayload::Set(xs) => {
+                        HeapPayload::Vec(xs) => {
                             if xs.is_empty() { return Ok(Value::nil()); }
                             return Ok(Value::list_from_slice(xs));
+                        }
+                        HeapPayload::Set(n) => {
+                            if n.count == 0 { return Ok(Value::nil()); }
+                            return Ok(Value::list_from_slice(&forced.set_elems()));
                         }
                         HeapPayload::Tuple(xs) => {
                             if xs.is_empty() { return Ok(Value::nil()); }
@@ -3108,7 +3190,8 @@ impl EvalRuntime {
                 }
                 if let Some(h) = f.as_heap() {
                     match &h.payload {
-                        HeapPayload::Vec(xs) | HeapPayload::Set(xs) => return Ok(Value::bool(xs.is_empty())),
+                        HeapPayload::Vec(xs) => return Ok(Value::bool(xs.is_empty())),
+                        HeapPayload::Set(n) => return Ok(Value::bool(n.count == 0)),
                         HeapPayload::ChampMap(m) => return Ok(Value::bool(m.count == 0)),
                         HeapPayload::ShapeMap { values, .. } => return Ok(Value::bool(values.is_empty())),
                         HeapPayload::Bytes { len, .. } | HeapPayload::Str { len, .. } => return Ok(Value::bool(*len == 0)),
@@ -3287,14 +3370,12 @@ impl EvalRuntime {
                         }
                         return Ok(v);
                     }
-                    if let HeapPayload::Set(xs) = &h.payload {
-                        let mut next = xs.clone();
+                    if matches!(h.payload, HeapPayload::Set(_)) {
+                        let mut out = args[0].clone();
                         for x in &args[1..] {
-                            if !next.contains(x) {
-                                next.push(x.clone());
-                            }
+                            out = out.set_conj(x.clone());
                         }
-                        return Ok(Value::set(next));
+                        return Ok(out);
                     }
                     if matches!(h.payload, HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. }) {
                         let mut m = args[0].clone();
@@ -3378,14 +3459,8 @@ impl EvalRuntime {
                             }
                             return Ok(not_found);
                         }
-                        HeapPayload::Set(items) => {
-                            let ck = args[1].canonical_key();
-                            for it in items {
-                                if it.canonical_key() == ck {
-                                    return Ok(it.clone());
-                                }
-                            }
-                            return Ok(not_found);
+                        HeapPayload::Set(_) => {
+                            return Ok(args[0].set_get(&args[1]).unwrap_or(not_found));
                         }
                         HeapPayload::ChampMap(m) => {
                             return Ok(m.get(&args[1].canonical_key()).cloned().unwrap_or(not_found));
@@ -3413,7 +3488,7 @@ impl EvalRuntime {
                         HeapPayload::ChampMap(m) => {
                             return Ok(Value::bool(m.get(&args[1].canonical_key()).is_some()));
                         }
-                        HeapPayload::Set(xs) => return Ok(Value::bool(xs.contains(&args[1]))),
+                        HeapPayload::Set(_) => return Ok(Value::bool(args[0].set_contains(&args[1]))),
                         _ => {}
                     }
                 }
@@ -3577,7 +3652,10 @@ impl EvalRuntime {
                                 || forced.as_str_owned().map(|s| s.is_empty()).unwrap_or(false)
                                 || matches!(
                                     forced.as_heap().map(|h| &h.payload),
-                                    Some(HeapPayload::Vec(xs) | HeapPayload::Set(xs)) if xs.is_empty()
+                                    Some(HeapPayload::Vec(xs)) if xs.is_empty()
+                                ) || matches!(
+                                    forced.as_heap().map(|h| &h.payload),
+                                    Some(HeapPayload::Set(n)) if n.count == 0
                                 )
                                 || matches!(
                                     forced.as_heap().map(|h| &h.payload),
@@ -3607,6 +3685,61 @@ impl EvalRuntime {
                     Ok(Value::vec(out))
                 } else {
                     Ok(Value::list_from_slice(&out))
+                }
+            }
+            "every?" | "ec.core/every?" => {
+                let pred = &args[0];
+                let coll = &args[1];
+                if coll.is_nil() || coll.is_empty_list() {
+                    return Ok(Value::bool(true));
+                }
+                if let Some(h) = coll.as_heap() {
+                    match &h.payload {
+                        HeapPayload::Vec(xs) => {
+                            for x in xs.iter() {
+                                if !self.apply_value(pred, &[x.clone()])?.is_truthy() {
+                                    return Ok(Value::bool(false));
+                                }
+                            }
+                            return Ok(Value::bool(true));
+                        }
+                        HeapPayload::Tuple(xs) => {
+                            for x in xs.iter() {
+                                if !self.apply_value(pred, &[x.clone()])?.is_truthy() {
+                                    return Ok(Value::bool(false));
+                                }
+                            }
+                            return Ok(Value::bool(true));
+                        }
+                        HeapPayload::Set(_) => {
+                            for x in coll.set_elems() {
+                                if !self.apply_value(pred, &[x])?.is_truthy() {
+                                    return Ok(Value::bool(false));
+                                }
+                            }
+                            return Ok(Value::bool(true));
+                        }
+                        _ => {}
+                    }
+                }
+                let mut cur = coll.clone();
+                loop {
+                    let forced = self.force_lazy(&cur)?;
+                    if forced.is_nil() || forced.is_empty_list() {
+                        return Ok(Value::bool(true));
+                    }
+                    let (hd, tl) = if let Some(h) = forced.as_heap() {
+                        match &h.payload {
+                            HeapPayload::Cons(hd, tl) => (hd.clone(), tl.clone()),
+                            _ => (self.seq_first(&forced)?, self.seq_rest(&forced)?),
+                        }
+                    } else {
+                        (self.seq_first(&forced)?, self.seq_rest(&forced)?)
+                    };
+                    if !self.apply_value(pred, &[hd])?.is_truthy() {
+                        return Ok(Value::bool(false));
+                    }
+                    cur = tl;
                 }
             }
             "filter" => {
@@ -3663,22 +3796,95 @@ impl EvalRuntime {
             }
             "reduce" | "BeamLisp.Ns.Rt/k-reduce" => {
                 let f = &args[0];
-                let (mut acc, xs) = if args.len() >= 3 {
-                    (args[1].clone(), self.seq_to_vec_forced(&args[2])?)
+                let (mut acc, coll) = if args.len() >= 3 {
+                    (args[1].clone(), args[2].clone())
                 } else {
-                    let s = self.seq_to_vec_forced(&args[1])?;
-                    if s.is_empty() {
-                        return Ok(Value::nil());
+                    let first = self.seq_first(&args[1])?;
+                    if first.is_nil() {
+                        let forced = self.force_lazy(&args[1])?;
+                        if forced.is_nil() || forced.is_empty_list() {
+                            return self.apply_value(f, &[]);
+                        }
                     }
-                    (s[0].clone(), s[1..].to_vec())
+                    (first, self.seq_rest(&args[1])?)
                 };
-                for x in xs {
-                    acc = self.apply_value(f, &[acc, x])?;
-                    if let Some(h) = acc.as_heap() {
-                        if let HeapPayload::Reduced(inner) = &h.payload {
+                if let Some(h) = acc.as_heap() {
+                    if let HeapPayload::Reduced(inner) = &h.payload {
+                        return Ok(inner.clone());
+                    }
+                }
+                // Fast zero-copy path for Vec / Tuple / Set / Map
+                if let Some(h) = coll.as_heap() {
+                    match &h.payload {
+                        HeapPayload::Vec(xs) => {
+                            for x in xs.iter() {
+                                acc = self.apply_value(f, &[acc, x.clone()])?;
+                                if let Some(ah) = acc.as_heap() {
+                                    if let HeapPayload::Reduced(inner) = &ah.payload {
+                                        return Ok(inner.clone());
+                                    }
+                                }
+                            }
+                            return Ok(acc);
+                        }
+                        HeapPayload::Set(_) => {
+                            for x in coll.set_elems() {
+                                acc = self.apply_value(f, &[acc, x])?;
+                                if let Some(ah) = acc.as_heap() {
+                                    if let HeapPayload::Reduced(inner) = &ah.payload {
+                                        return Ok(inner.clone());
+                                    }
+                                }
+                            }
+                            return Ok(acc);
+                        }
+                        HeapPayload::Tuple(xs) => {
+                            for x in xs.iter() {
+                                acc = self.apply_value(f, &[acc, x.clone()])?;
+                                if let Some(ah) = acc.as_heap() {
+                                    if let HeapPayload::Reduced(inner) = &ah.payload {
+                                        return Ok(inner.clone());
+                                    }
+                                }
+                            }
+                            return Ok(acc);
+                        }
+                        HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                            for (k, v) in coll.map_entries() {
+                                acc = self.apply_value(f, &[acc, Value::vec(vec![k, v])])?;
+                                if let Some(ah) = acc.as_heap() {
+                                    if let HeapPayload::Reduced(inner) = &ah.payload {
+                                        return Ok(inner.clone());
+                                    }
+                                }
+                            }
+                            return Ok(acc);
+                        }
+                        _ => {}
+                    }
+                }
+                // Streaming path for Cons / LazySeq / strings (supports infinite LazySeq with reduced!)
+                let mut cur = coll;
+                loop {
+                    let forced = self.force_lazy(&cur)?;
+                    if forced.is_nil() || forced.is_empty_list() {
+                        break;
+                    }
+                    let (hd, tl) = if let Some(h) = forced.as_heap() {
+                        match &h.payload {
+                            HeapPayload::Cons(hd, tl) => (hd.clone(), tl.clone()),
+                            _ => (self.seq_first(&forced)?, self.seq_rest(&forced)?),
+                        }
+                    } else {
+                        (self.seq_first(&forced)?, self.seq_rest(&forced)?)
+                    };
+                    acc = self.apply_value(f, &[acc, hd])?;
+                    if let Some(ah) = acc.as_heap() {
+                        if let HeapPayload::Reduced(inner) = &ah.payload {
                             return Ok(inner.clone());
                         }
                     }
+                    cur = tl;
                 }
                 Ok(acc)
             }
@@ -3788,7 +3994,7 @@ impl EvalRuntime {
                 let f = args[0].clone();
                 let (child_pid, _) = crate::host_ec::procs().alloc_pid();
                 let mut child_rt = self.spawn_child(child_pid);
-                std::thread::spawn(move || {
+                let _ = std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(move || {
                     let res = child_rt.apply_value(&f, &[]);
                     let reason = match res {
                         Ok(_) => Value::keyword("normal"),
@@ -4595,8 +4801,8 @@ fn collect_anon_params(v: &Value, max_arg: &mut usize, has_rest: &mut bool) {
             collect_anon_params(&val, max_arg, has_rest);
         }
     } else if let Some(h) = v.as_heap() {
-        if let HeapPayload::Set(xs) = &h.payload {
-            for x in xs {
+        if matches!(h.payload, HeapPayload::Set(_)) {
+            for x in &v.set_elems() {
                 collect_anon_params(x, max_arg, has_rest);
             }
         }
@@ -4635,8 +4841,8 @@ fn rewrite_anon_body(v: &Value) -> Value {
         return m;
     }
     if let Some(h) = v.as_heap() {
-        if let HeapPayload::Set(xs) = &h.payload {
-            return Value::set(xs.iter().map(rewrite_anon_body).collect());
+        if matches!(h.payload, HeapPayload::Set(_)) {
+            return Value::set(v.set_elems().iter().map(rewrite_anon_body).collect());
         }
     }
     v.clone()
@@ -4652,8 +4858,8 @@ fn pr_str_val(v: &Value) -> String {
                 let inner: Vec<String> = xs.iter().map(pr_str_val).collect();
                 return format!("[{}]", inner.join(" "));
             }
-            HeapPayload::Set(xs) => {
-                let inner: Vec<String> = xs.iter().map(pr_str_val).collect();
+            HeapPayload::Set(_) => {
+                let inner: Vec<String> = v.set_elems().iter().map(pr_str_val).collect();
                 return format!("#{{{}}}", inner.join(" "));
             }
             HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {

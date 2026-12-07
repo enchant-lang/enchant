@@ -724,7 +724,7 @@ pub fn start_http_server(
                     let world_ver_c = Arc::clone(&world_ver);
                     let ns_c = def_ns.clone();
                     let handler_c = handler.clone();
-                    std::thread::spawn(move || {
+                    let _ = std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(move || {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
                         let Ok(writer_stream) = stream.try_clone() else { return; };

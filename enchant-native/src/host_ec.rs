@@ -515,12 +515,21 @@ fn json_encode_into(v: &Value, out: &mut String) -> Result<(), String> {
                 escape_json_str(&s, out);
                 return Ok(());
             }
-            HeapPayload::Vec(xs) | HeapPayload::Set(xs) => {
+            HeapPayload::Vec(xs) => {
                 out.push('[');
                 for (i, x) in xs.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
+                    if i > 0 { out.push(','); }
+                    json_encode_into(x, out)?;
+                }
+                out.push(']');
+                return Ok(());
+            }
+            HeapPayload::Set(n) => {
+                let mut ps = Vec::with_capacity(n.count);
+                n.collect_entries(&mut ps);
+                out.push('[');
+                for (i, (_, x)) in ps.iter().enumerate() {
+                    if i > 0 { out.push(','); }
                     json_encode_into(x, out)?;
                 }
                 out.push(']');
@@ -3037,6 +3046,12 @@ pub fn dispatch_ec_native(
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
+        "ec.fs/sync" => {
+            let p = value_to_string_loose(&args[0]);
+            let f = fs::File::open(&p).map_err(|e| format!("ec.fs/sync({}): {}", p, e))?;
+            f.sync_all().map_err(|e| format!("ec.fs/sync({}): {}", p, e))?;
+            Value::keyword("ok")
+        }
         "ec.fs/chmod" => {
             let p = value_to_string_loose(&args[0]);
             let mode = args[1].as_int().unwrap_or(0o644) as u32;
@@ -3578,6 +3593,10 @@ pub fn dispatch_ec_native(
         "ec.json/decode" => json_decode(&value_to_string_loose(&args[0]))?,
 
         // ── ec.crypto/* ──────────────────────────────────────────────
+        "ec.erlang/phash2" => {
+            let range = args.get(1).and_then(|v| v.as_int());
+            Value::int(crate::phash2_ec::phash2(&args[0], range))
+        }
         "ec.crypto/sha256" => {
             let digest = Sha256::digest(&value_bytes(&args[0]));
             Value::bytes(&digest)
@@ -4244,15 +4263,17 @@ fn etf_encode_term(v: &Value, out: &mut Vec<u8>) {
                 }
                 return;
             }
-            HeapPayload::Set(xs) => {
+            HeapPayload::Set(n) => {
+                let mut ps = Vec::with_capacity(n.count);
+                n.collect_entries(&mut ps);
                 out.push(116); // MAP_EXT
                 out.extend_from_slice(&2u32.to_be_bytes());
                 etf_encode_term(&Value::keyword("__struct__"), out);
                 etf_encode_term(&Value::keyword("Elixir.MapSet"), out);
                 etf_encode_term(&Value::keyword("map"), out);
                 out.push(116);
-                out.extend_from_slice(&(xs.len() as u32).to_be_bytes());
-                for x in xs {
+                out.extend_from_slice(&(ps.len() as u32).to_be_bytes());
+                for (_, x) in &ps {
                     etf_encode_term(x, out);
                     out.push(106); // []
                 }

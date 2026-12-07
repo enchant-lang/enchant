@@ -254,7 +254,7 @@ pub enum HeapPayload {
     /// Reduced wrapper (`(reduced x)`) for early-terminating reductions.
     Reduced(Value),
     /// Persistent set value.
-    Set(Vec<Value>),
+    Set(Arc<ChampNode>),
     /// Native Enchant actor PID (`ec.proc/spawn`, `ec.proc/self`).
     Pid(u64),
     /// Unique opaque reference (`ec.proc/make-ref`, monitor ref, timer ref).
@@ -620,7 +620,55 @@ impl Value {
     }
 
     pub fn set(items: Vec<Value>) -> Self {
-        Self::alloc(HeapPayload::Set(items))
+        let mut node = ChampNode::empty();
+        for x in items {
+            let ck = x.canonical_key();
+            node.insert_mut(ck, x);
+        }
+        Self::alloc(HeapPayload::Set(Arc::new(node)))
+    }
+
+    pub fn set_elems(&self) -> Vec<Value> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Set(n) = &h.payload {
+                let mut pairs = Vec::with_capacity(n.count);
+                n.collect_entries(&mut pairs);
+                return pairs.into_iter().map(|(_, v)| v).collect();
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn set_contains(&self, k: &Value) -> bool {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Set(n) = &h.payload {
+                return n.get(&k.canonical_key()).is_some();
+            }
+        }
+        false
+    }
+
+    pub fn set_get(&self, k: &Value) -> Option<Value> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Set(n) = &h.payload {
+                return n.get(&k.canonical_key()).cloned();
+            }
+        }
+        None
+    }
+
+    pub fn set_conj(self, item: Value) -> Value {
+        let ck = item.canonical_key();
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Set(n) = &h.payload {
+                if n.get(&ck).is_some() {
+                    return self;
+                }
+                let next = n.insert_persistent(ck, item);
+                return Self::alloc(HeapPayload::Set(Arc::new(next)));
+            }
+        }
+        Self::set(vec![item])
     }
 
     pub fn pid(id: u64) -> Self {
@@ -1076,17 +1124,65 @@ impl PartialEq for Value {
         if let (Some(a), Some(b)) = (self.as_str_owned(), other.as_str_owned()) {
             return a == b;
         }
+        if self.is_empty_list() {
+            if let Some(hb) = other.as_heap() {
+                if let HeapPayload::Vec(b) = &hb.payload {
+                    return b.is_empty();
+                }
+            }
+            return false;
+        }
+        if other.is_empty_list() {
+            if let Some(ha) = self.as_heap() {
+                if let HeapPayload::Vec(a) = &ha.payload {
+                    return a.is_empty();
+                }
+            }
+            return false;
+        }
         match (self.as_heap(), other.as_heap()) {
             (Some(ha), Some(hb)) => match (&ha.payload, &hb.payload) {
                 (HeapPayload::Tuple(a), HeapPayload::Tuple(b)) => a == b,
                 (HeapPayload::Vec(a), HeapPayload::Vec(b)) => a == b,
                 (HeapPayload::Cons(ah, at), HeapPayload::Cons(bh, bt)) => ah == bh && at == bt,
+                (HeapPayload::Vec(a), HeapPayload::Cons(_, _)) => {
+                    let mut cur = other.clone();
+                    for item in a.iter() {
+                        match cur.as_heap().map(|h| &h.payload) {
+                            Some(HeapPayload::Cons(hd, tl)) => {
+                                if item != hd { return false; }
+                                cur = tl.clone();
+                            }
+                            _ => return false,
+                        }
+                    }
+                    cur.is_empty_list() || cur.is_nil()
+                }
+                (HeapPayload::Cons(_, _), HeapPayload::Vec(b)) => {
+                    let mut cur = self.clone();
+                    for item in b.iter() {
+                        match cur.as_heap().map(|h| &h.payload) {
+                            Some(HeapPayload::Cons(hd, tl)) => {
+                                if hd != item { return false; }
+                                cur = tl.clone();
+                            }
+                            _ => return false,
+                        }
+                    }
+                    cur.is_empty_list() || cur.is_nil()
+                }
                 (HeapPayload::Decimal(a), HeapPayload::Decimal(b)) => a == b,
                 (HeapPayload::Bytes { buf: ba, start: sa, len: la }, HeapPayload::Bytes { buf: bb, start: sb, len: lb }) => {
                     ba[*sa as usize..(*sa + *la) as usize] == bb[*sb as usize..(*sb + *lb) as usize]
                 }
                 (HeapPayload::Set(a), HeapPayload::Set(b)) => {
-                    a.len() == b.len() && a.iter().all(|x| b.contains(x))
+                    if a.count != b.count {
+                        false
+                    } else {
+                        let mut ps = Vec::with_capacity(a.count);
+                        a.collect_entries(&mut ps);
+                        ps.iter().all(|(k, _)| b.get(k).is_some())
+                    }
                 }
                 (HeapPayload::Pid(a), HeapPayload::Pid(b)) => a == b,
                 (HeapPayload::BoxedClosure(a), HeapPayload::BoxedClosure(b)) => Arc::ptr_eq(a, b),
@@ -1127,6 +1223,11 @@ impl Eq for Value {}
 
 impl Hash for Value {
     fn hash<H: Hasher>(&self, state: &mut H) {
+        if self.is_empty_list() {
+            5u8.hash(state);
+            0usize.hash(state);
+            return;
+        }
         if !self.is_ptr() {
             self.0.hash(state);
             return;
@@ -1151,12 +1252,27 @@ impl Hash for Value {
                 }
                 HeapPayload::Vec(xs) => {
                     5u8.hash(state);
-                    xs.hash(state);
+                    for x in xs.iter() {
+                        x.hash(state);
+                    }
+                    xs.len().hash(state);
                 }
                 HeapPayload::Cons(hd, tl) => {
-                    6u8.hash(state);
+                    5u8.hash(state);
                     hd.hash(state);
-                    tl.hash(state);
+                    let mut len = 1usize;
+                    let mut cur = tl.clone();
+                    while let Some(ch) = cur.as_heap() {
+                        if let HeapPayload::Cons(h2, t2) = &ch.payload {
+                            h2.hash(state);
+                            len += 1;
+                            cur = t2.clone();
+                        } else {
+                            cur.hash(state);
+                            break;
+                        }
+                    }
+                    len.hash(state);
                 }
                 HeapPayload::ShapeMap { shape, values } => {
                     7u8.hash(state);
@@ -1195,9 +1311,9 @@ impl Hash for Value {
                     14u8.hash(state);
                     v.hash(state);
                 }
-                HeapPayload::Set(xs) => {
+                HeapPayload::Set(n) => {
                     15u8.hash(state);
-                    xs.len().hash(state);
+                    n.count.hash(state);
                 }
                 HeapPayload::Pid(id) => {
                     16u8.hash(state);
@@ -1325,9 +1441,11 @@ impl fmt::Display for Value {
                 HeapPayload::AtomCell(c) => write!(f, "#atom<{}>", c.lock().unwrap()),
                 HeapPayload::LazySeq(_) => write!(f, "#lazy-seq"),
                 HeapPayload::Reduced(v) => write!(f, "#reduced<{}>", v),
-                HeapPayload::Set(xs) => {
+                HeapPayload::Set(n) => {
                     write!(f, "#{{")?;
-                    for (i, x) in xs.iter().enumerate() {
+                    let mut ps = Vec::with_capacity(n.count);
+                    n.collect_entries(&mut ps);
+                    for (i, (_, x)) in ps.iter().enumerate() {
                         if i > 0 { write!(f, " ")?; }
                         write!(f, "{}", x)?;
                     }
