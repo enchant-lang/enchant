@@ -800,6 +800,9 @@
 (defn system_time
   ([] (ec.time/unix-now :nanosecond))
   ([unit] (ec.time/unix-now unit)))
+(defn os_time
+  ([] (ec.time/unix-now :nanosecond))
+  ([unit] (ec.time/unix-now unit)))
 (defn halt
   ([] (ec.sys/exit 0))
   ([code] (ec.sys/exit code)))
@@ -1093,6 +1096,9 @@
   ([] (ec.time/monotonic :nanosecond))
   ([unit] (ec.time/monotonic unit)))
 (defn system_time
+  ([] (ec.time/unix-now :nanosecond))
+  ([unit] (ec.time/unix-now unit)))
+(defn os_time
   ([] (ec.time/unix-now :nanosecond))
   ([unit] (ec.time/unix-now unit)))
 (defn unique_integer
@@ -2936,6 +2942,9 @@
 (defn term_to_binary [x & _opts] (ec.bytes/term-encode x))
 (defn binary_to_term [b & _opts] (ec.bytes/term-decode b))
 (defn system_time
+  ([] (ec.time/unix-now :nanosecond))
+  ([unit] (ec.time/unix-now unit)))
+(defn os_time
   ([] (ec.time/unix-now :nanosecond))
   ([unit] (ec.time/unix-now unit)))
 (defn iolist_to_binary [x] (ec.bytes/from-iolist x))
