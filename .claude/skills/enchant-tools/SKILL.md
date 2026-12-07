@@ -1,150 +1,165 @@
 ---
 name: enchant-tools
-description: Practical, millisecond native tools for building, navigating, probing, testing, and verifying Enchant / Beam-Lisp applications (.ec, .ec.org, .bl, .bl.org). Use `ec ask`, `ec probe`, `ec gate`, `ec watch`, `ec similar`, `ec radar`, `ec drift`, `ec daemon`, and `ec.workbench` examples to get instant live feedback (~5–15 ms, ~4–10 MB RSS) instead of slow cold BEAM CLI runs.
+description: Practical tools and workflows for deep code understanding, instant live experimentation, structural refactoring, and automatic formal guarantees when building Enchant / Beam-Lisp applications (.ec, .ec.org, .bl, .bl.org). Covers `ec ask`, `ec similar`, `ec probe`, `ec eval`, `ec watch`, `ec test`, `ec verify`, `ec gate`, `ec radar`, `ec drift`, `ec daemon` (HTTP + MCP), transactional `dev.change` edits, `ec.workbench`, `ec.sim` deterministic chaos testing, `ec.verify` domain guarantees, `ec.dbsp`, `ec.choreography`, `ec.image`, and `ec.trace`.
 ---
 
-# Enchant Practical Development Toolbelt (`ec`)
+# Enchant Practical Development Toolbelt — Deep Understanding, Live Experimentation & Automatic Guarantees
 
-Use `ec` (`./bin/ec` or `enchant-native` on `PATH`) for your entire Enchant application development loop—discovery, interactive probing, live save-loop testing, duplicate detection, and semantic contract checks—in milliseconds at single-digit megabytes of RAM.
+Use `ec` (`./bin/ec` or `enchant-native` on `PATH`) throughout every stage of building Enchant / Beam-Lisp applications (`.ec`, `.ec.org`, `.bl`, `.bl.org`). It goes far beyond speed: it gives you **structural code understanding**, **live millisecond experimentation**, **transactional refactoring**, **deterministic concurrency simulation**, and **automatic static & domain guarantees** in one unified workflow at ~4–17 MB RSS.
 
-## Locating the binary
+## Setup
 
 ```sh
 EC=./bin/ec  # wraps ./enchant-native/target/release/enchant-native
-# Or on PATH once installed:
-command -v enchant-native
-```
-
-If not yet built in a fresh checkout:
-```sh
-cargo build --release --manifest-path enchant-native/Cargo.toml
-```
-
----
-
-## Step 0 — Build the persistent code index once per repo
-
-```sh
+# Build the persistent incremental index once per repo (~98 ms warm reload for 16,000+ fns):
 $EC index priv/boot priv/host priv/std priv/lib
 ```
 
-Creates `.enchant-cache/code.ecidx`. Warm reloads across 16,000+ functions take ~98 ms (`0.7 ms` when unchanged), and `ask`, `similar`, `radar`, and `gate` pick it up automatically with zero path arguments.
-
 ---
 
-## The Daily Enchant Development Loop (5 Practical Tools)
+## 1. Deep Code Understanding (Navigate by Meaning, Structure & Causality)
 
-### 1. Discover & Check Blast Radius Before Editing (`ec ask` & `ec similar`)
-Search by intent or check exact transitive callers before changing any function signature or data shape:
+Never grep blindly through namespaces when you have exact compiler-backed discovery and live runtime tracing:
+
 ```sh
-# Natural-language search across the repo:
+# Natural-language discovery (ANF-TriHybrid: semantic + BM25+ + structural sketch):
 $EC ask -k 5 "where do we validate a transaction schema"
 $EC ask --pure -k 10 "checksum fold"
 
-# Exact call-graph impact & callers (~4 ms, beats grep):
+# Exact transitive call-graph impact & callers BEFORE changing any signature/shape (~4 ms):
 $EC ask impact datom.tx/validate priv/lib/datom
 $EC ask callers datom.tx/validate priv/lib/datom
+$EC ask reachable datom/transact! priv/lib/datom
+$EC ask symbols path/to/file.ec
 $EC ask dead-code path/to/file.ec
 
-# Find existing algorithmic twins before writing a new helper:
+# Find algorithmic twins even when variable & function names differ completely:
 $EC similar datom.tx/validate priv/lib/datom
+$EC clones priv/std priv/lib
 ```
 
-### 2. Probe Any File or Function Instantly (`ec probe`)
-Evaluate a file, run its embedded examples, or test an expression against any namespace in ~2–10 ms without starting a heavy REPL:
+**Live Causal Flight Recorder (`ec.trace/*`):** Inspect exact actor spawn, exit, kill, and timer-fire sequences captured in the lock-free 1 MB ring buffer without adding print statements:
+```clojure
+(ec.trace/reset!)
+;; ... run concurrent actors or timers ...
+(ec.trace/snapshot 32)  ;; => [{:ts-ns ... :subject pid :kind :spawn :detail ...} ...]
+```
+
+---
+
+## 2. Instant Live Experimentation (No Heavy REPL Startup)
+
+### Probe Any File or Function in Milliseconds (`ec probe` & `ec eval`)
 ```sh
-# Execute a file and see value, timing (us), def purity, and FBIP reuse stats:
+# Execute a file and inspect value, elapsed us, def purity, and FBIP reuse hits:
 $EC probe path/to/file.ec
 
-# Load a file and evaluate a live expression against its functions:
+# Load a file and evaluate an arbitrary live expression against its functions:
 $EC probe path/to/file.ec --expr '(my.ns/calculate 42)'
-
-# Machine-readable JSON output (ideal for scripts & agents):
 $EC probe --json path/to/file.ec --expr '(my.ns/calculate 42)'
 
-# Quick one-liner eval with booted core macros:
+# Quick expression eval with booted core macros (~1.5 ms):
 $EC eval '(-> 10 (+ 5) (* 2))'
 ```
 
-### 3. Write Live Examples Right Inside Your Module (`ec.workbench`)
-Pair functions with fast, deterministic examples using `priv/std/ec/workbench.ec`:
+### Example-Driven Modules (`ec.workbench`) & Save-Loop Watching (`ec watch`)
+Embed deterministic live examples right beside your functions using `priv/std/ec/workbench.ec`:
 ```clojure
 (ns my.app.pricing
   (:require [ec.workbench :as wb]))
 
 (defn total [items rate] (* (reduce + 0 items) rate))
-
 (wb/defexample basic-total (total [10 20 30] 2) 120)
 (wb/run-examples!)
 ```
-Then run `$EC probe path/to/pricing.ec` or `$EC gate --run path/to/pricing.ec` for instant verification in milliseconds. Use `(wb/bench-iters "total" #(total [10 20 30] 2) 10000)` for micro-benchmarks and `(wb/assert-eq! :case actual expected)` for crisp failure messages.
-
-### 4. Stay in a Live Save Loop (`ec watch`)
-Keep a single ~4 MB watcher running in a side terminal while editing—every save automatically runs syntax/lint/drift checks and your live examples:
+Keep a ~4 MB save watcher running while iterating—every save automatically checks syntax, N+1 reads, static guarantees, git drift, and runs your live examples:
 ```sh
-$EC watch path/to/file.ec --run
-$EC watch src/ --git HEAD --run
+$EC watch path/to/pricing.ec --run --git HEAD
 ```
 
-### 5. Run the One-Command Pre-Commit Quality Gate (`ec gate`)
-Replaces running `check`, `lint`, `radar`, `drift`, and `run` separately—runs all of them in one command and exits non-zero on failure:
+### Modular Test Suites (`ec test`)
+Organize domain tests as `*_test.ec` / `*_test.bl` under `test/ec/<domain>/` and run them in isolated runtimes:
 ```sh
-# Full pre-commit gate (syntax + N+1 lint + duplicate radar + git contract drift + live run):
-$EC gate --git HEAD --run path/to/edited_file.ec
-
-# Fast local check without corpus radar scan (~10–20 ms):
-$EC gate --no-radar --run path/to/edited_file.ec
-
-# JSON output for CI or tool wrappers:
-$EC gate --json --git HEAD path/to/edited_file.ec
+$EC test test/ec                   # discovers & runs all modular *_test.ec suites
+$EC test --json test/ec/runtime    # machine-readable JSON for CI & agents
 ```
 
-What `ec gate` (and standalone `check`, `lint`, `radar`, `drift`) catches automatically:
-- **Syntax, arity & ANF errors** (`check`)
-- **N+1 Datalog reads inside loops/maps/reduces** (`lint`)
-- **Accidental duplicate helpers** (`radar`: flags `[REUSE] >= 0.85`, `[UNIFY] 0.77..0.85`)
-- **Semantic contract regressions vs. `git HEAD`** (`drift`):
-  - `[HIGH] PURITY_REGRESSION` — pure function gained side effects
-  - `[HIGH] N_PLUS_ONE_INTRODUCED` — new N+1 read inside a loop
-  - `[BREAKING] API_REMOVED` / `ARITY_CHANGED`
-  - `[WARN] LOOP_DEPTH_INCREASED`
+### Deterministic Concurrency Experimentation (`ec.sim`) & Speculative Time-Travel (`ec.image`)
+- **Test actor & multi-node protocols across hundreds of adversarial interleavings (`ec.sim`):** Simulate jitter, packet drops, and live `v1 -> v2` reloads deterministically (`sim/fuzz-seeds`)—any bug shrinks to a single reproducible integer seed that replays 100% bit-exact.
+- **Branch speculative "what-if" states without mutating live data (`ec.image`):** Build bitemporal transaction logs (`img/transact`), time-travel to any past transaction (`img/as-of`), fork isolated experiments (`img/branch-from`), and attach reversible UI putback lenses (`img/project-editable` / `img/putback`).
 
 ---
 
-## Persistent Local HTTP + MCP Daemon (`ec daemon`)
+## 3. Structural Editing, Smell Detection & Safe Refactoring
 
-For editors and AI coding agents that make many queries per minute, keep the code index hot in memory once:
+- **Transactional definition edits (`dev.change`, `docs/dev/executable-changes.bl.org`):** Prefer `plan → preview → verify → authorize → apply → receipt → undo` for surgical, comment-preserving edits with SHA-256 receipts and clean inverse proposals.
+- **Catch accidental duplication immediately (`ec radar`):**
+  ```sh
+  $EC radar --threshold 0.72 path/to/edited_file.ec
+  ```
+  Flags `[REUSE] >= 0.85` and `[UNIFY] 0.77..0.85` with exact target `file:line`.
+- **Catch semantic contract regressions before commit (`ec drift`):**
+  ```sh
+  $EC drift --git HEAD path/to/file.ec
+  ```
+  Catches `[HIGH] PURITY_REGRESSION`, `[HIGH] N_PLUS_ONE_INTRODUCED`, `[BREAKING] API_REMOVED` / `ARITY_CHANGED`, and `[WARN] LOOP_DEPTH_INCREASED` in `< 1 ms`.
+- **Check smells & lint (`ec lint` + `defsmell` / `deodorant`):** `$EC lint <paths...>` statically flags N+1 Datalog reads inside loops/maps/reduces; combine with `ec verify` to catch memory/atom smells automatically.
+
+---
+
+## 4. Automatic Formal & Structural Guarantees (`ec verify`, `ec gate` & Stdlib Contracts)
+
+### Zero-Annotation Static Guarantees (`ec verify` & `ec gate`)
+Run automatic formal & structural checks on any file in `< 1 ms`:
+```sh
+# Report purity, unbox eligibility, Perceus borrow-params, dynamic-atom DoS & monotone-leak smells:
+$EC verify path/to/file.ec
+$EC verify --strict --json path/to/file.ec
+
+# ONE-COMMAND pre-commit quality gate (check + lint + verify + radar + drift + live run):
+$EC gate --git HEAD --run path/to/file.ec
+$EC gate --no-radar --run path/to/file.ec    # ultra-fast ~15 ms local gate
+```
+Automatically catches:
+- **`DYNAMIC_ATOM_INTERN`**: `(keyword x)` / `(symbol x)` called on non-literal dynamic input (unbounded atom-table leak risk—keep dynamic external keys as strings or validate against a finite allowlist).
+- **`MONOTONE_STATE_GROWTH`**: stateful `swap!` appending via `conj`/`assoc` without a visible eviction, `reset!`, or `count` bound.
+- **Purity & Perceus Borrow Summary**: shows which functions are proven `pure=true` and how many parameters are borrow-eligible (zero refcount overhead).
+
+### Expressing Rich Domain Guarantees Directly in Code
+- **`ec.verify` (`priv/std/ec/verify.ec`):**
+  - `(v/check-server-memory fields)` — derives theorem-backed `:max-heap-bytes` or rejects monotone `:A`-only state fields with a concrete witness.
+  - `(v/check-ifc rank-map labels edges)` — checks custom app-defined security lattices (e.g. `{:public 0 :pii 1 :secret 2 :signing-key 3}`) so PII/secrets never flow to public logs or error responses.
+  - `(v/check-qtt bindings max-eps-milli)` — verifies `{0, 1, :omega}` linearity and cumulative differential privacy $\epsilon$-budgets.
+  - `(v/verify-lens lens states)` — verifies Cambria bidirectional `v1 <-> v2` live-upgrade lenses (forward/backward round-trip + both invariants).
+- **`ec.choreography` (`priv/std/ec/choreography.ec`):** Write a multi-actor protocol once and call `(chor/project-all proto roles)` to generate deadlock-free, tag-consistent per-actor state machines by construction.
+- **`ec.dbsp` (`priv/std/ec/dbsp.ec`):** Maintain $O(|\Delta|)$ Z-Set incremental views that emit minimal UI patches directly on single-row inserts/retractions.
+- **`ec.ml` (`priv/std/ec/ml.ec`):** Statically check matrix shapes & peak VRAM bounds (`ml/check-matmul-vram`), differentiate with continuation-passing reverse-mode AD (`ml/linear-backward`), and gate model proposals behind a verifier (`ml/verify-proposal`).
+
+---
+
+## 5. Persistent Editor & AI Agent Server (`ec daemon` — HTTP + MCP JSON-RPC 2.0)
+
+Keep the full codebase index hot in memory once for sub-5 ms editor/LSP/MCP workflows:
 ```sh
 $EC daemon --port 7420 --index .enchant-cache/code.ecidx
 ```
-Available endpoints & MCP JSON-RPC 2.0 tools (`POST /mcp`):
-- `GET /health` — index status & RSS
-- `GET /ask?q=...&k=5&pure=0` · MCP `enchant_ask` — sub-5 ms natural-language code search
-- `GET /impact?fn=ns/name` · MCP `enchant_impact` — exact reverse call-graph blast radius
+Available HTTP endpoints & MCP JSON-RPC 2.0 tools (`POST /mcp`):
+- `GET /health` — index size & RSS
+- `GET /ask?q=...&k=5&pure=0` · MCP `enchant_ask` — natural-language + structural code search
+- `GET /impact?fn=ns/name` · MCP `enchant_impact` — exact reverse call-graph impact
 - `GET /radar?file=path&threshold=0.72` · MCP `enchant_radar` — live duplicate scan
-- `GET /probe?file=path&expr=...` · MCP `enchant_probe` — evaluate file or expression in < 10 ms with timing & purity stats
+- `GET /verify?file=path` · MCP `enchant_verify` — automatic static guarantees (purity, borrows, dynamic-atom & monotone-leak checks)
+- `GET /probe?file=path&expr=...` · MCP `enchant_probe` — evaluate file or expression in `< 10 ms` with timing, purity & FBIP stats
 - MCP `enchant_check` — fast syntax + ANF check
 
 Verify daemon health anytime with `$EC daemon --self-test`.
 
 ---
 
-## Practical Authoring Best Practices for Enchant Apps
+## Practical App Authoring Hygiene
 
-1. **Keep pure logic separate from I/O:** Isolate data transformations, formatting, validation, and queries from `ec.fs/*`, `ec.http/*`, `ec.net/*`, and `ec.store/*`. Pure functions stay trivial to probe with `ec probe`, automatically qualify for fast native execution, and are protected against accidental regressions by `ec gate --git HEAD`.
-2. **Use tagged tuples/vectors in `receive`:** Write `(receive [:reply ref val] ... [:DOWN r :process pid reason] ...)` instead of untagged wildcard matching. Tagged head keywords use the mailbox's O(1) tag index and stay fast even under thousands of queued messages.
-3. **Link & supervise concurrent actors properly:** Use `ec.proc/spawn-link` (or `erlang/spawn_link`), `ec.proc/link`, and `ec.proc/trap-exit` for OTP supervision semantics, `ec.proc/exit pid :kill` to preempt runaway loops cleanly, and `ec.proc/demonitor` to clean up temporary monitors in O(1).
-4. **Keep long-lived state bounded & keys safe:**
-   - Give every long-lived server queue/cache a clear size cap, eviction, or TTL so memory stays flat over weeks of uptime.
-   - Keep dynamic external keys (HTTP params, user IDs, JSON keys) as strings rather than converting untrusted input into dynamic atoms/keywords.
-   - Dispose temporary atoms cleanly when done (`ec.atom/dispose!`) if creating many short-lived atoms outside a realm boundary, and prefer `(swap! a (fn [cur] ...))` over closing over `a` inside its own value.
-5. **Use transactional edits (`dev.change`) for automated refactors:** When applying programmatic definition edits, prefer `dev.change` (`plan → preview → verify → authorize → apply → receipt`) paired with `ec gate --git HEAD --run`.
-
----
-
-## Hygiene Rules
-
-1. **Prefer `ec` (`enchant-native`) over cold BEAM `bl check` / `bl search` / `bl lint`** for daily navigation, probing, and pre-commit checks. Reserve BEAM VMs for OTP/Elixir-specific integration suites.
-2. **Pipe freely:** `ec` resets `SIGPIPE` to `SIG_DFL`, so piping into `head`, `grep`, or `jq` exits cleanly.
-3. **Never commit `.enchant-cache/`** — keep it in `.gitignore`.
-4. **File conventions:** Use `.ec` for source files and `.ec.org` / `.bl.org` with `#+begin_src enchant` for literate notebooks/journals (full compatibility with `.bl` preserved).
+1. **Separate pure logic from host I/O:** Keep transforms, queries, policies, and renderers pure so they remain trivially probable via `ec probe`, verifiable via `ec verify`, and regression-checked via `ec drift --git HEAD`.
+2. **Use tagged vectors/tuples in `receive`:** `(receive [:reply ref val] ... [:EXIT pid reason] ...)` uses the mailbox's O(1) tag index instead of scanning noise messages.
+3. **Supervise actors cleanly:** Use `ec.proc/spawn-link` (`erlang/spawn_link`), `ec.proc/link`, `ec.proc/trap-exit`, O(1) `ec.proc/demonitor`, `ec.proc/exit pid :kill` (preemptive), and `ec.proc/send-after` + `ec.proc/cancel-timer` (shared single-thread timer wheel—0 OS threads per timer).
+4. **Keep atoms acyclic & long-lived state bounded:** Prefer `(swap! a (fn [cur] ...))` over closing over `a`, dispose temporary atoms with `ec.atom/dispose!` when needed, and bound all long-lived caches/queues.
+5. **Repo hygiene:** Never commit `.enchant-cache/`; pipe `ec` output freely (`SIGPIPE` is reset to `SIG_DFL`); prefer `.ec` / `.ec.org` (or `.bl.org` when requested) with `#+begin_src enchant`.
