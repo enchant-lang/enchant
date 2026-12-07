@@ -1933,9 +1933,16 @@
     :else x))
 
 (defn- resolve-from-val [v elem-val]
-  (if (and (vector? v) (= 2 (count v)) (= "from" (str (first v))) (= "value" (str (second v))))
+  (cond
+    (and (vector? v) (= 2 (count v))
+         (or (= "from" (str (first v))) (= ":from" (str (first v))))
+         (or (= "value" (str (second v))) (= ":value" (str (second v)))))
     elem-val
-    v))
+    (map? v)
+    (reduce (fn [m [k val]] (assoc m k (resolve-from-val val elem-val))) {} (seq v))
+    (vector? v)
+    (mapv (fn [item] (resolve-from-val item elem-val)) v)
+    :else v))
 
 (defn- render-page-with-style [app-spec view-fn locals me route-ctx]
   (let [worlds-fn (:worlds app-spec)
@@ -1966,33 +1973,47 @@
        :style ""
        :style-html ""})))
 
+(defn- norm-op-str [x]
+  (let [s (str x)]
+    (if (ec.str/starts-with? s ":") (ec.str/subs s 1) s)))
+
 (defn- apply-event-term [intents term elem-val st]
-  (let [locals (:locals st)
-        op (when (vector? term) (str (first term)))]
+  (let [locals (:locals st)]
     (cond
-      (= op "assign")
-      (let [k (keyword (str (second term)))
-            v (resolve-from-val (nth term 2 nil) elem-val)]
-        (assoc st :locals (assoc locals k v)))
+      (and (vector? term) (seq term) (vector? (first term)))
+      (reduce (fn [acc sub] (apply-event-term intents sub elem-val acc)) st term)
 
-      (= op "intent")
-      (let [iname (keyword (str (second term)))
-            payload (keywordize-keys (nth term 2 {}))
-            ifn (get intents iname)
-            t0 (ec.time/monotonic-ns)]
-        (when ifn
-          (try (ifn {} payload (:me st)) (catch _ nil)))
-        (let [dt-ms (/ (- (ec.time/monotonic-ns) t0) 1000000.0)
-              next-spans (conj (or (:spans st) [])
-                               {:name (name iname) :ms (/ (int (* dt-ms 100.0)) 100.0)})]
-          (assoc st
-                 :last-intent {:name (name iname) :payload payload :ms (/ (int (* dt-ms 100.0)) 100.0)}
-                 :spans (if (> (count next-spans) 16) (vec (drop (- (count next-spans) 16) next-spans)) next-spans))))
+      (vector? term)
+      (let [op (norm-op-str (first term))]
+        (cond
+          (= op "assign")
+          (let [target (second term)
+                v (resolve-from-val (nth term 2 nil) elem-val)]
+            (if (vector? target)
+              (assoc st :locals (assoc-in locals (mapv #(keyword (norm-op-str %)) target) v))
+              (assoc st :locals (assoc locals (keyword (norm-op-str target)) v))))
 
-      (= op "batch")
-      (reduce (fn [acc sub] (apply-event-term intents sub elem-val acc))
-              st
-              (or (second term) []))
+          (= op "intent")
+          (let [iname (keyword (norm-op-str (second term)))
+                payload (resolve-from-val (keywordize-keys (nth term 2 {})) elem-val)
+                ifn (get intents iname)
+                t0 (ec.time/monotonic-ns)]
+            (when ifn
+              (try (ifn {} payload (:me st))
+                   (catch e (println "[ec.live] intent error" iname (Exception/message e)))))
+            (let [dt-ms (/ (- (ec.time/monotonic-ns) t0) 1000000.0)
+                  next-spans (conj (or (:spans st) [])
+                                   {:name (name iname) :ms (/ (int (* dt-ms 100.0)) 100.0)})]
+              (assoc st
+                     :last-intent {:name (name iname) :payload payload :ms (/ (int (* dt-ms 100.0)) 100.0)}
+                     :spans (if (> (count next-spans) 16) (vec (drop (- (count next-spans) 16) next-spans)) next-spans))))
+
+          (= op "batch")
+          (reduce (fn [acc sub] (apply-event-term intents sub elem-val acc))
+                  st
+                  (or (second term) []))
+
+          :else st))
 
       :else st)))
 
@@ -2044,7 +2065,9 @@
                        auth-info-fn (:auth-info app-spec)
                        auth-gate (when auth-info-fn (try (auth-info-fn me) (catch _ nil)))]
                    (web/upgrade conn
-                     {:init (fn [_ws] {:locals {} :me me :view (:view rmatch) :params (:params rmatch) :path route-path :query qparams :auth auth-gate})
+                     {:init (fn [_ws]
+                              (let [st {:locals {} :me me :view (:view rmatch) :params (:params rmatch) :path route-path :query qparams :auth auth-gate}]
+                                [:push [[:text (ec.json/encode ["hydrate" {:settlement true}])]] st]))
                       :handle-in
                       (fn [_op raw st]
                         (let [msg (try (ec.json/decode raw) (catch _ {}))]
@@ -2052,16 +2075,21 @@
                             (let [tag (str (first msg))]
                               (cond
                                 (= tag "ping") [:ok st]
+                                (= tag "settle")
+                                [:push [[:text (ec.json/encode ["settled" (second msg)])]] st]
                                 (= tag "remount")
                                 (let [rendered (render-page-with-style app-spec (:view st) (:locals st) (:me st)
-                                                                       {:params (:params st) :path (:path st) :query (:query st)})]
-                                  [:push :text (ec.json/encode ["mount" (:html rendered) {}]) st])
+                                                                       {:params (:params st) :path (:path st) :query (:query st)})
+                                      frames (cond-> []
+                                               (not (empty? (:style rendered))) (conj [:text (ec.json/encode ["style" (:style rendered)])])
+                                               true (conj [:text (ec.json/encode ["mount" (:html rendered) {:settlement true}])]))]
+                                  [:push frames st])
                                 (= tag "event")
                                 (let [term (second msg)
                                       edata (or (nth msg 2 {}) {})
                                       elem-val (if (map? edata) (or (get edata "value") (get edata :value) edata) edata)
                                       next-st
-                                      (if (and (vector? term) (= "navigate" (str (first term))))
+                                      (if (and (vector? term) (= "navigate" (norm-op-str (first term))))
                                         (let [target (str (or (second term) "/"))
                                               parts (ec.str/split target "?")
                                               tpath (first parts)
@@ -2077,8 +2105,11 @@
                                           (assoc st :path tpath :query tq :view (:view nm) :params (or (:params nm) {})))
                                         (apply-event-term intents term elem-val st))
                                       rendered (render-page-with-style app-spec (:view next-st) (:locals next-st) (:me next-st)
-                                                                       {:params (:params next-st) :path (:path next-st) :query (:query next-st)})]
-                                  [:push :text (ec.json/encode ["mount" (:html rendered) {}]) next-st])
+                                                                       {:params (:params next-st) :path (:path next-st) :query (:query next-st)})
+                                      frames (cond-> []
+                                               (not (empty? (:style rendered))) (conj [:text (ec.json/encode ["style" (:style rendered)])])
+                                               true (conj [:text (ec.json/encode ["mount" (:html rendered) {:settlement true}])]))]
+                                  [:push frames next-st])
                                 :else [:ok st]))
                             (let [kind (get msg "kind")
                                   next-st
