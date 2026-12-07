@@ -64,3 +64,25 @@
 
        :else
        {:error :unknown-transport :transport tr}))))
+
+(defn touch-realm-lru!
+  "Acquire a hardware MPK protection key for `realm-id` through the global
+   hardware MPK LRU multiplexer."
+  [realm-id]
+  (ec.mpk/lru-touch! realm-id))
+
+(defn lru-stats
+  "Inspect live hardware MPK LRU multiplexer hits, misses, and evictions."
+  []
+  (ec.mpk/lru-stats))
+
+(defn send-mpk-gpu!
+  "Transmit a float vector from a QTT-linear producer directly through a
+   CPU-`wrpkru`-SEALED host page into Vulkan GPU DMA via `VK_EXT_external_memory_host`
+   with zero staging `memcpy`!"
+  [src fn-name float-vec]
+  (let [route (plan-route src fn-name true)]
+    (if (not= (:transport route) :mpk-zero-copy)
+      {:ok false :reason :not-qtt-linear :route route}
+      (let [rep (ec.gpu/mpk-zero-copy-dma float-vec)]
+        (assoc rep :ok true :route route)))))

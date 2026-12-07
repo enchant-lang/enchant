@@ -10,6 +10,19 @@
 //!   - `read_ssbo`: partial or full GPU->CPU readback
 
 #[derive(Debug, Clone)]
+pub struct MpkGpuDmaReport {
+    pub available: bool,
+    pub hw_mpk: bool,
+    pub pkey: i32,
+    pub elem_count: usize,
+    pub byte_len: usize,
+    pub dma_us: f64,
+    pub exact_match: bool,
+    pub gpu_name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct VulkanCompileReport {
     pub available: bool,
     pub valid_spirv: bool,
@@ -26,7 +39,7 @@ pub struct VulkanCompileReport {
 
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 mod linux_vk {
-    use super::VulkanCompileReport;
+    use super::{MpkGpuDmaReport, VulkanCompileReport};
     use std::collections::HashMap;
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
     use std::sync::{Mutex, OnceLock};
@@ -59,6 +72,13 @@ mod linux_vk {
     const VK_BUFFER_USAGE_TRANSFER_SRC_BIT: u32 = 0x0000_0001;
     const VK_BUFFER_USAGE_TRANSFER_DST_BIT: u32 = 0x0000_0002;
     const VK_BUFFER_USAGE_STORAGE_BUFFER_BIT: u32 = 0x0000_0020;
+    const VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT: u32 = 0x0000_0100;
+    const VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT: u32 = 0x0000_0002;
+    const VK_ACCESS_INDIRECT_COMMAND_READ_BIT: u32 = 0x0000_0001;
+    const VK_STYPE_EXTERNAL_MEMORY_BUFFER_CI: u32 = 1000072000;
+    const VK_STYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT: u32 = 1000178000;
+    const VK_STYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT: u32 = 1000178001;
+    const VK_EXT_MEM_HANDLE_HOST_ALLOC_BIT: u32 = 0x0000_0080;
     const VK_MEM_PROP_DEVICE_LOCAL_BIT: u32 = 0x0000_0001;
     const VK_MEM_PROP_HOST_VISIBLE_BIT: u32 = 0x0000_0002;
     const VK_MEM_PROP_HOST_COHERENT_BIT: u32 = 0x0000_0004;
@@ -213,6 +233,16 @@ mod linux_vk {
     }
     #[repr(C)]
     struct VkFenceCreateInfo { s_type: u32, p_next: *const c_void, flags: u32 }
+    #[repr(C)]
+    struct VkDispatchIndirectCommand { x: u32, y: u32, z: u32 }
+    #[repr(C)]
+    struct VkExtensionProperties { ext_name: [c_char; 256], spec_ver: u32 }
+    #[repr(C)]
+    struct VkExternalMemoryBufferCreateInfo { s_type: u32, p_next: *const c_void, handle_types: u32 }
+    #[repr(C)]
+    struct VkMemoryHostPointerPropertiesEXT { s_type: u32, p_next: *mut c_void, memory_type_bits: u32 }
+    #[repr(C)]
+    struct VkImportMemoryHostPointerInfoEXT { s_type: u32, p_next: *const c_void, handle_type: u32, p_host_pointer: *mut c_void }
 
     fn read_vm_rss_mb() -> f64 {
         if let Ok(s) = std::fs::read_to_string("/proc/self/status") {
@@ -309,6 +339,7 @@ mod linux_vk {
         cmd_bind_pipe: extern "C" fn(VkCommandBuffer, u32, VkPipeline),
         cmd_bind_ds: extern "C" fn(VkCommandBuffer, u32, VkPipelineLayout, u32, u32, *const VkDescriptorSet, u32, *const u32),
         cmd_dispatch: extern "C" fn(VkCommandBuffer, u32, u32, u32),
+        cmd_dispatch_indirect: extern "C" fn(VkCommandBuffer, VkBuffer, u64),
         q_submit: extern "C" fn(VkQueue, u32, *const VkSubmitInfo, VkFence) -> i32,
         wait_fences: extern "C" fn(VkDevice, u32, *const VkFence, u32, u64) -> i32,
         reset_fences: extern "C" fn(VkDevice, u32, *const VkFence) -> i32,
@@ -342,6 +373,11 @@ mod linux_vk {
         cmd_buf: VkCommandBuffer,
         desc_pool: VkDescriptorPool,
         fence: VkFence,
+        ind_buf: VkBuffer,
+        ind_mem: VkDeviceMemory,
+        ind_ptr: *mut c_void,
+        has_ext_host: bool,
+        get_host_ptr_props: Option<extern "C" fn(VkDevice, u32, *const c_void, *mut VkMemoryHostPointerPropertiesEXT) -> i32>,
         fns: VkFns,
         next_buf_id: u64,
         buffers: HashMap<u64, SsboEntry>,
@@ -401,6 +437,7 @@ mod linux_vk {
                     cmd_bind_pipe: load_sym(lib, "vkCmdBindPipeline").ok_or("missing vkCmdBindPipeline")?,
                     cmd_bind_ds: load_sym(lib, "vkCmdBindDescriptorSets").ok_or("missing vkCmdBindDescriptorSets")?,
                     cmd_dispatch: load_sym(lib, "vkCmdDispatch").ok_or("missing vkCmdDispatch")?,
+                    cmd_dispatch_indirect: load_sym(lib, "vkCmdDispatchIndirect").ok_or("missing vkCmdDispatchIndirect")?,
                     q_submit: load_sym(lib, "vkQueueSubmit").ok_or("missing vkQueueSubmit")?,
                     wait_fences: load_sym(lib, "vkWaitForFences").ok_or("missing vkWaitForFences")?,
                     reset_fences: load_sym(lib, "vkResetFences").ok_or("missing vkResetFences")?,
@@ -452,14 +489,44 @@ mod linux_vk {
                     s_type: VK_STYPE_DEV_QUEUE_CI, p_next: std::ptr::null(), flags: 0,
                     queue_family_index: qf_idx, queue_count: 1, p_priorities: &prio,
                 };
+                let enum_exts: Option<extern "C" fn(VkPhysicalDevice, *const c_char, *mut u32, *mut VkExtensionProperties) -> i32> =
+                    load_sym(lib, "vkEnumerateDeviceExtensionProperties");
+                let mut has_ext_host = false;
+                if let Some(f_ext) = enum_exts {
+                    let mut next = 0u32;
+                    if f_ext(phys, std::ptr::null(), &mut next, std::ptr::null_mut()) == 0 && next > 0 {
+                        let mut exts: Vec<VkExtensionProperties> = (0..next).map(|_| std::mem::zeroed()).collect();
+                        if f_ext(phys, std::ptr::null(), &mut next, exts.as_mut_ptr()) == 0 {
+                            has_ext_host = exts.iter().any(|e| {
+                                CStr::from_ptr(e.ext_name.as_ptr()).to_string_lossy() == "VK_EXT_external_memory_host"
+                            });
+                        }
+                    }
+                }
+                let ext_host_c = CString::new("VK_EXT_external_memory_host").unwrap();
+                let ext_host_ptr = ext_host_c.as_ptr();
                 let dev_ci = VkDeviceCreateInfo {
                     s_type: VK_STYPE_DEV_CI, p_next: std::ptr::null(), flags: 0, q_cnt: 1, p_qs: &q_ci,
-                    l_cnt: 0, pp_l: std::ptr::null(), e_cnt: 0, pp_e: std::ptr::null(), p_feat: std::ptr::null(),
+                    l_cnt: 0, pp_l: std::ptr::null(),
+                    e_cnt: if has_ext_host { 1 } else { 0 },
+                    pp_e: if has_ext_host { &ext_host_ptr } else { std::ptr::null() },
+                    p_feat: std::ptr::null(),
                 };
                 let mut dev: VkDevice = std::ptr::null_mut();
                 if create_dev(phys, &dev_ci, std::ptr::null(), &mut dev) != 0 || dev.is_null() {
                     return Err("vkCreateDevice failed".into());
                 }
+                let get_dev_proc: Option<extern "C" fn(VkDevice, *const c_char) -> *mut c_void> =
+                    load_sym(lib, "vkGetDeviceProcAddr");
+                let get_host_ptr_props = if has_ext_host {
+                    get_dev_proc.and_then(|gdp| {
+                        let fn_c = CString::new("vkGetMemoryHostPointerPropertiesEXT").unwrap();
+                        let p = gdp(dev, fn_c.as_ptr());
+                        if p.is_null() { None } else { Some(std::mem::transmute(p)) }
+                    })
+                } else {
+                    None
+                };
                 let mut queue: VkQueue = std::ptr::null_mut();
                 get_queue(dev, qf_idx, 0, &mut queue);
 
@@ -496,6 +563,38 @@ mod linux_vk {
                     return Err("vkCreateFence failed".into());
                 }
 
+                // Allocate persistent 16-byte HOST_VISIBLE indirect dispatch command buffer
+                let ind_bci = VkBufferCreateInfo {
+                    s_type: VK_STYPE_BUFFER_CI, p_next: std::ptr::null(), flags: 0,
+                    size: 16, usage: VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                    sharing_mode: 0, qf_cnt: 0, p_qfs: std::ptr::null(),
+                };
+                let mut ind_buf: VkBuffer = 0;
+                if (fns.create_buf)(dev, &ind_bci, std::ptr::null(), &mut ind_buf) != 0 {
+                    return Err("vkCreateBuffer indirect failed".into());
+                }
+                let mut ind_req = VkMemoryRequirements::default();
+                (fns.get_buf_req)(dev, ind_buf, &mut ind_req);
+                let host_flags = VK_MEM_PROP_HOST_VISIBLE_BIT | VK_MEM_PROP_HOST_COHERENT_BIT;
+                let ind_mt = (0..mem_props.memory_type_count)
+                    .find(|&i| (ind_req.memory_type_bits & (1 << i)) != 0
+                        && (mem_props.memory_types[i as usize].property_flags & host_flags) == host_flags)
+                    .ok_or("no host memory type for indirect buffer")?;
+                let mut ind_mem: VkDeviceMemory = 0;
+                if (fns.alloc_mem)(dev, &VkMemoryAllocateInfo {
+                    s_type: VK_STYPE_MEM_ALLOC_INFO, p_next: std::ptr::null(),
+                    allocation_size: ind_req.size, memory_type_index: ind_mt,
+                }, std::ptr::null(), &mut ind_mem) != 0 {
+                    return Err("vkAllocateMemory indirect failed".into());
+                }
+                if (fns.bind_buf)(dev, ind_buf, ind_mem, 0) != 0 {
+                    return Err("vkBindBufferMemory indirect failed".into());
+                }
+                let mut ind_ptr: *mut c_void = std::ptr::null_mut();
+                if (fns.map_mem)(dev, ind_mem, 0, 16, 0, &mut ind_ptr) != 0 {
+                    return Err("vkMapMemory indirect failed".into());
+                }
+
                 Ok(Self {
                     _lib: lib,
                     lib_path,
@@ -508,6 +607,11 @@ mod linux_vk {
                     cmd_buf,
                     desc_pool,
                     fence,
+                    ind_buf,
+                    ind_mem,
+                    ind_ptr,
+                    has_ext_host: has_ext_host && get_host_ptr_props.is_some(),
+                    get_host_ptr_props,
                     fns,
                     next_buf_id: 1,
                     buffers: HashMap::new(),
@@ -667,7 +771,207 @@ mod linux_vk {
             Ok(())
         }
 
-        fn dispatch_compute(&mut self, spv_bytes: &[u8], bindings: &[u64], groups_x: u32) -> Result<f64, String> {
+        fn alloc_u32_ssbo(&mut self, data: &[u32]) -> Result<u64, String> {
+            let elem_count = data.len().max(1);
+            let byte_len = (elem_count * 4) as u64;
+            let host_flags = VK_MEM_PROP_HOST_VISIBLE_BIT | VK_MEM_PROP_HOST_COHERENT_BIT;
+            let (dev_buf, dev_mem) = self.create_raw_buf(
+                byte_len,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_MEM_PROP_DEVICE_LOCAL_BIT,
+            )?;
+            let (stg_buf, stg_mem) = self.create_raw_buf(
+                byte_len,
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                host_flags,
+            )?;
+            let mut stg_ptr: *mut c_void = std::ptr::null_mut();
+            if (self.fns.map_mem)(self.dev, stg_mem, 0, byte_len, 0, &mut stg_ptr) != 0 {
+                return Err("vkMapMemory u32 failed".into());
+            }
+            if !data.is_empty() {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), stg_ptr as *mut u32, data.len());
+                }
+                self.submit_copy(stg_buf, dev_buf, VkBufferCopy { src_offset: 0, dst_offset: 0, size: byte_len })?;
+            }
+            let id = self.next_buf_id;
+            self.next_buf_id += 1;
+            self.buffers.insert(id, SsboEntry { dev_buf, dev_mem, stg_buf, stg_mem, stg_ptr, byte_len, elem_count });
+            Ok(id)
+        }
+
+        fn patch_u32_ssbo(&mut self, id: u64, offset_elems: usize, data: &[u32]) -> Result<f64, String> {
+            let ent = self.buffers.get(&id).ok_or_else(|| format!("unknown u32 SSBO {}", id))?;
+            if offset_elems + data.len() > ent.elem_count {
+                return Err("patch_u32_ssbo out of bounds".into());
+            }
+            if data.is_empty() {
+                return Ok(0.0);
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), (ent.stg_ptr as *mut u32).add(offset_elems), data.len());
+            }
+            let byte_off = (offset_elems * 4) as u64;
+            let byte_sz = (data.len() * 4) as u64;
+            self.submit_copy(ent.stg_buf, ent.dev_buf, VkBufferCopy { src_offset: byte_off, dst_offset: byte_off, size: byte_sz })
+        }
+
+        fn patch_scattered_ssbo(&mut self, id: u64, pairs: &[(usize, f32)]) -> Result<f64, String> {
+            let ent = self.buffers.get(&id).ok_or_else(|| format!("unknown SSBO {}", id))?;
+            if pairs.is_empty() {
+                return Ok(0.0);
+            }
+            let mut copies = Vec::with_capacity(pairs.len());
+            for &(idx, val) in pairs {
+                if idx >= ent.elem_count {
+                    return Err(format!("patch_scattered index {} out of bounds {}", idx, ent.elem_count));
+                }
+                unsafe {
+                    *(ent.stg_ptr as *mut f32).add(idx) = val;
+                }
+                let off = (idx * 4) as u64;
+                copies.push(VkBufferCopy { src_offset: off, dst_offset: off, size: 4 });
+            }
+            let t0 = Instant::now();
+            (self.fns.reset_cmdp)(self.dev, self.cmd_pool, 0);
+            (self.fns.reset_fences)(self.dev, 1, &self.fence);
+            let bi = VkCommandBufferBeginInfo {
+                s_type: VK_STYPE_CMD_BUF_BEGIN_INFO, p_next: std::ptr::null(),
+                flags: VK_CMD_BUF_USAGE_ONE_TIME_SUBMIT_BIT, p_inh: std::ptr::null(),
+            };
+            (self.fns.begin_cmd)(self.cmd_buf, &bi);
+            (self.fns.cmd_copy)(self.cmd_buf, ent.stg_buf, ent.dev_buf, copies.len() as u32, copies.as_ptr());
+            (self.fns.end_cmd)(self.cmd_buf);
+            let si = VkSubmitInfo {
+                s_type: VK_STYPE_SUBMIT_INFO, p_next: std::ptr::null(),
+                wait_cnt: 0, p_wait: std::ptr::null(), p_wait_stage: std::ptr::null(),
+                cmd_cnt: 1, p_cmds: &self.cmd_buf, sig_cnt: 0, p_sig: std::ptr::null(),
+            };
+            if (self.fns.q_submit)(self.queue, 1, &si, self.fence) != 0 {
+                return Err("vkQueueSubmit scattered copy failed".into());
+            }
+            (self.fns.wait_fences)(self.dev, 1, &self.fence, 1, u64::MAX);
+            Ok(t0.elapsed().as_secs_f64() * 1e6)
+        }
+
+        fn mpk_zero_copy_gpu_dma(&mut self, data: &[f32]) -> Result<MpkGpuDmaReport, String> {
+            let gpu_name = self.gpus.first().cloned().unwrap_or_default();
+            if !self.has_ext_host {
+                return Ok(MpkGpuDmaReport {
+                    available: false, hw_mpk: false, pkey: -1,
+                    elem_count: data.len(), byte_len: data.len() * 4,
+                    dma_us: 0.0, exact_match: false, gpu_name,
+                    reason: "VK_EXT_external_memory_host not supported".into(),
+                });
+            }
+            let get_hp = self.get_host_ptr_props.unwrap();
+            let raw_bytes = (data.len().max(1) * 4) as usize;
+            let page_len = ((raw_bytes + 4095) / 4096) * 4096;
+            let mut mpk_region = crate::runtime::mpk::MpkRealmRegion::allocate(page_len)?;
+            let pkey_opt = mpk_region.pkey_id();
+            let hw_mpk = pkey_opt.is_some();
+            let pkey = pkey_opt.unwrap_or(-1);
+
+            // Populate & pin MPK host page into Vulkan while owning realm has its PKRU open
+            // (Linux get_user_pages checks PKRU at pin time!). The moment `with_access` returns,
+            // hardware `wrpkru` SEALS the page against ALL other CPU realms while GPU DMA runs!
+            let (imp_buf, imp_mem): (VkBuffer, VkDeviceMemory) = mpk_region.with_access(|buf| -> Result<(VkBuffer, VkDeviceMemory), String> {
+                if !data.is_empty() {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, buf.as_mut_ptr(), data.len() * 4);
+                    }
+                }
+                let host_ptr = buf.as_mut_ptr() as *mut c_void;
+                let mut hprops = VkMemoryHostPointerPropertiesEXT {
+                    s_type: VK_STYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
+                    p_next: std::ptr::null_mut(),
+                    memory_type_bits: 0,
+                };
+                let rc_hp = get_hp(self.dev, VK_EXT_MEM_HANDLE_HOST_ALLOC_BIT, host_ptr, &mut hprops);
+                if rc_hp != 0 {
+                    return Err(format!("vkGetMemoryHostPointerPropertiesEXT rc={}", rc_hp));
+                }
+                let ext_bci = VkExternalMemoryBufferCreateInfo {
+                    s_type: VK_STYPE_EXTERNAL_MEMORY_BUFFER_CI,
+                    p_next: std::ptr::null(),
+                    handle_types: VK_EXT_MEM_HANDLE_HOST_ALLOC_BIT,
+                };
+                let bci = VkBufferCreateInfo {
+                    s_type: VK_STYPE_BUFFER_CI,
+                    p_next: &ext_bci as *const _ as *const c_void,
+                    flags: 0,
+                    size: page_len as u64,
+                    usage: VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    sharing_mode: 0, qf_cnt: 0, p_qfs: std::ptr::null(),
+                };
+                let mut imp_buf: VkBuffer = 0;
+                if (self.fns.create_buf)(self.dev, &bci, std::ptr::null(), &mut imp_buf) != 0 {
+                    return Err("vkCreateBuffer imported MPK failed".into());
+                }
+                let mut req = VkMemoryRequirements::default();
+                (self.fns.get_buf_req)(self.dev, imp_buf, &mut req);
+                let usable = req.memory_type_bits & hprops.memory_type_bits;
+                let mt = (0..self.mem_props.memory_type_count)
+                    .find(|&i| (usable & (1 << i)) != 0)
+                    .ok_or("no matching imported MPK host memory type")?;
+                let imp_info = VkImportMemoryHostPointerInfoEXT {
+                    s_type: VK_STYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+                    p_next: std::ptr::null(),
+                    handle_type: VK_EXT_MEM_HANDLE_HOST_ALLOC_BIT,
+                    p_host_pointer: host_ptr,
+                };
+                let mut imp_mem: VkDeviceMemory = 0;
+                let rc_am = (self.fns.alloc_mem)(self.dev, &VkMemoryAllocateInfo {
+                    s_type: VK_STYPE_MEM_ALLOC_INFO,
+                    p_next: &imp_info as *const _ as *const c_void,
+                    allocation_size: req.size,
+                    memory_type_index: mt,
+                }, std::ptr::null(), &mut imp_mem);
+                if rc_am != 0 {
+                    (self.fns.destroy_buf)(self.dev, imp_buf, std::ptr::null());
+                    return Err(format!("vkAllocateMemory imported MPK rc={}", rc_am));
+                }
+                (self.fns.bind_buf)(self.dev, imp_buf, imp_mem, 0);
+                Ok((imp_buf, imp_mem))
+            })?;
+
+            // Page is NOW CPU-PKRU-SEALED (`wrpkru` restored)!
+            // Execute GPU DMA reading directly from the CPU-SEALED host page with ZERO staging memcpy!
+            let host_flags = VK_MEM_PROP_HOST_VISIBLE_BIT | VK_MEM_PROP_HOST_COHERENT_BIT;
+            let (dst_buf, dst_mem) = self.create_raw_buf(page_len as u64, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host_flags)?;
+            let dma_us = self.submit_copy(imp_buf, dst_buf, VkBufferCopy { src_offset: 0, dst_offset: 0, size: page_len as u64 })?;
+
+            let mut p_dst: *mut c_void = std::ptr::null_mut();
+            let exact_match = if (self.fns.map_mem)(self.dev, dst_mem, 0, page_len as u64, 0, &mut p_dst) == 0 {
+                let got = unsafe { std::slice::from_raw_parts(p_dst as *const f32, data.len()) };
+                let ok = got.iter().zip(data.iter()).all(|(a, b)| (a - b).abs() < 1e-5);
+                (self.fns.unmap_mem)(self.dev, dst_mem);
+                ok
+            } else {
+                false
+            };
+
+            (self.fns.destroy_buf)(self.dev, imp_buf, std::ptr::null());
+            (self.fns.free_mem)(self.dev, imp_mem, std::ptr::null());
+            (self.fns.destroy_buf)(self.dev, dst_buf, std::ptr::null());
+            (self.fns.free_mem)(self.dev, dst_mem, std::ptr::null());
+            drop(mpk_region);
+
+            Ok(MpkGpuDmaReport {
+                available: true,
+                hw_mpk,
+                pkey,
+                elem_count: data.len(),
+                byte_len: data.len() * 4,
+                dma_us,
+                exact_match,
+                gpu_name,
+                reason: "VK_SUCCESS".into(),
+            })
+        }
+
+        fn dispatch_compute_inner(&mut self, spv_bytes: &[u8], bindings: &[u64], groups_x: u32, indirect: bool) -> Result<f64, String> {
             if spv_bytes.len() < 20 || spv_bytes.len() % 4 != 0 {
                 return Err("invalid SPIR-V byte length".into());
             }
@@ -782,7 +1086,27 @@ mod linux_vk {
             );
             (self.fns.cmd_bind_pipe)(self.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, cp.pipeline);
             (self.fns.cmd_bind_ds)(self.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, cp.layout, 0, 1, &ds, 0, std::ptr::null());
-            (self.fns.cmd_dispatch)(self.cmd_buf, groups_x.max(1), 1, 1);
+            if indirect {
+                unsafe {
+                    *(self.ind_ptr as *mut VkDispatchIndirectCommand) = VkDispatchIndirectCommand {
+                        x: groups_x.max(1), y: 1, z: 1,
+                    };
+                }
+                let bar_ind = VkMemoryBarrier {
+                    s_type: VK_STYPE_MEMORY_BARRIER, p_next: std::ptr::null(),
+                    src_access: VK_ACCESS_TRANSFER_WRITE_BIT,
+                    dst_access: VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+                };
+                (self.fns.cmd_barrier)(
+                    self.cmd_buf,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                    0, 1, &bar_ind, 0, std::ptr::null(), 0, std::ptr::null(),
+                );
+                (self.fns.cmd_dispatch_indirect)(self.cmd_buf, self.ind_buf, 0);
+            } else {
+                (self.fns.cmd_dispatch)(self.cmd_buf, groups_x.max(1), 1, 1);
+            }
             let bar2 = VkMemoryBarrier {
                 s_type: VK_STYPE_MEMORY_BARRIER, p_next: std::ptr::null(),
                 src_access: VK_ACCESS_SHADER_WRITE_BIT, dst_access: VK_ACCESS_TRANSFER_READ_BIT,
@@ -809,6 +1133,14 @@ mod linux_vk {
                 return Err(format!("vkQueueSubmit compute failed rc={}", rc_q));
             }
             Ok(elapsed_us)
+        }
+
+        fn dispatch_compute(&mut self, spv_bytes: &[u8], bindings: &[u64], groups_x: u32) -> Result<f64, String> {
+            self.dispatch_compute_inner(spv_bytes, bindings, groups_x, false)
+        }
+
+        fn dispatch_indirect(&mut self, spv_bytes: &[u8], bindings: &[u64], groups_x: u32) -> Result<f64, String> {
+            self.dispatch_compute_inner(spv_bytes, bindings, groups_x, true)
         }
     }
 
@@ -882,6 +1214,28 @@ mod linux_vk {
 
     pub fn alloc_ssbo(data: &[f32]) -> Result<u64, String> {
         with_engine(|eng| eng.alloc_ssbo(data))
+    }
+    pub fn alloc_u32_ssbo(data: &[u32]) -> Result<u64, String> {
+        with_engine(|eng| eng.alloc_u32_ssbo(data))
+    }
+    pub fn patch_u32_ssbo(id: u64, offset_elems: usize, data: &[u32]) -> Result<f64, String> {
+        with_engine(|eng| eng.patch_u32_ssbo(id, offset_elems, data))
+    }
+    pub fn patch_scattered_ssbo(id: u64, pairs: &[(usize, f32)]) -> Result<f64, String> {
+        with_engine(|eng| eng.patch_scattered_ssbo(id, pairs))
+    }
+    pub fn dispatch_indirect(spv_bytes: &[u8], bindings: &[u64], groups_x: u32) -> Result<f64, String> {
+        with_engine(|eng| eng.dispatch_indirect(spv_bytes, bindings, groups_x))
+    }
+    pub fn mpk_zero_copy_gpu_dma(data: &[f32]) -> Result<MpkGpuDmaReport, String> {
+        match with_engine(|eng| eng.mpk_zero_copy_gpu_dma(data)) {
+            Ok(r) => Ok(r),
+            Err(reason) => Ok(MpkGpuDmaReport {
+                available: false, hw_mpk: false, pkey: -1,
+                elem_count: data.len(), byte_len: data.len() * 4,
+                dma_us: 0.0, exact_match: false, gpu_name: String::new(), reason,
+            }),
+        }
     }
     pub fn patch_ssbo(id: u64, offset_elems: usize, data: &[f32]) -> Result<f64, String> {
         with_engine(|eng| eng.patch_ssbo(id, offset_elems, data))
@@ -962,4 +1316,46 @@ pub fn gpu_info() -> (bool, Vec<String>) {
     { linux_vk::gpu_info() }
     #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
     { (false, Vec::new()) }
+}
+
+pub fn alloc_u32_ssbo(data: &[u32]) -> Result<u64, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::alloc_u32_ssbo(data) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = data; Err("Vulkan compute unavailable".into()) }
+}
+
+pub fn patch_u32_ssbo(id: u64, offset_elems: usize, data: &[u32]) -> Result<f64, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::patch_u32_ssbo(id, offset_elems, data) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = (id, offset_elems, data); Err("Vulkan compute unavailable".into()) }
+}
+
+pub fn patch_scattered_ssbo(id: u64, pairs: &[(usize, f32)]) -> Result<f64, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::patch_scattered_ssbo(id, pairs) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = (id, pairs); Err("Vulkan compute unavailable".into()) }
+}
+
+pub fn dispatch_indirect(spv_bytes: &[u8], bindings: &[u64], groups_x: u32) -> Result<f64, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::dispatch_indirect(spv_bytes, bindings, groups_x) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = (spv_bytes, bindings, groups_x); Err("Vulkan compute unavailable".into()) }
+}
+
+pub fn mpk_zero_copy_gpu_dma(data: &[f32]) -> Result<MpkGpuDmaReport, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::mpk_zero_copy_gpu_dma(data) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    {
+        Ok(MpkGpuDmaReport {
+            available: false, hw_mpk: false, pkey: -1,
+            elem_count: data.len(), byte_len: data.len() * 4,
+            dma_us: 0.0, exact_match: false, gpu_name: String::new(),
+            reason: "unsupported platform".into(),
+        })
+    }
 }

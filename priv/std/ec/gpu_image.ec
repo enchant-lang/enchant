@@ -195,3 +195,49 @@
       (ec.gpu/free-ssbo! (:out ss))))
   (reset! (:memo mirror) {})
   :destroyed)
+
+(defn patch-dirty-indirect!
+  "True O(|Delta|) GPU DBSP update for scattered `[index new-val]` pairs:
+   1. Patches ONLY the changed 4-byte floats in `DEVICE_LOCAL` VRAM via `ec.gpu/patch-scattered!`
+   2. Uploads the compact dirty-index list to a u32 SSBO (padded to multiple of 64)
+   3. Dispatches ONLY `ceil(|Delta| / 64)` workgroups via `ec.gpu/dispatch-indirect!`
+      using `ec.spirv/emit-dirty-ssbo-kernel` — zero full-buffer compute!"
+  [mirror pairs]
+  (let [cnt     (count pairs)
+        txr     (img/transact @(:image mirror) [[:add :sim/dirty :count cnt]])
+        _       (reset! (:image mirror) (:image txr))
+        _       (swap! (:cpu-buf mirror)
+                       (fn [buf]
+                         (reduce (fn [b p] (assoc b (first p) (second p))) buf pairs)))
+        w       (img/as-of @(:image mirror) (:tx-id txr))
+        scale   (or (get-in w [:sim/params :scale]) 1.0)
+        bias    (or (get-in w [:sim/params :bias]) 0.0)]
+    (if (not (:gpu? mirror))
+      {:tx (:tx-id txr) :dirty-count cnt :groups 0 :gpu? false :dma-us 0.0 :dispatch-us 0.0}
+      (let [ss      (:ssbos mirror)
+            groups  (max 1 (quot (+ cnt 63) 64))
+            padded  (* groups 64)
+            idxs    (mapv first pairs)
+            last-i  (if (empty? idxs) 0 (nth idxs (- (count idxs) 1)))
+            full-id (loop [acc idxs]
+                      (if (< (count acc) padded)
+                        (recur (conj acc last-i))
+                        acc))
+            sh-d    (spirv/emit-dirty-ssbo-kernel 64)
+            dma-us  (ec.gpu/patch-scattered! (:in ss) pairs)
+            _       (ec.gpu/patch-ssbo! (:params ss) 0 [scale bias])
+            d-buf   (ec.gpu/alloc-u32-ssbo full-id)
+            disp-us (try
+                      (ec.gpu/dispatch-indirect!
+                        (:bytes sh-d)
+                        [(:in ss) (:params ss) (:out ss) d-buf]
+                        groups)
+                      (finally
+                        (ec.gpu/free-ssbo! d-buf)))]
+        (swap! (:dispatches mirror) inc)
+        {:tx          (:tx-id txr)
+         :dirty-count cnt
+         :groups      groups
+         :gpu?        true
+         :dma-us      dma-us
+         :dispatch-us disp-us}))))

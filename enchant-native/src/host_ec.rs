@@ -5479,6 +5479,112 @@ pub fn dispatch_ec_native(
             let fs = crate::runtime::vulkan_compute::read_ssbo(id, off, cnt)?;
             Value::vec(fs.into_iter().map(|f| Value::float(f as f64)).collect())
         }
+        "ec.gpu/alloc-u32-ssbo" => {
+            let v = args.first().ok_or("ec.gpu/alloc-u32-ssbo expects int vector")?;
+            let items = match v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/alloc-u32-ssbo expects a vector".into()),
+            };
+            let mut vals = Vec::with_capacity(items.len());
+            for x in items {
+                vals.push(x.as_int().unwrap_or(0).max(0) as u32);
+            }
+            Value::int(crate::runtime::vulkan_compute::alloc_u32_ssbo(&vals)? as i64)
+        }
+        "ec.gpu/patch-u32-ssbo!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-u32-ssbo! expects handle")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).ok_or("ec.gpu/patch-u32-ssbo! expects offset")? as usize;
+            let v = args.get(2).ok_or("ec.gpu/patch-u32-ssbo! expects int vector")?;
+            let items = match v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/patch-u32-ssbo! expects a vector".into()),
+            };
+            let mut vals = Vec::with_capacity(items.len());
+            for x in items {
+                vals.push(x.as_int().unwrap_or(0).max(0) as u32);
+            }
+            Value::float(crate::runtime::vulkan_compute::patch_u32_ssbo(id, off, &vals)?)
+        }
+        "ec.gpu/patch-scattered!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-scattered! expects handle")? as u64;
+            let v = args.get(1).ok_or("ec.gpu/patch-scattered! expects vector of [idx val] pairs")?;
+            let items = match v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/patch-scattered! expects a vector".into()),
+            };
+            let mut pairs = Vec::with_capacity(items.len());
+            for pval in items {
+                if let Some(HeapPayload::Vec(pair)) = pval.as_heap().map(|h| &h.payload) {
+                    if pair.len() >= 2 {
+                        let idx = pair[0].as_int().unwrap_or(0).max(0) as usize;
+                        let fv = pair[1].as_float().or_else(|| pair[1].as_int().map(|i| i as f64)).unwrap_or(0.0) as f32;
+                        pairs.push((idx, fv));
+                    }
+                }
+            }
+            Value::float(crate::runtime::vulkan_compute::patch_scattered_ssbo(id, &pairs)?)
+        }
+        "ec.gpu/dispatch-indirect!" => {
+            let raw = args.first().ok_or("ec.gpu/dispatch-indirect! expects SPIR-V bytes")?;
+            let spv_bytes: Vec<u8> = match raw.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Bytes { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
+                Some(HeapPayload::Str { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
+                _ => return Err("ec.gpu/dispatch-indirect! expects SPIR-V byte buffer".into()),
+            };
+            let binds_v = args.get(1).ok_or("ec.gpu/dispatch-indirect! expects bindings vector")?;
+            let binds_items = match binds_v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/dispatch-indirect! bindings must be a vector".into()),
+            };
+            let mut binds = Vec::with_capacity(binds_items.len());
+            for b in binds_items {
+                binds.push(b.as_int().ok_or("ec.gpu/dispatch-indirect! binding must be int")? as u64);
+            }
+            let gx = args.get(2).and_then(|v| v.as_int()).unwrap_or(1).max(1) as u32;
+            Value::float(crate::runtime::vulkan_compute::dispatch_indirect(&spv_bytes, &binds, gx)?)
+        }
+        "ec.gpu/mpk-zero-copy-dma" => {
+            let v = args.first().ok_or("ec.gpu/mpk-zero-copy-dma expects numeric vector")?;
+            let items = match v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/mpk-zero-copy-dma expects a vector".into()),
+            };
+            let mut floats = Vec::with_capacity(items.len());
+            for x in items {
+                floats.push(x.as_float().or_else(|| x.as_int().map(|i| i as f64)).unwrap_or(0.0) as f32);
+            }
+            let rep = crate::runtime::vulkan_compute::mpk_zero_copy_gpu_dma(&floats)?;
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("available"), Value::bool(rep.available));
+            m = m.map_assoc(Value::keyword("hw-mpk"), Value::bool(rep.hw_mpk));
+            m = m.map_assoc(Value::keyword("pkey"), Value::int(rep.pkey as i64));
+            m = m.map_assoc(Value::keyword("elem-count"), Value::int(rep.elem_count as i64));
+            m = m.map_assoc(Value::keyword("byte-len"), Value::int(rep.byte_len as i64));
+            m = m.map_assoc(Value::keyword("dma-us"), Value::float(rep.dma_us));
+            m = m.map_assoc(Value::keyword("exact-match"), Value::bool(rep.exact_match));
+            m = m.map_assoc(Value::keyword("gpu"), Value::string(&rep.gpu_name));
+            m = m.map_assoc(Value::keyword("reason"), Value::string(&rep.reason));
+            m
+        }
+        "ec.mpk/lru-touch!" => {
+            let rid = args.first().and_then(|v| v.as_int()).ok_or("ec.mpk/lru-touch! expects realm-id")? as u64;
+            let (pk, hit, cap) = crate::runtime::mpk::mpk_lru_touch(rid);
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("pkey"), Value::int(pk as i64));
+            m = m.map_assoc(Value::keyword("hit?"), Value::bool(hit));
+            m = m.map_assoc(Value::keyword("capacity"), Value::int(cap as i64));
+            m
+        }
+        "ec.mpk/lru-stats" => {
+            let (cap, active, hits, misses, evictions) = crate::runtime::mpk::mpk_lru_stats();
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("capacity"), Value::int(cap as i64));
+            m = m.map_assoc(Value::keyword("active"), Value::int(active as i64));
+            m = m.map_assoc(Value::keyword("hits"), Value::int(hits as i64));
+            m = m.map_assoc(Value::keyword("misses"), Value::int(misses as i64));
+            m = m.map_assoc(Value::keyword("evictions"), Value::int(evictions as i64));
+            m
+        }
         "ec.gpu/free-ssbo!" => {
             let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/free-ssbo! expects handle")? as u64;
             crate::runtime::vulkan_compute::free_ssbo(id)?;
