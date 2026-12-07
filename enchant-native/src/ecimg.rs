@@ -1,0 +1,2320 @@
+//! Enchant Pre-Linked Binary World Image (`ECIMG002`) with Reachability Tree-Shaking
+//! and Tier-0 Register Bytecode (`vm.rs`) Embedding.
+//!
+//! Pipeline at build time (`ecimg-gen`):
+//!   1. Boot `core.bl` + `compat/pure.ec` + application `.bl`/`.ec` modules
+//!   2. Run `--prewarm` hook (e.g. `(loom.zellij-bar/prewarm-all-palettes!)`, proving
+//!      WCAG >= 4.5:1 and caching all 10 OKLCH themes in `persistent_term`)
+//!   3. Compile eligible `UserFn`s to flat Tier-0 register bytecode (`vm::compile_user_fn`)
+//!   4. `--shake` (default ON for closed root images):
+//!        * Compute exact transitive closure from root symbols over `ns_vars`, `globals`,
+//!          `UserFn` ASTs, `BytecodeChunk` constants & `CallUserFn`/`LoadVar` edges,
+//!          `protocols`, `multimethods`, `AtomCell`s, `BoxedClosure`s, and `EnvFrame`s
+//!        * Drop unreachable `UserFn`s, macros, vars, aliases, refers, and protocols
+//!        * Strip `FnClause` ASTs on bytecode-compiled functions (shipping only flat `Vec<Op>`)
+//!        * Compact `func_id`s (`0..K`) and `AtomId`s (`0..M`) densely
+//!   5. Emit compact LEB128 binary `ECIMG002` for sub-15ms Wasmi cold boot!
+
+use crate::macro_eval::{EnvFrame, EvalRuntime, FnClause, SharedWorld, UserFn};
+use crate::numeric::{BigInt, Decimal};
+use crate::value::{preload_atoms_remapped, register_shape, AtomId, ShapeId, Value};
+use crate::ec_vm::{ArityChunk, BytecodeFn, Op};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, RwLock};
+
+use crate::value::{atom_alloc, atom_deref, atom_name, atom_reset, intern_atom, snapshot_atoms, snapshot_shapes, HeapPayload, LazyState};
+use crate::ec_vm::compile_user_fn;
+
+const MAGIC: &[u8; 8] = b"ECIMG003";
+
+const TAG_NIL: u8 = 0;
+const TAG_FALSE: u8 = 1;
+const TAG_TRUE: u8 = 2;
+const TAG_EMPTY_LIST: u8 = 3;
+const TAG_INT: u8 = 4;
+const TAG_FLOAT: u8 = 5;
+const TAG_KEYWORD: u8 = 6;
+const TAG_SYMBOL: u8 = 7;
+const TAG_STR: u8 = 8;
+const TAG_BYTES: u8 = 9;
+const TAG_VEC: u8 = 10;
+const TAG_LIST: u8 = 11;
+const TAG_TUPLE: u8 = 12;
+const TAG_SET: u8 = 13;
+const TAG_MAP: u8 = 14;
+const TAG_SHAPEMAP: u8 = 15;
+const TAG_CLOSURE: u8 = 16;
+const TAG_ATOM_CELL: u8 = 17;
+const TAG_BIGINT: u8 = 18;
+const TAG_DECIMAL: u8 = 19;
+const TAG_PID: u8 = 20;
+const TAG_REF: u8 = 21;
+const TAG_BOXED_CLOSURE: u8 = 22;
+const TAG_LAZY_THUNK: u8 = 23;
+const TAG_LAZY_REALIZED: u8 = 24;
+
+#[derive(Clone, Debug)]
+pub struct ImageOptions {
+    /// Enable structurally sound reachability tree-shaking from `roots`.
+    pub shake: bool,
+    /// Fully qualified root symbols (`"ns/name"`) to preserve when `shake = true`.
+    pub roots: Vec<String>,
+    /// Compile eligible surviving `UserFn`s into Tier-0 register bytecode (`vm.rs`).
+    pub compile_bytecode: bool,
+    /// Strip AST `FnClause`s for functions compiled to Tier-0 register bytecode.
+    pub strip_bytecode_ast: bool,
+    /// Keep compile-time macros (needed for interactive macro-defining REPLs).
+    pub keep_macros: bool,
+    /// Run pure-Enchant compile-time AST optimizer (`compat/optimize.ec`) before bytecode gen.
+    pub optimize_ast: bool,
+    /// Optional `persistent_term` key prefixes (e.g. `":loom.palette/resolved"`) to prune
+    /// before shaking when building minimal data-only images.
+    pub prune_pt_prefixes: Vec<String>,
+}
+
+impl Default for ImageOptions {
+    fn default() -> Self {
+        Self {
+            shake: true,
+            roots: Vec::new(),
+            compile_bytecode: true,
+            strip_bytecode_ast: true,
+            keep_macros: false,
+            optimize_ast: true,
+            prune_pt_prefixes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ImageReport {
+    pub bytes: usize,
+    pub total_fns_before: usize,
+    pub kept_fns: usize,
+    pub bytecode_fns: usize,
+    pub stripped_ast_fns: usize,
+    pub total_atoms_before: usize,
+    pub kept_atoms: usize,
+    pub kept_shapes: usize,
+    pub atom_cells: usize,
+    pub env_frames: usize,
+    pub boxed_fns: usize,
+    pub uncompiled_fns: Vec<String>,
+}
+
+// ============================================================================
+// Reachability Tree-Shaker (Transitive Closure over Live SharedWorld)
+// ============================================================================
+
+struct Shaker<'a> {
+    world: &'a SharedWorld,
+    kept_fns: HashSet<usize>,
+    kept_ns_vars: HashMap<String, HashSet<AtomId>>,
+    kept_globals: HashSet<AtomId>,
+    kept_protocols: HashSet<AtomId>,
+    kept_multimethods: HashSet<AtomId>,
+    kept_ns_aliases: HashMap<String, HashSet<String>>,
+    kept_ns_refers: HashMap<String, HashSet<AtomId>>,
+    visited_cells: HashSet<u64>,
+    visited_envs: HashSet<usize>,
+    visited_boxed: HashSet<usize>,
+    work_fns: Vec<usize>,
+    work_vals: Vec<(String, Value)>,
+}
+
+impl<'a> Shaker<'a> {
+    fn new(world: &'a SharedWorld) -> Self {
+        Self {
+            world,
+            kept_fns: HashSet::new(),
+            kept_ns_vars: HashMap::new(),
+            kept_globals: HashSet::new(),
+            kept_protocols: HashSet::new(),
+            kept_multimethods: HashSet::new(),
+            kept_ns_aliases: HashMap::new(),
+            kept_ns_refers: HashMap::new(),
+            visited_cells: HashSet::new(),
+            visited_envs: HashSet::new(),
+            visited_boxed: HashSet::new(),
+            work_fns: Vec::new(),
+            work_vals: Vec::new(),
+        }
+    }
+
+    fn mark_fn(&mut self, fid: usize) {
+        if fid < self.world.user_fns.len() && self.kept_fns.insert(fid) {
+            self.work_fns.push(fid);
+        }
+    }
+
+    fn mark_ns_var(&mut self, ns: &str, sym: AtomId) {
+        if let Some(val) = self.world.ns_vars.get(ns).and_then(|m| m.get(&sym)) {
+            if self
+                .kept_ns_vars
+                .entry(ns.to_string())
+                .or_default()
+                .insert(sym)
+            {
+                self.work_vals.push((ns.to_string(), val.clone()));
+            }
+        }
+    }
+
+    fn mark_global(&mut self, sym: AtomId) {
+        if let Some(val) = self.world.globals.get(&sym) {
+            if self.kept_globals.insert(sym) {
+                self.work_vals.push(("core".to_string(), val.clone()));
+            }
+        }
+    }
+
+    fn mark_protocol(&mut self, sym: AtomId) {
+        if let Some(pmap) = self.world.protocols.get(&sym) {
+            if self.kept_protocols.insert(sym) {
+                for mf in pmap.values() {
+                    self.work_vals.push(("core".to_string(), mf.clone()));
+                }
+            }
+        }
+    }
+
+    fn mark_multimethod(&mut self, sym: AtomId) {
+        if let Some((disp, methods)) = self.world.multimethods.get(&sym) {
+            if self.kept_multimethods.insert(sym) {
+                self.work_vals.push(("core".to_string(), disp.clone()));
+                for (dv, mf) in methods {
+                    self.work_vals.push(("core".to_string(), dv.clone()));
+                    self.work_vals.push(("core".to_string(), mf.clone()));
+                }
+            }
+        }
+    }
+
+    /// Resolve a symbol referenced inside `def_ns` and mark its binding reachable.
+    fn trace_symbol(&mut self, def_ns: &str, sym: AtomId) {
+        let s = atom_name(sym);
+        if let Some((ns_part, var_part)) = s.split_once('/') {
+            let target_ns = if let Some(resolved) = self
+                .world
+                .ns_aliases
+                .get(def_ns)
+                .and_then(|m| m.get(ns_part))
+            {
+                self.kept_ns_aliases
+                    .entry(def_ns.to_string())
+                    .or_default()
+                    .insert(ns_part.to_string());
+                resolved.as_str()
+            } else {
+                ns_part
+            };
+            let vid = intern_atom(var_part);
+            self.mark_ns_var(target_ns, vid);
+            if target_ns == "core" || target_ns == "clojure.core" || target_ns == "ec.core" {
+                self.mark_global(vid);
+            }
+            let fq = intern_atom(&format!("{}/{}", target_ns, var_part));
+            self.mark_protocol(fq);
+            self.mark_multimethod(fq);
+            self.mark_protocol(vid);
+            self.mark_multimethod(vid);
+            return;
+        }
+
+        // Unqualified symbol: check def_ns -> ns_refers -> globals -> protocols -> multimethods
+        self.mark_ns_var(def_ns, sym);
+        if let Some(ref_ns) = self
+            .world
+            .ns_refers
+            .get(def_ns)
+            .and_then(|m| m.get(&sym))
+            .cloned()
+        {
+            self.kept_ns_refers
+                .entry(def_ns.to_string())
+                .or_default()
+                .insert(sym);
+            self.mark_ns_var(&ref_ns, sym);
+        }
+        self.mark_global(sym);
+        self.mark_protocol(sym);
+        self.mark_multimethod(sym);
+    }
+
+    fn trace_val(&mut self, def_ns: &str, v: &Value, trace_syms: bool) {
+        if trace_syms {
+            if let Some(sym) = v.as_symbol() {
+                self.trace_symbol(def_ns, sym);
+                return;
+            }
+        }
+        if v.is_atom_ref() {
+            let key = v.raw_bits();
+            if self.visited_cells.insert(key) {
+                if let Ok(inner) = atom_deref(v) {
+                    self.trace_val(def_ns, &inner, false);
+                }
+            }
+            return;
+        }
+        if let Some(h) = v.as_heap() {
+            match &h.payload {
+                HeapPayload::Vec(xs) => {
+                    for x in xs {
+                        self.trace_val(def_ns, x, trace_syms);
+                    }
+                }
+                HeapPayload::Tuple(xs) => {
+                    for x in xs.iter() {
+                        self.trace_val(def_ns, x, trace_syms);
+                    }
+                }
+                HeapPayload::Cons(hd, tl) => {
+                    self.trace_val(def_ns, hd, trace_syms);
+                    let mut cur = tl.clone();
+                    while let Some(h2) = cur.as_heap() {
+                        if let HeapPayload::Cons(h_item, t_next) = &h2.payload {
+                            self.trace_val(def_ns, h_item, trace_syms);
+                            cur = t_next.clone();
+                        } else {
+                            self.trace_val(def_ns, &cur, trace_syms);
+                            break;
+                        }
+                    }
+                }
+                HeapPayload::Set(_) | HeapPayload::ChampMap(_) => {
+                    for (k, val) in v.map_entries() {
+                        self.trace_val(def_ns, &k, trace_syms);
+                        self.trace_val(def_ns, &val, trace_syms);
+                    }
+                }
+                HeapPayload::ShapeMap { values, .. } => {
+                    for x in values.iter() {
+                        self.trace_val(def_ns, x, trace_syms);
+                    }
+                }
+                HeapPayload::Closure {
+                    func_id, captures, ..
+                } => {
+                    self.mark_fn(*func_id as usize);
+                    for c in captures.iter() {
+                        self.trace_val(def_ns, c, false);
+                    }
+                }
+                HeapPayload::BoxedClosure(arc) => {
+                    if let Ok(uf) = arc.clone().downcast::<UserFn>() {
+                        let key = Arc::as_ptr(&uf) as usize;
+                        if self.visited_boxed.insert(key) {
+                            self.trace_user_fn(&uf);
+                        }
+                    }
+                }
+
+                HeapPayload::LazySeq(cell) => {
+                    let inner = match &*cell.lock().unwrap() {
+                        LazyState::Thunk(tv) | LazyState::Realized(tv) => tv.clone(),
+                        LazyState::Realizing => Value::nil(),
+                    };
+                    self.trace_val(def_ns, &inner, false);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn trace_env(&mut self, def_ns: &str, env: &Arc<EnvFrame>) {
+        let key = Arc::as_ptr(env) as usize;
+        if self.visited_envs.insert(key) {
+            if let Some(ref p) = env.parent {
+                self.trace_env(def_ns, p);
+            }
+            for (_, v) in &env.slots {
+                self.trace_val(def_ns, v, false);
+            }
+        }
+    }
+
+    fn trace_user_fn(&mut self, uf: &UserFn) {
+        if let Some(ref e) = uf.env {
+            self.trace_env(&uf.def_ns, e);
+        }
+        for cl in &uf.clauses {
+            for p in &cl.params {
+                self.trace_val(&uf.def_ns, p, true);
+            }
+            if let Some(ref v) = cl.variadic {
+                self.trace_val(&uf.def_ns, v, true);
+            }
+            if let Some(ref g) = cl.guard {
+                self.trace_val(&uf.def_ns, g, true);
+            }
+            for b in &cl.body {
+                self.trace_val(&uf.def_ns, b, true);
+            }
+        }
+    }
+
+    fn trace_bytecode(&mut self, def_ns: &str, bc: &BytecodeFn) {
+        for ch in &bc.arities {
+            for c in &ch.consts {
+                self.trace_val(def_ns, c, false);
+            }
+            for op in &ch.code {
+                match *op {
+                    Op::CallUserFn(fid, _, _, _) => self.mark_fn(fid as usize),
+                    Op::LoadVar(_, ns_id, sym_id) => {
+                        let ns = atom_name(AtomId(ns_id));
+                        self.trace_symbol(&ns, AtomId(sym_id));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn run(mut self, roots: &[String]) -> Self {
+        for root in roots {
+            if let Some((ns, name)) = root.split_once('/') {
+                let sym = intern_atom(name);
+                self.mark_ns_var(ns, sym);
+                if ns == "core" || ns == "clojure.core" || ns == "ec.core" {
+                    self.mark_global(sym);
+                }
+            } else {
+                let sym = intern_atom(root);
+                self.mark_global(sym);
+            }
+        }
+
+        while !self.work_fns.is_empty() || !self.work_vals.is_empty() {
+            while let Some((ns, v)) = self.work_vals.pop() {
+                self.trace_val(&ns, &v, false);
+            }
+            while let Some(fid) = self.work_fns.pop() {
+                let uf = &self.world.user_fns[fid];
+                // If compiled to bytecode, trace ONLY the bytecode (its exact compiled edges!),
+                // otherwise trace the AST clauses!
+                if let Some(Some(bc)) = self.world.bc_fns.get(fid) {
+                    self.trace_bytecode(&uf.def_ns, bc);
+                } else {
+                    self.trace_user_fn(uf);
+                }
+            }
+        }
+        self
+    }
+}
+
+// ============================================================================
+// Compact Binary Writer (Dense AtomId + Dense FuncId Remapping!)
+// ============================================================================
+
+struct Writer {
+    buf: Vec<u8>,
+    // Dense atom compaction: old AtomId -> new compact index
+    old_to_new_atom: HashMap<u32, u32>,
+    new_atoms: Vec<String>,
+    // Dense func_id compaction: old func_id -> new compact index
+    old_to_new_fn: HashMap<usize, u32>,
+    // Deduplicated graph tables
+    atom_cells: Vec<Value>,
+    atom_cell_ids: HashMap<u64, u32>,
+    env_frames: Vec<Arc<EnvFrame>>,
+    env_frame_ids: HashMap<usize, u32>,
+    boxed_fns: Vec<Arc<UserFn>>,
+    boxed_fn_ids: HashMap<usize, u32>,
+    all_old_atoms: Vec<String>,
+    all_old_shapes: Vec<Vec<AtomId>>,
+    old_to_new_shape: HashMap<u32, u32>,
+    new_shapes: Vec<Vec<u32>>,
+}
+
+impl Writer {
+    fn new(all_old_atoms: Vec<String>, all_old_shapes: Vec<Vec<AtomId>>) -> Self {
+        Self {
+            buf: Vec::with_capacity(64 * 1024),
+            old_to_new_atom: HashMap::with_capacity(256),
+            new_atoms: Vec::with_capacity(256),
+            old_to_new_fn: HashMap::with_capacity(64),
+            atom_cells: Vec::new(),
+            atom_cell_ids: HashMap::new(),
+            env_frames: Vec::new(),
+            env_frame_ids: HashMap::new(),
+            boxed_fns: Vec::new(),
+            boxed_fn_ids: HashMap::new(),
+            all_old_atoms,
+            all_old_shapes,
+            old_to_new_shape: HashMap::with_capacity(32),
+            new_shapes: Vec::with_capacity(32),
+        }
+    }
+
+    fn remap_shape(&mut self, old: ShapeId) -> u32 {
+        if let Some(&nsid) = self.old_to_new_shape.get(&old.0) {
+            return nsid;
+        }
+        let old_keys = self
+            .all_old_shapes
+            .get(old.0 as usize)
+            .cloned()
+            .unwrap_or_default();
+        let remapped_keys: Vec<u32> = old_keys.into_iter().map(|k| self.remap_atom(k)).collect();
+        let nsid = self.new_shapes.len() as u32;
+        self.old_to_new_shape.insert(old.0, nsid);
+        self.new_shapes.push(remapped_keys);
+        nsid
+    }
+
+    fn remap_atom(&mut self, old: AtomId) -> u32 {
+        if let Some(&nid) = self.old_to_new_atom.get(&old.0) {
+            return nid;
+        }
+        let nid = self.new_atoms.len() as u32;
+        let name = self
+            .all_old_atoms
+            .get(old.0 as usize)
+            .cloned()
+            .unwrap_or_else(|| atom_name(old));
+        self.old_to_new_atom.insert(old.0, nid);
+        self.new_atoms.push(name);
+        nid
+    }
+
+    fn remap_fn(&self, old_fid: u32) -> Result<u32, String> {
+        self.old_to_new_fn
+            .get(&(old_fid as usize))
+            .copied()
+            .ok_or_else(|| format!("ecimg: reference to pruned func_id {}", old_fid))
+    }
+
+    #[inline]
+    fn u8(&mut self, v: u8) {
+        self.buf.push(v);
+    }
+
+    #[inline]
+    fn varu32(&mut self, mut v: u32) {
+        while v >= 0x80 {
+            self.buf.push(((v as u8) & 0x7F) | 0x80);
+            v >>= 7;
+        }
+        self.buf.push(v as u8);
+    }
+
+    #[inline]
+    fn vari64(&mut self, v: i64) {
+        let mut z = ((v << 1) ^ (v >> 63)) as u64;
+        while z >= 0x80 {
+            self.buf.push(((z as u8) & 0x7F) | 0x80);
+            z >>= 7;
+        }
+        self.buf.push(z as u8);
+    }
+
+    #[inline]
+    fn varu16(&mut self, v: u16) {
+        self.varu32(v as u32);
+    }
+
+    #[inline]
+    fn vari32(&mut self, v: i32) {
+        self.vari64(v as i64);
+    }
+
+    #[inline]
+    fn u64_le(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn f64_le(&mut self, v: f64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn bytes(&mut self, b: &[u8]) {
+        self.varu32(b.len() as u32);
+        self.buf.extend_from_slice(b);
+    }
+
+    #[inline]
+    fn str(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
+    }
+
+    fn intern_atom_cell(&mut self, cell: &Value) -> u32 {
+        let key = cell.raw_bits();
+        if let Some(&id) = self.atom_cell_ids.get(&key) {
+            return id;
+        }
+        let id = self.atom_cells.len() as u32;
+        self.atom_cell_ids.insert(key, id);
+        self.atom_cells.push(cell.clone());
+        id
+    }
+
+    fn intern_env(&mut self, env: &Arc<EnvFrame>) -> u32 {
+        let key = Arc::as_ptr(env) as usize;
+        if let Some(&id) = self.env_frame_ids.get(&key) {
+            return id;
+        }
+        if let Some(ref p) = env.parent {
+            let _ = self.intern_env(p);
+        }
+        let id = self.env_frames.len() as u32;
+        self.env_frame_ids.insert(key, id);
+        self.env_frames.push(env.clone());
+        id
+    }
+
+    fn intern_boxed_fn(&mut self, uf: &Arc<UserFn>) -> u32 {
+        let key = Arc::as_ptr(uf) as usize;
+        if let Some(&id) = self.boxed_fn_ids.get(&key) {
+            return id;
+        }
+        if let Some(ref e) = uf.env {
+            let _ = self.intern_env(e);
+        }
+        let id = self.boxed_fns.len() as u32;
+        self.boxed_fn_ids.insert(key, id);
+        self.boxed_fns.push(uf.clone());
+        id
+    }
+
+    fn collect_val(&mut self, v: &Value) {
+        if let Some(a) = v.as_atom() {
+            self.remap_atom(a);
+            return;
+        }
+        if let Some(sym) = v.as_symbol() {
+            self.remap_atom(sym);
+            return;
+        }
+        if v.is_atom_ref() {
+            let before = self.atom_cells.len();
+            let _ = self.intern_atom_cell(v);
+            if self.atom_cells.len() > before {
+                if let Ok(inner) = atom_deref(v) {
+                    self.collect_val(&inner);
+                }
+            }
+            return;
+        }
+        if let Some(h) = v.as_heap() {
+            match &h.payload {
+                HeapPayload::Vec(xs) => {
+                    for x in xs {
+                        self.collect_val(x);
+                    }
+                }
+                HeapPayload::Tuple(xs) => {
+                    for x in xs.iter() {
+                        self.collect_val(x);
+                    }
+                }
+                HeapPayload::Cons(hd, tl) => {
+                    self.collect_val(hd);
+                    let mut cur = tl.clone();
+                    while let Some(h2) = cur.as_heap() {
+                        if let HeapPayload::Cons(h_item, t_next) = &h2.payload {
+                            self.collect_val(h_item);
+                            cur = t_next.clone();
+                        } else {
+                            self.collect_val(&cur);
+                            break;
+                        }
+                    }
+                }
+                HeapPayload::Set(_) | HeapPayload::ChampMap(_) => {
+                    for (k, val) in v.map_entries() {
+                        self.collect_val(&k);
+                        self.collect_val(&val);
+                    }
+                }
+                HeapPayload::ShapeMap { shape, values } => {
+                    self.remap_shape(*shape);
+                    for x in values.iter() {
+                        self.collect_val(x);
+                    }
+                }
+                HeapPayload::Closure { captures, .. } => {
+                    for x in captures.iter() {
+                        self.collect_val(x);
+                    }
+                }
+                HeapPayload::BoxedClosure(arc) => {
+                    if let Ok(uf) = arc.clone().downcast::<UserFn>() {
+                        let before = self.boxed_fns.len();
+                        let _ = self.intern_boxed_fn(&uf);
+                        if self.boxed_fns.len() > before {
+                            self.collect_user_fn(&uf, false);
+                        }
+                    }
+                }
+
+                HeapPayload::LazySeq(cell) => {
+                    let tv = match &*cell.lock().unwrap() {
+                        LazyState::Thunk(x) | LazyState::Realized(x) => x.clone(),
+                        LazyState::Realizing => Value::nil(),
+                    };
+                    self.collect_val(&tv);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_env(&mut self, env: &Arc<EnvFrame>) {
+        let key = Arc::as_ptr(env) as usize;
+        let existed = self.env_frame_ids.contains_key(&key);
+        let _ = self.intern_env(env);
+        if !existed {
+            if let Some(ref p) = env.parent {
+                self.collect_env(p);
+            }
+            for (aid, v) in &env.slots {
+                self.remap_atom(*aid);
+                self.collect_val(v);
+            }
+        }
+    }
+
+    fn collect_user_fn(&mut self, uf: &UserFn, strip_ast: bool) {
+        if let Some(a) = uf.name {
+            self.remap_atom(a);
+        }
+        self.remap_atom(uf.def_ns_id);
+        if strip_ast {
+            return;
+        }
+        if let Some(ref e) = uf.env {
+            self.collect_env(e);
+        }
+        for cl in &uf.clauses {
+            for p in &cl.params {
+                self.collect_val(p);
+            }
+            if let Some(ref var) = cl.variadic {
+                self.collect_val(var);
+            }
+            if let Some(ref g) = cl.guard {
+                self.collect_val(g);
+            }
+            for b in &cl.body {
+                self.collect_val(b);
+            }
+        }
+    }
+
+    fn collect_bytecode(&mut self, bc: &BytecodeFn) {
+        for ch in &bc.arities {
+            for c in &ch.consts {
+                self.collect_val(c);
+            }
+            for op in &ch.code {
+                match *op {
+                    Op::LoadVar(_, ns_id, sym_id) => {
+                        self.remap_atom(AtomId(ns_id));
+                        self.remap_atom(AtomId(sym_id));
+                    }
+                    Op::MakeShapeMap(_, sid, _, _) => {
+                        self.remap_shape(ShapeId(sid));
+                    }
+                    Op::GetKw(_, _, aid) | Op::GetKwDefault(_, _, aid, _) => {
+                        self.remap_atom(AtomId(aid));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn write_val(&mut self, v: &Value) -> Result<(), String> {
+        if v.is_nil() {
+            self.u8(TAG_NIL);
+            return Ok(());
+        }
+        if let Some(b) = v.as_bool() {
+            self.u8(if b { TAG_TRUE } else { TAG_FALSE });
+            return Ok(());
+        }
+        if v.is_empty_list() {
+            self.u8(TAG_EMPTY_LIST);
+            return Ok(());
+        }
+        if let Some(i) = v.as_int() {
+            self.u8(TAG_INT);
+            self.vari64(i);
+            return Ok(());
+        }
+        if let Some(f) = v.as_float() {
+            self.u8(TAG_FLOAT);
+            self.f64_le(f);
+            return Ok(());
+        }
+        if let Some(a) = v.as_atom() {
+            let na = self.remap_atom(a);
+            self.u8(TAG_KEYWORD);
+            self.varu32(na);
+            return Ok(());
+        }
+        if let Some(sym) = v.as_symbol() {
+            let ns = self.remap_atom(sym);
+            self.u8(TAG_SYMBOL);
+            self.varu32(ns);
+            return Ok(());
+        }
+        if let Some(s) = v.as_str_owned() {
+            self.u8(TAG_STR);
+            self.str(&s);
+            return Ok(());
+        }
+        if v.is_atom_ref() {
+            let key = v.raw_bits();
+            let id = *self
+                .atom_cell_ids
+                .get(&key)
+                .ok_or("ecimg: uncollected AtomCell")?;
+            self.u8(TAG_ATOM_CELL);
+            self.varu32(id);
+            return Ok(());
+        }
+        if let Some(h) = v.as_heap() {
+            match &h.payload {
+                HeapPayload::Bytes { buf, start, len } => {
+                    self.u8(TAG_BYTES);
+                    self.bytes(&buf[*start as usize..(*start + *len) as usize]);
+                }
+                HeapPayload::Vec(xs) => {
+                    self.u8(TAG_VEC);
+                    self.varu32(xs.len() as u32);
+                    for x in xs {
+                        self.write_val(x)?;
+                    }
+                }
+                HeapPayload::Cons(hd, tl) => {
+                    let mut items = vec![hd.clone()];
+                    let mut cur = tl.clone();
+                    while let Some(h2) = cur.as_heap() {
+                        if let HeapPayload::Cons(h_item, t_next) = &h2.payload {
+                            items.push(h_item.clone());
+                            cur = t_next.clone();
+                        } else {
+                            break;
+                        }
+                    }
+                    self.u8(TAG_LIST);
+                    self.varu32(items.len() as u32);
+                    for it in &items {
+                        self.write_val(it)?;
+                    }
+                }
+                HeapPayload::Tuple(xs) => {
+                    self.u8(TAG_TUPLE);
+                    self.varu32(xs.len() as u32);
+                    for x in xs.iter() {
+                        self.write_val(x)?;
+                    }
+                }
+                HeapPayload::Set(_) => {
+                    let entries = v.map_entries();
+                    self.u8(TAG_SET);
+                    self.varu32(entries.len() as u32);
+                    for (k, _) in &entries {
+                        self.write_val(k)?;
+                    }
+                }
+                HeapPayload::ChampMap(_) => {
+                    let entries = v.map_entries();
+                    self.u8(TAG_MAP);
+                    self.varu32(entries.len() as u32);
+                    for (k, val) in &entries {
+                        self.write_val(k)?;
+                        self.write_val(val)?;
+                    }
+                }
+                HeapPayload::ShapeMap { shape, values } => {
+                    let nsid = self.remap_shape(*shape);
+                    self.u8(TAG_SHAPEMAP);
+                    self.varu32(nsid);
+                    self.varu32(values.len() as u32);
+                    for x in values.iter() {
+                        self.write_val(x)?;
+                    }
+                }
+                HeapPayload::Closure {
+                    func_id,
+                    arity,
+                    captures,
+                } => {
+                    let new_fid = self.remap_fn(*func_id)?;
+                    self.u8(TAG_CLOSURE);
+                    self.varu32(new_fid);
+                    self.u8(*arity);
+                    self.varu32(captures.len() as u32);
+                    for x in captures.iter() {
+                        self.write_val(x)?;
+                    }
+                }
+                HeapPayload::BoxedClosure(arc) => {
+                    let uf = arc
+                        .clone()
+                        .downcast::<UserFn>()
+                        .map_err(|_| "ecimg: unsupported BoxedClosure".to_string())?;
+                    let key = Arc::as_ptr(&uf) as usize;
+                    let id = *self
+                        .boxed_fn_ids
+                        .get(&key)
+                        .ok_or("ecimg: uncollected BoxedClosure")?;
+                    self.u8(TAG_BOXED_CLOSURE);
+                    self.varu32(id);
+                }
+
+                HeapPayload::BigInt(b) => {
+                    self.u8(TAG_BIGINT);
+                    self.str(&b.to_string());
+                }
+                HeapPayload::Decimal(d) => {
+                    self.u8(TAG_DECIMAL);
+                    self.str(&d.to_string());
+                }
+                HeapPayload::Pid(p) => {
+                    self.u8(TAG_PID);
+                    self.u64_le(*p);
+                }
+                HeapPayload::Ref(r) => {
+                    self.u8(TAG_REF);
+                    self.u64_le(*r);
+                }
+                HeapPayload::LazySeq(cell) => {
+                    let (tag, inner) = match &*cell.lock().unwrap() {
+                        LazyState::Thunk(x) => (TAG_LAZY_THUNK, x.clone()),
+                        LazyState::Realized(x) => (TAG_LAZY_REALIZED, x.clone()),
+                        LazyState::Realizing => (TAG_LAZY_REALIZED, Value::nil()),
+                    };
+                    self.u8(tag);
+                    self.write_val(&inner)?;
+                }
+                _ => return Err(format!("ecimg: unsupported heap payload {}", v)),
+            }
+            return Ok(());
+        }
+        Err(format!("ecimg: unsupported value {}", v))
+    }
+
+    fn write_user_fn(&mut self, uf: &UserFn, strip_ast: bool) -> Result<(), String> {
+        match uf.name {
+            Some(a) => {
+                let na = self.remap_atom(a);
+                self.varu32(na + 1);
+            }
+            None => self.varu32(0),
+        }
+        let dns = self.remap_atom(uf.def_ns_id);
+        self.varu32(dns);
+        self.str(&uf.def_ns);
+        self.u8(if uf.is_macro { 1 } else { 0 });
+        if strip_ast {
+            self.varu32(0); // env
+            self.varu32(0); // 0 clauses (body lives in BytecodeChunk!)
+            return Ok(());
+        }
+        match uf.env {
+            Some(ref e) => {
+                let id = *self
+                    .env_frame_ids
+                    .get(&(Arc::as_ptr(e) as usize))
+                    .ok_or("ecimg: uncollected EnvFrame")?;
+                self.varu32(id + 1);
+            }
+            None => self.varu32(0),
+        }
+        self.varu32(uf.clauses.len() as u32);
+        for cl in &uf.clauses {
+            self.varu32(cl.params.len() as u32);
+            for p in &cl.params {
+                self.write_val(p)?;
+            }
+            match cl.variadic {
+                Some(ref v) => {
+                    self.u8(1);
+                    self.write_val(v)?;
+                }
+                None => self.u8(0),
+            }
+            match cl.guard {
+                Some(ref g) => {
+                    self.u8(1);
+                    self.write_val(g)?;
+                }
+                None => self.u8(0),
+            }
+            self.varu32(cl.body.len() as u32);
+            for b in &cl.body {
+                self.write_val(b)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_bytecode(&mut self, bc: &BytecodeFn) -> Result<(), String> {
+        self.u8(bc.arities.len() as u8);
+        for ch in &bc.arities {
+            self.u8(ch.arity);
+            self.u8(if ch.is_variadic { 1 } else { 0 });
+            self.varu16(ch.num_regs);
+            self.varu32(ch.consts.len() as u32);
+            for c in &ch.consts {
+                self.write_val(c)?;
+            }
+            self.varu32(ch.code.len() as u32);
+            for op in &ch.code {
+            match *op {
+                Op::LoadConst(a, b) => { self.u8(0); self.varu16(a); self.varu16(b); }
+                Op::Move(a, b) => { self.u8(1); self.varu16(a); self.varu16(b); }
+                Op::DerefConst(a, b) => { self.u8(2); self.varu16(a); self.varu16(b); }
+                Op::Deref(a, b) => { self.u8(3); self.varu16(a); self.varu16(b); }
+                Op::LoadVar(a, ns, sym) => {
+                    let nns = self.remap_atom(AtomId(ns));
+                    let nsym = self.remap_atom(AtomId(sym));
+                    self.u8(4); self.varu16(a); self.varu32(nns); self.varu32(nsym);
+                }
+                Op::Jump(off) => { self.u8(5); self.vari32(off); }
+                Op::JumpIfFalse(r, off) => { self.u8(6); self.varu16(r); self.vari32(off); }
+                Op::JumpIfTrue(r, off) => { self.u8(7); self.varu16(r); self.vari32(off); }
+                Op::Not(a, b) => { self.u8(8); self.varu16(a); self.varu16(b); }
+                Op::IsNil(a, b) => { self.u8(9); self.varu16(a); self.varu16(b); }
+                Op::IsSome(a, b) => { self.u8(10); self.varu16(a); self.varu16(b); }
+                Op::IsEmpty(a, b) => { self.u8(11); self.varu16(a); self.varu16(b); }
+                Op::IsPos(a, b) => { self.u8(12); self.varu16(a); self.varu16(b); }
+                Op::ToBool(a, b) => { self.u8(13); self.varu16(a); self.varu16(b); }
+                Op::Seq(a, b) => { self.u8(14); self.varu16(a); self.varu16(b); }
+                Op::NotEmpty(a, b) => { self.u8(15); self.varu16(a); self.varu16(b); }
+                Op::Add(a, b, c) => { self.u8(16); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Sub(a, b, c) => { self.u8(17); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Mul(a, b, c) => { self.u8(18); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Lt(a, b, c) => { self.u8(19); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Le(a, b, c) => { self.u8(20); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Gt(a, b, c) => { self.u8(21); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Ge(a, b, c) => { self.u8(22); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Eq(a, b, c) => { self.u8(23); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Neq(a, b, c) => { self.u8(24); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Max(a, b, c) => { self.u8(25); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Min(a, b, c) => { self.u8(26); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::MakeVec(a, b, n) => { self.u8(27); self.varu16(a); self.varu16(b); self.u8(n); }
+                Op::MakeMap(a, b, n) => { self.u8(28); self.varu16(a); self.varu16(b); self.u8(n); }
+                Op::MapGet(a, b, c) => { self.u8(29); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::MapGetDefault(a, b, c, d) => { self.u8(30); self.varu16(a); self.varu16(b); self.varu16(c); self.varu16(d); }
+                Op::Assoc(a, b, c, d) => { self.u8(31); self.varu16(a); self.varu16(b); self.varu16(c); self.varu16(d); }
+                Op::Conj(a, b, c) => { self.u8(32); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Nth(a, b, c) => { self.u8(33); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Count(a, b) => { self.u8(34); self.varu16(a); self.varu16(b); }
+                Op::First(a, b) => { self.u8(35); self.varu16(a); self.varu16(b); }
+                Op::Second(a, b) => { self.u8(36); self.varu16(a); self.varu16(b); }
+                Op::ToVec(a, b) => { self.u8(37); self.varu16(a); self.varu16(b); }
+                Op::Str(a, b, n) => { self.u8(38); self.varu16(a); self.varu16(b); self.u8(n); }
+                Op::StrLen(a, b) => { self.u8(39); self.varu16(a); self.varu16(b); }
+                Op::StrDowncase(a, b) => { self.u8(40); self.varu16(a); self.varu16(b); }
+                Op::StrUpcase(a, b) => { self.u8(41); self.varu16(a); self.varu16(b); }
+                Op::StrStartsWith(a, b, c) => { self.u8(42); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::StrSplit(a, b, c) => { self.u8(43); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::StrSlice2(a, b, c) => { self.u8(44); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::StrSlice3(a, b, c, d) => { self.u8(45); self.varu16(a); self.varu16(b); self.varu16(c); self.varu16(d); }
+                Op::Name(a, b) => { self.u8(46); self.varu16(a); self.varu16(b); }
+                Op::CallUserFn(fid, dst, base, argc) => {
+                    let nfid = self.remap_fn(fid)?;
+                    self.u8(47); self.varu32(nfid); self.varu16(dst); self.varu16(base); self.u8(argc);
+                }
+                Op::CallDynamic(f, dst, base, argc) => {
+                    self.u8(48); self.varu16(f); self.varu16(dst); self.varu16(base); self.u8(argc);
+                }
+                Op::Return(r) => { self.u8(49); self.varu16(r); }
+                Op::IsKeyword(a, b) => { self.u8(50); self.varu16(a); self.varu16(b); }
+                Op::ResetAtom(a, b, c) => { self.u8(51); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::MakeShapeMap(dst, sid, base, len) => {
+                    let nsid = self.remap_shape(ShapeId(sid));
+                    self.u8(52); self.varu16(dst); self.varu32(nsid); self.varu16(base); self.u8(len);
+                }
+                Op::GetKw(dst, mr, aid) => {
+                    let na = self.remap_atom(AtomId(aid));
+                    self.u8(53); self.varu16(dst); self.varu16(mr); self.varu32(na);
+                }
+                Op::GetKwDefault(dst, mr, aid, dr) => {
+                    let na = self.remap_atom(AtomId(aid));
+                    self.u8(54); self.varu16(dst); self.varu16(mr); self.varu32(na); self.varu16(dr);
+                }
+                Op::Keyword(a, b) => { self.u8(55); self.varu16(a); self.varu16(b); }
+                Op::IsString(a, b) => { self.u8(56); self.varu16(a); self.varu16(b); }
+                Op::IsSymbol(a, b) => { self.u8(57); self.varu16(a); self.varu16(b); }
+                Op::IsVec(a, b) => { self.u8(58); self.varu16(a); self.varu16(b); }
+                Op::IsMap(a, b) => { self.u8(59); self.varu16(a); self.varu16(b); }
+                Op::IsInt(a, b) => { self.u8(60); self.varu16(a); self.varu16(b); }
+            }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Pre-expand all non-macro `UserFn` clause bodies in their defining namespace.
+/// This guarantees two critical invariants for `--shake`:
+///   1. Tree-walked fallback functions never reference compile-time macros after macros are stripped.
+///   2. The reachability shaker sees the exact post-expansion call graph (no hidden macro-emitted calls).
+pub fn macroexpand_world_user_fns(rt: &mut EvalRuntime) {
+    let fns_snapshot: Vec<Arc<UserFn>> = rt.world.read().unwrap().user_fns.clone();
+    let saved_ns = rt.current_ns.clone();
+    let saved_ns_id = rt.current_ns_id;
+    let mut updated: Vec<Arc<UserFn>> = Vec::with_capacity(fns_snapshot.len());
+    for uf in &fns_snapshot {
+        if uf.is_macro || uf.clauses.is_empty() {
+            updated.push(uf.clone());
+            continue;
+        }
+        rt.current_ns = uf.def_ns.clone();
+        rt.current_ns_id = uf.def_ns_id;
+        let mut new_clauses = Vec::with_capacity(uf.clauses.len());
+        let mut all_ok = true;
+        for cl in &uf.clauses {
+            let mut new_body = Vec::with_capacity(cl.body.len());
+            for form in &cl.body {
+                match rt.macroexpand_all(form) {
+                    Ok(ef) => new_body.push(ef),
+                    Err(_) => {
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            if !all_ok {
+                break;
+            }
+            let new_guard = match cl.guard {
+                Some(ref g) => match rt.macroexpand_all(g) {
+                    Ok(eg) => Some(eg),
+                    Err(_) => {
+                        all_ok = false;
+                        break;
+                    }
+                },
+                None => None,
+            };
+            new_clauses.push(FnClause {
+                params: cl.params.clone(),
+                variadic: cl.variadic.clone(),
+                guard: new_guard,
+                body: new_body,
+            });
+        }
+        if all_ok {
+            updated.push(Arc::new(UserFn {
+                name: uf.name,
+                def_ns: uf.def_ns.clone(),
+                def_ns_id: uf.def_ns_id,
+                clauses: new_clauses,
+                env: uf.env.clone(),
+                is_macro: uf.is_macro,
+            }));
+        } else {
+            updated.push(uf.clone());
+        }
+    }
+    rt.current_ns = saved_ns;
+    rt.current_ns_id = saved_ns_id;
+    rt.world.write().unwrap().user_fns = updated;
+    rt.world_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Compile eligible `UserFn`s to Tier-0 register bytecode (`vm.rs`) in-place on `rt`.
+pub fn compile_world_bytecode(rt: &mut EvalRuntime) -> usize {
+    let fns_snapshot: Vec<Arc<UserFn>> = rt.world.read().unwrap().user_fns.clone();
+    let mut compiled = 0usize;
+    let mut bc_vec: Vec<Option<Arc<BytecodeFn>>> = vec![None; fns_snapshot.len()];
+    for (fid, uf) in fns_snapshot.iter().enumerate() {
+        if let Some(chunk) = compile_user_fn(rt, uf) {
+            bc_vec[fid] = Some(Arc::new(chunk));
+            compiled += 1;
+        }
+    }
+    let mut w = rt.world.write().unwrap();
+    w.bc_fns = bc_vec;
+    drop(w);
+    rt.world_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    compiled
+}
+
+/// Run pure-Enchant compile-time AST optimizer (`compat/optimize.ec`) over all
+/// post-macroexpanded `UserFn` bodies (constant folding, dead-branch elimination,
+/// `do` flattening). The optimizer namespace itself is cleanly shaken out afterward!
+pub fn optimize_world_user_fns(rt: &mut EvalRuntime) {
+    const OPTIMIZE_EC: &str = include_str!("../../priv/std/ec/compat/optimize.ec");
+    let saved_ns = rt.current_ns.clone();
+    let saved_ns_id = rt.current_ns_id;
+    let _ = rt.eval_source(OPTIMIZE_EC.as_bytes());
+    rt.current_ns = saved_ns;
+    rt.current_ns_id = saved_ns_id;
+
+    let Some(opt_fn) = rt.resolve_symbol(intern_atom("enchant.optimize/optimize-form")) else {
+        return;
+    };
+    let fns_snapshot: Vec<Arc<UserFn>> = rt.world.read().unwrap().user_fns.clone();
+    let mut updated: Vec<Arc<UserFn>> = Vec::with_capacity(fns_snapshot.len());
+    for uf in &fns_snapshot {
+        if uf.is_macro || uf.clauses.is_empty() || uf.def_ns == "enchant.optimize" {
+            updated.push(uf.clone());
+            continue;
+        }
+        let mut new_clauses = Vec::with_capacity(uf.clauses.len());
+        let mut all_ok = true;
+        for cl in &uf.clauses {
+            let mut new_body = Vec::with_capacity(cl.body.len());
+            for form in &cl.body {
+                match rt.apply_value(&opt_fn, std::slice::from_ref(form)) {
+                    Ok(of) => new_body.push(of),
+                    Err(_) => {
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            if !all_ok {
+                break;
+            }
+            new_clauses.push(FnClause {
+                params: cl.params.clone(),
+                variadic: cl.variadic.clone(),
+                guard: cl.guard.clone(),
+                body: new_body,
+            });
+        }
+        if all_ok {
+            updated.push(Arc::new(UserFn {
+                name: uf.name,
+                def_ns: uf.def_ns.clone(),
+                def_ns_id: uf.def_ns_id,
+                clauses: new_clauses,
+                env: uf.env.clone(),
+                is_macro: uf.is_macro,
+            }));
+        } else {
+            updated.push(uf.clone());
+        }
+    }
+    let mut w = rt.world.write().unwrap();
+    w.user_fns = updated;
+    drop(w);
+    rt.world_ver.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+fn prune_persistent_term_prefixes(rt: &mut EvalRuntime, prefixes: &[String]) {
+    if prefixes.is_empty() {
+        return;
+    }
+    let pt_atom = rt.resolve_symbol(intern_atom("persistent_term/*store*"));
+    let Some(val) = pt_atom else { return; };
+    let Ok(cur) = atom_deref(&val) else { return; };
+    let entries = cur.map_entries();
+    let mut next = Value::empty_map();
+    for (k, v) in entries {
+        let ks = format!("{}", k);
+        let pruned = prefixes.iter().any(|p| ks.starts_with(p) || ks.contains(p));
+        if !pruned {
+            next = next.map_assoc(k, v);
+        }
+    }
+    let _ = atom_reset(&val, next);
+}
+
+pub fn save_ecimg(rt: &mut EvalRuntime) -> Result<Vec<u8>, String> {
+    let opts = ImageOptions {
+        shake: false,
+        roots: Vec::new(),
+        compile_bytecode: true,
+        strip_bytecode_ast: false,
+        keep_macros: true,
+        optimize_ast: false,
+        prune_pt_prefixes: Vec::new(),
+    };
+    let (bytes, _) = save_ecimg_with_options(rt, &opts)?;
+    Ok(bytes)
+}
+
+pub fn save_ecimg_with_options(
+    rt: &mut EvalRuntime,
+    opts: &ImageOptions,
+) -> Result<(Vec<u8>, ImageReport), String> {
+    if !opts.prune_pt_prefixes.is_empty() {
+        prune_persistent_term_prefixes(rt, &opts.prune_pt_prefixes);
+    }
+    if opts.shake || opts.compile_bytecode {
+        macroexpand_world_user_fns(rt);
+    }
+    if opts.optimize_ast && (opts.shake || opts.compile_bytecode) {
+        optimize_world_user_fns(rt);
+    }
+    if opts.compile_bytecode {
+        compile_world_bytecode(rt);
+    }
+
+    let w_guard = rt.world.read().unwrap();
+    let total_fns_before = w_guard.user_fns.len();
+    let all_old_atoms = snapshot_atoms();
+    let total_atoms_before = all_old_atoms.len();
+
+    // Step 1: Determine kept items (full world vs shaken transitive closure)
+    let (
+        kept_fn_ids,
+        kept_globals,
+        kept_ns_vars,
+        kept_ns_aliases,
+        kept_ns_refers,
+        kept_protocols,
+        kept_multimethods,
+        keep_macros,
+    ) = if opts.shake && !opts.roots.is_empty() {
+        let sh = Shaker::new(&w_guard).run(&opts.roots);
+        let mut fids: Vec<usize> = sh.kept_fns.into_iter().collect();
+        fids.sort_unstable();
+        (
+            fids,
+            sh.kept_globals,
+            sh.kept_ns_vars,
+            sh.kept_ns_aliases,
+            sh.kept_ns_refers,
+            sh.kept_protocols,
+            sh.kept_multimethods,
+            opts.keep_macros,
+        )
+    } else {
+        let fids: Vec<usize> = (0..w_guard.user_fns.len()).collect();
+        let globals: HashSet<AtomId> = w_guard.globals.keys().copied().collect();
+        let ns_vars: HashMap<String, HashSet<AtomId>> = w_guard
+            .ns_vars
+            .iter()
+            .map(|(ns, m)| (ns.clone(), m.keys().copied().collect()))
+            .collect();
+        let ns_aliases: HashMap<String, HashSet<String>> = w_guard
+            .ns_aliases
+            .iter()
+            .map(|(ns, m)| (ns.clone(), m.keys().cloned().collect()))
+            .collect();
+        let ns_refers: HashMap<String, HashSet<AtomId>> = w_guard
+            .ns_refers
+            .iter()
+            .map(|(ns, m)| (ns.clone(), m.keys().copied().collect()))
+            .collect();
+        let protos: HashSet<AtomId> = w_guard.protocols.keys().copied().collect();
+        let multis: HashSet<AtomId> = w_guard.multimethods.keys().copied().collect();
+        (fids, globals, ns_vars, ns_aliases, ns_refers, protos, multis, true)
+    };
+
+    // Build dense func_id remap
+    let all_old_shapes = snapshot_shapes();
+    let mut out = Writer::new(all_old_atoms, all_old_shapes);
+    for (new_idx, &old_fid) in kept_fn_ids.iter().enumerate() {
+        out.old_to_new_fn.insert(old_fid, new_idx as u32);
+    }
+
+    // Pass 1: collect all atoms, AtomCells, EnvFrames, BoxedClosures from surviving graph
+    let mut bytecode_fns_count = 0usize;
+    let mut stripped_ast_count = 0usize;
+    let mut uncompiled_fns: Vec<String> = Vec::new();
+
+    for &old_fid in &kept_fn_ids {
+        let uf = &w_guard.user_fns[old_fid];
+        let bc = w_guard.bc_fns.get(old_fid).and_then(|o| o.as_ref());
+        let strip_ast = opts.strip_bytecode_ast && bc.is_some();
+        if let Some(chunk) = bc {
+            bytecode_fns_count += 1;
+            out.collect_bytecode(chunk);
+        } else {
+            let nm = uf
+                .name
+                .map(atom_name)
+                .unwrap_or_else(|| format!("anon#{}", old_fid));
+            uncompiled_fns.push(format!("{}/{}", uf.def_ns, nm));
+        }
+        if strip_ast {
+            stripped_ast_count += 1;
+        }
+        out.collect_user_fn(uf, strip_ast);
+    }
+
+    for &aid in &kept_globals {
+        if let Some(v) = w_guard.globals.get(&aid) {
+            out.remap_atom(aid);
+            out.collect_val(v);
+        }
+    }
+    for (ns, syms) in &kept_ns_vars {
+        if let Some(vars) = w_guard.ns_vars.get(ns) {
+            for &aid in syms {
+                if let Some(v) = vars.get(&aid) {
+                    out.remap_atom(aid);
+                    out.collect_val(v);
+                }
+            }
+        }
+    }
+    for (ns, syms) in &kept_ns_refers {
+        if let Some(refers) = w_guard.ns_refers.get(ns) {
+            for &aid in syms {
+                if refers.contains_key(&aid) {
+                    out.remap_atom(aid);
+                }
+            }
+        }
+    }
+    if keep_macros {
+        for &aid in w_guard.macros.keys() {
+            out.remap_atom(aid);
+        }
+        for ms in w_guard.ns_macros.values() {
+            for &aid in ms.keys() {
+                out.remap_atom(aid);
+            }
+        }
+    }
+    for &aid in &kept_multimethods {
+        if let Some((disp, methods)) = w_guard.multimethods.get(&aid) {
+            out.remap_atom(aid);
+            out.collect_val(disp);
+            for (dv, mf) in methods {
+                out.collect_val(dv);
+                out.collect_val(mf);
+            }
+        }
+    }
+    for &aid in &kept_protocols {
+        if let Some(pmap) = w_guard.protocols.get(&aid) {
+            out.remap_atom(aid);
+            for mf in pmap.values() {
+                out.collect_val(mf);
+            }
+        }
+    }
+
+    // Fixpoint pass over newly discovered envs / cells / boxed_fns
+    let mut scanned_envs = 0usize;
+    let mut scanned_cells = 0usize;
+    let mut scanned_boxed = 0usize;
+    while scanned_envs < out.env_frames.len()
+        || scanned_cells < out.atom_cells.len()
+        || scanned_boxed < out.boxed_fns.len()
+    {
+        while scanned_envs < out.env_frames.len() {
+            let e = out.env_frames[scanned_envs].clone();
+            scanned_envs += 1;
+            for (aid, v) in &e.slots {
+                out.remap_atom(*aid);
+                out.collect_val(v);
+            }
+        }
+        while scanned_cells < out.atom_cells.len() {
+            let c = out.atom_cells[scanned_cells].clone();
+            scanned_cells += 1;
+            if let Ok(inner) = atom_deref(&c) {
+                out.collect_val(&inner);
+            }
+        }
+        while scanned_boxed < out.boxed_fns.len() {
+            let bf = out.boxed_fns[scanned_boxed].clone();
+            scanned_boxed += 1;
+            out.collect_user_fn(&bf, false);
+        }
+    }
+
+    // Snapshot protocol_methods filtered to kept protocols
+    let mut kept_pm: Vec<(String, Vec<AtomId>)> = Vec::new();
+    for (mname, syms) in &w_guard.protocol_methods {
+        let filtered: Vec<AtomId> = syms
+            .iter()
+            .copied()
+            .filter(|a| kept_protocols.contains(a))
+            .collect();
+        if !filtered.is_empty() {
+            for a in &filtered {
+                out.remap_atom(*a);
+            }
+            kept_pm.push((mname.clone(), filtered));
+        }
+    }
+
+    // Step 2: Emit binary ECIMG003
+    out.buf.extend_from_slice(MAGIC);
+
+    // 2a. Packed single-blob UTF-8 Atom table (zero String heap allocs on load!)
+    let atoms_final = out.new_atoms.clone();
+    out.varu32(atoms_final.len() as u32);
+    let mut total_atom_bytes = 0usize;
+    for a in &atoms_final {
+        out.varu32(a.len() as u32);
+        total_atom_bytes += a.len();
+    }
+    out.varu32(total_atom_bytes as u32);
+    for a in &atoms_final {
+        out.buf.extend_from_slice(a.as_bytes());
+    }
+
+    // 2b. Dense surviving Shape table (only shapes actually referenced!)
+    let shapes_final = out.new_shapes.clone();
+    out.varu32(shapes_final.len() as u32);
+    for keys in &shapes_final {
+        out.varu32(keys.len() as u32);
+        for &nk in keys {
+            out.varu32(nk);
+        }
+    }
+
+    // 2c. Table sizes
+    out.varu32(out.atom_cells.len() as u32);
+    out.varu32(out.env_frames.len() as u32);
+    out.varu32(out.boxed_fns.len() as u32);
+    out.varu32(kept_fn_ids.len() as u32);
+
+    // 2d. EnvFrames (topologically ordered)
+    let env_list = out.env_frames.clone();
+    for env in &env_list {
+        match env.parent {
+            Some(ref p) => {
+                let pid = *out
+                    .env_frame_ids
+                    .get(&(Arc::as_ptr(p) as usize))
+                    .ok_or("ecimg: missing parent env")?;
+                out.varu32(pid + 1);
+            }
+            None => out.varu32(0),
+        }
+        out.varu32(env.slots.len() as u32);
+        for (aid, val) in &env.slots {
+            let na = out.remap_atom(*aid);
+            out.varu32(na);
+            out.write_val(val)?;
+        }
+    }
+
+    // 2e. Boxed UserFns
+    let boxed_list = out.boxed_fns.clone();
+    for bf in &boxed_list {
+        out.write_user_fn(bf, false)?;
+    }
+
+    // 2f. Surviving UserFns + Optional BytecodeChunks
+    for &old_fid in &kept_fn_ids {
+        let uf = &w_guard.user_fns[old_fid];
+        let bc = w_guard.bc_fns.get(old_fid).and_then(|o| o.as_ref());
+        let strip_ast = opts.strip_bytecode_ast && bc.is_some();
+        out.write_user_fn(uf, strip_ast)?;
+        match bc {
+            Some(chunk) => {
+                out.u8(1);
+                out.write_bytecode(chunk)?;
+            }
+            None => out.u8(0),
+        }
+    }
+
+    // 2g. AtomCell values
+    let cell_list = out.atom_cells.clone();
+    for cell in &cell_list {
+        let val = atom_deref(cell).unwrap_or_else(|_| Value::nil());
+        out.write_val(&val)?;
+    }
+
+    // 2h. SharedWorld tables (shaken & remapped!)
+    let mut g_items: Vec<(AtomId, Value)> = kept_globals
+        .iter()
+        .filter_map(|&aid| w_guard.globals.get(&aid).map(|v| (aid, v.clone())))
+        .collect();
+    g_items.sort_by_key(|(a, _)| a.0);
+    out.varu32(g_items.len() as u32);
+    for (aid, val) in &g_items {
+        let na = out.remap_atom(*aid);
+        out.varu32(na);
+        out.write_val(val)?;
+    }
+
+    let mut ns_list: Vec<(&String, &HashSet<AtomId>)> = kept_ns_vars.iter().collect();
+    ns_list.sort_by_key(|(ns, _)| *ns);
+    out.varu32(ns_list.len() as u32);
+    for (ns, syms) in ns_list {
+        out.str(ns);
+        let vars = w_guard.ns_vars.get(ns).unwrap();
+        let mut items: Vec<(AtomId, Value)> = syms
+            .iter()
+            .filter_map(|&aid| vars.get(&aid).map(|v| (aid, v.clone())))
+            .collect();
+        items.sort_by_key(|(a, _)| a.0);
+        out.varu32(items.len() as u32);
+        for (aid, val) in &items {
+            let na = out.remap_atom(*aid);
+            out.varu32(na);
+            out.write_val(val)?;
+        }
+    }
+
+    out.varu32(kept_ns_aliases.len() as u32);
+    for (ns, als) in &kept_ns_aliases {
+        out.str(ns);
+        let amap = w_guard.ns_aliases.get(ns).unwrap();
+        let items: Vec<(&String, &String)> = als
+            .iter()
+            .filter_map(|al| amap.get(al).map(|t| (al, t)))
+            .collect();
+        out.varu32(items.len() as u32);
+        for (al, target) in items {
+            out.str(al);
+            out.str(target);
+        }
+    }
+
+    out.varu32(kept_ns_refers.len() as u32);
+    for (ns, syms) in &kept_ns_refers {
+        out.str(ns);
+        let rmap = w_guard.ns_refers.get(ns).unwrap();
+        let items: Vec<(AtomId, &String)> = syms
+            .iter()
+            .filter_map(|&aid| rmap.get(&aid).map(|t| (aid, t)))
+            .collect();
+        out.varu32(items.len() as u32);
+        for (aid, target) in items {
+            let na = out.remap_atom(aid);
+            out.varu32(na);
+            out.str(target);
+        }
+    }
+
+    if keep_macros {
+        let ms: Vec<(AtomId, u32)> = w_guard
+            .macros
+            .iter()
+            .filter_map(|(&aid, &fid)| out.old_to_new_fn.get(&fid).map(|&nf| (aid, nf)))
+            .collect();
+        out.varu32(ms.len() as u32);
+        for (aid, nf) in ms {
+            let na = out.remap_atom(aid);
+            out.varu32(na);
+            out.varu32(nf);
+        }
+        out.varu32(w_guard.ns_macros.len() as u32);
+        for (ns, nmap) in &w_guard.ns_macros {
+            out.str(ns);
+            let items: Vec<(AtomId, u32)> = nmap
+                .iter()
+                .filter_map(|(&aid, &fid)| out.old_to_new_fn.get(&fid).map(|&nf| (aid, nf)))
+                .collect();
+            out.varu32(items.len() as u32);
+            for (aid, nf) in items {
+                let na = out.remap_atom(aid);
+                out.varu32(na);
+                out.varu32(nf);
+            }
+        }
+    } else {
+        out.varu32(0);
+        out.varu32(0);
+    }
+
+    out.varu32(kept_multimethods.len() as u32);
+    for &aid in &kept_multimethods {
+        let (disp, methods) = w_guard.multimethods.get(&aid).unwrap();
+        let na = out.remap_atom(aid);
+        out.varu32(na);
+        out.write_val(disp)?;
+        out.varu32(methods.len() as u32);
+        for (dv, mf) in methods {
+            out.write_val(dv)?;
+            out.write_val(mf)?;
+        }
+    }
+
+    out.varu32(kept_protocols.len() as u32);
+    for &aid in &kept_protocols {
+        let pmap = w_guard.protocols.get(&aid).unwrap();
+        let na = out.remap_atom(aid);
+        out.varu32(na);
+        out.varu32(pmap.len() as u32);
+        for (ttag, mf) in pmap {
+            out.str(ttag);
+            out.write_val(mf)?;
+        }
+    }
+
+    out.varu32(kept_pm.len() as u32);
+    for (mname, syms) in &kept_pm {
+        out.str(mname);
+        out.varu32(syms.len() as u32);
+        for &aid in syms {
+            let na = out.remap_atom(aid);
+            out.varu32(na);
+        }
+    }
+
+    let loaded: Vec<&String> = w_guard.loaded_ns.iter().collect();
+    out.varu32(loaded.len() as u32);
+    for ns in loaded {
+        out.str(ns);
+    }
+
+    let report = ImageReport {
+        bytes: out.buf.len(),
+        total_fns_before,
+        kept_fns: kept_fn_ids.len(),
+        bytecode_fns: bytecode_fns_count,
+        stripped_ast_fns: stripped_ast_count,
+        total_atoms_before,
+        kept_atoms: atoms_final.len(),
+        kept_shapes: shapes_final.len(),
+        atom_cells: out.atom_cells.len(),
+        env_frames: out.env_frames.len(),
+        boxed_fns: out.boxed_fns.len(),
+        uncompiled_fns,
+    };
+
+    Ok((out.buf, report))
+}
+
+// ============================================================================
+// Fast Linear-Pass Binary Deserializer (`ECIMG002`)
+// ============================================================================
+
+struct ImgReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    atom_remap: Vec<AtomId>,
+    shape_remap: Vec<ShapeId>,
+    atom_cells: Vec<Value>,
+    env_frames: Vec<Arc<EnvFrame>>,
+    boxed_fns: Vec<Arc<UserFn>>,
+}
+
+impl<'a> ImgReader<'a> {
+    #[inline(always)]
+    fn u8(&mut self) -> Result<u8, String> {
+        if self.pos >= self.data.len() {
+            return Err("ecimg: unexpected EOF".to_string());
+        }
+        let b = self.data[self.pos];
+        self.pos += 1;
+        Ok(b)
+    }
+
+    #[inline(always)]
+    fn varu32(&mut self) -> Result<u32, String> {
+        let mut res = 0u32;
+        let mut shift = 0u32;
+        loop {
+            let b = self.u8()?;
+            res |= ((b & 0x7F) as u32) << shift;
+            if (b & 0x80) == 0 {
+                return Ok(res);
+            }
+            shift += 7;
+        }
+    }
+
+    #[inline(always)]
+    fn varu16(&mut self) -> Result<u16, String> {
+        Ok(self.varu32()? as u16)
+    }
+
+    #[inline(always)]
+    fn vari64(&mut self) -> Result<i64, String> {
+        let mut res = 0u64;
+        let mut shift = 0u32;
+        loop {
+            let b = self.u8()?;
+            res |= ((b & 0x7F) as u64) << shift;
+            if (b & 0x80) == 0 {
+                return Ok(((res >> 1) as i64) ^ (-((res & 1) as i64)));
+            }
+            shift += 7;
+        }
+    }
+
+    #[inline(always)]
+    fn vari32(&mut self) -> Result<i32, String> {
+        Ok(self.vari64()? as i32)
+    }
+
+    #[inline(always)]
+    fn u64_le(&mut self) -> Result<u64, String> {
+        if self.pos + 8 > self.data.len() {
+            return Err("ecimg: EOF reading u64".to_string());
+        }
+        let arr: [u8; 8] = self.data[self.pos..self.pos + 8].try_into().unwrap();
+        self.pos += 8;
+        Ok(u64::from_le_bytes(arr))
+    }
+
+    #[inline(always)]
+    fn f64_le(&mut self) -> Result<f64, String> {
+        Ok(f64::from_bits(self.u64_le()?))
+    }
+
+    #[inline(always)]
+    fn bytes(&mut self) -> Result<&'a [u8], String> {
+        let n = self.varu32()? as usize;
+        if self.pos + n > self.data.len() {
+            return Err("ecimg: EOF reading bytes".to_string());
+        }
+        let s = &self.data[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+
+    #[inline(always)]
+    fn str_slice(&mut self) -> Result<&'a str, String> {
+        let b = self.bytes()?;
+        std::str::from_utf8(b).map_err(|e| format!("ecimg: utf8: {}", e))
+    }
+
+    #[inline(always)]
+    fn atom_id(&mut self) -> Result<AtomId, String> {
+        let raw = self.varu32()? as usize;
+        self.atom_remap
+            .get(raw)
+            .copied()
+            .ok_or_else(|| format!("ecimg: bad atom id {}", raw))
+    }
+
+    fn read_val(&mut self) -> Result<Value, String> {
+        let tag = self.u8()?;
+        Ok(match tag {
+            TAG_NIL => Value::nil(),
+            TAG_FALSE => Value::bool(false),
+            TAG_TRUE => Value::bool(true),
+            TAG_EMPTY_LIST => Value::empty_list(),
+            TAG_INT => Value::int(self.vari64()?),
+            TAG_FLOAT => Value::float(self.f64_le()?),
+            TAG_KEYWORD => Value::atom(self.atom_id()?),
+            TAG_SYMBOL => Value::sym_id(self.atom_id()?),
+            TAG_STR => Value::string(self.str_slice()?),
+            TAG_BYTES => Value::bytes(self.bytes()?),
+            TAG_VEC => {
+                let n = self.varu32()? as usize;
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n {
+                    v.push(self.read_val()?);
+                }
+                Value::vec(v)
+            }
+            TAG_LIST => {
+                let n = self.varu32()? as usize;
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    items.push(self.read_val()?);
+                }
+                Value::list_from_slice(&items)
+            }
+            TAG_TUPLE => {
+                let n = self.varu32()? as usize;
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n {
+                    v.push(self.read_val()?);
+                }
+                Value::tuple(v)
+            }
+            TAG_SET => {
+                let n = self.varu32()? as usize;
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n {
+                    v.push(self.read_val()?);
+                }
+                Value::set(v)
+            }
+            TAG_MAP => {
+                let n = self.varu32()? as usize;
+                let mut m = Value::empty_map();
+                for _ in 0..n {
+                    let k = self.read_val()?;
+                    let v = self.read_val()?;
+                    m = m.map_assoc(k, v);
+                }
+                m
+            }
+            TAG_SHAPEMAP => {
+                let sid_raw = self.varu32()? as usize;
+                let sid = *self
+                    .shape_remap
+                    .get(sid_raw)
+                    .ok_or_else(|| format!("ecimg: bad shape id {}", sid_raw))?;
+                let n = self.varu32()? as usize;
+                let mut vals = Vec::with_capacity(n);
+                for _ in 0..n {
+                    vals.push(self.read_val()?);
+                }
+                Value::shape_map(sid, vals)
+            }
+            TAG_CLOSURE => {
+                let func_id = self.varu32()?;
+                let arity = self.u8()?;
+                let n = self.varu32()? as usize;
+                let mut caps = Vec::with_capacity(n);
+                for _ in 0..n {
+                    caps.push(self.read_val()?);
+                }
+                Value::closure(func_id, arity, caps)
+            }
+            TAG_BOXED_CLOSURE => {
+                let id = self.varu32()? as usize;
+                let uf = self
+                    .boxed_fns
+                    .get(id)
+                    .ok_or_else(|| format!("ecimg: bad boxed fn id {}", id))?;
+                Value::boxed_closure(uf.clone())
+            }
+            TAG_ATOM_CELL => {
+                let id = self.varu32()? as usize;
+                self.atom_cells
+                    .get(id)
+                    .ok_or_else(|| format!("ecimg: bad atom cell id {}", id))?
+                    .clone()
+            }
+            TAG_BIGINT => {
+                let s = self.str_slice()?;
+                Value::bigint(BigInt::parse_decimal(s)?)
+            }
+            TAG_DECIMAL => {
+                let s = self.str_slice()?;
+                Value::decimal(Decimal::parse(s)?)
+            }
+            TAG_PID => Value::pid(self.u64_le()?),
+            TAG_REF => Value::reference(self.u64_le()?),
+            TAG_LAZY_THUNK => Value::lazy_seq(self.read_val()?),
+            TAG_LAZY_REALIZED => Value::alloc_lazy_realized(self.read_val()?),
+            _ => return Err(format!("ecimg: unknown value tag {}", tag)),
+        })
+    }
+
+    fn read_user_fn(&mut self) -> Result<UserFn, String> {
+        let name_plus = self.varu32()?;
+        let name = if name_plus == 0 {
+            None
+        } else {
+            let raw = (name_plus - 1) as usize;
+            Some(
+                *self
+                    .atom_remap
+                    .get(raw)
+                    .ok_or_else(|| format!("ecimg: bad fn name atom {}", raw))?,
+            )
+        };
+        let def_ns_id = self.atom_id()?;
+        let def_ns = self.str_slice()?.to_string();
+        let is_macro = self.u8()? != 0;
+        let env_plus = self.varu32()?;
+        let env = if env_plus == 0 {
+            None
+        } else {
+            let eid = (env_plus - 1) as usize;
+            Some(
+                self.env_frames
+                    .get(eid)
+                    .ok_or_else(|| format!("ecimg: bad env id {}", eid))?
+                    .clone(),
+            )
+        };
+        let n_clauses = self.varu32()? as usize;
+        let mut clauses = Vec::with_capacity(n_clauses);
+        for _ in 0..n_clauses {
+            let n_params = self.varu32()? as usize;
+            let mut params = Vec::with_capacity(n_params);
+            for _ in 0..n_params {
+                params.push(self.read_val()?);
+            }
+            let variadic = if self.u8()? != 0 {
+                Some(self.read_val()?)
+            } else {
+                None
+            };
+            let guard = if self.u8()? != 0 {
+                Some(self.read_val()?)
+            } else {
+                None
+            };
+            let n_body = self.varu32()? as usize;
+            let mut body = Vec::with_capacity(n_body);
+            for _ in 0..n_body {
+                body.push(self.read_val()?);
+            }
+            clauses.push(FnClause {
+                params,
+                variadic,
+                guard,
+                body,
+            });
+        }
+        Ok(UserFn {
+            name,
+            def_ns,
+            def_ns_id,
+            clauses,
+            env,
+            is_macro,
+        })
+    }
+
+    fn read_bytecode(&mut self) -> Result<BytecodeFn, String> {
+        let n_arities = self.u8()? as usize;
+        let mut arities = Vec::with_capacity(n_arities);
+        for _ in 0..n_arities {
+            let arity = self.u8()?;
+            let is_variadic = self.u8()? != 0;
+            let num_regs = self.varu16()?;
+            let n_consts = self.varu32()? as usize;
+            let mut consts = Vec::with_capacity(n_consts);
+            for _ in 0..n_consts {
+                consts.push(self.read_val()?);
+            }
+            let n_ops = self.varu32()? as usize;
+            let mut code = Vec::with_capacity(n_ops);
+            for _ in 0..n_ops {
+            let tag = self.u8()?;
+            let op = match tag {
+                0 => Op::LoadConst(self.varu16()?, self.varu16()?),
+                1 => Op::Move(self.varu16()?, self.varu16()?),
+                2 => Op::DerefConst(self.varu16()?, self.varu16()?),
+                3 => Op::Deref(self.varu16()?, self.varu16()?),
+                4 => Op::LoadVar(self.varu16()?, self.atom_id()?.0, self.atom_id()?.0),
+                5 => Op::Jump(self.vari32()?),
+                6 => Op::JumpIfFalse(self.varu16()?, self.vari32()?),
+                7 => Op::JumpIfTrue(self.varu16()?, self.vari32()?),
+                8 => Op::Not(self.varu16()?, self.varu16()?),
+                9 => Op::IsNil(self.varu16()?, self.varu16()?),
+                10 => Op::IsSome(self.varu16()?, self.varu16()?),
+                11 => Op::IsEmpty(self.varu16()?, self.varu16()?),
+                12 => Op::IsPos(self.varu16()?, self.varu16()?),
+                13 => Op::ToBool(self.varu16()?, self.varu16()?),
+                14 => Op::Seq(self.varu16()?, self.varu16()?),
+                15 => Op::NotEmpty(self.varu16()?, self.varu16()?),
+                16 => Op::Add(self.varu16()?, self.varu16()?, self.varu16()?),
+                17 => Op::Sub(self.varu16()?, self.varu16()?, self.varu16()?),
+                18 => Op::Mul(self.varu16()?, self.varu16()?, self.varu16()?),
+                19 => Op::Lt(self.varu16()?, self.varu16()?, self.varu16()?),
+                20 => Op::Le(self.varu16()?, self.varu16()?, self.varu16()?),
+                21 => Op::Gt(self.varu16()?, self.varu16()?, self.varu16()?),
+                22 => Op::Ge(self.varu16()?, self.varu16()?, self.varu16()?),
+                23 => Op::Eq(self.varu16()?, self.varu16()?, self.varu16()?),
+                24 => Op::Neq(self.varu16()?, self.varu16()?, self.varu16()?),
+                25 => Op::Max(self.varu16()?, self.varu16()?, self.varu16()?),
+                26 => Op::Min(self.varu16()?, self.varu16()?, self.varu16()?),
+                27 => Op::MakeVec(self.varu16()?, self.varu16()?, self.u8()?),
+                28 => Op::MakeMap(self.varu16()?, self.varu16()?, self.u8()?),
+                29 => Op::MapGet(self.varu16()?, self.varu16()?, self.varu16()?),
+                30 => Op::MapGetDefault(self.varu16()?, self.varu16()?, self.varu16()?, self.varu16()?),
+                31 => Op::Assoc(self.varu16()?, self.varu16()?, self.varu16()?, self.varu16()?),
+                32 => Op::Conj(self.varu16()?, self.varu16()?, self.varu16()?),
+                33 => Op::Nth(self.varu16()?, self.varu16()?, self.varu16()?),
+                34 => Op::Count(self.varu16()?, self.varu16()?),
+                35 => Op::First(self.varu16()?, self.varu16()?),
+                36 => Op::Second(self.varu16()?, self.varu16()?),
+                37 => Op::ToVec(self.varu16()?, self.varu16()?),
+                38 => Op::Str(self.varu16()?, self.varu16()?, self.u8()?),
+                39 => Op::StrLen(self.varu16()?, self.varu16()?),
+                40 => Op::StrDowncase(self.varu16()?, self.varu16()?),
+                41 => Op::StrUpcase(self.varu16()?, self.varu16()?),
+                42 => Op::StrStartsWith(self.varu16()?, self.varu16()?, self.varu16()?),
+                43 => Op::StrSplit(self.varu16()?, self.varu16()?, self.varu16()?),
+                44 => Op::StrSlice2(self.varu16()?, self.varu16()?, self.varu16()?),
+                45 => Op::StrSlice3(self.varu16()?, self.varu16()?, self.varu16()?, self.varu16()?),
+                46 => Op::Name(self.varu16()?, self.varu16()?),
+                47 => Op::CallUserFn(self.varu32()?, self.varu16()?, self.varu16()?, self.u8()?),
+                48 => Op::CallDynamic(self.varu16()?, self.varu16()?, self.varu16()?, self.u8()?),
+                49 => Op::Return(self.varu16()?),
+                50 => Op::IsKeyword(self.varu16()?, self.varu16()?),
+                51 => Op::ResetAtom(self.varu16()?, self.varu16()?, self.varu16()?),
+                52 => {
+                    let dst = self.varu16()?;
+                    let raw_sid = self.varu32()? as usize;
+                    let sid = *self
+                        .shape_remap
+                        .get(raw_sid)
+                        .ok_or_else(|| format!("ecimg: bad shape id {}", raw_sid))?;
+                    let base = self.varu16()?;
+                    let len = self.u8()?;
+                    Op::MakeShapeMap(dst, sid.0, base, len)
+                }
+                53 => Op::GetKw(self.varu16()?, self.varu16()?, self.atom_id()?.0),
+                54 => Op::GetKwDefault(self.varu16()?, self.varu16()?, self.atom_id()?.0, self.varu16()?),
+                55 => Op::Keyword(self.varu16()?, self.varu16()?),
+                56 => Op::IsString(self.varu16()?, self.varu16()?),
+                57 => Op::IsSymbol(self.varu16()?, self.varu16()?),
+                58 => Op::IsVec(self.varu16()?, self.varu16()?),
+                59 => Op::IsMap(self.varu16()?, self.varu16()?),
+                60 => Op::IsInt(self.varu16()?, self.varu16()?),
+                _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
+            };
+            code.push(op);
+            }
+            arities.push(ArityChunk {
+                arity,
+                is_variadic,
+                num_regs,
+                consts,
+                code,
+            });
+        }
+        Ok(BytecodeFn { arities })
+    }
+}
+
+pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
+    if bytes.len() < 8 || &bytes[0..8] != MAGIC {
+        return Err("ecimg: invalid magic header (expected ECIMG003)".to_string());
+    }
+    let mut r = ImgReader {
+        data: bytes,
+        pos: 8,
+        atom_remap: Vec::new(),
+        shape_remap: Vec::new(),
+        atom_cells: Vec::new(),
+        env_frames: Vec::new(),
+        boxed_fns: Vec::new(),
+    };
+
+    // 1. Packed contiguous UTF-8 Atom table (zero String allocations!)
+    let n_atoms = r.varu32()? as usize;
+    let mut atom_lens = Vec::with_capacity(n_atoms);
+    for _ in 0..n_atoms {
+        atom_lens.push(r.varu32()? as usize);
+    }
+    let total_atom_bytes = r.varu32()? as usize;
+    if r.pos + total_atom_bytes > r.data.len() {
+        return Err("ecimg: truncated packed atom table".to_string());
+    }
+    let blob = std::str::from_utf8(&r.data[r.pos..r.pos + total_atom_bytes])
+        .map_err(|e| format!("ecimg: invalid utf8 in packed atom table: {}", e))?;
+    r.pos += total_atom_bytes;
+    let mut atom_slices: Vec<&str> = Vec::with_capacity(n_atoms);
+    let mut off = 0usize;
+    for len in atom_lens {
+        if off + len > blob.len() {
+            return Err("ecimg: atom length out of bounds".to_string());
+        }
+        atom_slices.push(&blob[off..off + len]);
+        off += len;
+    }
+    r.atom_remap = preload_atoms_remapped(&atom_slices);
+
+    // 2. Shapes
+    let n_shapes = r.varu32()? as usize;
+    r.shape_remap.reserve(n_shapes);
+    for _ in 0..n_shapes {
+        let klen = r.varu32()? as usize;
+        let mut keys = Vec::with_capacity(klen);
+        for _ in 0..klen {
+            keys.push(r.atom_id()?);
+        }
+        r.shape_remap.push(register_shape(&keys));
+    }
+
+    // 3. Pre-allocate AtomCells
+    let n_cells = r.varu32()? as usize;
+    let n_envs = r.varu32()? as usize;
+    let n_boxed = r.varu32()? as usize;
+    let n_user_fns = r.varu32()? as usize;
+
+    r.atom_cells.reserve(n_cells);
+    for _ in 0..n_cells {
+        r.atom_cells.push(atom_alloc(Value::nil(), 0));
+    }
+
+    // 4. EnvFrames
+    r.env_frames.reserve(n_envs);
+    for _ in 0..n_envs {
+        let p_plus = r.varu32()?;
+        let parent = if p_plus == 0 {
+            None
+        } else {
+            Some(
+                r.env_frames
+                    .get((p_plus - 1) as usize)
+                    .ok_or("ecimg: bad parent env ref")?
+                    .clone(),
+            )
+        };
+        let n_slots = r.varu32()? as usize;
+        let mut slots = Vec::with_capacity(n_slots);
+        for _ in 0..n_slots {
+            let aid = r.atom_id()?;
+            let val = r.read_val()?;
+            slots.push((aid, val));
+        }
+        r.env_frames.push(Arc::new(EnvFrame { slots, parent }));
+    }
+
+    // 5. Boxed UserFns
+    r.boxed_fns.reserve(n_boxed);
+    for _ in 0..n_boxed {
+        let uf = r.read_user_fn()?;
+        r.boxed_fns.push(Arc::new(uf));
+    }
+
+    // 6. Named UserFns + BytecodeChunks
+    let mut user_fns = Vec::with_capacity(n_user_fns);
+    let mut bc_fns = Vec::with_capacity(n_user_fns);
+    for _ in 0..n_user_fns {
+        user_fns.push(Arc::new(r.read_user_fn()?));
+        if r.u8()? != 0 {
+            bc_fns.push(Some(Arc::new(r.read_bytecode()?)));
+        } else {
+            bc_fns.push(None);
+        }
+    }
+
+    // 7. Fill AtomCell values
+    for i in 0..n_cells {
+        let val = r.read_val()?;
+        let _ = atom_reset(&r.atom_cells[i], val);
+    }
+
+    // 8. SharedWorld tables
+    let n_globals = r.varu32()? as usize;
+    let mut globals = HashMap::with_capacity(n_globals);
+    for _ in 0..n_globals {
+        let aid = r.atom_id()?;
+        let val = r.read_val()?;
+        globals.insert(aid, val);
+    }
+
+    let n_ns_vars = r.varu32()? as usize;
+    let mut ns_vars = HashMap::with_capacity(n_ns_vars);
+    for _ in 0..n_ns_vars {
+        let ns = r.str_slice()?.to_string();
+        let m = r.varu32()? as usize;
+        let mut map = HashMap::with_capacity(m);
+        for _ in 0..m {
+            let aid = r.atom_id()?;
+            let val = r.read_val()?;
+            map.insert(aid, val);
+        }
+        ns_vars.insert(ns, map);
+    }
+
+    let n_aliases = r.varu32()? as usize;
+    let mut ns_aliases = HashMap::with_capacity(n_aliases);
+    for _ in 0..n_aliases {
+        let ns = r.str_slice()?.to_string();
+        let m = r.varu32()? as usize;
+        let mut map = HashMap::with_capacity(m);
+        for _ in 0..m {
+            let al = r.str_slice()?.to_string();
+            let target = r.str_slice()?.to_string();
+            map.insert(al, target);
+        }
+        ns_aliases.insert(ns, map);
+    }
+
+    let n_refers = r.varu32()? as usize;
+    let mut ns_refers = HashMap::with_capacity(n_refers);
+    for _ in 0..n_refers {
+        let ns = r.str_slice()?.to_string();
+        let m = r.varu32()? as usize;
+        let mut map = HashMap::with_capacity(m);
+        for _ in 0..m {
+            let aid = r.atom_id()?;
+            let target = r.str_slice()?.to_string();
+            map.insert(aid, target);
+        }
+        ns_refers.insert(ns, map);
+    }
+
+    let n_macros = r.varu32()? as usize;
+    let mut macros = HashMap::with_capacity(n_macros);
+    for _ in 0..n_macros {
+        let aid = r.atom_id()?;
+        let fid = r.varu32()? as usize;
+        macros.insert(aid, fid);
+    }
+
+    let n_ns_macros = r.varu32()? as usize;
+    let mut ns_macros = HashMap::with_capacity(n_ns_macros);
+    for _ in 0..n_ns_macros {
+        let ns = r.str_slice()?.to_string();
+        let m = r.varu32()? as usize;
+        let mut map = HashMap::with_capacity(m);
+        for _ in 0..m {
+            let aid = r.atom_id()?;
+            let fid = r.varu32()? as usize;
+            map.insert(aid, fid);
+        }
+        ns_macros.insert(ns, map);
+    }
+
+    let n_multi = r.varu32()? as usize;
+    let mut multimethods = HashMap::with_capacity(n_multi);
+    for _ in 0..n_multi {
+        let aid = r.atom_id()?;
+        let disp = r.read_val()?;
+        let m = r.varu32()? as usize;
+        let mut vec = Vec::with_capacity(m);
+        for _ in 0..m {
+            let dv = r.read_val()?;
+            let mf = r.read_val()?;
+            vec.push((dv, mf));
+        }
+        multimethods.insert(aid, (disp, vec));
+    }
+
+    let n_protos = r.varu32()? as usize;
+    let mut protocols = HashMap::with_capacity(n_protos);
+    for _ in 0..n_protos {
+        let aid = r.atom_id()?;
+        let m = r.varu32()? as usize;
+        let mut pmap = HashMap::with_capacity(m);
+        for _ in 0..m {
+            let ttag = r.str_slice()?.to_string();
+            let mf = r.read_val()?;
+            pmap.insert(ttag, mf);
+        }
+        protocols.insert(aid, pmap);
+    }
+
+    let n_pm = r.varu32()? as usize;
+    let mut protocol_methods = HashMap::with_capacity(n_pm);
+    for _ in 0..n_pm {
+        let mname = r.str_slice()?.to_string();
+        let m = r.varu32()? as usize;
+        let mut syms = Vec::with_capacity(m);
+        for _ in 0..m {
+            syms.push(r.atom_id()?);
+        }
+        protocol_methods.insert(mname, syms);
+    }
+
+    let n_loaded = r.varu32()? as usize;
+    let mut loaded_ns = HashSet::with_capacity(n_loaded);
+    for _ in 0..n_loaded {
+        loaded_ns.insert(r.str_slice()?.to_string());
+    }
+
+    let world = SharedWorld {
+        globals,
+        ns_vars,
+        ns_aliases,
+        ns_refers,
+        user_fns,
+        bc_fns,
+        macros,
+        ns_macros,
+        multimethods,
+        protocols,
+        protocol_methods,
+        loaded_ns,
+        load_paths: vec![PathBuf::from(".")],
+        ns_paths: HashMap::new(),
+        realm_id: 0,
+        env_overlay: HashMap::new(),
+        cwd: None,
+    };
+
+    Ok(EvalRuntime::from_shared(
+        Arc::new(RwLock::new(world)),
+        Arc::new(AtomicU64::new(1)),
+        "user".to_string(),
+        1,
+        true,
+    ))
+}

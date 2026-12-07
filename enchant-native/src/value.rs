@@ -6,7 +6,51 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::numeric::{BigInt, Decimal};
+#[cfg(target_arch = "wasm32")]
+use std::cell::{Cell, UnsafeCell};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+/// Single-threaded lock-free interior mutability wrapper for `wasm32`.
+/// WebAssembly (`wasm32-wasip1` without atomics) is strictly single-threaded,
+/// so replacing `RwLock` with `UnsafeCell` eliminates lock overhead in `Wasmi`.
+#[cfg(target_arch = "wasm32")]
+struct FastTable<T>(UnsafeCell<T>);
+#[cfg(target_arch = "wasm32")]
+unsafe impl<T> Sync for FastTable<T> {}
+#[cfg(target_arch = "wasm32")]
+impl<T> FastTable<T> {
+    fn new(v: T) -> Self { Self(UnsafeCell::new(v)) }
+    #[inline(always)]
+    fn read_ref(&self) -> &T { unsafe { &*self.0.get() } }
+    #[inline(always)]
+    fn write_mut(&self) -> &mut T { unsafe { &mut *self.0.get() } }
+}
+
+/// Lock-free single-threaded RC counter on `wasm32` (`Cell<u32>`), atomic on native.
+#[cfg(target_arch = "wasm32")]
+#[repr(transparent)]
+pub struct RcCount(Cell<u32>);
+#[cfg(target_arch = "wasm32")]
+impl RcCount {
+    #[inline(always)]
+    pub const fn new(v: u32) -> Self { Self(Cell::new(v)) }
+    #[inline(always)]
+    pub fn load(&self, _ord: Ordering) -> u32 { self.0.get() }
+    #[inline(always)]
+    pub fn fetch_add(&self, n: u32, _ord: Ordering) -> u32 {
+        let cur = self.0.get();
+        self.0.set(cur.wrapping_add(n));
+        cur
+    }
+    #[inline(always)]
+    pub fn fetch_sub(&self, n: u32, _ord: Ordering) -> u32 {
+        let cur = self.0.get();
+        self.0.set(cur.wrapping_sub(n));
+        cur
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub type RcCount = AtomicU32;
 
 // ============================================================================
 // 64-bit NaN-Boxed Value Layout (exact 8 bytes)
@@ -33,6 +77,7 @@ const TAG_INT: u64 = 0x7FF9_0000_0000_0000;
 const TAG_ATOM: u64 = 0x7FFA_0000_0000_0000;
 const TAG_SHORT_STR: u64 = 0x7FFB_0000_0000_0000;
 const TAG_SYM: u64 = 0x7FFC_0000_0000_0000;
+const TAG_ATOM_REF: u64 = 0x7FFD_0000_0000_0000; // Phase 1: 48-bit non-owning generational AtomHandle (0 cycles!)
 const TAG_PTR: u64 = 0xFFF8_0000_0000_0000;
 
 const SPECIAL_NIL: u64 = TAG_SPECIAL | 0;
@@ -108,40 +153,102 @@ impl AtomTable {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static GLOBAL_ATOMS: OnceLock<RwLock<AtomTable>> = OnceLock::new();
+#[cfg(target_arch = "wasm32")]
+static GLOBAL_ATOMS: OnceLock<FastTable<AtomTable>> = OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 fn atoms() -> &'static RwLock<AtomTable> {
     GLOBAL_ATOMS.get_or_init(|| RwLock::new(AtomTable::new()))
 }
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+fn atoms() -> &'static FastTable<AtomTable> {
+    GLOBAL_ATOMS.get_or_init(|| FastTable::new(AtomTable::new()))
+}
 
 pub fn intern_atom(name: &str) -> AtomId {
+    #[cfg(target_arch = "wasm32")]
     {
-        let r = atoms().read().unwrap();
-        if let Some(&id) = r.map.get(name) {
+        let w = atoms().write_mut();
+        if let Some(&id) = w.map.get(name) {
             return id;
         }
+        w.intern(name)
     }
-    let mut w = atoms().write().unwrap();
-    w.intern(name)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        {
+            let r = atoms().read().unwrap();
+            if let Some(&id) = r.map.get(name) {
+                return id;
+            }
+        }
+        let mut w = atoms().write().unwrap();
+        w.intern(name)
+    }
 }
 
 pub fn atom_name(id: AtomId) -> String {
-    atoms().read().unwrap().get_name(id).to_string()
+    #[cfg(target_arch = "wasm32")]
+    { atoms().read_ref().get_name(id).to_string() }
+    #[cfg(not(target_arch = "wasm32"))]
+    { atoms().read().unwrap().get_name(id).to_string() }
 }
 
 pub fn atom_count() -> usize {
-    atoms().read().unwrap().len()
+    #[cfg(target_arch = "wasm32")]
+    { atoms().read_ref().len() }
+    #[cfg(not(target_arch = "wasm32"))]
+    { atoms().read().unwrap().len() }
 }
 
 pub fn snapshot_atoms() -> Vec<String> {
-    atoms().read().unwrap().all_names().to_vec()
+    #[cfg(target_arch = "wasm32")]
+    { atoms().read_ref().all_names().to_vec() }
+    #[cfg(not(target_arch = "wasm32"))]
+    { atoms().read().unwrap().all_names().to_vec() }
 }
 
 pub fn preload_atoms(names: &[String]) {
-    let mut w = atoms().write().unwrap();
-    for n in names {
-        w.intern(n);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let w = atoms().write_mut();
+        for n in names {
+            w.intern(n);
+        }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut w = atoms().write().unwrap();
+        for n in names {
+            w.intern(n);
+        }
+    }
+}
+
+pub fn preload_atoms_remapped<S: AsRef<str>>(names: &[S]) -> Vec<AtomId> {
+    let mut remap = Vec::with_capacity(names.len());
+    #[cfg(target_arch = "wasm32")]
+    {
+        let w = atoms().write_mut();
+        w.names.reserve(names.len());
+        w.map.reserve(names.len());
+        for n in names {
+            remap.push(w.intern(n.as_ref()));
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut w = atoms().write().unwrap();
+        w.names.reserve(names.len());
+        w.map.reserve(names.len());
+        for n in names {
+            remap.push(w.intern(n.as_ref()));
+        }
+    }
+    remap
 }
 
 /// Global Shape (hidden-class) registry for fixed-schema maps (ANF nodes, spans, envs).
@@ -155,8 +262,12 @@ struct ShapeRegistry {
     descs: Vec<ShapeDesc>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static GLOBAL_SHAPES: OnceLock<RwLock<ShapeRegistry>> = OnceLock::new();
+#[cfg(target_arch = "wasm32")]
+static GLOBAL_SHAPES: OnceLock<FastTable<ShapeRegistry>> = OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 fn shapes() -> &'static RwLock<ShapeRegistry> {
     GLOBAL_SHAPES.get_or_init(|| {
         RwLock::new(ShapeRegistry {
@@ -165,36 +276,70 @@ fn shapes() -> &'static RwLock<ShapeRegistry> {
         })
     })
 }
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+fn shapes() -> &'static FastTable<ShapeRegistry> {
+    GLOBAL_SHAPES.get_or_init(|| {
+        FastTable::new(ShapeRegistry {
+            by_keys: HashMap::with_capacity(128),
+            descs: Vec::with_capacity(128),
+        })
+    })
+}
 
 pub fn register_shape(keys: &[AtomId]) -> ShapeId {
+    #[cfg(target_arch = "wasm32")]
     {
-        let r = shapes().read().unwrap();
-        if let Some(&id) = r.by_keys.get(keys) {
+        let w = shapes().write_mut();
+        if let Some(&id) = w.by_keys.get(keys) {
             return id;
         }
+        let id = ShapeId(w.descs.len() as u32);
+        w.by_keys.insert(keys.to_vec(), id);
+        w.descs.push(ShapeDesc { keys: keys.to_vec() });
+        id
     }
-    let mut w = shapes().write().unwrap();
-    if let Some(&id) = w.by_keys.get(keys) {
-        return id;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        {
+            let r = shapes().read().unwrap();
+            if let Some(&id) = r.by_keys.get(keys) {
+                return id;
+            }
+        }
+        let mut w = shapes().write().unwrap();
+        if let Some(&id) = w.by_keys.get(keys) {
+            return id;
+        }
+        let id = ShapeId(w.descs.len() as u32);
+        w.by_keys.insert(keys.to_vec(), id);
+        w.descs.push(ShapeDesc { keys: keys.to_vec() });
+        id
     }
-    let id = ShapeId(w.descs.len() as u32);
-    w.by_keys.insert(keys.to_vec(), id);
-    w.descs.push(ShapeDesc {
-        keys: keys.to_vec(),
-    });
-    id
+}
+
+pub fn snapshot_shapes() -> Vec<Vec<AtomId>> {
+    #[cfg(target_arch = "wasm32")]
+    { shapes().read_ref().descs.iter().map(|d| d.keys.clone()).collect() }
+    #[cfg(not(target_arch = "wasm32"))]
+    { shapes().read().unwrap().descs.iter().map(|d| d.keys.clone()).collect() }
 }
 
 pub fn shape_slot(shape: ShapeId, key: AtomId) -> Option<usize> {
-    let r = shapes().read().unwrap();
-    r.descs[shape.0 as usize]
-        .keys
-        .iter()
-        .position(|&k| k == key)
+    #[cfg(target_arch = "wasm32")]
+    { shapes().read_ref().descs[shape.0 as usize].keys.iter().position(|&k| k == key) }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let r = shapes().read().unwrap();
+        r.descs[shape.0 as usize].keys.iter().position(|&k| k == key)
+    }
 }
 
 pub fn shape_keys(shape: ShapeId) -> Vec<AtomId> {
-    shapes().read().unwrap().descs[shape.0 as usize].keys.clone()
+    #[cfg(target_arch = "wasm32")]
+    { shapes().read_ref().descs[shape.0 as usize].keys.clone() }
+    #[cfg(not(target_arch = "wasm32"))]
+    { shapes().read().unwrap().descs[shape.0 as usize].keys.clone() }
 }
 
 // ============================================================================
@@ -203,7 +348,7 @@ pub fn shape_keys(shape: ShapeId) -> Vec<AtomId> {
 
 #[repr(C)]
 pub struct HeapObj {
-    pub rc: AtomicU32,
+    pub rc: RcCount,
     pub payload: HeapPayload,
 }
 
@@ -247,8 +392,6 @@ pub enum HeapPayload {
     BigInt(BigInt),
     /// Exact Decimal with Q3 canonical equality (`1 == 1.0 == 1.00M`).
     Decimal(Decimal),
-    /// Mutable atom cell (`(atom init)`, `@a`, `reset!`, `swap!`).
-    AtomCell(Arc<Mutex<Value>>),
     /// Memoized lazy sequence cell (`(lazy-seq ...)`, realized at most once!).
     LazySeq(Arc<Mutex<LazyState>>),
     /// Reduced wrapper (`(reduced x)`) for early-terminating reductions.
@@ -267,10 +410,194 @@ pub enum HeapPayload {
     Regex(Arc<String>),
 }
 
+
 pub enum LazyState {
-    Thunk(Value), // callable closure value, dropped immediately upon realization!
+    Thunk(Value), // callable closure value, swapped out BEFORE realization to prevent cycles!
+    Realizing,
     Realized(Value),
 }
+
+// ============================================================================
+// Phase 1: Acyclic Generational AtomHub (TAG_ATOM_REF -> Structurally 0 Cycles!)
+// ============================================================================
+//
+// Storing a closure that captures an atom INSIDE that same atom holds a 48-bit
+// non-owning generational handle (`TAG_ATOM_REF`), NOT an `Arc<Mutex<Value>>`.
+// Unmounting a realm or calling `atom_dispose` clears stored values + watches
+// deterministically with zero leaks and ABA-safe 16-bit generation checking.
+
+struct AtomSlot {
+    gen: u16,
+    alive: bool,
+    realm_id: u64,
+    val: Value,
+    watches: Vec<(Value, Value)>,
+}
+
+struct AtomHub {
+    slots: Vec<AtomSlot>,
+    free: Vec<u32>,
+    live: usize,
+}
+
+impl AtomHub {
+    fn new() -> Self {
+        Self {
+            slots: Vec::with_capacity(256),
+            free: Vec::new(),
+            live: 0,
+        }
+    }
+}
+
+static GLOBAL_ATOM_HUB: OnceLock<Mutex<AtomHub>> = OnceLock::new();
+
+fn atom_hub() -> &'static Mutex<AtomHub> {
+    GLOBAL_ATOM_HUB.get_or_init(|| Mutex::new(AtomHub::new()))
+}
+
+#[inline]
+fn decode_atom_ref(bits: u64) -> Option<(u16, u32)> {
+    if (bits & TAG_MASK) != TAG_ATOM_REF {
+        return None;
+    }
+    let p = bits & PAYLOAD_MASK;
+    Some((((p >> 32) & 0xFFFF) as u16, (p & 0xFFFF_FFFF) as u32))
+}
+
+#[inline]
+fn encode_atom_ref(gen: u16, slot: u32) -> Value {
+    Value(TAG_ATOM_REF | ((gen as u64) << 32) | (slot as u64))
+}
+
+pub fn atom_alloc(init: Value, realm_id: u64) -> Value {
+    let mut hub = atom_hub().lock().unwrap();
+    let (slot, gen) = if let Some(idx) = hub.free.pop() {
+        let s = &mut hub.slots[idx as usize];
+        s.alive = true;
+        s.realm_id = realm_id;
+        s.val = init;
+        s.watches.clear();
+        (idx, s.gen)
+    } else {
+        let idx = hub.slots.len() as u32;
+        hub.slots.push(AtomSlot {
+            gen: 1,
+            alive: true,
+            realm_id,
+            val: init,
+            watches: Vec::new(),
+        });
+        (idx, 1)
+    };
+    hub.live += 1;
+    encode_atom_ref(gen, slot)
+}
+
+pub fn atom_deref(v: &Value) -> Result<Value, String> {
+    let (gen, slot) = decode_atom_ref(v.0).ok_or_else(|| "deref expects atom".to_string())?;
+    let hub = atom_hub().lock().unwrap();
+    let s = hub.slots.get(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
+    if !s.alive || s.gen != gen {
+        return Err("stale atom handle".to_string());
+    }
+    Ok(s.val.clone())
+}
+
+pub fn atom_reset(v: &Value, new_val: Value) -> Result<(Value, Vec<(Value, Value)>), String> {
+    let (gen, slot) = decode_atom_ref(v.0).ok_or_else(|| "reset! expects atom".to_string())?;
+    let mut hub = atom_hub().lock().unwrap();
+    let s = hub.slots.get_mut(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
+    if !s.alive || s.gen != gen {
+        return Err("stale atom handle".to_string());
+    }
+    let old = std::mem::replace(&mut s.val, new_val);
+    let watches = s.watches.clone();
+    Ok((old, watches))
+}
+
+pub fn atom_add_watch(v: &Value, key: Value, f: Value) -> Result<(), String> {
+    let (gen, slot) = decode_atom_ref(v.0).ok_or_else(|| "add-watch expects atom".to_string())?;
+    let mut hub = atom_hub().lock().unwrap();
+    let s = hub.slots.get_mut(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
+    if !s.alive || s.gen != gen {
+        return Err("stale atom handle".to_string());
+    }
+    if let Some(existing) = s.watches.iter_mut().find(|(k, _)| *k == key) {
+        existing.1 = f;
+    } else {
+        s.watches.push((key, f));
+    }
+    Ok(())
+}
+
+pub fn atom_remove_watch(v: &Value, key: &Value) {
+    let Some((gen, slot)) = decode_atom_ref(v.0) else { return; };
+    let mut hub = atom_hub().lock().unwrap();
+    if let Some(s) = hub.slots.get_mut(slot as usize) {
+        if s.alive && s.gen == gen {
+            s.watches.retain(|(k, _)| k != key);
+        }
+    }
+}
+
+pub fn atom_dispose(v: &Value) -> bool {
+    let Some((gen, slot)) = decode_atom_ref(v.0) else { return false; };
+    let (old_val, old_watches) = {
+        let mut hub = atom_hub().lock().unwrap();
+        let Some(s) = hub.slots.get_mut(slot as usize) else { return false; };
+        if !s.alive || s.gen != gen {
+            return false;
+        }
+        s.alive = false;
+        s.gen = s.gen.wrapping_add(1);
+        if s.gen == 0 { s.gen = 1; }
+        let ov = std::mem::replace(&mut s.val, Value::nil());
+        let ow = std::mem::take(&mut s.watches);
+        hub.free.push(slot);
+        hub.live = hub.live.saturating_sub(1);
+        (ov, ow)
+    };
+    // Drop outside hub lock to prevent re-entrant lock issues!
+    drop(old_val);
+    drop(old_watches);
+    true
+}
+
+pub fn dispose_realm_atoms(realm_id: u64) -> usize {
+    if realm_id == 0 {
+        return 0;
+    }
+    let mut to_drop: Vec<Value> = Vec::new();
+    let mut count = 0usize;
+    {
+        let mut hub = atom_hub().lock().unwrap();
+        let n = hub.slots.len();
+        for idx in 0..n {
+            if hub.slots[idx].alive && hub.slots[idx].realm_id == realm_id {
+                let s = &mut hub.slots[idx];
+                s.alive = false;
+                s.gen = s.gen.wrapping_add(1);
+                if s.gen == 0 { s.gen = 1; }
+                to_drop.push(std::mem::replace(&mut s.val, Value::nil()));
+                for (k, w) in s.watches.drain(..) {
+                    to_drop.push(k);
+                    to_drop.push(w);
+                }
+                hub.free.push(idx as u32);
+                hub.live = hub.live.saturating_sub(1);
+                count += 1;
+            }
+        }
+    }
+    drop(to_drop);
+    count
+}
+
+pub fn atom_live_count() -> usize {
+    atom_hub().lock().unwrap().live
+}
+
 
 // ============================================================================
 // 32-Way CHAMP Persistent Map with Perceus FBIP
@@ -608,11 +935,24 @@ impl Value {
     }
 
     pub fn atom_cell(init: Value) -> Self {
-        Self::alloc(HeapPayload::AtomCell(Arc::new(Mutex::new(init))))
+        atom_alloc(init, 0)
+    }
+
+    pub fn atom_cell_in_realm(init: Value, realm_id: u64) -> Self {
+        atom_alloc(init, realm_id)
+    }
+
+    #[inline]
+    pub fn is_atom_ref(&self) -> bool {
+        (self.0 & TAG_MASK) == TAG_ATOM_REF
     }
 
     pub fn lazy_seq(thunk: Value) -> Self {
         Self::alloc(HeapPayload::LazySeq(Arc::new(Mutex::new(LazyState::Thunk(thunk)))))
+    }
+
+    pub fn alloc_lazy_realized(val: Value) -> Self {
+        Self::alloc(HeapPayload::LazySeq(Arc::new(Mutex::new(LazyState::Realized(val)))))
     }
 
     pub fn reduced(v: Value) -> Self {
@@ -808,10 +1148,10 @@ impl Value {
     #[inline]
     fn alloc(payload: HeapPayload) -> Self {
         let boxed = Box::new(HeapObj {
-            rc: AtomicU32::new(1),
+            rc: RcCount::new(1),
             payload,
         });
-        let ptr = Box::into_raw(boxed) as u64;
+        let ptr = Box::into_raw(boxed) as usize as u64;
         debug_assert!((ptr & !PAYLOAD_MASK) == 0, "48-bit virtual address assumed");
         Self(TAG_PTR | ptr)
     }
@@ -823,7 +1163,7 @@ impl Value {
 
     #[inline]
     fn ptr(&self) -> *mut HeapObj {
-        (self.0 & PAYLOAD_MASK) as *mut HeapObj
+        (self.0 & PAYLOAD_MASK) as usize as *mut HeapObj
     }
 
     #[inline]
@@ -995,6 +1335,31 @@ impl Value {
         Value::alloc(HeapPayload::ChampMap(champ))
     }
 
+    /// Fast keyword/atom lookup on maps without canonicalizing or allocating a Value.
+    #[inline]
+    pub fn map_get_atom_opt(&self, ka: AtomId) -> Option<Value> {
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::ShapeMap { shape, values } => {
+                    if let Some(slot) = shape_slot(*shape, ka) {
+                        return Some(values[slot].clone());
+                    }
+                    return None;
+                }
+                HeapPayload::ChampMap(node) => {
+                    return node.get(&Value::atom(ka)).cloned();
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    #[inline]
+    pub fn map_get_atom(&self, ka: AtomId) -> Value {
+        self.map_get_atom_opt(ka).unwrap_or_else(Value::nil)
+    }
+
     pub fn map_get(&self, key: &Value) -> Value {
         let key = &key.canonical_key();
         if let Some(h) = self.as_heap() {
@@ -1086,26 +1451,95 @@ impl Clone for Value {
     }
 }
 
+/// Phase 1: Fully iterative O(1)-call-stack worklist drop across ALL recursive
+/// HeapPayload variants (Cons, Tuple, Vec, ShapeMap, ChampMap, Closure, Reduced)
+/// — eliminating stack overflow on any deeply nested structure!
 #[cold]
-unsafe fn drop_heap_obj_iterative(mut ptr: *mut HeapObj) {
-    loop {
-        let mut boxed = Box::from_raw(ptr);
-        if let HeapPayload::Cons(_, ref mut tail) = boxed.payload {
-            let next_tail = std::mem::replace(tail, Value::nil());
-            drop(boxed);
-            if next_tail.is_ptr() {
-                let nptr = next_tail.ptr();
-                std::mem::forget(next_tail);
-                if (*nptr).rc.fetch_sub(1, Ordering::Release) == 1 {
-                    std::sync::atomic::fence(Ordering::Acquire);
-                    ptr = nptr;
-                    continue;
+unsafe fn drop_heap_obj_iterative(root: *mut HeapObj) {
+    let mut worklist: Vec<*mut HeapObj> = Vec::new();
+    let mut cur = Some(root);
+
+    let push_val = |v: Value, next_cur: &mut Option<*mut HeapObj>, wl: &mut Vec<*mut HeapObj>| {
+        if v.is_ptr() {
+            let nptr = v.ptr();
+            std::mem::forget(v);
+            if (*nptr).rc.fetch_sub(1, Ordering::Release) == 1 {
+                std::sync::atomic::fence(Ordering::Acquire);
+                if next_cur.is_none() {
+                    *next_cur = Some(nptr);
+                } else {
+                    wl.push(nptr);
                 }
             }
-            return;
         }
-        drop(boxed);
-        return;
+    };
+
+    while let Some(ptr) = cur.take().or_else(|| worklist.pop()) {
+        let mut boxed = Box::from_raw(ptr);
+        match &mut boxed.payload {
+            HeapPayload::Cons(ref mut hd, ref mut tl) => {
+                let h = std::mem::replace(hd, Value::nil());
+                let t = std::mem::replace(tl, Value::nil());
+                drop(boxed);
+                push_val(t, &mut cur, &mut worklist);
+                push_val(h, &mut cur, &mut worklist);
+            }
+            HeapPayload::Reduced(ref mut inner) => {
+                let v = std::mem::replace(inner, Value::nil());
+                drop(boxed);
+                push_val(v, &mut cur, &mut worklist);
+            }
+            HeapPayload::Vec(ref mut xs) => {
+                let taken = std::mem::take(xs);
+                drop(boxed);
+                for v in taken {
+                    push_val(v, &mut cur, &mut worklist);
+                }
+            }
+            HeapPayload::Tuple(ref mut xs) => {
+                for slot in xs.iter_mut() {
+                    let v = std::mem::replace(slot, Value::nil());
+                    push_val(v, &mut cur, &mut worklist);
+                }
+                drop(boxed);
+            }
+            HeapPayload::ShapeMap { ref mut values, .. } => {
+                for slot in values.iter_mut() {
+                    let v = std::mem::replace(slot, Value::nil());
+                    push_val(v, &mut cur, &mut worklist);
+                }
+                drop(boxed);
+            }
+            HeapPayload::Closure { ref mut captures, .. } => {
+                for slot in captures.iter_mut() {
+                    let v = std::mem::replace(slot, Value::nil());
+                    push_val(v, &mut cur, &mut worklist);
+                }
+                drop(boxed);
+            }
+            HeapPayload::ChampMap(ref mut node) => {
+                let entries = std::mem::take(&mut node.entries);
+                let children = std::mem::take(&mut node.children);
+                drop(boxed);
+                for (k, v) in entries {
+                    push_val(k, &mut cur, &mut worklist);
+                    push_val(v, &mut cur, &mut worklist);
+                }
+                let mut cstack = children;
+                while let Some(arc_c) = cstack.pop() {
+                    if let Ok(mut owned) = Arc::try_unwrap(arc_c) {
+                        for (k, v) in std::mem::take(&mut owned.entries) {
+                            push_val(k, &mut cur, &mut worklist);
+                            push_val(v, &mut cur, &mut worklist);
+                        }
+                        cstack.extend(std::mem::take(&mut owned.children));
+                    }
+                }
+            }
+            _ => {
+                drop(boxed);
+            }
+        }
     }
 }
 
@@ -1322,10 +1756,6 @@ impl Hash for Value {
                     11u8.hash(state);
                     d.hash(state);
                 }
-                HeapPayload::AtomCell(c) => {
-                    12u8.hash(state);
-                    (Arc::as_ptr(c) as usize).hash(state);
-                }
                 HeapPayload::LazySeq(l) => {
                     13u8.hash(state);
                     (Arc::as_ptr(l) as usize).hash(state);
@@ -1388,6 +1818,12 @@ impl fmt::Display for Value {
         }
         if let Some(s) = self.as_str_owned() {
             return write!(f, "{}", s);
+        }
+        if self.is_atom_ref() {
+            return match atom_deref(self) {
+                Ok(v) => write!(f, "#atom<{}>", v),
+                Err(_) => write!(f, "#atom<disposed>"),
+            };
         }
         if let Some(h) = self.as_heap() {
             match &h.payload {
@@ -1461,7 +1897,6 @@ impl fmt::Display for Value {
                 HeapPayload::Int64(n) => write!(f, "{}", n),
                 HeapPayload::BigInt(b) => write!(f, "{}", b),
                 HeapPayload::Decimal(d) => write!(f, "{}", d),
-                HeapPayload::AtomCell(c) => write!(f, "#atom<{}>", c.lock().unwrap()),
                 HeapPayload::LazySeq(_) => write!(f, "#lazy-seq"),
                 HeapPayload::Reduced(v) => write!(f, "#reduced<{}>", v),
                 HeapPayload::Set(n) => {

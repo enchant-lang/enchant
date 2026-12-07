@@ -234,6 +234,23 @@ impl DaemonState {
         }
     }
 
+    fn json_probe(&self, file: &str, expr: Option<&str>) -> String {
+        let fpath = self.repo_root.join(file);
+        let core_p = self.repo_root.join("priv/boot/core.bl");
+        match crate::workbench::probe_file_eval(&fpath, expr, &core_p, Some(2_000_000)) {
+            Ok((val, elapsed_us, defs, pure_defs, fbip_hits, _)) => format!(
+                "{{\"ok\":true,\"file\":\"{}\",\"value\":\"{}\",\"elapsed_us\":{:.1},\"defs\":{},\"pure_defs\":{},\"fbip_reuse_hits\":{}}}",
+                json_esc(file),
+                json_esc(&format!("{}", val)),
+                elapsed_us,
+                defs,
+                pure_defs,
+                fbip_hits
+            ),
+            Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_esc(&e)),
+        }
+    }
+
     fn handle_mcp_jsonrpc(&self, body: &str) -> String {
         let id = extract_json_str_or_num(body, "id").unwrap_or_else(|| "1".into());
         let method = extract_json_str(body, "method").unwrap_or_default();
@@ -247,7 +264,8 @@ impl DaemonState {
                 {{\"name\":\"enchant_ask\",\"description\":\"ANF-TriHybrid semantic+BM25+structural code search\"}},\
                 {{\"name\":\"enchant_impact\",\"description\":\"Exact transitive reverse call-graph impact\"}},\
                 {{\"name\":\"enchant_radar\",\"description\":\"Live overlap/clone radar for edited file\"}},\
-                {{\"name\":\"enchant_check\",\"description\":\"Fast syntax + flat bl-ANF check\"}}\
+                {{\"name\":\"enchant_check\",\"description\":\"Fast syntax + flat bl-ANF check\"}},\
+                {{\"name\":\"enchant_probe\",\"description\":\"Evaluate file or expression in <5ms with timing, purity & FBIP stats\"}}\
                 ]}}}}",
                 id
             ),
@@ -269,6 +287,11 @@ impl DaemonState {
                     "enchant_check" => {
                         let f = extract_json_str(body, "file").unwrap_or_default();
                         self.json_check(&f)
+                    }
+                    "enchant_probe" => {
+                        let f = extract_json_str(body, "file").unwrap_or_default();
+                        let ex = extract_json_str(body, "expr");
+                        self.json_probe(&f, ex.as_deref())
                     }
                     other => format!("{{\"error\":\"unknown tool {}\"}}", json_esc(other)),
                 };
@@ -309,6 +332,11 @@ impl DaemonState {
                 let f = url_decode(&qs_param(qs, "file").unwrap_or_default());
                 let th = qs_param(qs, "threshold").and_then(|s| s.parse().ok()).unwrap_or(0.72);
                 self.json_radar(&f, th)
+            }
+            ("GET", "/probe") => {
+                let f = url_decode(&qs_param(qs, "file").unwrap_or_default());
+                let ex = qs_param(qs, "expr").map(|s| url_decode(&s));
+                self.json_probe(&f, ex.as_deref())
             }
             ("POST", "/mcp") => self.handle_mcp_jsonrpc(body),
             _ => "{\"error\":\"not found\"}".into(),

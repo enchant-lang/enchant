@@ -34,6 +34,7 @@ mod tls_ec;
 mod host_ec;
 mod store_ec;
 mod web_ec;
+mod workbench;
 mod macro_eval;
 mod mem;
 mod native_store;
@@ -47,6 +48,8 @@ mod track3a;
 mod track4;
 mod value;
 mod vm;
+mod ec_vm;
+mod ecimg;
 
 use anf::{materialize_anf_map, AnfArena, AnfShapes, Compiler};
 use facts::FactTable;
@@ -1057,6 +1060,22 @@ fn main() {
         "index" => ecidx::cmd_index(&args[2..], Path::new(".")),
         "radar" => ecidx::cmd_radar(&args[2..], Path::new(".")),
         "drift" => ecidx::cmd_drift(&args[2..], Path::new(".")),
+        "gate" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            workbench::cmd_gate(&args[2..], Path::new("."), &core_p)
+        }
+        "probe" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            workbench::cmd_probe(&args[2..], &core_p)
+        }
+        "watch" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            workbench::cmd_watch(&args[2..], Path::new("."), &core_p)
+        }
+        "test-phase1" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            workbench::cmd_test_phase1(&core_p)
+        }
         "ask" => {
             let (idx_p, filtered) = split_index_flag(&args[2..]);
             let mut pure_only = false;
@@ -1191,6 +1210,8 @@ fn main() {
             tools::cmd_clones(&rest, Path::new("."), 12, idx_p.as_deref())
         }
         "boot-core" => boot_rt::cmd_boot_core(Path::new(args.get(2).map(|s| s.as_str()).unwrap_or("../priv/boot/core.bl"))),
+        "image" => cmd_build_ecimg(&args[2..]),
+        "run-image" => cmd_run_ecimg(&args[2..]),
         other => Err(format!("unknown command: {}", other)),
     };
 
@@ -1198,4 +1219,138 @@ fn main() {
         eprintln!("error: {}", e);
         std::process::exit(1);
     }
+}
+
+
+fn cmd_build_ecimg(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("usage: enchant-native image <entry.ec|entry.bl> [-o <out.ecimg>] [--shake|--keep-repl] [--root=ns/fn] [--prewarm=ns/fn] [--no-opt] [--no-bytecode] [--keep-ast] [--prune-pt-prefix=prefix] [--core=path/to/core.bl] [-I load_path]".into());
+    }
+    let mut entry: Option<String> = None;
+    let mut out_path = std::path::PathBuf::from("world.ecimg");
+    let mut core_path: Option<std::path::PathBuf> = None;
+    let mut prewarm: Option<String> = None;
+    let mut load_paths: Vec<std::path::PathBuf> = Vec::new();
+    let mut opts = ecimg::ImageOptions::default();
+
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "-o" | "--out" => {
+                i += 1;
+                out_path = std::path::PathBuf::from(args.get(i).ok_or("missing path after -o")?);
+            }
+            "-I" => {
+                i += 1;
+                load_paths.push(std::path::PathBuf::from(args.get(i).ok_or("missing dir after -I")?));
+            }
+            "--shake" => opts.shake = true,
+            "--keep-repl" | "--no-shake" => {
+                opts.shake = false;
+                opts.keep_macros = true;
+            }
+            "--no-bytecode" => {
+                opts.compile_bytecode = false;
+                opts.strip_bytecode_ast = false;
+            }
+            "--keep-ast" => opts.strip_bytecode_ast = false,
+            "--no-opt" => opts.optimize_ast = false,
+            _ if a.starts_with("--root=") => opts.roots.push(a["--root=".len()..].to_string()),
+            _ if a.starts_with("--prewarm=") => prewarm = Some(a["--prewarm=".len()..].to_string()),
+            _ if a.starts_with("--prune-pt-prefix=") => {
+                opts.prune_pt_prefixes.push(a["--prune-pt-prefix=".len()..].to_string());
+            }
+            _ if a.starts_with("--core=") => {
+                core_path = Some(std::path::PathBuf::from(&a["--core=".len()..]));
+            }
+            _ => {
+                if entry.is_none() {
+                    entry = Some(a.to_string());
+                } else {
+                    out_path = std::path::PathBuf::from(a);
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let entry = entry.ok_or("image: missing entry file")?;
+    let t0 = std::time::Instant::now();
+    let mut rt = macro_eval::EvalRuntime::new(false);
+    let core_p = core_path.unwrap_or_else(|| {
+        let p1 = std::path::PathBuf::from("priv/boot/core.bl");
+        if p1.exists() { p1 } else { std::path::PathBuf::from("../priv/boot/core.bl") }
+    });
+    rt.boot_standard_env(&core_p)?;
+    if !load_paths.is_empty() {
+        let mut w = rt.world.write().unwrap();
+        for lp in load_paths {
+            w.load_paths.push(lp);
+        }
+    }
+    let src = literate::load_source_bytes(Path::new(&entry))?;
+    let _ = rt.eval_source(&src)?;
+    let boot_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    if let Some(ref pw) = prewarm {
+        let pw_fn = rt
+            .resolve_symbol(value::intern_atom(pw))
+            .ok_or_else(|| format!("image: prewarm symbol '{}' not found", pw))?;
+        let _ = rt.apply_value(&pw_fn, &[])?;
+    }
+
+    if opts.shake && opts.roots.is_empty() {
+        opts.shake = false;
+        opts.keep_macros = true;
+    }
+
+    let t1 = std::time::Instant::now();
+    let (bytes, rep) = ecimg::save_ecimg_with_options(&mut rt, &opts)?;
+    let save_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+    let t2 = std::time::Instant::now();
+    let _rt2 = ecimg::load_ecimg(&bytes)?;
+    let load_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+    std::fs::write(&out_path, &bytes).map_err(|e| format!("write {}: {}", out_path.display(), e))?;
+    println!(
+        "ecimg (ECIMG003, shake={}, opt={}): {} ({:.1} KB) | fns: {} -> {} ({} bytecode, {} ast-stripped) | atoms: {} -> {} | shapes={} cells={} envs={} | boot={:.1}ms save={:.1}ms load={:.2}ms",
+        opts.shake,
+        opts.optimize_ast,
+        out_path.display(),
+        rep.bytes as f64 / 1024.0,
+        rep.total_fns_before,
+        rep.kept_fns,
+        rep.bytecode_fns,
+        rep.stripped_ast_fns,
+        rep.total_atoms_before,
+        rep.kept_atoms,
+        rep.kept_shapes,
+        rep.atom_cells,
+        rep.env_frames,
+        boot_ms,
+        save_ms,
+        load_ms
+    );
+    Ok(())
+}
+
+fn cmd_run_ecimg(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("usage: enchant-native run-image <file.ecimg> [expr]".into());
+    }
+    let bytes = std::fs::read(&args[0]).map_err(|e| format!("read {}: {}", args[0], e))?;
+    let t0 = std::time::Instant::now();
+    let mut rt = ecimg::load_ecimg(&bytes)?;
+    let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if let Some(expr) = args.get(1) {
+        let t1 = std::time::Instant::now();
+        let val = rt.eval_source(expr.as_bytes())?;
+        let eval_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        println!("{}  (load={:.2}ms eval={:.2}ms)", val, load_ms, eval_ms);
+    } else {
+        println!("loaded {} in {:.2}ms", args[0], load_ms);
+    }
+    Ok(())
 }
