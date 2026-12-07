@@ -208,7 +208,7 @@ pub fn read_ws_frame<R: Read>(r: &mut R) -> std::io::Result<Option<WsFrame>> {
 // ============================================================================
 
 struct PubSubHub {
-    topics: RwLock<HashMap<String, HashSet<u64>>>,
+    topics: RwLock<HashMap<(u64, String), HashSet<u64>>>,
 }
 
 impl PubSubHub {
@@ -218,38 +218,40 @@ impl PubSubHub {
         }
     }
 
-    pub fn subscribe(&self, topic: &str, pid: u64) {
+    pub fn subscribe(&self, realm_id: u64, topic: &str, pid: u64) {
         self.topics
             .write()
             .unwrap()
-            .entry(topic.to_string())
+            .entry((realm_id, topic.to_string()))
             .or_default()
             .insert(pid);
     }
 
-    pub fn unsubscribe(&self, topic: &str, pid: u64) {
+    pub fn unsubscribe(&self, realm_id: u64, topic: &str, pid: u64) {
+        let key = (realm_id, topic.to_string());
         let mut w = self.topics.write().unwrap();
-        if let Some(set) = w.get_mut(topic) {
+        if let Some(set) = w.get_mut(&key) {
             set.remove(&pid);
             if set.is_empty() {
-                w.remove(topic);
+                w.remove(&key);
             }
         }
     }
 
-    pub fn broadcast(&self, topic: &str, msg: Value) -> usize {
+    pub fn broadcast(&self, realm_id: u64, topic: &str, msg: Value) -> usize {
+        let key = (realm_id, topic.to_string());
         let pids: Vec<u64> = self
             .topics
             .read()
             .unwrap()
-            .get(topic)
+            .get(&key)
             .map(|s| s.iter().copied().collect())
             .unwrap_or_default();
         let mut dead = Vec::new();
         let mut sent = 0usize;
         for pid in pids {
             if procs().is_alive(pid) {
-                procs().send(&Value::pid(pid), msg.clone());
+                procs().send_in_realm(realm_id, &Value::pid(pid), msg.clone());
                 sent += 1;
             } else {
                 dead.push(pid);
@@ -257,7 +259,7 @@ impl PubSubHub {
         }
         if !dead.is_empty() {
             let mut w = self.topics.write().unwrap();
-            if let Some(set) = w.get_mut(topic) {
+            if let Some(set) = w.get_mut(&key) {
                 for p in dead {
                     set.remove(&p);
                 }
@@ -266,19 +268,43 @@ impl PubSubHub {
         sent
     }
 
-    pub fn subscribers(&self, topic: &str) -> Vec<u64> {
+    pub fn subscribers(&self, realm_id: u64, topic: &str) -> Vec<u64> {
+        let key = (realm_id, topic.to_string());
         self.topics
             .read()
             .unwrap()
-            .get(topic)
+            .get(&key)
             .map(|s| s.iter().copied().filter(|&p| procs().is_alive(p)).collect())
             .unwrap_or_default()
+    }
+
+    pub fn reap_realm(&self, realm_id: u64) -> usize {
+        if realm_id == 0 {
+            return 0;
+        }
+        let mut w = self.topics.write().unwrap();
+        let before = w.len();
+        w.retain(|(rid, _), _| *rid != realm_id);
+        before - w.len()
     }
 }
 
 static PUBSUB: OnceLock<PubSubHub> = OnceLock::new();
 fn pubsub() -> &'static PubSubHub {
     PUBSUB.get_or_init(PubSubHub::new)
+}
+
+pub fn reap_pubsub_realm(realm_id: u64) -> usize {
+    pubsub().reap_realm(realm_id)
+}
+
+static HTTP_WORKERS: OnceLock<crate::runtime::worker_pool::WorkerPool> = OnceLock::new();
+fn http_worker_pool() -> &'static crate::runtime::worker_pool::WorkerPool {
+    HTTP_WORKERS.get_or_init(|| {
+        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let workers = (cpus * 2).max(16).min(64);
+        crate::runtime::worker_pool::WorkerPool::new("ec-http-worker", workers, 4096, 8 * 1024 * 1024)
+    })
 }
 
 // ============================================================================
@@ -854,7 +880,8 @@ pub fn start_http_server(
                     let world_ver_c = Arc::clone(&world_ver);
                     let ns_c = def_ns.clone();
                     let handler_c = handler.clone();
-                    let _ = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
+                    let mut fallback_stream = stream.try_clone().ok();
+                    let queued = http_worker_pool().try_execute(move || {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
                         let peer_addr = stream.peer_addr().ok();
@@ -874,6 +901,7 @@ pub fn start_http_server(
                         let res = rt.apply_value(&handler_c, &[conn_val]);
                         web_hub().sse_streams.write().unwrap().remove(&conn_id);
 
+                        let mut ws_detached = false;
                         match res {
                             Ok(resp) => {
                                 if resp.map_get(&Value::keyword("__ec_sse_sent__")).is_truthy() {
@@ -893,7 +921,11 @@ pub fn start_http_server(
                                             let has_init = resp.map_get(&Value::keyword("__ec_ws_has_init__")).is_truthy();
                                             let init_st = resp.map_get(&Value::keyword("init-state"));
                                             let raw_reader = reader.into_inner();
-                                            run_websocket_session(rt, ws_id, raw_reader, writer_arc, handlers, has_init, init_st);
+                                            ws_detached = true;
+                                            let _ = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
+                                                run_websocket_session(rt, ws_id, raw_reader, writer_arc, handlers, has_init, init_st);
+                                                procs().finish_pid(child_pid, Value::keyword("normal"));
+                                            });
                                         }
                                     }
                                 } else {
@@ -908,8 +940,15 @@ pub fn start_http_server(
                                 let _ = write_http_response(&mut *writer_arc.lock().unwrap(), &m);
                             }
                         }
-                        procs().finish_pid(child_pid, Value::keyword("normal"));
+                        if !ws_detached {
+                            procs().finish_pid(child_pid, Value::keyword("normal"));
+                        }
                     });
+                    if !queued {
+                        if let Some(ref mut fs) = fallback_stream {
+                            let _ = fs.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 16\r\nConnection: close\r\n\r\nserver busy (503)");
+                        }
+                    }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     if epfd >= 0 {
@@ -1059,7 +1098,24 @@ pub fn dispatch_ec_web(
     if !name.starts_with("ec.http/") && !name.starts_with("ec.ws/") && !name.starts_with("ec.pubsub/") {
         return Ok(None);
     }
+    if matches!(name, "ec.http/serve!" | "ec.http/request" | "ec.http/stream-start") {
+        if let Some(ref caps) = rt.world.read().unwrap().caps {
+            caps.check_net(name)?;
+        }
+    }
     let val = match name {
+        "ec.http/pool-stats" => {
+            let st = http_worker_pool().stats();
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("workers"), Value::int(st.workers as i64));
+            m = m.map_assoc(Value::keyword("max-queue"), Value::int(st.max_queue as i64));
+            m = m.map_assoc(Value::keyword("queued"), Value::int(st.queued as i64));
+            m = m.map_assoc(Value::keyword("active"), Value::int(st.active as i64));
+            m = m.map_assoc(Value::keyword("dispatched"), Value::int(st.dispatched as i64));
+            m = m.map_assoc(Value::keyword("completed"), Value::int(st.completed as i64));
+            m = m.map_assoc(Value::keyword("rejected"), Value::int(st.rejected as i64));
+            m
+        }
         "ec.http/serve!" => {
             let host = value_to_string_loose(&args[0]);
             let port = args[1].as_int().unwrap_or(0) as u16;
@@ -1319,24 +1375,24 @@ pub fn dispatch_ec_web(
         "ec.pubsub/subscribe" => {
             let topic = value_to_string_loose(&args[0]);
             let pid = args.get(1).and_then(|v| v.as_pid()).unwrap_or(rt.self_pid);
-            pubsub().subscribe(&topic, pid);
+            pubsub().subscribe(rt.realm_id, &topic, pid);
             Value::keyword("ok")
         }
         "ec.pubsub/unsubscribe" => {
             let topic = value_to_string_loose(&args[0]);
             let pid = args.get(1).and_then(|v| v.as_pid()).unwrap_or(rt.self_pid);
-            pubsub().unsubscribe(&topic, pid);
+            pubsub().unsubscribe(rt.realm_id, &topic, pid);
             Value::keyword("ok")
         }
         "ec.pubsub/broadcast" => {
             let topic = value_to_string_loose(&args[0]);
             let msg = args[1].clone();
-            let n = pubsub().broadcast(&topic, msg);
+            let n = pubsub().broadcast(rt.realm_id, &topic, msg);
             Value::int(n as i64)
         }
         "ec.pubsub/subscribers" => {
             let topic = value_to_string_loose(&args[0]);
-            let pids: Vec<Value> = pubsub().subscribers(&topic).into_iter().map(Value::pid).collect();
+            let pids: Vec<Value> = pubsub().subscribers(rt.realm_id, &topic).into_iter().map(Value::pid).collect();
             Value::vec(pids)
         }
         _ => return Ok(None),

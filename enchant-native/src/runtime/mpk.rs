@@ -1,17 +1,70 @@
-//! Linux Hardware Memory Protection Keys (Intel/AMD MPK) Probe & RAII Guard.
+//! Linux Hardware Memory Protection Keys (Intel/AMD MPK) Probe, Region, & RAII Guard.
 //!
 //! Enables ~20 ns hardware-enforced MMU page isolation between multi-tenant in-process
-//! realms on CPUs & kernels supporting `pkey_alloc` / `pkey_free` / `pkey_mprotect`,
+//! realms on CPUs & kernels supporting `pkey_alloc` / `pkey_free` / `pkey_mprotect` / `wrpkru`,
 //! falling back cleanly to software Modal Regions on non-MPK hosts.
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const SYS_PKEY_MPROTECT: i64 = 329;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const SYS_PKEY_ALLOC: i64 = 330;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const SYS_PKEY_FREE: i64 = 331;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const PROT_READ: i32 = 1;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const PROT_WRITE: i32 = 2;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const MAP_PRIVATE: i32 = 0x02;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const MAP_ANONYMOUS: i32 = 0x20;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 extern "C" {
     fn syscall(num: i64, ...) -> i64;
+    fn mmap(
+        addr: *mut std::ffi::c_void,
+        length: usize,
+        prot: std::ffi::c_int,
+        flags: std::ffi::c_int,
+        fd: std::ffi::c_int,
+        offset: i64,
+    ) -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, length: usize) -> std::ffi::c_int;
+}
+
+/// Read current thread PKRU register (2 bits per key: bit 0 = Access Disable, bit 1 = Write Disable).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[inline(always)]
+pub fn read_pkru() -> u32 {
+    let eax: u32;
+    unsafe {
+        std::arch::asm!(
+            "xor ecx, ecx",
+            "rdpkru",
+            out("eax") eax,
+            out("edx") _,
+            out("ecx") _,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    eax
+}
+
+/// Write current thread PKRU register (~20 cycles, zero syscalls, thread-local).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[inline(always)]
+pub unsafe fn write_pkru(val: u32) {
+    std::arch::asm!(
+        "xor ecx, ecx",
+        "xor edx, edx",
+        "wrpkru",
+        in("eax") val,
+        out("ecx") _,
+        out("edx") _,
+        options(nomem, nostack, preserves_flags),
+    );
 }
 
 /// RAII handle owning one allocated hardware Protection Key (`1..=15`).
@@ -35,6 +88,16 @@ impl ProtectionKey {
     pub fn id(&self) -> i32 {
         self.pkey
     }
+
+    /// PKRU mask that grants read+write to `self.pkey` (clears its 2-bit AD/WD mask).
+    pub fn allow_rw_mask(&self, current_pkru: u32) -> u32 {
+        current_pkru & !(0b11u32 << (2 * self.pkey as u32))
+    }
+
+    /// PKRU mask that revokes all access (AD=1, WD=1) to `self.pkey`.
+    pub fn deny_all_mask(&self, current_pkru: u32) -> u32 {
+        current_pkru | (0b11u32 << (2 * self.pkey as u32))
+    }
 }
 
 impl Drop for ProtectionKey {
@@ -42,6 +105,121 @@ impl Drop for ProtectionKey {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         unsafe {
             syscall(SYS_PKEY_FREE, self.pkey as i64);
+        }
+    }
+}
+
+/// Opt-in hardware-isolated page-aligned realm memory slab bound to a dedicated MPK key.
+/// Falls back to a normal heap buffer when hardware MPK is unavailable.
+pub struct MpkRealmRegion {
+    key: Option<ProtectionKey>,
+    ptr: *mut u8,
+    len: usize,
+    is_mmap: bool,
+}
+
+unsafe impl Send for MpkRealmRegion {}
+
+impl MpkRealmRegion {
+    pub fn allocate(bytes: usize) -> Result<Self, String> {
+        let page_size = 4096usize;
+        let len = bytes.max(page_size).div_ceil(page_size) * page_size;
+
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Some(key) = ProtectionKey::allocate() {
+            let ptr = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS,
+                    -1,
+                    0,
+                ) as *mut u8
+            };
+            if !ptr.is_null() && ptr as isize != -1 {
+                let rc = unsafe {
+                    syscall(
+                        SYS_PKEY_MPROTECT,
+                        ptr as usize,
+                        len,
+                        (PROT_READ | PROT_WRITE) as i64,
+                        key.id() as i64,
+                    )
+                };
+                if rc == 0 {
+                    // Seal pages by default; caller enters via `with_access`.
+                    let cur = read_pkru();
+                    unsafe { write_pkru(key.deny_all_mask(cur)) };
+                    return Ok(Self {
+                        key: Some(key),
+                        ptr,
+                        len,
+                        is_mmap: true,
+                    });
+                }
+                unsafe { munmap(ptr as *mut std::ffi::c_void, len) };
+            }
+        }
+
+        // Software fallback when MPK is unavailable.
+        let mut buf = vec![0u8; len].into_boxed_slice();
+        let ptr = buf.as_mut_ptr();
+        std::mem::forget(buf);
+        Ok(Self {
+            key: None,
+            ptr,
+            len,
+            is_mmap: false,
+        })
+    }
+
+    pub fn is_hardware_isolated(&self) -> bool {
+        self.key.is_some()
+    }
+
+    pub fn pkey_id(&self) -> Option<i32> {
+        self.key.as_ref().map(|k| k.id())
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Temporarily unseal this realm's MPK pages via `wrpkru`, execute `f`, and re-seal on exit.
+    pub fn with_access<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> R {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let saved_pkru = if let Some(ref k) = self.key {
+            let prev = read_pkru();
+            unsafe { write_pkru(k.allow_rw_mask(prev)) };
+            Some(prev)
+        } else {
+            None
+        };
+
+        let slice = unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) };
+        let res = f(slice);
+
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Some(prev) = saved_pkru {
+            unsafe { write_pkru(prev) };
+        }
+
+        res
+    }
+}
+
+impl Drop for MpkRealmRegion {
+    fn drop(&mut self) {
+        if self.is_mmap {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            unsafe {
+                munmap(self.ptr as *mut std::ffi::c_void, self.len);
+            }
+        } else {
+            unsafe {
+                let _ = Vec::from_raw_parts(self.ptr, self.len, self.len);
+            }
         }
     }
 }
@@ -61,5 +239,17 @@ mod tests {
             assert!(pk.id() >= 0);
             drop(pk);
         }
+    }
+
+    #[test]
+    fn mpk_realm_region_allocates_unseals_writes_and_reseals() {
+        let mut region = MpkRealmRegion::allocate(8192).expect("allocate region");
+        assert_eq!(region.len(), 8192);
+        region.with_access(|buf| {
+            buf[0..8].copy_from_slice(b"ENCHANT!");
+            assert_eq!(&buf[0..8], b"ENCHANT!");
+        });
+        let read_back = region.with_access(|buf| buf[0..8].to_vec());
+        assert_eq!(&read_back, b"ENCHANT!");
     }
 }

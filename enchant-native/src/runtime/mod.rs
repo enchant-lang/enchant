@@ -3,12 +3,14 @@
 //! Domain-organized low-level silicon & OS primitives:
 //!   - `timing_wheel`: Single-thread hashed timer service powering `ec.proc/send-after` (0 OS threads per timer!)
 //!   - `modal_arena`:  8-byte `ModalHeader`, per-actor bump/slab `RegionArena` (O(1) kill) & `DeferredDropQueue`
-//!   - `mpk`:          Linux Hardware Memory Protection Keys (`pkey_alloc` / `pkey_mprotect`) probe & RAII guard
+//!   - `mpk`:          Linux Hardware Memory Protection Keys (`pkey_alloc` / `pkey_mprotect` / `wrpkru`) probe & realm region
 //!   - `flight_recorder`: 16-byte cache-aligned lock-free 1 MB causal ring buffer (`ec.trace/*`)
 //!   - `io_probe`:     Linux `io_uring_setup` capability probe + unified `CoreReactor` trait
+//!   - `worker_pool`:  Bounded M:N worker pool for HTTP/I/O dispatch (eliminating per-request OS threads)
 
 pub mod flight_recorder;
 pub mod io_probe;
 pub mod modal_arena;
 pub mod mpk;
 pub mod timing_wheel;
+pub mod worker_pool;

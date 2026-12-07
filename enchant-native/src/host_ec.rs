@@ -2009,7 +2009,7 @@ pub fn strftime(dt: &Value, fmt: &str) -> String {
 // ============================================================================
 
 pub struct TableStore {
-    tables: RwLock<HashMap<AtomId, Arc<RwLock<std::collections::BTreeMap<crate::value::OrdValue, Value>>>>>,
+    tables: RwLock<HashMap<(u64, AtomId), Arc<RwLock<std::collections::BTreeMap<crate::value::OrdValue, Value>>>>>,
 }
 
 impl TableStore {
@@ -2017,27 +2017,37 @@ impl TableStore {
         Self { tables: RwLock::new(HashMap::new()) }
     }
 
-    pub fn create(&self, name: AtomId) -> AtomId {
+    pub fn create(&self, realm_id: u64, name: AtomId) -> AtomId {
         let mut w = self.tables.write().unwrap();
-        w.entry(name)
+        w.entry((realm_id, name))
             .or_insert_with(|| Arc::new(RwLock::new(std::collections::BTreeMap::new())));
         name
     }
 
-    pub fn create_anon(&self, hint: &str) -> AtomId {
+    pub fn create_anon(&self, realm_id: u64, hint: &str) -> AtomId {
         let id = next_unique_int();
         let nm = intern_atom(&format!("__ec_tid_{}_{}", hint, id));
         let mut w = self.tables.write().unwrap();
-        w.insert(nm, Arc::new(RwLock::new(std::collections::BTreeMap::new())));
+        w.insert((realm_id, nm), Arc::new(RwLock::new(std::collections::BTreeMap::new())));
         nm
     }
 
-    pub fn drop_table(&self, name: AtomId) -> bool {
-        self.tables.write().unwrap().remove(&name).is_some()
+    pub fn drop_table(&self, realm_id: u64, name: AtomId) -> bool {
+        self.tables.write().unwrap().remove(&(realm_id, name)).is_some()
     }
 
-    pub fn clear(&self, name: AtomId) -> bool {
-        if let Some(t) = self.tables.read().unwrap().get(&name).cloned() {
+    pub fn reap_realm(&self, realm_id: u64) -> usize {
+        if realm_id == 0 {
+            return 0;
+        }
+        let mut w = self.tables.write().unwrap();
+        let before = w.len();
+        w.retain(|&(rid, _), _| rid != realm_id);
+        before - w.len()
+    }
+
+    pub fn clear(&self, realm_id: u64, name: AtomId) -> bool {
+        if let Some(t) = self.tables.read().unwrap().get(&(realm_id, name)).cloned() {
             t.write().unwrap().clear();
             true
         } else {
@@ -2045,28 +2055,28 @@ impl TableStore {
         }
     }
 
-    pub fn size(&self, name: AtomId) -> Option<usize> {
-        let t = self.tables.read().unwrap().get(&name).cloned()?;
+    pub fn size(&self, realm_id: u64, name: AtomId) -> Option<usize> {
+        let t = self.tables.read().unwrap().get(&(realm_id, name)).cloned()?;
         let sz = t.read().unwrap().len();
         Some(sz)
     }
 
-    pub fn whereis(&self, name: AtomId) -> Option<AtomId> {
-        if self.tables.read().unwrap().contains_key(&name) {
+    pub fn whereis(&self, realm_id: u64, name: AtomId) -> Option<AtomId> {
+        if self.tables.read().unwrap().contains_key(&(realm_id, name)) {
             Some(name)
         } else {
             None
         }
     }
 
-    pub fn get(&self, name: AtomId, key: &Value) -> Option<Value> {
-        let tab = self.tables.read().unwrap().get(&name).cloned()?;
+    pub fn get(&self, realm_id: u64, name: AtomId, key: &Value) -> Option<Value> {
+        let tab = self.tables.read().unwrap().get(&(realm_id, name)).cloned()?;
         let x = tab.read().unwrap().get(&crate::value::OrdValue(key.clone())).cloned();
         x
     }
 
-    pub fn put(&self, name: AtomId, key: Value, val: Value) -> bool {
-        let tab = self.tables.read().unwrap().get(&name).cloned();
+    pub fn put(&self, realm_id: u64, name: AtomId, key: Value, val: Value) -> bool {
+        let tab = self.tables.read().unwrap().get(&(realm_id, name)).cloned();
         if let Some(t) = tab {
             t.write().unwrap().insert(crate::value::OrdValue(key), val);
             true
@@ -2075,8 +2085,8 @@ impl TableStore {
         }
     }
 
-    pub fn put_new(&self, name: AtomId, key: Value, val: Value) -> bool {
-        let tab = self.tables.read().unwrap().get(&name).cloned();
+    pub fn put_new(&self, realm_id: u64, name: AtomId, key: Value, val: Value) -> bool {
+        let tab = self.tables.read().unwrap().get(&(realm_id, name)).cloned();
         if let Some(t) = tab {
             let mut g = t.write().unwrap();
             let ok = crate::value::OrdValue(key);
@@ -2091,8 +2101,8 @@ impl TableStore {
         }
     }
 
-    pub fn delete(&self, name: AtomId, key: &Value) -> bool {
-        let tab = self.tables.read().unwrap().get(&name).cloned();
+    pub fn delete(&self, realm_id: u64, name: AtomId, key: &Value) -> bool {
+        let tab = self.tables.read().unwrap().get(&(realm_id, name)).cloned();
         if let Some(t) = tab {
             t.write().unwrap().remove(&crate::value::OrdValue(key.clone())).is_some()
         } else {
@@ -2100,36 +2110,36 @@ impl TableStore {
         }
     }
 
-    pub fn first_key(&self, name: AtomId) -> Option<Value> {
-        let tab = self.tables.read().unwrap().get(&name).cloned()?;
+    pub fn first_key(&self, realm_id: u64, name: AtomId) -> Option<Value> {
+        let tab = self.tables.read().unwrap().get(&(realm_id, name)).cloned()?;
         let g = tab.read().unwrap();
         g.keys().next().map(|k| k.0.clone())
     }
 
-    pub fn last_key(&self, name: AtomId) -> Option<Value> {
-        let tab = self.tables.read().unwrap().get(&name).cloned()?;
+    pub fn last_key(&self, realm_id: u64, name: AtomId) -> Option<Value> {
+        let tab = self.tables.read().unwrap().get(&(realm_id, name)).cloned()?;
         let g = tab.read().unwrap();
         g.keys().next_back().map(|k| k.0.clone())
     }
 
-    pub fn next_key(&self, name: AtomId, key: &Value) -> Option<Value> {
+    pub fn next_key(&self, realm_id: u64, name: AtomId, key: &Value) -> Option<Value> {
         use std::ops::Bound;
-        let tab = self.tables.read().unwrap().get(&name).cloned()?;
+        let tab = self.tables.read().unwrap().get(&(realm_id, name)).cloned()?;
         let g = tab.read().unwrap();
         let k = crate::value::OrdValue(key.clone());
         g.range((Bound::Excluded(k), Bound::Unbounded)).next().map(|(nk, _)| nk.0.clone())
     }
 
-    pub fn prev_key(&self, name: AtomId, key: &Value) -> Option<Value> {
+    pub fn prev_key(&self, realm_id: u64, name: AtomId, key: &Value) -> Option<Value> {
         use std::ops::Bound;
-        let tab = self.tables.read().unwrap().get(&name).cloned()?;
+        let tab = self.tables.read().unwrap().get(&(realm_id, name)).cloned()?;
         let g = tab.read().unwrap();
         let k = crate::value::OrdValue(key.clone());
         g.range((Bound::Unbounded, Bound::Excluded(k))).next_back().map(|(pk, _)| pk.0.clone())
     }
 
-    pub fn entries(&self, name: AtomId) -> Vec<(Value, Value)> {
-        if let Some(t) = self.tables.read().unwrap().get(&name).cloned() {
+    pub fn entries(&self, realm_id: u64, name: AtomId) -> Vec<(Value, Value)> {
+        if let Some(t) = self.tables.read().unwrap().get(&(realm_id, name)).cloned() {
             t.read().unwrap().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect()
         } else {
             Vec::new()
@@ -2342,7 +2352,7 @@ pub struct ProcHub {
     next_realm: AtomicU64,
     procs: RwLock<HashMap<u64, Arc<Mailbox>>>,
     monitors_by_ref: RwLock<HashMap<u64, u64>>, // ref_id -> target_pid for O(1) demonitor!
-    names: RwLock<HashMap<AtomId, u64>>,
+    names: RwLock<HashMap<(u64, AtomId), u64>>,
     aliases: RwLock<HashMap<u64, u64>>,
     sockets: RwLock<HashMap<u64, Arc<SocketHandle>>>,
     ports: RwLock<HashMap<u64, Arc<PortHandle>>>,
@@ -2474,7 +2484,22 @@ impl ProcHub {
             self.finish_pid(pid, Value::keyword("killed"));
         }
         let _ = crate::value::dispose_realm_atoms(realm_id);
+        let _ = tables().reap_realm(realm_id);
+        {
+            let mut names = self.names.write().unwrap();
+            names.retain(|&(rid, _), _| rid != realm_id);
+        }
+        let _ = crate::web_ec::reap_pubsub_realm(realm_id);
         n
+    }
+
+    pub fn live_count_in_realm(&self, realm_id: u64) -> usize {
+        self.procs
+            .read()
+            .unwrap()
+            .values()
+            .filter(|mb| mb.alive.load(Ordering::Acquire) && mb.realm_id.load(Ordering::Acquire) == realm_id)
+            .count()
     }
 
     pub fn mailbox(&self, pid: u64) -> Option<Arc<Mailbox>> {
@@ -2496,12 +2521,16 @@ impl ProcHub {
     }
 
     pub fn send(&self, target: &Value, msg: Value) -> Value {
+        self.send_in_realm(0, target, msg)
+    }
+
+    pub fn send_in_realm(&self, realm_id: u64, target: &Value, msg: Value) -> Value {
         let pid = if let Some(p) = target.as_pid() {
             Some(p)
         } else if let Some(rid) = target.as_ref_id() {
             self.aliases.read().unwrap().get(&rid).copied()
         } else if let Some(a) = target.as_atom() {
-            self.whereis(a)
+            self.whereis_in_realm(realm_id, a)
         } else {
             None
         };
@@ -2516,16 +2545,24 @@ impl ProcHub {
     }
 
     pub fn register(&self, name: AtomId, pid: u64) -> bool {
-        self.names.write().unwrap().insert(name, pid);
+        self.register_in_realm(0, name, pid)
+    }
+
+    pub fn register_in_realm(&self, realm_id: u64, name: AtomId, pid: u64) -> bool {
+        self.names.write().unwrap().insert((realm_id, name), pid);
         true
     }
 
     pub fn whereis(&self, name: AtomId) -> Option<u64> {
-        let pid = self.names.read().unwrap().get(&name).copied()?;
+        self.whereis_in_realm(0, name)
+    }
+
+    pub fn whereis_in_realm(&self, realm_id: u64, name: AtomId) -> Option<u64> {
+        let pid = self.names.read().unwrap().get(&(realm_id, name)).copied()?;
         if self.is_alive(pid) {
             Some(pid)
         } else {
-            self.names.write().unwrap().remove(&name);
+            self.names.write().unwrap().remove(&(realm_id, name));
             None
         }
     }
@@ -3575,34 +3612,81 @@ fn realm_to_value(id: &str, entry: &RealmEntry) -> Value {
     m
 }
 
+fn resolve_realm_fs_path(
+    rt: &crate::macro_eval::EvalRuntime,
+    raw: &str,
+    op: &str,
+) -> Result<String, String> {
+    let w = rt.world.read().unwrap();
+    let pb = PathBuf::from(raw);
+    let resolved = if pb.is_absolute() {
+        pb
+    } else if let Some(ref cwd) = w.cwd {
+        cwd.join(pb)
+    } else {
+        pb
+    };
+    if let Some(ref caps) = w.caps {
+        caps.check_fs_path(&resolved, op)?;
+    }
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
 pub fn dispatch_ec_native(
     name: &str,
     args: &[Value],
-    self_pid: u64,
+    rt: &crate::macro_eval::EvalRuntime,
 ) -> Result<Option<Value>, String> {
     if !name.starts_with("ec.") {
         return Ok(None);
     }
+    let self_pid = rt.self_pid;
+    let realm_id = rt.realm_id;
+
+    // Fail-closed RI-5 TenantCaps chokepoint for cmd & net/tls primitives.
+    if name == "ec.sys/cmd" || name.starts_with("ec.net/") || name.starts_with("ec.tls/") {
+        if let Some(ref caps) = rt.world.read().unwrap().caps {
+            if name == "ec.sys/cmd" {
+                caps.check_cmd(name)?;
+            } else {
+                caps.check_net(name)?;
+            }
+        }
+    }
+
     let res = match name {
         // ── ec.sys/* ─────────────────────────────────────────────────
         "ec.sys/env" => {
             let k = value_to_string_loose(&args[0]);
-            match std::env::var(&k) {
-                Ok(v) => Value::string(&v),
-                Err(_) => args.get(1).cloned().unwrap_or_else(Value::nil),
+            let overlay = rt.world.read().unwrap().env_overlay.get(&k).cloned();
+            if let Some(v) = overlay {
+                Value::string(&v)
+            } else {
+                match std::env::var(&k) {
+                    Ok(v) => Value::string(&v),
+                    Err(_) => args.get(1).cloned().unwrap_or_else(Value::nil),
+                }
             }
         }
         "ec.sys/fetch-env!" => {
             let k = value_to_string_loose(&args[0]);
-            match std::env::var(&k) {
-                Ok(v) => Value::string(&v),
-                Err(_) => return Err(format!("could not fetch environment variable \"{}\"", k)),
+            let overlay = rt.world.read().unwrap().env_overlay.get(&k).cloned();
+            if let Some(v) = overlay {
+                Value::string(&v)
+            } else {
+                match std::env::var(&k) {
+                    Ok(v) => Value::string(&v),
+                    Err(_) => return Err(format!("could not fetch environment variable \"{}\"", k)),
+                }
             }
         }
         "ec.sys/envs" => {
             let mut m = Value::empty_map();
             for (k, v) in std::env::vars() {
                 m = m.map_assoc(Value::string(&k), Value::string(&v));
+            }
+            for (k, v) in &rt.world.read().unwrap().env_overlay {
+                m = m.map_assoc(Value::string(k), Value::string(v));
             }
             m
         }
@@ -3611,8 +3695,12 @@ pub fn dispatch_ec_native(
             Value::vec(av)
         }
         "ec.sys/cwd" => {
-            let p = std::env::current_dir().map_err(|e| e.to_string())?;
-            Value::string(&p.to_string_lossy())
+            if let Some(ref p) = rt.world.read().unwrap().cwd {
+                Value::string(&p.to_string_lossy())
+            } else {
+                let p = std::env::current_dir().map_err(|e| e.to_string())?;
+                Value::string(&p.to_string_lossy())
+            }
         }
         "ec.sys/find-exec" => {
             let prog = value_to_string_loose(&args[0]);
@@ -3739,7 +3827,19 @@ pub fn dispatch_ec_native(
         "ec.sys/tmp-dir" => Value::string(&std::env::temp_dir().to_string_lossy()),
         "ec.sys/set-env!" => {
             let k = value_to_string_loose(&args[0]);
-            if args.get(1).map(|v| v.is_nil()).unwrap_or(true) {
+            if realm_id > 0 {
+                let mut w = rt.world.write().unwrap();
+                if let Some(ref caps) = w.caps {
+                    if !caps.allow_env_write {
+                        return Err(":capability-denied ec.sys/set-env!".into());
+                    }
+                }
+                if args.get(1).map(|v| v.is_nil()).unwrap_or(true) {
+                    w.env_overlay.remove(&k);
+                } else {
+                    w.env_overlay.insert(k, value_to_string_loose(&args[1]));
+                }
+            } else if args.get(1).map(|v| v.is_nil()).unwrap_or(true) {
                 std::env::remove_var(&k);
             } else {
                 std::env::set_var(&k, value_to_string_loose(&args[1]));
@@ -3747,9 +3847,9 @@ pub fn dispatch_ec_native(
             Value::keyword("ok")
         }
 
-        // ── ec.fs/* ──────────────────────────────────────────────────
+        // ── ec.fs/* (realm cwd-resolved + RI-5 TenantCaps checked) ───
         "ec.fs/read" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let bytes = fs::read(&p).map_err(|e| format!("ec.fs/read({}): {}", p, e))?;
             match String::from_utf8(bytes) {
                 Ok(s) => Value::string(&s),
@@ -3757,13 +3857,13 @@ pub fn dispatch_ec_native(
             }
         }
         "ec.fs/write" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let data = value_bytes(&args[1]);
             fs::write(&p, &data).map_err(|e| format!("ec.fs/write({}): {}", p, e))?;
             Value::keyword("ok")
         }
         "ec.fs/append" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let data = value_bytes(&args[1]);
             let mut f = OpenOptions::new()
                 .create(true)
@@ -3773,11 +3873,20 @@ pub fn dispatch_ec_native(
             f.write_all(&data).map_err(|e| e.to_string())?;
             Value::keyword("ok")
         }
-        "ec.fs/exists?" => Value::bool(Path::new(&value_to_string_loose(&args[0])).exists()),
-        "ec.fs/dir?" => Value::bool(Path::new(&value_to_string_loose(&args[0])).is_dir()),
-        "ec.fs/file?" => Value::bool(Path::new(&value_to_string_loose(&args[0])).is_file()),
+        "ec.fs/exists?" => {
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
+            Value::bool(Path::new(&p).exists())
+        }
+        "ec.fs/dir?" => {
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
+            Value::bool(Path::new(&p).is_dir())
+        }
+        "ec.fs/file?" => {
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
+            Value::bool(Path::new(&p).is_file())
+        }
         "ec.fs/ls" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let mut names: Vec<String> = fs::read_dir(&p)
                 .map_err(|e| format!("ec.fs/ls({}): {}", p, e))?
                 .flatten()
@@ -3787,24 +3896,24 @@ pub fn dispatch_ec_native(
             Value::vec(names.into_iter().map(|s| Value::string(&s)).collect())
         }
         "ec.fs/mkdir" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             fs::create_dir(&p).map_err(|e| format!("ec.fs/mkdir({}): {}", p, e))?;
             Value::keyword("ok")
         }
         "ec.fs/mkdir-p" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             fs::create_dir_all(&p).map_err(|e| format!("ec.fs/mkdir-p({}): {}", p, e))?;
             Value::keyword("ok")
         }
         "ec.fs/rm" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             match fs::remove_file(&p) {
                 Ok(()) => Value::keyword("ok"),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
         "ec.fs/rm-rf" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let path = Path::new(&p);
             if !path.exists() {
                 Value::vec(vec![Value::keyword("ok"), Value::vec(vec![])])
@@ -3821,57 +3930,57 @@ pub fn dispatch_ec_native(
             }
         }
         "ec.fs/rename" => {
-            let src = value_to_string_loose(&args[0]);
-            let dst = value_to_string_loose(&args[1]);
+            let src = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
+            let dst = resolve_realm_fs_path(rt, &value_to_string_loose(&args[1]), name)?;
             match fs::rename(&src, &dst) {
                 Ok(()) => Value::keyword("ok"),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
         "ec.fs/stat" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             match fs::metadata(&p) {
                 Ok(m) => Value::vec(vec![Value::keyword("ok"), stat_to_map(&m)]),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
         "ec.fs/lstat" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             match fs::symlink_metadata(&p) {
                 Ok(m) => Value::vec(vec![Value::keyword("ok"), stat_to_map(&m)]),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
         "ec.fs/read-link" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             match fs::read_link(&p) {
                 Ok(t) => Value::vec(vec![Value::keyword("ok"), Value::string(&t.to_string_lossy())]),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
         "ec.fs/symlink" => {
-            let target = value_to_string_loose(&args[0]);
-            let link = value_to_string_loose(&args[1]);
+            let target = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
+            let link = resolve_realm_fs_path(rt, &value_to_string_loose(&args[1]), name)?;
             match std::os::unix::fs::symlink(&target, &link) {
                 Ok(()) => Value::keyword("ok"),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
         "ec.fs/sync" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let f = fs::File::open(&p).map_err(|e| format!("ec.fs/sync({}): {}", p, e))?;
             f.sync_all().map_err(|e| format!("ec.fs/sync({}): {}", p, e))?;
             Value::keyword("ok")
         }
         "ec.fs/chmod" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let mode = args[1].as_int().unwrap_or(0o644) as u32;
             fs::set_permissions(&p, fs::Permissions::from_mode(mode))
                 .map_err(|e| format!("ec.fs/chmod({}): {}", p, e))?;
             Value::keyword("ok")
         }
         "ec.fs/read-lines" => {
-            let p = value_to_string_loose(&args[0]);
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let text = fs::read_to_string(&p).map_err(|e| format!("ec.fs/read-lines({}): {}", p, e))?;
             let lines: Vec<Value> = text.split_inclusive('\n').map(Value::string).collect();
             Value::vec(lines)
@@ -4598,32 +4707,32 @@ pub fn dispatch_ec_native(
         // ── ec.table/* ───────────────────────────────────────────────
         "ec.table/new" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            tables().create(name);
+            tables().create(realm_id, name);
             Value::keyword(&atom_name(name))
         }
         "ec.table/new-anon" => {
             let hint = args.first().map(value_to_string_loose).unwrap_or_else(|| "tab".to_string());
-            let id = tables().create_anon(&hint);
+            let id = tables().create_anon(realm_id, &hint);
             Value::keyword(&atom_name(id))
         }
         "ec.table/drop" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            Value::bool(tables().drop_table(name))
+            Value::bool(tables().drop_table(realm_id, name))
         }
         "ec.table/clear" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            Value::bool(tables().clear(name))
+            Value::bool(tables().clear(realm_id, name))
         }
         "ec.table/size" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            match tables().size(name) {
+            match tables().size(realm_id, name) {
                 Some(n) => Value::int(n as i64),
                 None => Value::keyword("undefined"),
             }
         }
         "ec.table/whereis" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            match tables().whereis(name) {
+            match tables().whereis(realm_id, name) {
                 Some(id) => Value::keyword(&atom_name(id)),
                 None => Value::keyword("undefined"),
             }
@@ -4631,41 +4740,41 @@ pub fn dispatch_ec_native(
         "ec.table/get" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             tables()
-                .get(name, &args[1])
+                .get(realm_id, name, &args[1])
                 .unwrap_or_else(|| args.get(2).cloned().unwrap_or_else(Value::nil))
         }
         "ec.table/put" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            Value::bool(tables().put(name, args[1].clone(), args[2].clone()))
+            Value::bool(tables().put(realm_id, name, args[1].clone(), args[2].clone()))
         }
         "ec.table/put-new" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            Value::bool(tables().put_new(name, args[1].clone(), args[2].clone()))
+            Value::bool(tables().put_new(realm_id, name, args[1].clone(), args[2].clone()))
         }
         "ec.table/delete" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            Value::bool(tables().delete(name, &args[1]))
+            Value::bool(tables().delete(realm_id, name, &args[1]))
         }
         "ec.table/first" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            tables().first_key(name).unwrap_or_else(|| Value::keyword("$end_of_table"))
+            tables().first_key(realm_id, name).unwrap_or_else(|| Value::keyword("$end_of_table"))
         }
         "ec.table/last" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            tables().last_key(name).unwrap_or_else(|| Value::keyword("$end_of_table"))
+            tables().last_key(realm_id, name).unwrap_or_else(|| Value::keyword("$end_of_table"))
         }
         "ec.table/next" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            tables().next_key(name, &args[1]).unwrap_or_else(|| Value::keyword("$end_of_table"))
+            tables().next_key(realm_id, name, &args[1]).unwrap_or_else(|| Value::keyword("$end_of_table"))
         }
         "ec.table/prev" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            tables().prev_key(name, &args[1]).unwrap_or_else(|| Value::keyword("$end_of_table"))
+            tables().prev_key(realm_id, name, &args[1]).unwrap_or_else(|| Value::keyword("$end_of_table"))
         }
         "ec.table/entries" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             let rows: Vec<Value> = tables()
-                .entries(name)
+                .entries(realm_id, name)
                 .into_iter()
                 .map(|(k, v)| Value::tuple(vec![k, v]))
                 .collect();
@@ -4682,7 +4791,7 @@ pub fn dispatch_ec_native(
             let ok = args[0].as_ref_id().map(|rid| procs().remove_alias(rid)).unwrap_or(false);
             Value::bool(ok)
         }
-        "ec.proc/send" => procs().send(&args[0], args[1].clone()),
+        "ec.proc/send" => procs().send_in_realm(realm_id, &args[0], args[1].clone()),
         "ec.proc/send-after" => {
             let target = args[0].clone();
             let msg = args[1].clone();
@@ -4735,11 +4844,11 @@ pub fn dispatch_ec_native(
         "ec.proc/register" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             let pid = args[1].as_pid().unwrap_or(self_pid);
-            Value::bool(procs().register(name, pid))
+            Value::bool(procs().register_in_realm(realm_id, name, pid))
         }
         "ec.proc/whereis" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
-            match procs().whereis(name) {
+            match procs().whereis_in_realm(realm_id, name) {
                 Some(p) => Value::pid(p),
                 None => Value::nil(),
             }
@@ -4749,7 +4858,7 @@ pub fn dispatch_ec_native(
             Value::bool(alive)
         }
         "ec.proc/monitor" => {
-            let target = args[0].as_pid().or_else(|| args[0].as_atom().and_then(|a| procs().whereis(a))).unwrap_or(0);
+            let target = args[0].as_pid().or_else(|| args[0].as_atom().and_then(|a| procs().whereis_in_realm(realm_id, a))).unwrap_or(0);
             Value::reference(procs().monitor(self_pid, target))
         }
         "ec.proc/demonitor" => {

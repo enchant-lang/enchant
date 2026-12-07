@@ -213,6 +213,102 @@ enum EvalFlow {
     TailCall(Value, Vec<Value>),
 }
 
+#[derive(Clone, Debug)]
+pub struct TenantCaps {
+    /// `None` = unrestricted; `Some(roots)` = only paths lexically inside one of `roots` are allowed.
+    pub allowed_fs_roots: Option<Vec<PathBuf>>,
+    pub allow_net: bool,
+    pub allow_cmd: bool,
+    pub allow_env_write: bool,
+    pub max_actors: Option<usize>,
+}
+
+impl TenantCaps {
+    pub fn normalize_lexical(path: &std::path::Path) -> PathBuf {
+        let mut out = PathBuf::new();
+        for comp in path.components() {
+            match comp {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+
+    pub fn from_value(v: &Value) -> Self {
+        let fs_v = v.map_get(&Value::keyword("fs-roots"));
+        let allowed_fs_roots = if fs_v.is_nil() {
+            None
+        } else if let Some(items) = crate::macro_eval::as_vec_items(&fs_v) {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+            let roots = items
+                .iter()
+                .map(|x| {
+                    let raw = crate::host_ec::value_to_string_loose(x);
+                    let pb = PathBuf::from(&raw);
+                    let abs = if pb.is_absolute() { pb } else { cwd.join(pb) };
+                    Self::normalize_lexical(&abs)
+                })
+                .collect();
+            Some(roots)
+        } else {
+            Some(Vec::new())
+        };
+        let bool_opt = |k: &str, default: bool| -> bool {
+            let x = v.map_get(&Value::keyword(k));
+            if x.is_nil() { default } else { x.is_truthy() }
+        };
+        let max_actors = v.map_get(&Value::keyword("max-actors")).as_int().and_then(|n| if n >= 0 { Some(n as usize) } else { None });
+        Self {
+            allowed_fs_roots,
+            allow_net: bool_opt("net", false),
+            allow_cmd: bool_opt("cmd", false),
+            allow_env_write: bool_opt("env-write", true),
+            max_actors,
+        }
+    }
+
+    pub fn check_cmd(&self, op: &str) -> Result<(), String> {
+        if self.allow_cmd {
+            Ok(())
+        } else {
+            Err(format!(":capability-denied {}", op))
+        }
+    }
+
+    pub fn check_net(&self, op: &str) -> Result<(), String> {
+        if self.allow_net {
+            Ok(())
+        } else {
+            Err(format!(":capability-denied {}", op))
+        }
+    }
+
+    pub fn check_fs_path(&self, resolved: &std::path::Path, op: &str) -> Result<(), String> {
+        let Some(ref roots) = self.allowed_fs_roots else {
+            return Ok(());
+        };
+        let abs = if resolved.is_absolute() {
+            Self::normalize_lexical(resolved)
+        } else {
+            let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+            Self::normalize_lexical(&base.join(resolved))
+        };
+        // Also verify canonical path when parent exists to prevent symlink escapes.
+        let canonical_target = std::fs::canonicalize(&abs).unwrap_or_else(|_| abs.clone());
+        for root in roots {
+            let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            if abs.starts_with(root) && canonical_target.starts_with(&canonical_root) {
+                return Ok(());
+            }
+        }
+        Err(format!(":capability-denied {} path={}", op, resolved.display()))
+    }
+}
+
 pub struct SharedWorld {
     pub globals: HashMap<AtomId, Value>,
     pub ns_vars: HashMap<String, HashMap<AtomId, Value>>,
@@ -231,6 +327,7 @@ pub struct SharedWorld {
     pub realm_id: u64,
     pub env_overlay: HashMap<String, String>,
     pub cwd: Option<PathBuf>,
+    pub caps: Option<TenantCaps>,
 }
 
 pub struct EvalRuntime {
@@ -283,6 +380,7 @@ impl EvalRuntime {
             realm_id: 0,
             env_overlay: HashMap::new(),
             cwd: None,
+            caps: None,
         };
         Self {
             world: Arc::new(RwLock::new(world)),
@@ -4152,7 +4250,91 @@ impl EvalRuntime {
                 }
                 Ok(Value::nil())
             }
+            "ec.realm/current-id" => Ok(Value::int(self.realm_id as i64)),
+            "ec.realm/run-isolated" => {
+                let opts = args.first().cloned().unwrap_or_else(Value::empty_map);
+                let thunk = args.get(1).ok_or("ec.realm/run-isolated expects (opts thunk)")?.clone();
+                let rid = opts
+                    .map_get(&Value::keyword("realm-id"))
+                    .as_int()
+                    .and_then(|n| if n > 0 { Some(n as u64) } else { None })
+                    .unwrap_or_else(|| crate::host_ec::procs().alloc_realm_id());
+                let mut env_overlay = HashMap::new();
+                let env_v = opts.map_get(&Value::keyword("env"));
+                for (k, v) in env_v.map_entries() {
+                    env_overlay.insert(
+                            crate::host_ec::value_to_string_loose(&k),
+                            crate::host_ec::value_to_string_loose(&v),
+                        );
+                    }
+                let cwd_v = opts.map_get(&Value::keyword("cwd"));
+                let cwd = if cwd_v.is_nil() {
+                    None
+                } else {
+                    Some(PathBuf::from(crate::host_ec::value_to_string_loose(&cwd_v)))
+                };
+                let caps_v = opts.map_get(&Value::keyword("caps"));
+                let caps = if caps_v.is_nil() {
+                    None
+                } else {
+                    Some(TenantCaps::from_value(&caps_v))
+                };
+                let reap_after = opts.map_get(&Value::keyword("reap?")).is_truthy();
+                let return_meta = opts.map_get(&Value::keyword("return-meta?")).is_truthy();
+
+                let child_world = {
+                    let parent = self.world.read().unwrap();
+                    SharedWorld {
+                        globals: parent.globals.clone(),
+                        ns_vars: parent.ns_vars.clone(),
+                        ns_aliases: parent.ns_aliases.clone(),
+                        ns_refers: parent.ns_refers.clone(),
+                        user_fns: parent.user_fns.clone(),
+                        bc_fns: parent.bc_fns.clone(),
+                        macros: parent.macros.clone(),
+                        ns_macros: parent.ns_macros.clone(),
+                        multimethods: parent.multimethods.clone(),
+                        protocols: parent.protocols.clone(),
+                        protocol_methods: parent.protocol_methods.clone(),
+                        loaded_ns: parent.loaded_ns.clone(),
+                        load_paths: parent.load_paths.clone(),
+                        ns_paths: parent.ns_paths.clone(),
+                        realm_id: rid,
+                        env_overlay,
+                        cwd,
+                        caps,
+                    }
+                };
+                let (child_pid, _) = crate::host_ec::procs().alloc_pid_in_realm(rid);
+                let mut child_rt = EvalRuntime::from_shared(
+                    Arc::new(RwLock::new(child_world)),
+                    Arc::new(AtomicU64::new(1)),
+                    self.current_ns.clone(),
+                    child_pid,
+                    self.silent,
+                );
+                let eval_res = child_rt.apply_value(&thunk, &[]);
+                crate::host_ec::procs().finish_pid(child_pid, Value::keyword("normal"));
+                if reap_after {
+                    let _ = crate::host_ec::procs().reap_realm(rid);
+                }
+                let val = eval_res?;
+                if return_meta {
+                    let mut m = Value::empty_map();
+                    m = m.map_assoc(Value::keyword("realm-id"), Value::int(rid as i64));
+                    m = m.map_assoc(Value::keyword("result"), val);
+                    Ok(m)
+                } else {
+                    Ok(val)
+                }
+            }
             "ec.proc/spawn" | "spawn" | "ec.proc/spawn-link" => {
+                if let Some(max_actors) = self.world.read().unwrap().caps.as_ref().and_then(|c| c.max_actors) {
+                    let live = crate::host_ec::procs().live_count_in_realm(self.realm_id);
+                    if live >= max_actors {
+                        return Err(format!(":capability-denied ec.proc/spawn max-actors={}", max_actors));
+                    }
+                }
                 let is_link = name == "ec.proc/spawn-link";
                 let f = args[0].clone();
                 let (child_pid, _) = crate::host_ec::procs().alloc_pid_in_realm(self.realm_id);
@@ -4597,7 +4779,7 @@ impl EvalRuntime {
                 }
             }
             _ => {
-                if let Some(val) = crate::host_ec::dispatch_ec_native(name, args, self.self_pid)? {
+                if let Some(val) = crate::host_ec::dispatch_ec_native(name, args, self)? {
                     return Ok(val);
                 }
                 if let Some(val) = crate::store_ec::dispatch_ec_store(name, args)? {

@@ -2308,6 +2308,7 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         realm_id: 0,
         env_overlay: HashMap::new(),
         cwd: None,
+        caps: None,
     };
 
     Ok(EvalRuntime::from_shared(
