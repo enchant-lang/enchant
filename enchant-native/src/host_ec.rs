@@ -3889,6 +3889,18 @@ fn inspect_source_to_value(src_str: &str) -> Result<Value, String> {
     deep_map = deep_map.map_assoc(Value::keyword("witnesses"), Value::vec(wit_vals));
     deep_map = deep_map.map_assoc(Value::keyword("qtt-linear"), Value::int(deep.linear_qtt_params as i64));
     deep_map = deep_map.map_assoc(Value::keyword("qtt-total"), Value::int(deep.total_qtt_params as i64));
+    let mut qtt_fn_vals = Vec::with_capacity(deep.fn_reports.len());
+    for fr in &deep.fn_reports {
+        let tot = fr.qtt_cert.param_grades.len();
+        let lin = fr.qtt_cert.param_grades.iter().filter(|g| g.1 == crate::analysis::proof_kernel::QttGrade::One).count();
+        let mut qm = Value::empty_map();
+        qm = qm.map_assoc(Value::keyword("fn"), Value::string(&fr.fn_name));
+        qm = qm.map_assoc(Value::keyword("linear-params"), Value::int(lin as i64));
+        qm = qm.map_assoc(Value::keyword("total-params"), Value::int(tot as i64));
+        qm = qm.map_assoc(Value::keyword("all-linear?"), Value::bool(tot > 0 && lin == tot));
+        qtt_fn_vals.push(qm);
+    }
+    deep_map = deep_map.map_assoc(Value::keyword("qtt-fns"), Value::vec(qtt_fn_vals));
 
     let mut out = Value::empty_map();
     out = out.map_assoc(Value::keyword("forms"), Value::vec(form_vals));
@@ -5380,6 +5392,24 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("rss-after-mb"), Value::float(rep.rss_after_mb));
             m = m.map_assoc(Value::keyword("lib-path"), Value::string(&rep.lib_path));
             m = m.map_assoc(Value::keyword("reason"), Value::string(&rep.reason));
+            m
+        }
+        "ec.mpk/zero-copy-transfer" => {
+            let raw = args.first().ok_or("ec.mpk/zero-copy-transfer expects string or bytes")?;
+            let bytes: Vec<u8> = match raw.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Bytes { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
+                Some(HeapPayload::Str { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
+                _ => return Err("ec.mpk/zero-copy-transfer expects string or bytes".into()),
+            };
+            let rep = crate::runtime::mpk::zero_copy_cross_realm_transfer(&bytes)?;
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("hw-mpk"), Value::bool(rep.hw_mpk));
+            m = m.map_assoc(Value::keyword("pkey-a"), Value::int(rep.pkey_a as i64));
+            m = m.map_assoc(Value::keyword("pkey-b"), Value::int(rep.pkey_b as i64));
+            m = m.map_assoc(Value::keyword("bytes"), Value::int(rep.bytes as i64));
+            m = m.map_assoc(Value::keyword("transfer-ns"), Value::float(rep.transfer_ns));
+            m = m.map_assoc(Value::keyword("checksum"), Value::int((rep.checksum & 0x7FFF_FFFF_FFFF) as i64));
+            m = m.map_assoc(Value::keyword("payload"), Value::bytes(&rep.received));
             m
         }
         "ec.gpu/info" => {
