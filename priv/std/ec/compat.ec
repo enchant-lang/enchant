@@ -3713,3 +3713,10 @@
          (cond (tuple? r) (elem r 0) (vector? r) (first r) :else r)))
   ([x base] (let [r (ec.str/parse-int (if (string? x) x (ec.str/from-unicode x)) base)]
               (cond (tuple? r) (elem r 0) (vector? r) (first r) :else r))))
+
+
+(ns ec.core)
+(defn ==
+  ([_] true)
+  ([a b] (= a b))
+  ([a b & more] (if (= a b) (apply == b more) false)))
