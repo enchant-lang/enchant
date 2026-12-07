@@ -437,6 +437,34 @@ fn parse_http_request(
     Ok(Some((method, path, query, headers, body)))
 }
 
+fn sock_addr_to_ip_port(addr: Option<std::net::SocketAddr>) -> (Value, i64) {
+    match addr {
+        Some(std::net::SocketAddr::V4(v4)) => {
+            let o = v4.ip().octets();
+            (
+                Value::tuple(vec![
+                    Value::int(o[0] as i64),
+                    Value::int(o[1] as i64),
+                    Value::int(o[2] as i64),
+                    Value::int(o[3] as i64),
+                ]),
+                v4.port() as i64,
+            )
+        }
+        Some(std::net::SocketAddr::V6(v6)) => {
+            let segs = v6.ip().segments();
+            (
+                Value::tuple(segs.iter().map(|&x| Value::int(x as i64)).collect()),
+                v6.port() as i64,
+            )
+        }
+        None => (
+            Value::tuple(vec![Value::int(127), Value::int(0), Value::int(0), Value::int(1)]),
+            0,
+        ),
+    }
+}
+
 fn build_conn_value(
     conn_id: u64,
     method: &str,
@@ -444,6 +472,7 @@ fn build_conn_value(
     query: &str,
     headers: &HashMap<String, String>,
     body: &[u8],
+    peer_addr: Option<std::net::SocketAddr>,
 ) -> Value {
     let mut hmap = Value::empty_map();
     let mut req_headers_list = Vec::with_capacity(headers.len());
@@ -486,6 +515,9 @@ fn build_conn_value(
     conn = conn.map_assoc(Value::keyword("body"), body_val);
     conn = conn.map_assoc(Value::keyword("private"), Value::empty_map());
     conn = conn.map_assoc(Value::keyword("status"), Value::int(200));
+    let (remote_ip, remote_port) = sock_addr_to_ip_port(peer_addr);
+    conn = conn.map_assoc(Value::keyword("remote-ip"), remote_ip);
+    conn = conn.map_assoc(Value::keyword("remote-port"), Value::int(remote_port));
     conn = conn.map_assoc(Value::keyword("resp-headers"), Value::empty_map());
     conn = conn.map_assoc(Value::keyword("resp-body"), Value::string(""));
     conn
@@ -727,6 +759,7 @@ pub fn start_http_server(
                     let _ = std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(move || {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+                        let peer_addr = stream.peer_addr().ok();
                         let Ok(writer_stream) = stream.try_clone() else { return; };
                         let mut reader = BufReader::new(stream);
                         let Ok(Some((method, path, query, headers, body))) = parse_http_request(&mut reader) else {
@@ -738,7 +771,7 @@ pub fn start_http_server(
                         let writer_arc = Arc::new(Mutex::new(writer_stream));
                         web_hub().sse_streams.write().unwrap().insert(conn_id, Arc::clone(&writer_arc));
 
-                        let conn_val = build_conn_value(conn_id, &method, &path, &query, &headers, &body);
+                        let conn_val = build_conn_value(conn_id, &method, &path, &query, &headers, &body, peer_addr);
                         let res = rt.apply_value(&handler_c, &[conn_val]);
                         web_hub().sse_streams.write().unwrap().remove(&conn_id);
 
@@ -939,6 +972,60 @@ pub fn dispatch_ec_web(
             };
             rmap = rmap.map_assoc(Value::keyword("body"), bval);
             rmap
+        }
+        "ec.http/stream-start" => {
+            let spec = &args[0];
+            let method = spec
+                .map_get(&Value::keyword("method"))
+                .as_str_owned()
+                .unwrap_or_else(|| "GET".to_string());
+            let url = spec
+                .map_get(&Value::keyword("url"))
+                .as_str_owned()
+                .ok_or("ec.http/stream-start: missing :url")?;
+            let timeout_ms = spec
+                .map_get(&Value::keyword("timeout-ms"))
+                .as_int()
+                .unwrap_or(600_000)
+                .max(100) as u64;
+            let verify_peer = {
+                let v = spec.map_get(&Value::keyword("verify-peer"));
+                if v.is_nil() { true } else { v.is_truthy() }
+            };
+            let body_v = spec.map_get(&Value::keyword("body"));
+            let body_bytes: Vec<u8> = if body_v.is_nil() {
+                Vec::new()
+            } else if let Some(h) = body_v.as_heap() {
+                match &h.payload {
+                    HeapPayload::Bytes { buf, start, len } | HeapPayload::Str { buf, start, len } => {
+                        buf[*start as usize..(*start + *len) as usize].to_vec()
+                    }
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            let mut hdrs: Vec<(String, String)> = Vec::new();
+            let hval = spec.map_get(&Value::keyword("headers"));
+            for (k, v) in hval.map_entries() {
+                hdrs.push((value_to_string_loose(&k), value_to_string_loose(&v)));
+            }
+            let rid = crate::tls_ec::http_request_stream(
+                rt.self_pid,
+                method,
+                url,
+                hdrs,
+                body_bytes,
+                timeout_ms,
+                verify_peer,
+            );
+            Value::tuple(vec![Value::keyword("ok"), Value::reference(rid)])
+        }
+        "ec.http/stream-cancel" => {
+            if let Some(rid) = args[0].as_ref_id().or_else(|| args[0].as_int().map(|n| n as u64)) {
+                crate::tls_ec::cancel_http_stream(rid);
+            }
+            Value::keyword("ok")
         }
         "ec.http/url-encode" => Value::string(&url_encode(&value_to_string_loose(&args[0]))),
         "ec.http/url-decode" => Value::string(&url_decode(&value_to_string_loose(&args[0]))),

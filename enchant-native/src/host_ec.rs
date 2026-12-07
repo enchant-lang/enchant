@@ -2082,12 +2082,15 @@ pub enum SocketInner {
     TcpListener(TcpListener),
     UnixStream { reader: Mutex<BufReader<UnixStream>>, writer: Mutex<UnixStream> },
     TcpStream { reader: Mutex<BufReader<TcpStream>>, writer: Mutex<TcpStream> },
+    TlsStream { tls: Mutex<crate::tls_ec::TlsServerStream> },
 }
 
 pub struct SocketHandle {
     pub inner: SocketInner,
     pub packet: PacketMode,
     pub owner_pid: AtomicU64,
+    pub pending: Mutex<Vec<u8>>,
+    pub closed: std::sync::atomic::AtomicBool,
 }
 
 pub struct PortHandle {
@@ -2103,6 +2106,7 @@ pub struct ProcHub {
     next_port: AtomicU64,
     procs: RwLock<HashMap<u64, Arc<Mailbox>>>,
     names: RwLock<HashMap<AtomId, u64>>,
+    aliases: RwLock<HashMap<u64, u64>>,
     sockets: RwLock<HashMap<u64, Arc<SocketHandle>>>,
     ports: RwLock<HashMap<u64, Arc<PortHandle>>>,
 }
@@ -2118,6 +2122,7 @@ impl ProcHub {
             next_port: AtomicU64::new(1),
             procs: RwLock::new(procs),
             names: RwLock::new(HashMap::new()),
+            aliases: RwLock::new(HashMap::new()),
             sockets: RwLock::new(HashMap::new()),
             ports: RwLock::new(HashMap::new()),
         }
@@ -2138,9 +2143,21 @@ impl ProcHub {
         self.next_ref.fetch_add(1, Ordering::Relaxed)
     }
 
+    pub fn make_alias(&self, pid: u64) -> u64 {
+        let rid = self.make_ref();
+        self.aliases.write().unwrap().insert(rid, pid);
+        rid
+    }
+
+    pub fn remove_alias(&self, rid: u64) -> bool {
+        self.aliases.write().unwrap().remove(&rid).is_some()
+    }
+
     pub fn send(&self, target: &Value, msg: Value) -> Value {
         let pid = if let Some(p) = target.as_pid() {
             Some(p)
+        } else if let Some(rid) = target.as_ref_id() {
+            self.aliases.read().unwrap().get(&rid).copied()
         } else if let Some(a) = target.as_atom() {
             self.whereis(a)
         } else {
@@ -2398,8 +2415,63 @@ pub fn procs() -> &'static ProcHub {
 }
 
 // ============================================================================
-// 8. AF_UNIX & TCP Socket Operations (`ec.net/*`)
+// 8. AF_UNIX, TCP & Server-TLS Socket Operations (`ec.net/*`, `ec.tls/*`)
 // ============================================================================
+
+unsafe extern "C" {
+    fn getsockopt(
+        sockfd: std::ffi::c_int,
+        level: std::ffi::c_int,
+        optname: std::ffi::c_int,
+        optval: *mut std::ffi::c_void,
+        optlen: *mut u32,
+    ) -> std::ffi::c_int;
+    fn shutdown(sockfd: std::ffi::c_int, how: std::ffi::c_int) -> std::ffi::c_int;
+    fn poll(fds: *mut PollFd, nfds: u64, timeout: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: std::ffi::c_int,
+    events: i16,
+    revents: i16,
+}
+
+fn socket_addr_to_tuple(addr: std::net::SocketAddr) -> Value {
+    let ip_val = match addr.ip() {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            Value::tuple(vec![
+                Value::int(o[0] as i64),
+                Value::int(o[1] as i64),
+                Value::int(o[2] as i64),
+                Value::int(o[3] as i64),
+            ])
+        }
+        std::net::IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            Value::tuple(segs.iter().map(|&x| Value::int(x as i64)).collect())
+        }
+    };
+    Value::tuple(vec![ip_val, Value::int(addr.port() as i64)])
+}
+
+fn raw_bytes_to_value(bytes: Vec<u8>) -> Value {
+    match std::str::from_utf8(&bytes) {
+        Ok(s) => Value::string(s),
+        Err(_) => Value::bytes(&bytes),
+    }
+}
+
+fn new_socket_handle(inner: SocketInner, packet: PacketMode, owner_pid: u64) -> SocketHandle {
+    SocketHandle {
+        inner,
+        packet,
+        owner_pid: AtomicU64::new(owner_pid),
+        pending: Mutex::new(Vec::new()),
+        closed: std::sync::atomic::AtomicBool::new(false),
+    }
+}
 
 fn parse_packet_mode(mode_val: Option<&Value>) -> PacketMode {
     let Some(v) = mode_val else { return PacketMode::Raw; };
@@ -2425,34 +2497,34 @@ pub fn net_listen_unix(path: &str, packet: PacketMode, owner_pid: u64) -> Value 
     }
     match UnixListener::bind(path) {
         Ok(listener) => {
-            let id = procs().insert_socket(SocketHandle {
-                inner: SocketInner::UnixListener(listener),
+            let id = procs().insert_socket(new_socket_handle(
+                SocketInner::UnixListener(listener),
                 packet,
-                owner_pid: AtomicU64::new(owner_pid),
-            });
-            Value::vec(vec![Value::keyword("ok"), Value::socket(id)])
+                owner_pid,
+            ));
+            Value::tuple(vec![Value::keyword("ok"), Value::socket(id)])
         }
-        Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+        Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
     }
 }
 
 pub fn net_listen_tcp(host: &str, port: u16, packet: PacketMode, owner_pid: u64) -> Value {
     match TcpListener::bind((host, port)) {
         Ok(listener) => {
-            let id = procs().insert_socket(SocketHandle {
-                inner: SocketInner::TcpListener(listener),
+            let id = procs().insert_socket(new_socket_handle(
+                SocketInner::TcpListener(listener),
                 packet,
-                owner_pid: AtomicU64::new(owner_pid),
-            });
-            Value::vec(vec![Value::keyword("ok"), Value::socket(id)])
+                owner_pid,
+            ));
+            Value::tuple(vec![Value::keyword("ok"), Value::socket(id)])
         }
-        Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+        Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
     }
 }
 
 pub fn net_accept(sock_id: u64, owner_pid: u64) -> Value {
     let Some(h) = procs().get_socket(sock_id) else {
-        return Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]);
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]);
     };
     let packet = h.packet;
     match &h.inner {
@@ -2460,33 +2532,45 @@ pub fn net_accept(sock_id: u64, owner_pid: u64) -> Value {
             Ok((stream, _)) => {
                 let reader_stream = match stream.try_clone() {
                     Ok(s) => s,
-                    Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+                    Err(e) => return Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
                 };
-                let cid = procs().insert_socket(SocketHandle {
-                    inner: SocketInner::UnixStream { reader: Mutex::new(BufReader::new(reader_stream)), writer: Mutex::new(stream) },
+                let cid = procs().insert_socket(new_socket_handle(
+                    SocketInner::UnixStream {
+                        reader: Mutex::new(BufReader::new(reader_stream)),
+                        writer: Mutex::new(stream),
+                    },
                     packet,
-                    owner_pid: AtomicU64::new(owner_pid),
-                });
-                Value::vec(vec![Value::keyword("ok"), Value::socket(cid)])
+                    owner_pid,
+                ));
+                Value::tuple(vec![Value::keyword("ok"), Value::socket(cid)])
             }
-            Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            Err(_) if h.closed.load(Ordering::Acquire) => {
+                Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")])
+            }
+            Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
         },
         SocketInner::TcpListener(l) => match l.accept() {
             Ok((stream, _)) => {
                 let reader_stream = match stream.try_clone() {
                     Ok(s) => s,
-                    Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+                    Err(e) => return Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
                 };
-                let cid = procs().insert_socket(SocketHandle {
-                    inner: SocketInner::TcpStream { reader: Mutex::new(BufReader::new(reader_stream)), writer: Mutex::new(stream) },
+                let cid = procs().insert_socket(new_socket_handle(
+                    SocketInner::TcpStream {
+                        reader: Mutex::new(BufReader::new(reader_stream)),
+                        writer: Mutex::new(stream),
+                    },
                     packet,
-                    owner_pid: AtomicU64::new(owner_pid),
-                });
-                Value::vec(vec![Value::keyword("ok"), Value::socket(cid)])
+                    owner_pid,
+                ));
+                Value::tuple(vec![Value::keyword("ok"), Value::socket(cid)])
             }
-            Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+            Err(_) if h.closed.load(Ordering::Acquire) => {
+                Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")])
+            }
+            Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
         },
-        _ => Value::vec(vec![Value::keyword("error"), Value::keyword("einval")]),
+        _ => Value::tuple(vec![Value::keyword("error"), Value::keyword("einval")]),
     }
 }
 
@@ -2495,40 +2579,55 @@ pub fn net_connect_unix(path: &str, packet: PacketMode, owner_pid: u64) -> Value
         Ok(stream) => {
             let reader_stream = match stream.try_clone() {
                 Ok(s) => s,
-                Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+                Err(e) => return Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             };
-            let id = procs().insert_socket(SocketHandle {
-                inner: SocketInner::UnixStream { reader: Mutex::new(BufReader::new(reader_stream)), writer: Mutex::new(stream) },
+            let id = procs().insert_socket(new_socket_handle(
+                SocketInner::UnixStream {
+                    reader: Mutex::new(BufReader::new(reader_stream)),
+                    writer: Mutex::new(stream),
+                },
                 packet,
-                owner_pid: AtomicU64::new(owner_pid),
-            });
-            Value::vec(vec![Value::keyword("ok"), Value::socket(id)])
+                owner_pid,
+            ));
+            Value::tuple(vec![Value::keyword("ok"), Value::socket(id)])
         }
-        Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+        Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
     }
 }
 
-pub fn net_connect_tcp(host: &str, port: u16, packet: PacketMode, owner_pid: u64) -> Value {
-    match TcpStream::connect((host, port)) {
+pub fn net_connect_tcp(host: &str, port: u16, packet: PacketMode, owner_pid: u64, timeout_ms: Option<u64>) -> Value {
+    use std::net::ToSocketAddrs;
+    let stream_res = if let Some(ms) = timeout_ms {
+        match (host, port).to_socket_addrs().ok().and_then(|mut it| it.next()) {
+            Some(addr) => TcpStream::connect_timeout(&addr, Duration::from_millis(ms.max(1))),
+            None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "resolve failed")),
+        }
+    } else {
+        TcpStream::connect((host, port))
+    };
+    match stream_res {
         Ok(stream) => {
             let reader_stream = match stream.try_clone() {
                 Ok(s) => s,
-                Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+                Err(e) => return Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             };
-            let id = procs().insert_socket(SocketHandle {
-                inner: SocketInner::TcpStream { reader: Mutex::new(BufReader::new(reader_stream)), writer: Mutex::new(stream) },
+            let id = procs().insert_socket(new_socket_handle(
+                SocketInner::TcpStream {
+                    reader: Mutex::new(BufReader::new(reader_stream)),
+                    writer: Mutex::new(stream),
+                },
                 packet,
-                owner_pid: AtomicU64::new(owner_pid),
-            });
-            Value::vec(vec![Value::keyword("ok"), Value::socket(id)])
+                owner_pid,
+            ));
+            Value::tuple(vec![Value::keyword("ok"), Value::socket(id)])
         }
-        Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+        Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
     }
 }
 
 pub fn net_send(sock_id: u64, data: &[u8]) -> Value {
     let Some(h) = procs().get_socket(sock_id) else {
-        return Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]);
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]);
     };
     let write_framed = |w: &mut dyn Write| -> std::io::Result<()> {
         if h.packet == PacketMode::Packet4 {
@@ -2538,20 +2637,24 @@ pub fn net_send(sock_id: u64, data: &[u8]) -> Value {
         w.write_all(data)?;
         w.flush()
     };
-    let res = match &h.inner {
+    let res: Result<(), ()> = match &h.inner {
         SocketInner::UnixStream { writer, .. } => {
             let mut g = writer.lock().unwrap();
-            write_framed(&mut *g)
+            write_framed(&mut *g).map_err(|_| ())
         }
         SocketInner::TcpStream { writer, .. } => {
             let mut g = writer.lock().unwrap();
-            write_framed(&mut *g)
+            write_framed(&mut *g).map_err(|_| ())
         }
-        _ => return Value::vec(vec![Value::keyword("error"), Value::keyword("einval")]),
+        SocketInner::TlsStream { tls } => {
+            let mut g = tls.lock().unwrap();
+            g.write_all(data).map_err(|_| ())
+        }
+        _ => return Value::tuple(vec![Value::keyword("error"), Value::keyword("einval")]),
     };
     match res {
         Ok(()) => Value::keyword("ok"),
-        Err(_) => Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]),
+        Err(()) => Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]),
     }
 }
 
@@ -2601,48 +2704,321 @@ fn read_framed<R: BufRead>(reader: &mut R, mode: PacketMode, req_len: usize) -> 
     }
 }
 
+pub fn net_unrecv(sock_id: u64, data: &[u8]) -> Value {
+    let Some(h) = procs().get_socket(sock_id) else {
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]);
+    };
+    let mut pend = h.pending.lock().unwrap();
+    if pend.is_empty() {
+        pend.extend_from_slice(data);
+    } else {
+        let mut combined = Vec::with_capacity(data.len() + pend.len());
+        combined.extend_from_slice(data);
+        combined.extend_from_slice(&pend);
+        *pend = combined;
+    }
+    Value::keyword("ok")
+}
+
 pub fn net_recv(sock_id: u64, req_len: usize, timeout_ms: Option<u64>) -> Value {
     let Some(h) = procs().get_socket(sock_id) else {
-        return Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]);
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]);
     };
+    // Drain any `unrecv` pending bytes first for Raw mode
+    if h.packet == PacketMode::Raw {
+        let mut pend = h.pending.lock().unwrap();
+        if !pend.is_empty() {
+            if req_len == 0 || pend.len() <= req_len {
+                let bytes = std::mem::take(&mut *pend);
+                return Value::tuple(vec![Value::keyword("ok"), raw_bytes_to_value(bytes)]);
+            } else {
+                let bytes: Vec<u8> = pend.drain(..req_len).collect();
+                return Value::tuple(vec![Value::keyword("ok"), raw_bytes_to_value(bytes)]);
+            }
+        }
+    }
     let dur = timeout_ms.map(Duration::from_millis);
-    let res = match &h.inner {
+    match &h.inner {
         SocketInner::UnixStream { reader, .. } => {
             let mut g = reader.lock().unwrap();
             let _ = g.get_ref().set_read_timeout(dur);
-            read_framed(&mut *g, h.packet, req_len)
+            match read_framed(&mut *g, h.packet, req_len) {
+                Ok(Some(bytes)) => Value::tuple(vec![Value::keyword("ok"), raw_bytes_to_value(bytes)]),
+                Ok(None) => Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                    Value::tuple(vec![Value::keyword("error"), Value::keyword("timeout")])
+                }
+                Err(_) => Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]),
+            }
         }
         SocketInner::TcpStream { reader, .. } => {
             let mut g = reader.lock().unwrap();
             let _ = g.get_ref().set_read_timeout(dur);
-            read_framed(&mut *g, h.packet, req_len)
+            match read_framed(&mut *g, h.packet, req_len) {
+                Ok(Some(bytes)) => Value::tuple(vec![Value::keyword("ok"), raw_bytes_to_value(bytes)]),
+                Ok(None) => Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                    Value::tuple(vec![Value::keyword("error"), Value::keyword("timeout")])
+                }
+                Err(_) => Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]),
+            }
         }
-        _ => return Value::vec(vec![Value::keyword("error"), Value::keyword("einval")]),
+        SocketInner::TlsStream { tls } => {
+            let mut g = tls.lock().unwrap();
+            match g.read_chunk(req_len, timeout_ms) {
+                Ok(Some(bytes)) => Value::tuple(vec![Value::keyword("ok"), raw_bytes_to_value(bytes)]),
+                Ok(None) => Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]),
+                Err(_) => Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]),
+            }
+        }
+        _ => Value::tuple(vec![Value::keyword("error"), Value::keyword("einval")]),
+    }
+}
+
+pub fn net_port(sock_id: u64) -> Value {
+    let Some(h) = procs().get_socket(sock_id) else {
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]);
     };
-    match res {
-        Ok(Some(bytes)) => {
-            let s = String::from_utf8_lossy(&bytes).into_owned();
-            Value::vec(vec![Value::keyword("ok"), Value::string(&s)])
-        }
-        Ok(None) => Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]),
-        Err(e)
-            if e.kind() == std::io::ErrorKind::WouldBlock
-                || e.kind() == std::io::ErrorKind::TimedOut =>
+    let port_opt = match &h.inner {
+        SocketInner::TcpListener(l) => l.local_addr().ok().map(|a| a.port()),
+        SocketInner::TcpStream { writer, .. } => writer.lock().unwrap().local_addr().ok().map(|a| a.port()),
+        SocketInner::TlsStream { tls } => tls.lock().unwrap().local_addr().map(|a| a.port()),
+        _ => None,
+    };
+    match port_opt {
+        Some(p) => Value::tuple(vec![Value::keyword("ok"), Value::int(p as i64)]),
+        None => Value::tuple(vec![Value::keyword("error"), Value::keyword("einval")]),
+    }
+}
+
+pub fn net_peername(sock_id: u64) -> Value {
+    let Some(h) = procs().get_socket(sock_id) else {
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]);
+    };
+    let addr_opt = match &h.inner {
+        SocketInner::TcpStream { writer, .. } => writer.lock().unwrap().peer_addr().ok(),
+        SocketInner::TlsStream { tls } => tls.lock().unwrap().peer_addr(),
+        _ => None,
+    };
+    match addr_opt {
+        Some(a) => Value::tuple(vec![Value::keyword("ok"), socket_addr_to_tuple(a)]),
+        None => Value::tuple(vec![Value::keyword("error"), Value::keyword("einval")]),
+    }
+}
+
+pub fn net_sockname(sock_id: u64) -> Value {
+    let Some(h) = procs().get_socket(sock_id) else {
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]);
+    };
+    let addr_opt = match &h.inner {
+        SocketInner::TcpListener(l) => l.local_addr().ok(),
+        SocketInner::TcpStream { writer, .. } => writer.lock().unwrap().local_addr().ok(),
+        SocketInner::TlsStream { tls } => tls.lock().unwrap().local_addr(),
+        _ => None,
+    };
+    match addr_opt {
+        Some(a) => Value::tuple(vec![Value::keyword("ok"), socket_addr_to_tuple(a)]),
+        None => Value::tuple(vec![Value::keyword("error"), Value::keyword("einval")]),
+    }
+}
+
+pub fn net_getsockopt_raw(sock_id: u64, level: i32, optname: i32, buf_len: usize) -> Value {
+    use std::os::fd::AsRawFd;
+    let Some(h) = procs().get_socket(sock_id) else {
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]);
+    };
+    let fd_opt: Option<std::ffi::c_int> = match &h.inner {
+        SocketInner::UnixStream { writer, .. } => Some(writer.lock().unwrap().as_raw_fd()),
+        SocketInner::TcpStream { writer, .. } => Some(writer.lock().unwrap().as_raw_fd()),
+        SocketInner::UnixListener(l) => Some(l.as_raw_fd()),
+        SocketInner::TcpListener(l) => Some(l.as_raw_fd()),
+        _ => None,
+    };
+    let Some(fd) = fd_opt else {
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("einval")]);
+    };
+    let cap = buf_len.min(4096);
+    let mut buf = vec![0u8; cap];
+    let mut len = cap as u32;
+    let rc = unsafe {
+        getsockopt(
+            fd,
+            level as std::ffi::c_int,
+            optname as std::ffi::c_int,
+            buf.as_mut_ptr() as *mut std::ffi::c_void,
+            &mut len,
+        )
+    };
+    if rc == 0 {
+        buf.truncate((len as usize).min(cap));
+        Value::tuple(vec![
+            Value::keyword("ok"),
+            Value::tuple(vec![
+                Value::keyword("raw"),
+                Value::int(level as i64),
+                Value::int(optname as i64),
+                Value::bytes(&buf),
+            ]),
+        ])
+    } else {
+        Value::tuple(vec![Value::keyword("error"), Value::keyword("einval")])
+    }
+}
+
+pub fn net_setopts_active_once(sock_id: u64, is_ssl_tag: bool) -> Value {
+    let Some(h) = procs().get_socket(sock_id) else {
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]);
+    };
+    let sock_val = if is_ssl_tag {
+        Value::tuple(vec![Value::keyword("sslsocket"), Value::socket(sock_id)])
+    } else {
+        Value::socket(sock_id)
+    };
+    let data_tag = if is_ssl_tag { "ssl" } else { "tcp" };
+    let closed_tag = if is_ssl_tag { "ssl_closed" } else { "tcp_closed" };
+
+    std::thread::spawn(move || {
+        // Check pending unrecv bytes first
         {
-            Value::vec(vec![Value::keyword("error"), Value::keyword("timeout")])
+            let mut pend = h.pending.lock().unwrap();
+            if !pend.is_empty() {
+                let bytes = std::mem::take(&mut *pend);
+                let owner = h.owner_pid.load(Ordering::Acquire);
+                procs().send(
+                    &Value::pid(owner),
+                    Value::tuple(vec![Value::keyword(data_tag), sock_val, raw_bytes_to_value(bytes)]),
+                );
+                return;
+            }
         }
-        Err(_) => Value::vec(vec![Value::keyword("error"), Value::keyword("closed")]),
+        let read_res: Option<Vec<u8>> = match &h.inner {
+            SocketInner::UnixStream { reader, .. } => {
+                let mut g = reader.lock().unwrap();
+                let _ = g.get_ref().set_read_timeout(None);
+                read_framed(&mut *g, h.packet, 0).ok().flatten()
+            }
+            SocketInner::TcpStream { reader, .. } => {
+                let mut g = reader.lock().unwrap();
+                let _ = g.get_ref().set_read_timeout(None);
+                read_framed(&mut *g, h.packet, 0).ok().flatten()
+            }
+            SocketInner::TlsStream { tls } => {
+                let fd = tls.lock().unwrap().raw_fd();
+                loop {
+                    if h.closed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let mut pfd = PollFd { fd, events: 0x0001, revents: 0 }; // POLLIN
+                    let rc = unsafe { poll(&mut pfd, 1, 50) };
+                    if rc > 0 {
+                        if h.closed.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let mut g = tls.lock().unwrap();
+                        let res = g.read_chunk(0, Some(50)).ok().flatten();
+                        let owner = h.owner_pid.load(Ordering::Acquire);
+                        match res {
+                            Some(bytes) => {
+                                procs().send(
+                                    &Value::pid(owner),
+                                    Value::tuple(vec![Value::keyword(data_tag), sock_val, raw_bytes_to_value(bytes)]),
+                                );
+                            }
+                            None => {
+                                procs().send(
+                                    &Value::pid(owner),
+                                    Value::tuple(vec![Value::keyword(closed_tag), sock_val]),
+                                );
+                            }
+                        }
+                        return;
+                    } else if rc < 0 {
+                        break;
+                    }
+                }
+                return;
+            }
+            _ => None,
+        };
+        let owner = h.owner_pid.load(Ordering::Acquire);
+        match read_res {
+            Some(bytes) => {
+                procs().send(
+                    &Value::pid(owner),
+                    Value::tuple(vec![Value::keyword(data_tag), sock_val, raw_bytes_to_value(bytes)]),
+                );
+            }
+            None => {
+                procs().send(
+                    &Value::pid(owner),
+                    Value::tuple(vec![Value::keyword(closed_tag), sock_val]),
+                );
+            }
+        }
+    });
+    Value::keyword("ok")
+}
+
+pub fn net_ssl_handshake(
+    sock_id: u64,
+    cert_path: &str,
+    key_path: &str,
+    timeout_ms: Option<u64>,
+    owner_pid: u64,
+) -> Value {
+    let Some(h) = procs().get_socket(sock_id) else {
+        return Value::tuple(vec![Value::keyword("error"), Value::keyword("closed")]);
+    };
+    let pre_bytes = {
+        let mut pend = h.pending.lock().unwrap();
+        std::mem::take(&mut *pend)
+    };
+    let tcp_clone = match &h.inner {
+        SocketInner::TcpStream { writer, .. } => match writer.lock().unwrap().try_clone() {
+            Ok(t) => t,
+            Err(e) => return Value::tuple(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+        },
+        _ => return Value::tuple(vec![Value::keyword("error"), Value::keyword("einval")]),
+    };
+    match crate::tls_ec::TlsServerStream::handshake(tcp_clone, cert_path, key_path, pre_bytes, timeout_ms) {
+        Ok(tls_stream) => {
+            let tls_id = procs().insert_socket(new_socket_handle(
+                SocketInner::TlsStream { tls: Mutex::new(tls_stream) },
+                h.packet,
+                owner_pid,
+            ));
+            // Remove the underlying raw TCP socket entry so double-close won't race
+            procs().remove_socket(sock_id);
+            let ssl_sock = Value::tuple(vec![Value::keyword("sslsocket"), Value::socket(tls_id)]);
+            Value::tuple(vec![Value::keyword("ok"), ssl_sock])
+        }
+        Err(e) => Value::tuple(vec![Value::keyword("error"), Value::string(&e)]),
     }
 }
 
 pub fn net_close(sock_id: u64) -> Value {
+    use std::os::fd::AsRawFd;
     if let Some(h) = procs().get_socket(sock_id) {
-        if let SocketInner::UnixStream { writer, .. } = &h.inner {
-            let g = writer.lock().unwrap();
-            let _ = g.shutdown(std::net::Shutdown::Both);
-        } else if let SocketInner::TcpStream { writer, .. } = &h.inner {
-            let g = writer.lock().unwrap();
-            let _ = g.shutdown(std::net::Shutdown::Both);
+        h.closed.store(true, Ordering::Release);
+        match &h.inner {
+            SocketInner::UnixStream { writer, .. } => {
+                let g = writer.lock().unwrap();
+                let _ = g.shutdown(std::net::Shutdown::Both);
+            }
+            SocketInner::TcpStream { writer, .. } => {
+                let g = writer.lock().unwrap();
+                let _ = g.shutdown(std::net::Shutdown::Both);
+            }
+            SocketInner::TcpListener(l) => {
+                unsafe { shutdown(l.as_raw_fd(), 2); }
+            }
+            SocketInner::UnixListener(l) => {
+                unsafe { shutdown(l.as_raw_fd(), 2); }
+            }
+            SocketInner::TlsStream { tls } => {
+                let mut g = tls.lock().unwrap();
+                g.shutdown();
+            }
         }
     }
     procs().remove_socket(sock_id);
@@ -3862,6 +4238,11 @@ pub fn dispatch_ec_native(
         "ec.proc/pid?" => Value::bool(args[0].as_pid().is_some()),
         "ec.proc/ref?" => Value::bool(args[0].as_ref_id().is_some()),
         "ec.proc/make-ref" => Value::reference(procs().make_ref()),
+        "ec.proc/alias" => Value::reference(procs().make_alias(self_pid)),
+        "ec.proc/unalias" => {
+            let ok = args[0].as_ref_id().map(|rid| procs().remove_alias(rid)).unwrap_or(false);
+            Value::bool(ok)
+        }
         "ec.proc/send" => procs().send(&args[0], args[1].clone()),
         "ec.proc/send-after" => {
             let target = args[0].clone();
@@ -4066,11 +4447,20 @@ pub fn dispatch_ec_native(
             let packet = parse_packet_mode(args.get(1));
             net_connect_unix(&path, packet, self_pid)
         }
+        "ec.io/read-line" => {
+            let mut line = String::new();
+            match std::io::stdin().read_line(&mut line) {
+                Ok(0) => Value::keyword("eof"),
+                Ok(_) => Value::string(&line),
+                Err(_) => Value::keyword("eof"),
+            }
+        }
         "ec.net/connect-tcp" => {
             let host = value_to_string_loose(&args[0]);
             let port = args[1].as_int().unwrap_or(0) as u16;
             let packet = parse_packet_mode(args.get(2));
-            net_connect_tcp(&host, port, packet, self_pid)
+            let timeout = args.get(3).and_then(|v| v.as_int()).map(|n| n.max(0) as u64);
+            net_connect_tcp(&host, port, packet, self_pid, timeout)
         }
         "ec.net/send" => {
             let id = args[0].as_socket().ok_or("ec.net/send expects socket")?;
@@ -4081,6 +4471,41 @@ pub fn dispatch_ec_native(
             let req_len = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
             let timeout = args.get(2).and_then(|v| v.as_int()).map(|n| n.max(0) as u64);
             net_recv(id, req_len, timeout)
+        }
+        "ec.net/unrecv" => {
+            let id = args[0].as_socket().ok_or("ec.net/unrecv expects socket")?;
+            net_unrecv(id, &value_bytes(&args[1]))
+        }
+        "ec.net/port" => {
+            let id = args[0].as_socket().ok_or("ec.net/port expects socket")?;
+            net_port(id)
+        }
+        "ec.net/peername" => {
+            let id = args[0].as_socket().ok_or("ec.net/peername expects socket")?;
+            net_peername(id)
+        }
+        "ec.net/sockname" => {
+            let id = args[0].as_socket().ok_or("ec.net/sockname expects socket")?;
+            net_sockname(id)
+        }
+        "ec.net/getsockopt-raw" => {
+            let id = args[0].as_socket().ok_or("ec.net/getsockopt-raw expects socket")?;
+            let level = args[1].as_int().unwrap_or(0) as i32;
+            let optname = args[2].as_int().unwrap_or(0) as i32;
+            let buflen = args[3].as_int().unwrap_or(0).max(0) as usize;
+            net_getsockopt_raw(id, level, optname, buflen)
+        }
+        "ec.net/setopts-active-once" => {
+            let id = args[0].as_socket().ok_or("ec.net/setopts-active-once expects socket")?;
+            let is_ssl = args.get(1).map(|v| v.is_truthy()).unwrap_or(false);
+            net_setopts_active_once(id, is_ssl)
+        }
+        "ec.tls/handshake" => {
+            let id = args[0].as_socket().ok_or("ec.tls/handshake expects socket")?;
+            let cert = value_to_string_loose(&args[1]);
+            let key = value_to_string_loose(&args[2]);
+            let timeout = args.get(3).and_then(|v| v.as_int()).map(|n| n.max(0) as u64);
+            net_ssl_handshake(id, &cert, &key, timeout, self_pid)
         }
         "ec.net/close" => {
             if let Some(id) = args[0].as_socket() {

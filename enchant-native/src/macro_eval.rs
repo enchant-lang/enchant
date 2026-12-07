@@ -2586,27 +2586,46 @@ impl EvalRuntime {
                 Ok(None)
             }
             FastOp::Str => {
-                let mut out = String::new();
-                for a in args {
-                    if !a.is_nil() {
-                        if let Some(s) = a.as_str_owned() {
-                            out.push_str(&s);
-                        } else if let Some(h) = a.as_heap() {
-                            if let HeapPayload::Bytes { buf, start, len } = &h.payload {
-                                out.push_str(&String::from_utf8_lossy(
-                                    &buf[*start as usize..(*start + *len) as usize],
-                                ));
+                let has_bytes = args.iter().any(|a| {
+                    matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::Bytes { .. }))
+                });
+                if !has_bytes {
+                    let mut out = String::new();
+                    for a in args {
+                        if !a.is_nil() {
+                            if let Some(s) = a.as_str_owned() {
+                                out.push_str(&s);
                             } else {
                                 use std::fmt::Write;
                                 let _ = write!(out, "{}", a);
                             }
-                        } else {
-                            use std::fmt::Write;
-                            let _ = write!(out, "{}", a);
                         }
                     }
+                    Ok(Some(Value::string(&out)))
+                } else {
+                    let mut out = Vec::new();
+                    for a in args {
+                        if !a.is_nil() {
+                            if let Some(s) = a.as_str_owned() {
+                                out.extend_from_slice(s.as_bytes());
+                            } else if let Some(h) = a.as_heap() {
+                                match &h.payload {
+                                    HeapPayload::Bytes { buf, start, len }
+                                    | HeapPayload::Str { buf, start, len } => {
+                                        out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+                                    }
+                                    _ => out.extend_from_slice(format!("{}", a).as_bytes()),
+                                }
+                            } else {
+                                out.extend_from_slice(format!("{}", a).as_bytes());
+                            }
+                        }
+                    }
+                    match std::str::from_utf8(&out) {
+                        Ok(s) => Ok(Some(Value::string(s))),
+                        Err(_) => Ok(Some(Value::bytes(&out))),
+                    }
                 }
-                Ok(Some(Value::string(&out)))
             }
             FastOp::HtmlRender if args.len() == 1 => {
                 let html = crate::html_ec::render_hiccup(self, &args[0])?;
@@ -3534,21 +3553,39 @@ impl EvalRuntime {
                 Ok(Value::string(&crate::html_ec::escape_html(&s)))
             }
             "str" => {
-                let mut out = String::new();
-                for a in args {
-                    if !a.is_nil() {
-                        if let Some(h) = a.as_heap() {
-                            if let HeapPayload::Bytes { buf, start, len } = &h.payload {
-                                out.push_str(&String::from_utf8_lossy(
-                                    &buf[*start as usize..(*start + *len) as usize],
-                                ));
-                                continue;
-                            }
+                let has_bytes = args.iter().any(|a| {
+                    matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::Bytes { .. }))
+                });
+                if !has_bytes {
+                    let mut out = String::new();
+                    for a in args {
+                        if !a.is_nil() {
+                            out.push_str(&format!("{}", a));
                         }
-                        out.push_str(&format!("{}", a));
+                    }
+                    Ok(Value::string(&out))
+                } else {
+                    let mut out = Vec::new();
+                    for a in args {
+                        if !a.is_nil() {
+                            if let Some(h) = a.as_heap() {
+                                match &h.payload {
+                                    HeapPayload::Bytes { buf, start, len }
+                                    | HeapPayload::Str { buf, start, len } => {
+                                        out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            out.extend_from_slice(format!("{}", a).as_bytes());
+                        }
+                    }
+                    match std::str::from_utf8(&out) {
+                        Ok(s) => Ok(Value::string(s)),
+                        Err(_) => Ok(Value::bytes(&out)),
                     }
                 }
-                Ok(Value::string(&out))
             }
             "string/join" | "Enum/join" => {
                 let (sep, xs) = if name == "Enum/join" {

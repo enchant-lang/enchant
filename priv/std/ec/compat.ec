@@ -648,8 +648,20 @@
 (ns File)
 (defn read! [p] (ec.fs/read p))
 (defn read [p] (try [:ok (ec.fs/read p)] (catch e [:error (ex-message e)])))
-(defn write! [p data] (ec.fs/write p data))
-(defn write [p data] (try (ec.fs/write p data) (catch e [:error (ex-message e)])))
+(defn write!
+  ([p data] (ec.fs/write p data))
+  ([p data opts]
+   (if (and (or (list? opts) (vector? opts) (seq? opts)) (some #(= :append %) opts))
+     (ec.fs/append p data)
+     (ec.fs/write p data))))
+(defn write
+  ([p data] (try (ec.fs/write p data) (catch e [:error (ex-message e)])))
+  ([p data opts]
+   (try
+     (if (and (or (list? opts) (vector? opts) (seq? opts)) (some #(= :append %) opts))
+       (ec.fs/append p data)
+       (ec.fs/write p data))
+     (catch e [:error (ex-message e)]))))
 (defn exists? [p] (ec.fs/exists? p))
 (defn dir? [p] (ec.fs/dir? p))
 (defn regular? [p] (ec.fs/file? p))
@@ -694,7 +706,18 @@
 (defn split
   ([s] (ec.str/split s))
   ([s sep] (ec.str/split s sep))
-  ([s sep opts] (ec.str/split s sep opts)))
+  ([s sep opts]
+   (let [m (cond
+             (map? opts) opts
+             (or (list? opts) (vector? opts) (seq? opts))
+             (reduce (fn [acc item]
+                       (cond
+                         (tuple? item) (assoc acc (elem item 0) (elem item 1))
+                         (and (vector? item) (>= (count item) 2)) (assoc acc (first item) (second item))
+                         :else acc))
+                     {} opts)
+             :else opts)]
+     (ec.str/split s sep m))))
 (defn replace
   ([s pat rep]
    (if (string? pat)
@@ -792,6 +815,12 @@
   ([s] (ec.sys/write-out s))
   ([dev s] (write dev s)))
 (defn puts [s] (ec.sys/write-out (str s "\n")))
+(defn read
+  ([mode] (read :stdio mode))
+  ([_dev mode]
+   (if (= mode :line)
+     (ec.io/read-line)
+     (ec.io/read-line))))
 
 (ns Base)
 (defn encode16
@@ -973,14 +1002,40 @@
               xs)
         default)))
 
+(defn- to-str-path [x]
+  (cond
+    (string? x) x
+    (or (list? x) (vector? x) (seq? x)) (ec.str/from-unicode x)
+    :else (str x)))
+
+(defn- ip-to-str [addr]
+  (cond
+    (string? addr) addr
+    (tuple? addr)
+    (let [n (erlang/tuple_size addr)]
+      (cond
+        (= n 4) (str (elem addr 0) "." (elem addr 1) "." (elem addr 2) "." (elem addr 3))
+        (= n 8) (string/join ":" (map #(ec.str/int-to-str % 16) (erlang/tuple_to_list addr)))
+        :else (str addr)))
+    (and (or (list? addr) (vector? addr)) (not (empty? addr)) (integer? (first addr)))
+    (ec.str/from-unicode addr)
+    :else (str addr)))
+
 (defn listen [port opts]
   (let [packet (extract-opt opts :packet :raw)
-        ifaddr (extract-opt opts :ifaddr nil)]
+        ifaddr (extract-opt opts :ifaddr nil)
+        ip (extract-opt opts :ip nil)
+        inet6? (some #(= :inet6 %) opts)]
     (if (and (or (tuple? ifaddr) (vector? ifaddr))
              (= :local (if (tuple? ifaddr) (elem ifaddr 0) (first ifaddr))))
-      (let [path (if (tuple? ifaddr) (elem ifaddr 1) (second ifaddr))]
+      (let [path (to-str-path (if (tuple? ifaddr) (elem ifaddr 1) (second ifaddr)))]
         (ec.net/listen-unix path packet))
-      (ec.net/listen-tcp "127.0.0.1" port packet))))
+      (let [host (cond
+                   (some? ip) (ip-to-str ip)
+                   (some? ifaddr) (ip-to-str ifaddr)
+                   inet6? "::1"
+                   :else "127.0.0.1")]
+        (ec.net/listen-tcp host port packet)))))
 
 (defn accept
   ([listener] (ec.net/accept listener))
@@ -988,13 +1043,14 @@
 
 (defn connect
   ([addr port opts] (connect addr port opts :infinity))
-  ([addr port opts _timeout]
-   (let [packet (extract-opt opts :packet :raw)]
+  ([addr port opts timeout]
+   (let [packet (extract-opt opts :packet :raw)
+         t (if (integer? timeout) timeout nil)]
      (if (and (or (tuple? addr) (vector? addr))
               (= :local (if (tuple? addr) (elem addr 0) (first addr))))
-       (let [path (if (tuple? addr) (elem addr 1) (second addr))]
+       (let [path (to-str-path (if (tuple? addr) (elem addr 1) (second addr)))]
          (ec.net/connect-unix path packet))
-       (ec.net/connect-tcp (str addr) port packet)))))
+       (ec.net/connect-tcp (ip-to-str addr) port packet t)))))
 
 (defn send [sock data] (ec.net/send sock data))
 
@@ -1002,6 +1058,8 @@
   ([sock len] (ec.net/recv sock len nil))
   ([sock len timeout]
    (ec.net/recv sock len (if (= timeout :infinity) nil timeout))))
+
+(defn unrecv [sock data] (ec.net/unrecv sock data))
 
 (defn close [sock] (ec.net/close sock))
 
@@ -2351,8 +2409,10 @@
 (defn put [m k v] (assoc (or m {}) k v))
 
 (ns Plug.Conn)
-(defn get_peer_data [_conn]
-  {:address (tuple 127 0 0 1) :port 0 :ssl_cert nil})
+(defn get_peer_data [conn]
+  {:address (or (:remote-ip conn) (tuple 127 0 0 1))
+   :port (or (:remote-port conn) 0)
+   :ssl_cert nil})
 (defn get_req_header [conn k]
   (let [lk (ec.str/downcase (str k))
         hdrs (or (:headers conn) (:req_headers conn) {})
@@ -2864,19 +2924,11 @@
     :undefined))
 (defn fun_info ([_f] (list (tuple :type :local) (tuple :arity 1))) ([_f item] (tuple item (case item :module :ec_native :arity 1 :type :local nil))))
 (def ^:private __alias_tbl (ec.table/new :ec_erlang_aliases))
-(defn alias [& _opts]
-  (let [r (ec.proc/make-ref)]
-    (ec.table/put __alias_tbl r (ec.proc/self))
-    r))
-(defn unalias [r]
-  (ec.table/delete __alias_tbl r)
-  true)
-(defn send [dest msg]
-  (let [target (if (ec.proc/ref? dest)
-                 (ec.table/get __alias_tbl dest nil)
-                 dest)]
-    (when target (ec.proc/send target msg)))
-  msg)
+(defn alias
+  ([] (ec.proc/alias))
+  ([_opts] (ec.proc/alias)))
+(defn unalias [r] (ec.proc/unalias r))
+(defn send [dest msg] (ec.proc/send dest msg))
 (defn spawn_monitor [f]
   (let [p (ec.proc/spawn f)
         r (ec.proc/monitor p)]
@@ -3052,9 +3104,22 @@
                 (let [v (elem o 1)] (when (int? v) v))))
             (or http-opts (list)))
       30000))
+(defn- opt-val [opts key default]
+  (loop [xs (seq (or opts (list)))]
+    (if (nil? xs)
+      default
+      (let [o (first xs)]
+        (if (and (or (tuple? o) (vector? o))
+                 (= key (if (tuple? o) (elem o 0) (first o))))
+          (if (tuple? o) (elem o 1) (second o))
+          (recur (next xs)))))))
+
+(defn cancel_request [rid]
+  (ec.http/stream-cancel rid))
+
 (defn request
   ([url] (request :get (tuple url (list)) (list) (list)))
-  ([method req http-opts _opts]
+  ([method req http-opts opts]
    (try
      (let [url (to-str (elem req 0))
            m-str (ec.str/upcase (name method))
@@ -3063,13 +3128,17 @@
            body (when (>= (erlang/tuple_size req) 4) (elem req 3))
            hdrs (parse-httpc-headers raw-hdrs ct)
            timeout-ms (extract-timeout http-opts)
-           res (ec.http/request {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms})
-           st (or (:status res) 200)
-           reason (or (:reason res) "OK")
-           rb (or (:body res) "")
-           rh (apply list (map (fn [[k v]] (tuple (String/to_charlist (str k)) (String/to_charlist (str v))))
-                               (seq (or (:headers res) {}))))]
-       (tuple :ok (tuple (tuple (String/to_charlist "HTTP/1.1") st (String/to_charlist reason)) rh rb)))
+           sync? (opt-val opts :sync true)
+           stream-mode (opt-val opts :stream nil)]
+       (if (and (false? sync?) (= stream-mode :self))
+         (ec.http/stream-start {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms})
+         (let [res (ec.http/request {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms})
+               st (or (:status res) 200)
+               reason (or (:reason res) "OK")
+               rb (or (:body res) "")
+               rh (apply list (map (fn [[k v]] (tuple (String/to_charlist (str k)) (String/to_charlist (str v))))
+                                   (seq (or (:headers res) {}))))]
+           (tuple :ok (tuple (tuple (String/to_charlist "HTTP/1.1") st (String/to_charlist reason)) rh rb)))))
      (catch e (tuple :error (ex-message e))))))
 
 (ns BeamLisp)
@@ -3531,9 +3600,19 @@
 
 
 (ns re)
+(defn- trim-trailing-empty [xs]
+  (let [v (vec xs)]
+    (loop [n (count v)]
+      (if (and (> n 0) (= "" (nth v (dec n))))
+        (recur (dec n))
+        (apply list (subvec v 0 n))))))
 (defn split
   ([s pat] (apply list (ec.re/split pat (str s))))
-  ([s pat _opts] (apply list (ec.re/split pat (str s)))))
+  ([s pat opts]
+   (let [parts (ec.re/split pat (str s))]
+     (if (and (or (list? opts) (vector? opts) (seq? opts)) (some #(= :trim %) opts))
+       (trim-trailing-empty parts)
+       (apply list parts)))))
 (defn run
   ([s pat] (if-let [m (ec.re/find pat (str s))] (tuple :match (apply list m)) :nomatch))
   ([s pat _opts] (if-let [m (ec.re/find pat (str s))] (tuple :match (apply list m)) :nomatch)))
@@ -4051,10 +4130,76 @@
 (defn change_mode [p mode]
   (try (ec.fs/chmod (path->str p) mode) :ok (catch e (tuple :error (ex-message e)))))
 (defn open [p modes]
-  (let [ps (path->str p)]
-    (if (ec.fs/exists? ps)
-      (tuple :ok {:__file_fd__ true :path ps :modes modes})
+  (let [ps (path->str p)
+        mlist (if (or (list? modes) (vector? modes) (seq? modes)) modes (list))
+        write? (some #(or (= :write %) (= :append %)) mlist)]
+    (cond
+      (ec.fs/exists? ps)
+      (do
+        (when (and (some #(= :write %) mlist) (not (some #(= :append %) mlist)))
+          (ec.fs/write ps ""))
+        (tuple :ok {:__file_fd__ true :path ps :modes mlist :pos (atom 0)}))
+      write?
+      (do
+        (ec.fs/append ps "")
+        (tuple :ok {:__file_fd__ true :path ps :modes mlist :pos (atom 0)}))
+      :else
       (tuple :error :enoent))))
+(defn write [fd data]
+  (try
+    (when (and (map? fd) (:path fd))
+      (ec.fs/append (:path fd) data))
+    :ok
+    (catch e (tuple :error (ex-message e)))))
+(defn position [fd loc]
+  (try
+    (let [ps (:path fd)
+          [st info] (ec.fs/stat ps)
+          sz (if (= st :ok) (or (:size info) 0) 0)
+          new-pos (cond
+                    (= loc :eof) sz
+                    (= loc :bof) 0
+                    (= loc :cur) (if (:pos fd) @(:pos fd) 0)
+                    (integer? loc) loc
+                    (and (tuple? loc) (= :bof (elem loc 0))) (elem loc 1)
+                    (and (tuple? loc) (= :eof (elem loc 0))) (+ sz (elem loc 1))
+                    (and (tuple? loc) (= :cur (elem loc 0))) (+ (if (:pos fd) @(:pos fd) 0) (elem loc 1))
+                    :else 0)]
+      (when (:pos fd) (reset! (:pos fd) new-pos))
+      (tuple :ok new-pos))
+    (catch e (tuple :error (ex-message e)))))
+(defn pread [fd pos len]
+  (try
+    (let [data (ec.fs/read (:path fd))
+          sz (erlang/byte_size data)]
+      (if (>= pos sz)
+        :eof
+        (let [take-n (min len (- sz pos))]
+          (tuple :ok (ec.str/binary-part data pos take-n)))))
+    (catch e (tuple :error (ex-message e)))))
+(defn read [fd len]
+  (let [p (if (:pos fd) @(:pos fd) 0)
+        r (pread fd p len)]
+    (when (and (tuple? r) (= :ok (elem r 0)) (:pos fd))
+      (swap! (:pos fd) + (erlang/byte_size (elem r 1))))
+    r))
+(defn read_file_info
+  ([p] (read_file_info p (list)))
+  ([p _opts]
+   (let [ps (path->str p)
+         [st info] (ec.fs/stat ps)]
+     (if (= st :ok)
+       ;; Erlang #file_info record tuple: {:file_info size type access atime mtime ctime mode links ...}
+       (tuple :ok (tuple :file_info
+                         (or (:size info) 0)
+                         (or (:type info) :regular)
+                         :read_write
+                         (or (:mtime info) 0)
+                         (or (:mtime info) 0)
+                         (or (:mtime info) 0)
+                         (or (:mode info) 420)
+                         1 0 0 0 0 0))
+       (tuple :error :enoent)))))
 (defn sync [fd]
   (try
     (when (and (map? fd) (:path fd))
@@ -4144,3 +4289,191 @@
 (defn is_pid [x]
   (or (ec.proc/pid? x)
       (and (map? x) (= :ec.http/server (:__type x)))))
+
+
+(ns Float)
+(defn parse [s]
+  (let [txt (str s)]
+    (if-let [m (ec.re/find #"^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(.*)$" txt)]
+      (let [num-s (nth m 1)
+            rest-s (nth m 2)]
+        (try
+          (tuple (ec.str/parse-float num-s) rest-s)
+          (catch _ :error)))
+      :error)))
+
+(ns binary)
+(defn split
+  ([subject pat] (split subject pat (list)))
+  ([subject pat opts]
+   (let [txt (str subject)
+         p (str pat)
+         global? (and (or (list? opts) (vector? opts) (seq? opts))
+                      (some #(= :global %) opts))
+         trim? (and (or (list? opts) (vector? opts) (seq? opts))
+                    (some #(= :trim %) opts))
+         parts (if global?
+                 (vec (ec.str/split txt p))
+                 (let [idx (ec.str/index-of txt p)]
+                   (if (nil? idx)
+                     [txt]
+                     [(ec.str/subs txt 0 idx) (ec.str/subs txt (+ idx (count p)))])))
+         parts (if trim?
+                 (loop [n (count parts)]
+                   (if (and (> n 0) (= "" (nth parts (dec n))))
+                     (recur (dec n))
+                     (subvec parts 0 n)))
+                 parts)]
+     (apply list parts))))
+
+(ns lists)
+(defn nth [i xs]
+  (core/nth (vec xs) (dec i)))
+(defn foldl [f acc xs]
+  (core/reduce (fn [a x] (f x a)) acc xs))
+(defn usort
+  ([xs] (apply list (distinct (ec.core/seq-sort xs))))
+  ([f xs] (apply list (distinct (ec.core/seq-sort f xs)))))
+
+(ns inet)
+(defn port [sock] (ec.net/port sock))
+(defn peername [sock] (ec.net/peername sock))
+(defn sockname [sock] (ec.net/sockname sock))
+(defn getopts [sock opt-list]
+  (let [results (mapv (fn [opt]
+                        (if (and (tuple? opt) (= :raw (elem opt 0)))
+                          (let [r (ec.net/getsockopt-raw sock (elem opt 1) (elem opt 2) (elem opt 3))]
+                            (when (= :ok (elem r 0)) (elem r 1)))
+                          nil))
+                      (or opt-list (list)))]
+    (if (every? some? results)
+      (tuple :ok (apply list results))
+      (tuple :error :einval))))
+(defn setopts [sock opts]
+  (let [active (some (fn [o]
+                       (when (and (or (tuple? o) (vector? o))
+                                  (= :active (if (tuple? o) (elem o 0) (first o))))
+                         (if (tuple? o) (elem o 1) (second o))))
+                     (or opts (list)))]
+    (if (= active :once)
+      (ec.net/setopts-active-once sock false)
+      :ok)))
+
+(ns ssl)
+(defn- unwrap-ssl [sock]
+  (if (and (tuple? sock) (= :sslsocket (elem sock 0)))
+    (elem sock 1)
+    sock))
+(defn- ssl-opt-str [opts key]
+  (some (fn [o]
+          (when (and (or (tuple? o) (vector? o))
+                     (= key (if (tuple? o) (elem o 0) (first o))))
+            (let [v (if (tuple? o) (elem o 1) (second o))]
+              (cond
+                (string? v) v
+                (or (list? v) (vector? v) (seq? v)) (ec.str/from-unicode v)
+                :else (str v)))))
+        (or opts (list))))
+(defn handshake
+  ([sock opts] (handshake sock opts :infinity))
+  ([sock opts timeout]
+   (let [cert (or (ssl-opt-str opts :certfile) "")
+         key (or (ssl-opt-str opts :keyfile) cert)
+         t (if (integer? timeout) timeout nil)]
+     (ec.tls/handshake sock cert key t))))
+(defn send [sock data] (ec.net/send (unwrap-ssl sock) data))
+(defn recv
+  ([sock len] (ec.net/recv (unwrap-ssl sock) len nil))
+  ([sock len timeout]
+   (ec.net/recv (unwrap-ssl sock) len (if (= timeout :infinity) nil timeout))))
+(defn close [sock] (ec.net/close (unwrap-ssl sock)))
+(defn controlling_process [sock pid] (ec.net/controlling-process (unwrap-ssl sock) pid))
+(defn setopts [sock opts]
+  (let [active (some (fn [o]
+                       (when (and (or (tuple? o) (vector? o))
+                                  (= :active (if (tuple? o) (elem o 0) (first o))))
+                         (if (tuple? o) (elem o 1) (second o))))
+                     (or opts (list)))]
+    (if (= active :once)
+      (ec.net/setopts-active-once (unwrap-ssl sock) true)
+      :ok)))
+
+(ns public_key)
+(defn cacerts_get [] (list))
+(defn pkix_verify_hostname_match_fun [_proto] (fn [_ _] true))
+
+
+(ns URI)
+(defn parse [s]
+  (let [raw (str (or s ""))
+        ;; Match scheme://authority/path?query#fragment
+        m (ec.re/find #"^(?:([A-Za-z][A-Za-z0-9+.-]*):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$" raw)
+        scheme (when (and m (not= "" (nth m 1))) (ec.str/downcase (nth m 1)))
+        auth (when (and m (not= "" (nth m 2))) (nth m 2))
+        path (when (and m (not= "" (nth m 3))) (nth m 3))
+        query (when (and m (not= "" (nth m 4))) (nth m 4))
+        frag (when (and m (not= "" (nth m 5))) (nth m 5))
+        [userinfo hostport] (if (and auth (ec.str/contains? auth "@"))
+                              (let [idx (ec.str/index-of auth "@")]
+                                [(ec.str/subs auth 0 idx) (ec.str/subs auth (inc idx))])
+                              [nil auth])
+        [host port] (cond
+                      (nil? hostport) [nil nil]
+                      (ec.str/starts-with? hostport "[")
+                      (if-let [bm (ec.re/find #"^\[([^\]]+)\](?::(\d+))?$" hostport)]
+                        [(nth bm 1) (when (not= "" (nth bm 2)) (ec.str/parse-int (nth bm 2) 10))]
+                        [hostport nil])
+                      (ec.str/contains? hostport ":")
+                      (let [idx (ec.str/index-of hostport ":")
+                            h (ec.str/subs hostport 0 idx)
+                            ps (ec.str/subs hostport (inc idx))
+                            pr (ec.str/parse-int ps 10)]
+                        [h (if (tuple? pr) (elem pr 0) nil)])
+                      :else [hostport nil])
+        port (or port (cond (= scheme "https") 443 (= scheme "http") 80 :else nil))]
+    {:scheme scheme :authority auth :userinfo userinfo :host host :port port
+     :path path :query query :fragment frag}))
+
+(ns calendar)
+(defn system_time_to_universal_time
+  ([ts] (system_time_to_universal_time ts :second))
+  ([ts unit]
+   (let [secs (case unit
+                :millisecond (quot ts 1000)
+                :microsecond (quot ts 1000000)
+                :nanosecond (quot ts 1000000000)
+                ts)]
+     (gregorian_seconds_to_datetime (+ 62167219200 secs)))))
+
+(ns core)
+(def *command-line-args* (let [a (ec.sys/argv)] (when (seq a) (apply list a))))
+
+(ns BeamLisp.Server)
+(defn start
+  ([spec] (proc.server/start spec nil {}))
+  ([spec init-arg] (proc.server/start spec init-arg {}))
+  ([spec init-arg opts] (proc.server/start spec init-arg opts)))
+(defn start_link
+  ([spec] (proc.server/start-link spec nil {}))
+  ([spec init-arg] (proc.server/start-link spec init-arg {}))
+  ([spec init-arg opts] (proc.server/start-link spec init-arg opts)))
+(defn call
+  ([pid req] (proc.server/call pid req))
+  ([pid req timeout] (proc.server/call pid req timeout)))
+(defn cast [pid msg] (proc.server/cast pid msg))
+(defn stop
+  ([pid] (proc.server/stop pid))
+  ([pid reason] (proc.server/stop pid reason)))
+
+
+(ns rand)
+(defn uniform
+  ([]
+   (let [bs (ec.crypto/rand-bytes 4)
+         n (ec.bytes/decode-unsigned bs :big)]
+     (/ (* 1.0 n) 4294967296.0)))
+  ([n]
+   (let [bs (ec.crypto/rand-bytes 8)
+         v (ec.bytes/decode-unsigned bs :big)
+         k (max 1 (int n))]
+     (inc (rem (if (< v 0) (- v) v) k)))))

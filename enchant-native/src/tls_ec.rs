@@ -25,9 +25,14 @@ const SSL_CTRL_SET_TLSEXT_HOSTNAME: c_int = 55;
 const TLSEXT_NAMETYPE_HOST_NAME: c_long = 0;
 const SSL_CTRL_MODE: c_int = 33;
 const SSL_MODE_AUTO_RETRY: c_long = 0x0000_0004;
+const SSL_FILETYPE_PEM: c_int = 1;
 
 struct OpenSslApi {
     tls_client_method: unsafe extern "C" fn() -> *const c_void,
+    tls_server_method: unsafe extern "C" fn() -> *const c_void,
+    ssl_ctx_use_certificate_chain_file: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
+    ssl_ctx_use_privatekey_file: unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int,
+    ssl_accept: unsafe extern "C" fn(*mut c_void) -> c_int,
     ssl_ctx_new: unsafe extern "C" fn(*const c_void) -> *mut c_void,
     ssl_ctx_free: unsafe extern "C" fn(*mut c_void),
     ssl_ctx_set_default_verify_paths: unsafe extern "C" fn(*mut c_void) -> c_int,
@@ -135,6 +140,10 @@ fn load_openssl() -> Result<&'static OpenSslApi, String> {
         };
         Ok(OpenSslApi {
             tls_client_method: load_sym!(handle, "TLS_client_method"),
+            tls_server_method: load_sym!(handle, "TLS_server_method"),
+            ssl_ctx_use_certificate_chain_file: load_sym!(handle, "SSL_CTX_use_certificate_chain_file"),
+            ssl_ctx_use_privatekey_file: load_sym!(handle, "SSL_CTX_use_PrivateKey_file"),
+            ssl_accept: load_sym!(handle, "SSL_accept"),
             ssl_ctx_new: load_sym!(handle, "SSL_CTX_new"),
             ssl_ctx_free: load_sym!(handle, "SSL_CTX_free"),
             ssl_ctx_set_default_verify_paths: load_sym!(handle, "SSL_CTX_set_default_verify_paths"),
@@ -477,4 +486,621 @@ pub fn http_request(
     };
 
     Ok(HttpResponse { status, reason, headers: resp_headers, body: final_body })
+}
+
+
+// ============================================================================
+// Server-side TLS stream (`ec.tls/handshake`, used by `:ssl` / service-gateway)
+// ============================================================================
+
+enum TlsTransport {
+    Tcp(TcpStream),
+    UnixBridge {
+        sock: std::os::unix::net::UnixStream,
+        tcp_ref: TcpStream,
+    },
+}
+
+impl TlsTransport {
+    fn raw_fd(&self) -> c_int {
+        use std::os::fd::AsRawFd;
+        match self {
+            TlsTransport::Tcp(t) => t.as_raw_fd(),
+            TlsTransport::UnixBridge { sock, .. } => sock.as_raw_fd(),
+        }
+    }
+    fn set_read_timeout(&self, dur: Option<Duration>) {
+        match self {
+            TlsTransport::Tcp(t) => { let _ = t.set_read_timeout(dur); }
+            TlsTransport::UnixBridge { sock, .. } => { let _ = sock.set_read_timeout(dur); }
+        }
+    }
+    fn shutdown(&self) {
+        match self {
+            TlsTransport::Tcp(t) => { let _ = t.shutdown(std::net::Shutdown::Both); }
+            TlsTransport::UnixBridge { sock, tcp_ref } => {
+                let _ = sock.shutdown(std::net::Shutdown::Both);
+                let _ = tcp_ref.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+    fn peer_addr(&self) -> Option<std::net::SocketAddr> {
+        match self {
+            TlsTransport::Tcp(t) => t.peer_addr().ok(),
+            TlsTransport::UnixBridge { tcp_ref, .. } => tcp_ref.peer_addr().ok(),
+        }
+    }
+    fn local_addr(&self) -> Option<std::net::SocketAddr> {
+        match self {
+            TlsTransport::Tcp(t) => t.local_addr().ok(),
+            TlsTransport::UnixBridge { tcp_ref, .. } => tcp_ref.local_addr().ok(),
+        }
+    }
+}
+
+pub struct TlsServerStream {
+    api: &'static OpenSslApi,
+    ctx: *mut c_void,
+    ssl: *mut c_void,
+    transport: TlsTransport,
+}
+
+unsafe impl Send for TlsServerStream {}
+
+impl TlsServerStream {
+    pub fn handshake(
+        tcp: TcpStream,
+        cert_path: &str,
+        key_path: &str,
+        pre_bytes: Vec<u8>,
+        timeout_ms: Option<u64>,
+    ) -> Result<Self, String> {
+        let api = load_openssl()?;
+        let transport = if pre_bytes.is_empty() {
+            let _ = tcp.set_read_timeout(timeout_ms.map(Duration::from_millis));
+            let _ = tcp.set_write_timeout(timeout_ms.map(Duration::from_millis));
+            TlsTransport::Tcp(tcp)
+        } else {
+            let (local_end, bridge_end) = std::os::unix::net::UnixStream::pair()
+                .map_err(|e| format!("tls: socketpair failed: {}", e))?;
+            let _ = local_end.set_read_timeout(timeout_ms.map(Duration::from_millis));
+            let _ = local_end.set_write_timeout(timeout_ms.map(Duration::from_millis));
+            let tcp_ref = tcp.try_clone().map_err(|e| format!("tls: clone tcp: {}", e))?;
+            let mut tcp_r = tcp.try_clone().map_err(|e| format!("tls: clone tcp r: {}", e))?;
+            let mut tcp_w = tcp;
+            let _ = tcp_r.set_read_timeout(None);
+            let _ = tcp_w.set_write_timeout(None);
+            let mut br_w = bridge_end.try_clone().map_err(|e| format!("tls: clone pair: {}", e))?;
+            let mut br_r = bridge_end;
+            // Forward pre_bytes + tcp -> ssl
+            std::thread::spawn(move || {
+                if br_w.write_all(&pre_bytes).is_err() {
+                    return;
+                }
+                let _ = br_w.flush();
+                let mut buf = [0u8; 16384];
+                loop {
+                    match tcp_r.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if br_w.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = br_w.shutdown(std::net::Shutdown::Write);
+            });
+            // Forward ssl -> tcp
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 16384];
+                loop {
+                    match br_r.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tcp_w.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = tcp_w.shutdown(std::net::Shutdown::Write);
+            });
+            TlsTransport::UnixBridge { sock: local_end, tcp_ref }
+        };
+
+        unsafe {
+            let method = (api.tls_server_method)();
+            if method.is_null() {
+                return Err("tls: TLS_server_method returned null".into());
+            }
+            let ctx = (api.ssl_ctx_new)(method);
+            if ctx.is_null() {
+                return Err("tls: SSL_CTX_new failed".into());
+            }
+            let cert_c = CString::new(cert_path).map_err(|_| "tls: invalid cert path")?;
+            if (api.ssl_ctx_use_certificate_chain_file)(ctx, cert_c.as_ptr()) != 1 {
+                let msg = openssl_last_error(api);
+                (api.ssl_ctx_free)(ctx);
+                return Err(format!("tls: cert load {}: {}", cert_path, msg));
+            }
+            let key_c = CString::new(key_path).map_err(|_| "tls: invalid key path")?;
+            if (api.ssl_ctx_use_privatekey_file)(ctx, key_c.as_ptr(), SSL_FILETYPE_PEM) != 1 {
+                let msg = openssl_last_error(api);
+                (api.ssl_ctx_free)(ctx);
+                return Err(format!("tls: key load {}: {}", key_path, msg));
+            }
+            let ssl = (api.ssl_new)(ctx);
+            if ssl.is_null() {
+                (api.ssl_ctx_free)(ctx);
+                return Err("tls: SSL_new failed".into());
+            }
+            (api.ssl_ctrl)(ssl, SSL_CTRL_MODE, SSL_MODE_AUTO_RETRY, std::ptr::null_mut());
+            if (api.ssl_set_fd)(ssl, transport.raw_fd()) != 1 {
+                (api.ssl_free)(ssl);
+                (api.ssl_ctx_free)(ctx);
+                return Err("tls: SSL_set_fd failed".into());
+            }
+            if (api.ssl_accept)(ssl) != 1 {
+                let msg = openssl_last_error(api);
+                (api.ssl_free)(ssl);
+                (api.ssl_ctx_free)(ctx);
+                return Err(format!("tls: SSL_accept failed: {}", msg));
+            }
+            Ok(Self { api, ctx, ssl, transport })
+        }
+    }
+
+    pub fn write_all(&mut self, mut buf: &[u8]) -> Result<(), String> {
+        while !buf.is_empty() {
+            let chunk = buf.len().min(16384) as c_int;
+            let n = unsafe { (self.api.ssl_write)(self.ssl, buf.as_ptr() as *const c_void, chunk) };
+            if n <= 0 {
+                return Err(format!("tls: write failed: {}", openssl_last_error(self.api)));
+            }
+            buf = &buf[n as usize..];
+        }
+        Ok(())
+    }
+
+    pub fn read_chunk(&mut self, req_len: usize, timeout_ms: Option<u64>) -> Result<Option<Vec<u8>>, String> {
+        self.transport.set_read_timeout(timeout_ms.map(Duration::from_millis));
+        if req_len > 0 {
+            let mut out = vec![0u8; req_len];
+            let mut got = 0usize;
+            while got < req_len {
+                let n = unsafe {
+                    (self.api.ssl_read)(
+                        self.ssl,
+                        out[got..].as_mut_ptr() as *mut c_void,
+                        (req_len - got).min(16384) as c_int,
+                    )
+                };
+                if n > 0 {
+                    got += n as usize;
+                } else {
+                    if got == 0 {
+                        return Ok(None);
+                    }
+                    out.truncate(got);
+                    return Ok(Some(out));
+                }
+            }
+            Ok(Some(out))
+        } else {
+            let mut buf = [0u8; 16384];
+            let n = unsafe {
+                (self.api.ssl_read)(self.ssl, buf.as_mut_ptr() as *mut c_void, buf.len() as c_int)
+            };
+            if n > 0 {
+                Ok(Some(buf[..n as usize].to_vec()))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn shutdown(&mut self) {
+        unsafe { (self.api.ssl_shutdown)(self.ssl); }
+        self.transport.shutdown();
+    }
+
+    pub fn peer_addr(&self) -> Option<std::net::SocketAddr> {
+        self.transport.peer_addr()
+    }
+
+    pub fn local_addr(&self) -> Option<std::net::SocketAddr> {
+        self.transport.local_addr()
+    }
+
+    pub fn raw_fd(&self) -> c_int {
+        self.transport.raw_fd()
+    }
+}
+
+impl Drop for TlsServerStream {
+    fn drop(&mut self) {
+        unsafe {
+            (self.api.ssl_shutdown)(self.ssl);
+            (self.api.ssl_free)(self.ssl);
+            (self.api.ssl_ctx_free)(self.ctx);
+        }
+    }
+}
+
+// ============================================================================
+// Streaming HTTP/1.1 + HTTPS client (`ec.http/stream-start`, `ec.http/stream-cancel`)
+// Delivers OTP `:httpc`-compatible stream messages directly to actor mailbox.
+// ============================================================================
+
+struct StreamRegistry {
+    next_id: std::sync::atomic::AtomicU64,
+    active: std::sync::Mutex<std::collections::HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+}
+
+fn stream_registry() -> &'static StreamRegistry {
+    static REG: OnceLock<StreamRegistry> = OnceLock::new();
+    REG.get_or_init(|| StreamRegistry {
+        next_id: std::sync::atomic::AtomicU64::new(1_000_000),
+        active: std::sync::Mutex::new(std::collections::HashMap::new()),
+    })
+}
+
+pub fn cancel_http_stream(rid: u64) {
+    if let Some(flag) = stream_registry().active.lock().unwrap().remove(&rid) {
+        flag.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+enum ClientConn {
+    Plain(TcpStream),
+    Tls(TlsStream),
+}
+
+impl ClientConn {
+    fn write_all_bytes(&mut self, data: &[u8]) -> Result<(), String> {
+        match self {
+            ClientConn::Plain(t) => t.write_all(data).map_err(|e| format!("http: write: {}", e)),
+            ClientConn::Tls(tls) => tls.write_all_tls(data),
+        }
+    }
+
+    fn read_bytes(&mut self, buf: &mut [u8]) -> Result<usize, String> {
+        match self {
+            ClientConn::Plain(t) => t.read(buf).map_err(|e| format!("http: read: {}", e)),
+            ClientConn::Tls(tls) => {
+                let n = unsafe {
+                    (tls.api.ssl_read)(tls.ssl, buf.as_mut_ptr() as *mut c_void, buf.len().min(16384) as c_int)
+                };
+                if n > 0 {
+                    Ok(n as usize)
+                } else {
+                    Ok(0)
+                }
+            }
+        }
+    }
+}
+
+fn bytes_to_value(b: &[u8]) -> crate::value::Value {
+    match std::str::from_utf8(b) {
+        Ok(s) => crate::value::Value::string(s),
+        Err(_) => crate::value::Value::bytes(b),
+    }
+}
+
+fn headers_to_httpc_list(hdrs: &[(String, String)]) -> crate::value::Value {
+    use crate::value::Value;
+    let items: Vec<Value> = hdrs
+        .iter()
+        .map(|(k, v)| Value::tuple(vec![Value::string(k), Value::string(v)]))
+        .collect();
+    Value::list_from_slice(&items)
+}
+
+pub fn http_request_stream(
+    caller_pid: u64,
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    timeout_ms: u64,
+    verify_peer: bool,
+) -> u64 {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use crate::value::Value;
+
+    let rid = stream_registry().next_id.fetch_add(1, Ordering::Relaxed);
+    let cancel = Arc::new(AtomicBool::new(false));
+    stream_registry().active.lock().unwrap().insert(rid, Arc::clone(&cancel));
+
+    std::thread::spawn(move || {
+        let send_msg = |inner: Value| {
+            if !cancel.load(Ordering::Acquire) {
+                crate::host_ec::procs().send(
+                    &Value::pid(caller_pid),
+                    Value::tuple(vec![Value::keyword("http"), inner]),
+                );
+            }
+        };
+        let send_err = |reason: &str| {
+            send_msg(Value::tuple(vec![
+                Value::reference(rid),
+                Value::tuple(vec![Value::keyword("error"), Value::string(reason)]),
+            ]));
+        };
+
+        let parsed = match parse_url(&url) {
+            Ok(p) => p,
+            Err(e) => {
+                send_err(&e);
+                stream_registry().active.lock().unwrap().remove(&rid);
+                return;
+            }
+        };
+        let addr_str = format!("{}:{}", parsed.host, parsed.port);
+        let sock_addr = match addr_str.to_socket_addrs().ok().and_then(|mut it| it.next()) {
+            Some(a) => a,
+            None => {
+                send_err(&format!("resolve failed: {}", addr_str));
+                stream_registry().active.lock().unwrap().remove(&rid);
+                return;
+            }
+        };
+        let timeout = Duration::from_millis(timeout_ms.max(100));
+        let tcp = match TcpStream::connect_timeout(&sock_addr, timeout) {
+            Ok(t) => t,
+            Err(e) => {
+                send_err(&format!("connect failed: {}", e));
+                stream_registry().active.lock().unwrap().remove(&rid);
+                return;
+            }
+        };
+        let _ = tcp.set_read_timeout(Some(timeout));
+        let _ = tcp.set_write_timeout(Some(timeout));
+
+        let mut conn = if parsed.https {
+            match TlsStream::connect(tcp, &parsed.host, verify_peer) {
+                Ok(t) => ClientConn::Tls(t),
+                Err(e) => {
+                    send_err(&e);
+                    stream_registry().active.lock().unwrap().remove(&rid);
+                    return;
+                }
+            }
+        } else {
+            ClientConn::Plain(tcp)
+        };
+
+        let mut req = Vec::with_capacity(256 + body.len());
+        req.extend_from_slice(format!("{} {} HTTP/1.1\r\n", method.to_uppercase(), parsed.path).as_bytes());
+        let has_hdr = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+        if !has_hdr("host") {
+            req.extend_from_slice(format!("Host: {}\r\n", parsed.host_header).as_bytes());
+        }
+        if !has_hdr("connection") {
+            req.extend_from_slice(b"Connection: close\r\n");
+        }
+        if (!body.is_empty() || matches!(method.to_uppercase().as_str(), "POST" | "PUT" | "PATCH"))
+            && !has_hdr("content-length")
+        {
+            req.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
+        }
+        for (k, v) in &headers {
+            req.extend_from_slice(format!("{}: {}\r\n", k, v).as_bytes());
+        }
+        req.extend_from_slice(b"\r\n");
+        req.extend_from_slice(&body);
+
+        if let Err(e) = conn.write_all_bytes(&req) {
+            send_err(&e);
+            stream_registry().active.lock().unwrap().remove(&rid);
+            return;
+        }
+
+        // Read until \r\n\r\n for status + headers
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 8192];
+        let hdr_end = loop {
+            if cancel.load(Ordering::Acquire) {
+                stream_registry().active.lock().unwrap().remove(&rid);
+                return;
+            }
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            match conn.read_bytes(&mut tmp) {
+                Ok(0) => {
+                    send_err("closed before response headers");
+                    stream_registry().active.lock().unwrap().remove(&rid);
+                    return;
+                }
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                Err(e) => {
+                    send_err(&e);
+                    stream_registry().active.lock().unwrap().remove(&rid);
+                    return;
+                }
+            }
+        };
+
+        let head_str = String::from_utf8_lossy(&buf[..hdr_end]).into_owned();
+        let mut lines = head_str.split("\r\n");
+        let status_line = lines.next().unwrap_or("");
+        let mut sp = status_line.splitn(3, ' ');
+        let ver = sp.next().unwrap_or("HTTP/1.1").to_string();
+        let status: u16 = match sp.next().and_then(|x| x.parse().ok()) {
+            Some(c) => c,
+            None => {
+                send_err("invalid status line");
+                stream_registry().active.lock().unwrap().remove(&rid);
+                return;
+            }
+        };
+        let reason = sp.next().unwrap_or("OK").to_string();
+
+        let mut resp_headers = Vec::new();
+        let mut chunked = false;
+        let mut content_length: Option<usize> = None;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let kl = k.trim().to_ascii_lowercase();
+                let vt = v.trim().to_string();
+                if kl == "transfer-encoding" && vt.to_ascii_lowercase().contains("chunked") {
+                    chunked = true;
+                }
+                if kl == "content-length" {
+                    content_length = vt.parse::<usize>().ok();
+                }
+                resp_headers.push((kl, vt));
+            }
+        }
+
+        let rem = buf[hdr_end + 4..].to_vec();
+        let hdrs_val = headers_to_httpc_list(&resp_headers);
+
+        // OTP :httpc streams 200/206 responses via :stream_start/:stream/:stream_end,
+        // and delivers non-2xx responses whole as [rid [[ver code reason] hs body]].
+        if status == 200 || status == 206 {
+            send_msg(Value::tuple(vec![
+                Value::reference(rid),
+                Value::keyword("stream_start"),
+                hdrs_val,
+            ]));
+
+            if chunked {
+                // Incremental chunked transfer-encoding decoder
+                let mut cbuf = rem;
+                'chunk_loop: loop {
+                    if cancel.load(Ordering::Acquire) { break; }
+                    // Find chunk-size line
+                    let line_end = loop {
+                        if let Some(p) = cbuf.windows(2).position(|w| w == b"\r\n") {
+                            break Some(p);
+                        }
+                        match conn.read_bytes(&mut tmp) {
+                            Ok(0) | Err(_) => break None,
+                            Ok(n) => cbuf.extend_from_slice(&tmp[..n]),
+                        }
+                    };
+                    let Some(le) = line_end else { break; };
+                    let size_line = String::from_utf8_lossy(&cbuf[..le]).into_owned();
+                    cbuf.drain(..le + 2);
+                    let size_hex = size_line.split(';').next().unwrap_or("").trim();
+                    let Ok(mut need) = usize::from_str_radix(size_hex, 16) else { break; };
+                    if need == 0 {
+                        break 'chunk_loop;
+                    }
+                    // Stream chunk data immediately as it arrives
+                    while need > 0 {
+                        if cancel.load(Ordering::Acquire) { break 'chunk_loop; }
+                        if !cbuf.is_empty() {
+                            let take = need.min(cbuf.len());
+                            let piece: Vec<u8> = cbuf.drain(..take).collect();
+                            send_msg(Value::tuple(vec![
+                                Value::reference(rid),
+                                Value::keyword("stream"),
+                                bytes_to_value(&piece),
+                            ]));
+                            need -= take;
+                        } else {
+                            match conn.read_bytes(&mut tmp) {
+                                Ok(0) | Err(_) => break 'chunk_loop,
+                                Ok(n) => cbuf.extend_from_slice(&tmp[..n]),
+                            }
+                        }
+                    }
+                    // Consume trailing \r\n after chunk payload
+                    while cbuf.len() < 2 {
+                        match conn.read_bytes(&mut tmp) {
+                            Ok(0) | Err(_) => break 'chunk_loop,
+                            Ok(n) => cbuf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    if cbuf.starts_with(b"\r\n") {
+                        cbuf.drain(..2);
+                    }
+                }
+            } else {
+                let mut sent = 0usize;
+                if !rem.is_empty() {
+                    let take = content_length.map(|cl| cl.min(rem.len())).unwrap_or(rem.len());
+                    if take > 0 {
+                        send_msg(Value::tuple(vec![
+                            Value::reference(rid),
+                            Value::keyword("stream"),
+                            bytes_to_value(&rem[..take]),
+                        ]));
+                        sent += take;
+                    }
+                }
+                while content_length.map(|cl| sent < cl).unwrap_or(true) {
+                    if cancel.load(Ordering::Acquire) { break; }
+                    match conn.read_bytes(&mut tmp) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let take = content_length.map(|cl| (cl - sent).min(n)).unwrap_or(n);
+                            if take > 0 {
+                                send_msg(Value::tuple(vec![
+                                    Value::reference(rid),
+                                    Value::keyword("stream"),
+                                    bytes_to_value(&tmp[..take]),
+                                ]));
+                                sent += take;
+                            }
+                        }
+                        Err(e) => {
+                            send_err(&e);
+                            stream_registry().active.lock().unwrap().remove(&rid);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            if !cancel.load(Ordering::Acquire) {
+                send_msg(Value::tuple(vec![
+                    Value::reference(rid),
+                    Value::keyword("stream_end"),
+                    Value::empty_list(),
+                ]));
+            }
+        } else {
+            // Buffer full non-2xx body
+            let mut full = rem;
+            if let Some(cl) = content_length {
+                while full.len() < cl && !cancel.load(Ordering::Acquire) {
+                    match conn.read_bytes(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => full.extend_from_slice(&tmp[..n]),
+                    }
+                }
+                full.truncate(cl);
+            } else {
+                while !cancel.load(Ordering::Acquire) {
+                    match conn.read_bytes(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => full.extend_from_slice(&tmp[..n]),
+                    }
+                }
+                if chunked {
+                    if let Ok(dec) = decode_chunked(&full) {
+                        full = dec;
+                    }
+                }
+            }
+            let status_tuple = Value::tuple(vec![
+                Value::string(&ver),
+                Value::int(status as i64),
+                Value::string(&reason),
+            ]);
+            let resp_tuple = Value::tuple(vec![status_tuple, hdrs_val, bytes_to_value(&full)]);
+            send_msg(Value::tuple(vec![Value::reference(rid), resp_tuple]));
+        }
+
+        stream_registry().active.lock().unwrap().remove(&rid);
+    });
+
+    rid
 }
