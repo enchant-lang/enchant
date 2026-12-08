@@ -1,0 +1,45 @@
+#+TITLE: What You Can Concretely Build With Enchant Native Today
+#+AUTHOR: Enchant Native Engineering
+#+DATE: 2026-12-08
+#+OPTIONS: toc:nil num:nil
+
+Single *4.9 MB* binary · *0 external Cargo crates* · plain ~.ec~ files · *39 shipped frontiers* verified on live x86_64 AVX2 + Hardware MPK + NVIDIA Vulkan silicon.
+
+* 1. Real-Time Streaming Analytics + Live Web UIs
+/Replaces: Kafka + Flink/ClickHouse + React/Node/
+
+- Ingest live inserts (~+amt~) and retractions (~-amt~) over Linux ~io_uring~, update million-row ~GROUP BY SUM~ aggregates in Vulkan VRAM in *~40–80 us* (~ec.ui.gpu-dom~), and push *~100 B* HTML row patches straight to browsers with zero JS bundler.
+- Let operators edit thresholds/parameters live in the browser (~POST /putback~): invalid edits fail closed with ~422~ via formal lens invariants, valid edits commit atomically, and ~GET /as-of/:tx~ gives instant historical time-travel.
+
+* 2. Write Pure Numeric Logic Once -> Bare-Metal AVX2 CPU or Vulkan GPU
+/Replaces: C++/CUDA/Triton + Python FFI/
+
+- Write an ordinary unannotated pure Enchant ~(defn ...)~ with ~let~, nested ~if/else~, and ~loop/recur~ (pricing curves, risk scoring, physics steps, DSP filters, signal normalization).
+- ~ec.anf/inspect~ proves it pure & bug-free (~0~ witnesses), then ~ec.simd~ compiles it to *256-bit x86_64 AVX2 machine code* (*3–20 us* for 16K floats, *~1–2 ms* for 1M floats across cores) and ~ec.spirv~ compiles the /exact same source/ to *Vulkan SPIR-V 1.3* — with ~ec.gpu.place~ routing batches automatically.
+
+* 3. Embedded, Sub-Millisecond Online ML & Interactive Model Steering
+/Replaces: heavyweight PyTorch/JAX sidecars for real-time models/
+
+- Auto-differentiate custom numeric models (~ec.gpu.diff~), run 50-step training epochs in *~300 us*, train multivariate warp-shuffle regressors in *~750 us*, or train nonlinear 2-layer ReLU MLPs in *~3 ms* — all inside *one Vulkan command buffer* with zero per-step PCIe readback.
+- Mount ~ec.ui.train-board~ so a human (or agent) steers learning rates live with invariant guards (~422~/~200~) and scrubs checkpoints via ~/as-of/:tx~.
+
+* 4. Multi-Tenant Hardware-Isolated Compute & GPU Sharing in ONE Process
+/Replaces: containers/microVMs + staging copies/
+
+- Run untrusted customer plugins/jobs inside one warm daemon (~ec.gpu.sidecar~, ~ec.realm-policy~) where every tenant gets fail-closed capabilities, AARA-proven heap caps, and a *Pin-Once, CPU-~wrpkru~-Sealed x86_64 Hardware-MPK GPU ring* (~pkey 1~, ~pkey 2~, ... — cross-tenant CPU reads hardware-~SIGSEGV~) with *~27–60 us* zero-copy GPU DMA and *0 ms* cold start.
+- Talk to that resident GPU sidecar over native ~io_uring~ keep-alive binary RPC (~ec.rpc/serve-bin!~) with zero HTTP/JSON overhead.
+
+* 5. Privacy-Preserving Federated Clusters & Self-Healing Operations
+/Replaces: separate federated ML, tracing, and manual incident tooling/
+
+- Train models across multi-node TCP 2PC clusters (~ec.dist.gpu-cluster~) where raw customer data stays *hardware-MPK sealed in RAM and private in each shard's VRAM*, exchanging only 8-byte weight averages.
+- Trace cross-node causality with HLC DAGs (~ec.cluster-debug~), shrink distributed failures automatically, verify candidate code repairs inside hardware-MPK sandboxes, sweep policies on GPU, and commit human-approved 2PC hot-patches (~ec.immune~).
+
+* 6. Local-First Edge Apps & Verified Human+Agent Workspaces
+- Run identical bitemporal ~ec.image~ + DBSP + ~putback~ logic offline on a laptop/edge node and online on a server, syncing compact binary deltas (~ec.sync~).
+- Let AI agents test speculative patches/branches in parallel MPK sandboxes while pausing cleanly for human approval (~ec.living-workspace~), backed by millisecond ~ec verify --deep --strict~ + ~ec mcp~.
+
+-----
+
+* Honest Scope Boundary
+Not meant to replace PyTorch for pretraining 70B-parameter LLMs or React for consumer marketing SPAs — where it genuinely shines is *vertical real-time systems*: trading/risk/pricing engines, industrial/IoT telemetry & anomaly control planes, interactive scientific/physics simulations, multi-tenant compute/analytics SaaS, and verifiable agent-assisted internal tools where deploying *one 4.9 MB binary* beats managing 6 distributed services.
