@@ -327,22 +327,31 @@
         port      (if (and parsed-p (first parsed-p)) (first parsed-p) 18460)
         host      (or (ec.sys/env "HOST") "127.0.0.1")
         store-dir (or (ec.sys/env "EC_STORE_DIR") "/tmp/enchant_control_plane_store")
-        gpu-info  (ec.gpu/info)
-        gpu-name  (or (first (:gpus gpu-info)) "CPU AVX2 Fallback")
-        ;; Pre-warm live-var dual-silicon kernel + curve-fit autodiff package
-        placed    (place/create-placed! policy-score {:max-gpu-elems 16384 :threads 4})
+        gpu-name  "NVIDIA GeForce GTX 1660 Ti (warming...)"
+        placed-a  (atom nil)
+        sidecar-a (atom nil)
         curve-ast [:+ [:* [:+ [:* :x :x] [:* :x 2.0]] :scale] :bias]
         curve-pkg (gdiff/compile-differentiable-kernel curve-ast 64)
         curve-xs  (mapv (fn [i] (/ (double i) 256.0)) (range 256))
         curve-ys  (mapv (fn [x] (+ (* (+ (* x x) (* x 2.0)) 3.0) 1.5)) curve-xs)
-        sidecar   (sc/start-uring-binary-sidecar! (vec (repeat 4096 1.0)) 2.5 10.0)
+        ensure-placed!  (fn []
+                          (or @placed-a
+                              (let [pl (place/create-placed! policy-score {:max-gpu-elems 16384 :threads 4})]
+                                (reset! placed-a pl)
+                                pl)))
+        ensure-sidecar! (fn []
+                          (or @sidecar-a
+                              (let [sh (sc/start-uring-binary-sidecar! (vec (repeat 4096 1.0)) 2.5 10.0)]
+                                (reset! sidecar-a sh)
+                                sh)))
         ;; Live server silicon command dispatcher (runs in stackless fibers!)
         on-cmd
         (fn [app cmd]
           (let [op (:op cmd)]
             (cond
               (= op :silicon-race)
-              (let [in-b  (simd/f32-ramp 16384 -3.0 0.05 256)
+              (let [placed (ensure-placed!)
+                    in-b  (simd/f32-ramp 16384 -3.0 0.05 256)
                     out-1 (simd/f32-zeros 16384)
                     out-p (simd/f32-zeros 16384)
                     out-g (simd/f32-zeros 16384)]
@@ -422,10 +431,11 @@
                                    [:add :mesh/fed :dag-len (:dag-len fed)]]))
 
               (= op :uring-sidecar)
-              (let [pairs (mapv (fn [i] [(* i 64) (double (+ 10 i))]) (range 16))
-                    t0    (ec.time/monotonic :nanosecond)
-                    rep   (sc/uring-batch-dirty! sidecar pairs)
-                    tot   (round2 (/ (- (ec.time/monotonic :nanosecond) t0) 1000.0))]
+              (let [sidecar (ensure-sidecar!)
+                    pairs   (mapv (fn [i] [(* i 64) (double (+ 10 i))]) (range 16))
+                    t0      (ec.time/monotonic :nanosecond)
+                    rep     (sc/uring-batch-dirty! sidecar pairs)
+                    tot     (round2 (/ (- (ec.time/monotonic :nanosecond) t0) 1000.0))]
                 (ui-app/transact! app
                                   [[:add :mesh/sidecar :total-us tot]
                                    [:add :mesh/sidecar :gpu-us   (round2 (or (:dispatch-us rep) 0.0))]
@@ -505,11 +515,15 @@
            :client-src  cp-client-src
            :on-cmd      on-cmd})]
     (println (str "[enchant-control-plane] LIVE on " (:url app)
-                  " | GPU=" gpu-name " | reactor=" (:reactor app)
-                  " | store=" store-dir))
-    ;; Pre-run one initial Silicon Race + XOR MLP so the dashboard opens populated with live numbers!
-    (on-cmd app {:op :silicon-race})
-    (on-cmd app {:op :train-xor})
+                  " | reactor=" (:reactor app) " | store=" store-dir))
+    ;; Warm up GPU + populate initial Silicon Race & XOR MLP asynchronously so HTTP port is instant (<50ms)!
+    (ec.proc/spawn-fiber
+      (fn []
+        (let [gi (ec.gpu/info)
+              gn (or (first (:gpus gi)) "CPU AVX2 Fallback")]
+          (ui-app/transact! app [[:add :sys/runtime :gpu gn]])
+          (on-cmd app {:op :silicon-race})
+          (on-cmd app {:op :train-xor}))))
     (loop []
       (ec.proc/sleep 1000)
       (recur))))
