@@ -13,10 +13,18 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 
+pub type NativeFiberFn =
+    Arc<dyn Fn(&mut EvalRuntime, Value, Value) -> Result<Value, String> + Send + Sync>;
+
+pub enum FiberHandler {
+    Enchant(Value),
+    Native(NativeFiberFn),
+}
+
 pub struct FiberActor {
     pub pid: u64,
     pub realm_id: u64,
-    pub handler: Value,
+    pub handler: FiberHandler,
     pub state: Mutex<Value>,
     pub world: Arc<RwLock<SharedWorld>>,
     pub world_ver: Arc<AtomicU64>,
@@ -134,7 +142,11 @@ impl FiberScheduler {
             shared.dispatched_msgs.fetch_add(1, Ordering::Relaxed);
             processed += 1;
 
-            match rt.apply_value(&actor.handler, &[msg, cur_state]) {
+            let step_res = match &actor.handler {
+                FiberHandler::Enchant(h) => rt.apply_value(h, &[msg, cur_state]),
+                FiberHandler::Native(f) => f(&mut rt, msg, cur_state),
+            };
+            match step_res {
                 Ok(ret) => {
                     // Protocol:
                     //   [:stop reason]         -> stop actor cleanly with `reason`
@@ -212,7 +224,37 @@ impl FiberScheduler {
         let actor = Arc::new(FiberActor {
             pid,
             realm_id,
-            handler,
+            handler: FiberHandler::Enchant(handler),
+            state: Mutex::new(init_state),
+            world,
+            world_ver,
+            current_ns,
+            silent,
+            scheduled: AtomicBool::new(false),
+            alive: AtomicBool::new(true),
+        });
+        self.inner.actors.write().unwrap().insert(pid, actor);
+        self.inner.spawned_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Register a native-dispatched stackless M:N fiber actor (used by the
+    /// shared epoll WebSocket reactor so 10,000+ browser sockets use 0 OS threads each!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_native_actor(
+        &self,
+        pid: u64,
+        realm_id: u64,
+        init_state: Value,
+        handler: NativeFiberFn,
+        world: Arc<RwLock<SharedWorld>>,
+        world_ver: Arc<AtomicU64>,
+        current_ns: String,
+        silent: bool,
+    ) {
+        let actor = Arc::new(FiberActor {
+            pid,
+            realm_id,
+            handler: FiberHandler::Native(handler),
             state: Mutex::new(init_state),
             world,
             world_ver,

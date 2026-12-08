@@ -3786,6 +3786,146 @@ fn f64_vec_to_value(xs: Vec<f64>) -> Value {
     Value::vec(xs.into_iter().map(Value::float).collect())
 }
 
+
+/// Format any Enchant `Value` back into canonical readable EDN/Enchant source
+/// so live `defn` closures can be passed directly to `ec.anf/inspect`, `ec.simd`,
+/// `ec.spirv`, and `ec.gpu.place` without duplicating source strings!
+fn value_to_edn(v: &Value, out: &mut String) {
+    if v.is_nil() {
+        out.push_str("nil");
+    } else if let Some(b) = v.as_bool() {
+        out.push_str(if b { "true" } else { "false" });
+    } else if let Some(n) = v.as_int() {
+        out.push_str(&n.to_string());
+    } else if let Some(f) = v.as_float() {
+        let s = format!("{}", f);
+        out.push_str(&s);
+        if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+            out.push_str(".0");
+        }
+    } else if let Some(a) = v.as_atom() {
+        out.push(':');
+        out.push_str(&atom_name(a));
+    } else if let Some(sym) = v.as_symbol() {
+        out.push_str(&atom_name(sym));
+    } else if let Some(st) = v.as_str_owned() {
+        out.push('"');
+        for ch in st.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    } else if v.is_empty_list() {
+        out.push_str("()");
+    } else if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Vec(xs) => {
+                out.push('[');
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 { out.push(' '); }
+                    value_to_edn(x, out);
+                }
+                out.push(']');
+            }
+            HeapPayload::Tuple(xs) => {
+                out.push_str("(tuple");
+                for x in xs.iter() {
+                    out.push(' ');
+                    value_to_edn(x, out);
+                }
+                out.push(')');
+            }
+            HeapPayload::Cons(_, _) => {
+                out.push('(');
+                let mut cur = v.clone();
+                let mut first = true;
+                while let Some(ch) = cur.as_heap() {
+                    if let HeapPayload::Cons(hd, tl) = &ch.payload {
+                        if !first { out.push(' '); }
+                        first = false;
+                        value_to_edn(hd, out);
+                        cur = tl.clone();
+                        continue;
+                    }
+                    break;
+                }
+                out.push(')');
+            }
+            HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                out.push('{');
+                for (i, (k, val)) in v.map_entries().iter().enumerate() {
+                    if i > 0 { out.push(' '); }
+                    value_to_edn(k, out);
+                    out.push(' ');
+                    value_to_edn(val, out);
+                }
+                out.push('}');
+            }
+            _ => out.push_str(&format!("{}", v)),
+        }
+    } else {
+        out.push_str(&format!("{}", v));
+    }
+}
+
+fn live_fn_to_defn_source(val: &Value, rt: &crate::macro_eval::EvalRuntime) -> Option<String> {
+    let ufn_arc: Arc<crate::macro_eval::UserFn>;
+    let ufn: &crate::macro_eval::UserFn = if let Some(h) = val.as_heap() {
+        match &h.payload {
+            HeapPayload::Closure { func_id, .. } => {
+                ufn_arc = rt.get_user_fn(*func_id as usize);
+                ufn_arc.as_ref()
+            }
+            HeapPayload::BoxedClosure(arc) => arc.downcast_ref::<crate::macro_eval::UserFn>()?,
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    let name = ufn.name.map(atom_name).unwrap_or_else(|| "anon".to_string());
+    let mut out = format!("(defn {}", name);
+    if ufn.clauses.len() == 1 {
+        let cl = &ufn.clauses[0];
+        out.push_str(" [");
+        for (i, p) in cl.params.iter().enumerate() {
+            if i > 0 { out.push(' '); }
+            value_to_edn(p, &mut out);
+        }
+        if let Some(ref vp) = cl.variadic {
+            if !cl.params.is_empty() { out.push(' '); }
+            out.push_str("& ");
+            value_to_edn(vp, &mut out);
+        }
+        out.push(']');
+        for b in &cl.body {
+            out.push(' ');
+            value_to_edn(b, &mut out);
+        }
+    } else {
+        for cl in &ufn.clauses {
+            out.push_str(" ([");
+            for (i, p) in cl.params.iter().enumerate() {
+                if i > 0 { out.push(' '); }
+                value_to_edn(p, &mut out);
+            }
+            out.push(']');
+            for b in &cl.body {
+                out.push(' ');
+                value_to_edn(b, &mut out);
+            }
+            out.push(')');
+        }
+    }
+    out.push(')');
+    Some(out)
+}
+
 fn inspect_source_to_value(src_str: &str) -> Result<Value, String> {
     use crate::reader::{FormKind, LineIndex, Reader, ReaderArena};
     let src = src_str.as_bytes();
@@ -5307,8 +5447,21 @@ pub fn dispatch_ec_native(
             out
         }
         "ec.anf/inspect" => {
-            let src = value_to_string_loose(&args[0]);
+            let src = if let Some(s) = live_fn_to_defn_source(&args[0], rt) {
+                s
+            } else {
+                value_to_string_loose(&args[0])
+            };
             inspect_source_to_value(&src)?
+        }
+        "ec.fn/source" => {
+            if let Some(s) = live_fn_to_defn_source(&args[0], rt) {
+                Value::string(&s)
+            } else if args[0].as_str_owned().is_some() {
+                args[0].clone()
+            } else {
+                Value::nil()
+            }
         }
         "ec.kernel/check-invariant" => {
             let m = &args[0];

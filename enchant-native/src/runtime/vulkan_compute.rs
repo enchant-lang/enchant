@@ -82,6 +82,7 @@ mod linux_vk {
     const VK_MEM_PROP_DEVICE_LOCAL_BIT: u32 = 0x0000_0001;
     const VK_MEM_PROP_HOST_VISIBLE_BIT: u32 = 0x0000_0002;
     const VK_MEM_PROP_HOST_COHERENT_BIT: u32 = 0x0000_0004;
+    const VK_MEM_PROP_HOST_CACHED_BIT: u32 = 0x0000_0008;
     const VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: u32 = 7;
     const VK_SHADER_STAGE_COMPUTE_BIT: u32 = 0x0000_0020;
     const VK_PIPELINE_BIND_POINT_COMPUTE: u32 = 1;
@@ -700,6 +701,7 @@ mod linux_vk {
         fn alloc_ssbo(&mut self, data: &[f32]) -> Result<u64, String> {
             let elem_count = data.len().max(1);
             let byte_len = (elem_count * 4) as u64;
+            let host_cached = VK_MEM_PROP_HOST_VISIBLE_BIT | VK_MEM_PROP_HOST_COHERENT_BIT | VK_MEM_PROP_HOST_CACHED_BIT;
             let host_flags = VK_MEM_PROP_HOST_VISIBLE_BIT | VK_MEM_PROP_HOST_COHERENT_BIT;
             let (dev_buf, dev_mem) = self.create_raw_buf(
                 byte_len,
@@ -709,8 +711,12 @@ mod linux_vk {
             let (stg_buf, stg_mem) = self.create_raw_buf(
                 byte_len,
                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                host_cached,
+            ).or_else(|_| self.create_raw_buf(
+                byte_len,
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                 host_flags,
-            )?;
+            ))?;
             let mut stg_ptr: *mut c_void = std::ptr::null_mut();
             if (self.fns.map_mem)(self.dev, stg_mem, 0, byte_len, 0, &mut stg_ptr) != 0 {
                 return Err("vkMapMemory failed".into());
