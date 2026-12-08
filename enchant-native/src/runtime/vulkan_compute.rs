@@ -751,6 +751,34 @@ mod linux_vk {
             )
         }
 
+
+        fn read_ssbo_into_slice(&self, id: u64, offset_elems: usize, dst: &mut [f32]) -> Result<f64, String> {
+            let ent = self.buffers.get(&id).ok_or_else(|| format!("unknown SSBO handle {}", id))?;
+            let count = dst.len();
+            if offset_elems + count > ent.elem_count {
+                return Err("read_ssbo_into_slice out of bounds".into());
+            }
+            if count == 0 {
+                return Ok(0.0);
+            }
+            let t0 = Instant::now();
+            let byte_off = (offset_elems * 4) as u64;
+            let byte_sz = (count * 4) as u64;
+            self.submit_copy(
+                ent.dev_buf,
+                ent.stg_buf,
+                VkBufferCopy { src_offset: byte_off, dst_offset: byte_off, size: byte_sz },
+            )?;
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    (ent.stg_ptr as *const f32).add(offset_elems),
+                    dst.as_mut_ptr(),
+                    count,
+                );
+            }
+            Ok(t0.elapsed().as_secs_f64() * 1e6)
+        }
+
         fn read_ssbo(&self, id: u64, offset_elems: usize, count: usize) -> Result<Vec<f32>, String> {
             let ent = self.buffers.get(&id).ok_or_else(|| format!("unknown SSBO handle {}", id))?;
             if offset_elems + count > ent.elem_count {
@@ -1611,6 +1639,9 @@ mod linux_vk {
     pub fn read_ssbo(id: u64, offset_elems: usize, count: usize) -> Result<Vec<f32>, String> {
         with_engine(|eng| eng.read_ssbo(id, offset_elems, count))
     }
+    pub fn read_ssbo_into_slice(id: u64, offset_elems: usize, dst: &mut [f32]) -> Result<f64, String> {
+        with_engine(|eng| eng.read_ssbo_into_slice(id, offset_elems, dst))
+    }
     pub fn free_ssbo(id: u64) -> Result<(), String> {
         with_engine(|eng| eng.free_ssbo(id))
     }
@@ -1786,12 +1817,13 @@ pub fn patch_ssbo_from_buf(ssbo_id: u64, offset_elems: usize, buf_id: u64) -> Re
 
 /// Frontier 30: Zero-boxing Vulkan SSBO readback directly into an unboxed `ec.buf` f32 handle!
 pub fn read_ssbo_to_buf(ssbo_id: u64, offset_elems: usize, buf_id: u64, count: usize) -> Result<f64, String> {
-    let t0 = std::time::Instant::now();
-    let vals = read_ssbo(ssbo_id, offset_elems, count)?;
-    crate::runtime::typed_buf::with_f32_slice_mut(buf_id, |dst| {
-        let n = vals.len().min(dst.len());
-        dst[..n].copy_from_slice(&vals[..n]);
-        Ok(())
-    })?;
-    Ok(t0.elapsed().as_secs_f64() * 1e6)
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    {
+        crate::runtime::typed_buf::with_f32_slice_mut(buf_id, |dst| {
+            let n = count.min(dst.len());
+            linux_vk::read_ssbo_into_slice(ssbo_id, offset_elems, &mut dst[..n])
+        })
+    }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = (ssbo_id, offset_elems, buf_id, count); Err("Vulkan compute unavailable".into()) }
 }

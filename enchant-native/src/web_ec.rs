@@ -1116,7 +1116,7 @@ fn parse_multipart(content_type: &str, body: &[u8]) -> Value {
         if let Some(name) = field_name {
             let val_bytes = match std::str::from_utf8(payload) {
                 Ok(s) => Value::string(s),
-                Err(_) => Value::bytes(payload),
+                Err(_) => Value::bytes(&payload),
             };
             let entry = if let Some(fname) = filename {
                 let mut m = Value::empty_map();
@@ -1136,12 +1136,156 @@ fn parse_multipart(content_type: &str, body: &[u8]) -> Value {
     out
 }
 
+
+// ============================================================================
+// Frontier 39: Native `io_uring` Keep-Alive Binary-Framed RPC Reactor (`ec.rpc/*`)
+//   Zero HTTP headers, zero JSON, zero base64, zero fiber poll sleep, TCP_NODELAY!
+// ============================================================================
+
+struct BinRpcHub {
+    next_id: AtomicU64,
+    servers: RwLock<HashMap<u64, Arc<AtomicBool>>>,
+    clients: RwLock<HashMap<u64, Arc<Mutex<TcpStream>>>>,
+}
+
+fn bin_rpc_hub() -> &'static BinRpcHub {
+    static HUB: OnceLock<BinRpcHub> = OnceLock::new();
+    HUB.get_or_init(|| BinRpcHub {
+        next_id: AtomicU64::new(1),
+        servers: RwLock::new(HashMap::new()),
+        clients: RwLock::new(HashMap::new()),
+    })
+}
+
+fn extract_bytes_arg(v: &Value) -> Result<Vec<u8>, String> {
+    match v.as_heap().map(|h| &h.payload) {
+        Some(crate::value::HeapPayload::Bytes { buf, start, len }) => {
+            Ok(buf[(*start as usize)..((*start + *len) as usize)].to_vec())
+        }
+        _ => Err("ec.rpc binary frame expects a byte buffer".into()),
+    }
+}
+
+fn start_bin_rpc_server(
+    rt_template: &EvalRuntime,
+    host: &str,
+    port: u16,
+    handler: Value,
+) -> Result<Value, String> {
+    let listener = TcpListener::bind((host, port))
+        .map_err(|e| format!("ec.rpc/serve-bin! bind({}:{}): {}", host, port, e))?;
+    let actual_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+
+    let id = bin_rpc_hub().next_id.fetch_add(1, Ordering::Relaxed);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    bin_rpc_hub().servers.write().unwrap().insert(id, Arc::clone(&stop_flag));
+
+    let world = Arc::clone(&rt_template.world);
+    let world_ver = Arc::clone(&rt_template.world_ver);
+    let def_ns = rt_template.current_ns.clone();
+    let silent = rt_template.silent;
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let mut uring_opt = crate::runtime::io_uring_reactor::linux_uring::IoUringRing::new(32).ok();
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let mut uring_opt: Option<()> = None;
+
+    let reactor_kw = if uring_opt.is_some() { "io-uring" } else { "epoll" };
+
+    std::thread::spawn(move || {
+        let lfd = listener.as_raw_fd();
+        while !stop_flag.load(Ordering::Acquire) {
+            let accepted: std::io::Result<TcpStream> = {
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                {
+                    if let Some(ref mut ring) = uring_opt {
+                        match ring.accept_one_timeout_ms(lfd, 20) {
+                            Ok(Some(cfd)) => {
+                                IO_URING_ACCEPTS.fetch_add(1, Ordering::Relaxed);
+                                Ok(unsafe { std::os::unix::io::FromRawFd::from_raw_fd(cfd) })
+                            }
+                            Ok(None) => continue,
+                            Err(_) => {
+                                uring_opt = None;
+                                listener.accept().map(|(s, _)| s)
+                            }
+                        }
+                    } else {
+                        listener.accept().map(|(s, _)| s)
+                    }
+                }
+                #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                {
+                    listener.accept().map(|(s, _)| s)
+                }
+            };
+            match accepted {
+                Ok(mut stream) => {
+                    let world_c = Arc::clone(&world);
+                    let world_ver_c = Arc::clone(&world_ver);
+                    let ns_c = def_ns.clone();
+                    let handler_c = handler.clone();
+                    let stop_c = Arc::clone(&stop_flag);
+                    let _ = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_nodelay(true);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let realm_id = world_c.read().unwrap().realm_id;
+                        let (child_pid, _) = procs().alloc_pid_in_realm(realm_id);
+                        let mut rt = EvalRuntime::from_shared(world_c, world_ver_c, ns_c, child_pid, silent);
+                        let mut hdr = [0u8; 4];
+                        while !stop_c.load(Ordering::Acquire) {
+                            match stream.read_exact(&mut hdr) {
+                                Ok(()) => {
+                                    let len = u32::from_le_bytes(hdr) as usize;
+                                    if len > 16 * 1024 * 1024 {
+                                        break;
+                                    }
+                                    let mut payload = vec![0u8; len];
+                                    if stream.read_exact(&mut payload).is_err() {
+                                        break;
+                                    }
+                                    let req_v = Value::bytes(&payload);
+                                    let resp_bytes = match rt.apply_value(&handler_c, &[req_v]) {
+                                        Ok(rv) => extract_bytes_arg(&rv).unwrap_or_default(),
+                                        Err(_) => Vec::new(),
+                                    };
+                                    let rlen = (resp_bytes.len() as u32).to_le_bytes();
+                                    if stream.write_all(&rlen).is_err() || stream.write_all(&resp_bytes).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                                    continue;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        procs().finish_pid(child_pid, Value::keyword("normal"));
+                    });
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let mut m = Value::empty_map();
+    m = m.map_assoc(Value::keyword("id"), Value::int(id as i64));
+    m = m.map_assoc(Value::keyword("port"), Value::int(actual_port as i64));
+    m = m.map_assoc(Value::keyword("reactor"), Value::keyword(reactor_kw));
+    Ok(m)
+}
+
 pub fn dispatch_ec_web(
     rt: &EvalRuntime,
     name: &str,
     args: &[Value],
 ) -> Result<Option<Value>, String> {
-    if !name.starts_with("ec.http/") && !name.starts_with("ec.ws/") && !name.starts_with("ec.pubsub/") {
+    if !name.starts_with("ec.http/") && !name.starts_with("ec.ws/") && !name.starts_with("ec.pubsub/") && !name.starts_with("ec.rpc/") {
         return Ok(None);
     }
     if matches!(name, "ec.http/serve!" | "ec.http/request" | "ec.http/stream-start") {
@@ -1170,7 +1314,52 @@ pub fn dispatch_ec_web(
             );
             m
         }
-        "ec.http/serve!" => {
+        "ec.rpc/serve-bin!" => {
+            let host = value_to_string_loose(&args[0]);
+            let port = args[1].as_int().unwrap_or(0) as u16;
+            let handler = args[2].clone();
+            start_bin_rpc_server(rt, &host, port, handler)?
+        }
+        "ec.rpc/connect-bin" => {
+            let host = value_to_string_loose(&args[0]);
+            let port = args[1].as_int().unwrap_or(0) as u16;
+            let stream = TcpStream::connect((host.as_str(), port))
+                .map_err(|e| format!("ec.rpc/connect-bin failed: {}", e))?;
+            let _ = stream.set_nodelay(true);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let cid = bin_rpc_hub().next_id.fetch_add(1, Ordering::Relaxed);
+            bin_rpc_hub().clients.write().unwrap().insert(cid, Arc::new(Mutex::new(stream)));
+            Value::int(cid as i64)
+        }
+        "ec.rpc/call-bin!" => {
+            let cid = args[0].as_int().ok_or("ec.rpc/call-bin! expects client id")? as u64;
+            let req_bytes = extract_bytes_arg(&args[1])?;
+            let stream_arc = bin_rpc_hub().clients.read().unwrap().get(&cid).cloned()
+                .ok_or_else(|| format!("ec.rpc/call-bin!: unknown client {}", cid))?;
+            let mut stream = stream_arc.lock().unwrap();
+            let len_b = (req_bytes.len() as u32).to_le_bytes();
+            stream.write_all(&len_b).map_err(|e| format!("ec.rpc write len: {}", e))?;
+            stream.write_all(&req_bytes).map_err(|e| format!("ec.rpc write body: {}", e))?;
+            let mut rhdr = [0u8; 4];
+            stream.read_exact(&mut rhdr).map_err(|e| format!("ec.rpc read len: {}", e))?;
+            let rlen = u32::from_le_bytes(rhdr) as usize;
+            let mut rbuf = vec![0u8; rlen];
+            stream.read_exact(&mut rbuf).map_err(|e| format!("ec.rpc read body: {}", e))?;
+            Value::bytes(&rbuf)
+        }
+        "ec.rpc/close-bin!" => {
+            let cid = args[0].as_int().unwrap_or(0) as u64;
+            bin_rpc_hub().clients.write().unwrap().remove(&cid);
+            Value::keyword("ok")
+        }
+        "ec.rpc/stop-bin!" => {
+            let sid = args[0].as_int().unwrap_or(0) as u64;
+            if let Some(flag) = bin_rpc_hub().servers.write().unwrap().remove(&sid) {
+                flag.store(true, Ordering::Release);
+            }
+            Value::keyword("stopped")
+        }
+                "ec.http/serve!" => {
             let host = value_to_string_loose(&args[0]);
             let port = args[1].as_int().unwrap_or(0) as u16;
             let handler = args[2].clone();

@@ -5799,6 +5799,17 @@ pub fn dispatch_ec_native(
             let bi = args.get(4).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
             Value::float(crate::runtime::typed_buf::run_f32_kernel(kid, in_id, out_id, sc, bi)?)
         }
+        "ec.buf/run-kernel-sum!" => {
+            let kid = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/run-kernel-sum! expects kernel id")? as u64;
+            let in_id = args.get(1).and_then(|v| v.as_int()).ok_or("ec.buf/run-kernel-sum! expects in buf id")? as u64;
+            let sc = args.get(2).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0) as f32;
+            let bi = args.get(3).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            let (sum, us) = crate::runtime::typed_buf::run_f32_kernel_sum(kid, in_id, sc, bi)?;
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("sum"), Value::float(sum));
+            m = m.map_assoc(Value::keyword("us"), Value::float(us));
+            m
+        }
         "ec.buf/run-kernel-par!" => {
             let kid = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/run-kernel-par! expects kernel id")? as u64;
             let in_id = args.get(1).and_then(|v| v.as_int()).ok_or("ec.buf/run-kernel-par! expects in buf id")? as u64;

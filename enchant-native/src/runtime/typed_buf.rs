@@ -566,6 +566,30 @@ pub fn run_f32_kernel_par(
     })
 }
 
+
+/// Fused L1-cache-resident AVX2 map-sum: evaluates `kernel_id` over `in_id` in
+/// 4096-float stack tiles (16 KB L1 cache!) and accumulates exact `f64` sum with
+/// ZERO heap output allocation!
+pub fn run_f32_kernel_sum(kernel_id: u64, in_id: u64, scale: f32, bias: f32) -> Result<(f64, f64), String> {
+    with_slab(|s| {
+        let k = s.kernels.get(&kernel_id).ok_or_else(|| format!("unknown kernel {}", kernel_id))?;
+        let inp = s.f32_bufs.get(&in_id).ok_or_else(|| format!("unknown f32-buf {}", in_id))?;
+        let t0 = std::time::Instant::now();
+        let mut tile = [0.0f32; 4096];
+        let mut acc = 0.0f64;
+        let mut off = 0usize;
+        while off < inp.len() {
+            let take = 4096.min(inp.len() - off);
+            k.execute_slice(&inp[off..off + take], &mut tile[..take], scale, bias);
+            for i in 0..take {
+                acc += tile[i] as f64;
+            }
+            off += take;
+        }
+        Ok((acc, t0.elapsed().as_secs_f64() * 1e6))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

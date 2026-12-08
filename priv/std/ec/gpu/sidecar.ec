@@ -258,3 +258,49 @@
   (try (ec.net/close (:lsock sidecar)) (catch _ nil))
   (gm/destroy-mirror! (:mirror sidecar))
   :stopped)
+
+;; ============================================================================
+;; Frontier 39: Native `io_uring` Keep-Alive Binary-Framed GPU Sidecar RPC
+;;   Zero HTTP, zero JSON, zero base64, zero fiber poll sleep, TCP_NODELAY!
+;; ============================================================================
+
+(defn start-uring-binary-sidecar!
+  "Start a native `io_uring` binary-framed (`ec.rpc/serve-bin!`) GPU sidecar
+   holding a warm `ec.gpu.mirror` VRAM mirror + pre-connected `TCP_NODELAY` client."
+  [init-vec init-scale init-bias]
+  (let [mirror (gm/create-mirror! init-vec init-scale init-bias)
+        _      (gm/run-pass! mirror 0 (min 8 (count init-vec)))
+        srv    (ec.rpc/serve-bin!
+                 "127.0.0.1" 0
+                 (fn [req-bytes]
+                   (let [msg   (ec.bytes/term-decode req-bytes)
+                         pairs (second msg)
+                         rep   (gm/patch-dirty-indirect! mirror pairs)
+                         fidx  (first (first pairs))
+                         fval  (second (first pairs))
+                         out   (if (:gpu? mirror)
+                                 (first (ec.gpu/read-ssbo (:out (:ssbos mirror)) fidx 1))
+                                 (+ (* fval init-scale) init-bias))]
+                     (ec.bytes/term-encode {:ok true :tx (:tx rep)
+                                            :dispatch-us (:dispatch-us rep) :val out}))))
+        cid    (ec.rpc/connect-bin "127.0.0.1" (:port srv))]
+    {:mirror  mirror
+     :server  srv
+     :client  cid
+     :reactor (:reactor srv)
+     :gpu?    (:gpu? mirror)}))
+
+(defn uring-dirty!
+  "Execute a native `io_uring` keep-alive binary-framed dirty-indirect GPU update."
+  [sidecar idx val]
+  (let [resp-b (ec.rpc/call-bin! (:client sidecar)
+                                 (ec.bytes/term-encode [:dirty [[idx (double val)]]]))]
+    (ec.bytes/term-decode resp-b)))
+
+(defn stop-uring-binary-sidecar!
+  "Gracefully shut down the `io_uring` binary GPU sidecar & VRAM mirror."
+  [sidecar]
+  (ec.rpc/close-bin! (:client sidecar))
+  (ec.rpc/stop-bin! (:id (:server sidecar)))
+  (gm/destroy-mirror! (:mirror sidecar))
+  :stopped)
