@@ -1,0 +1,19 @@
+[package]
+name = "enchant-browser-wasm"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "enchant_browser"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Zero external crates! Shares enchant-native's exact Value/Reader/EvalRuntime/ec_vm/ECIMG002 core.
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
