@@ -15,7 +15,7 @@
     try { return fn(p, u8.length); } finally { ex.ec_free(p, u8.length); }
   };
   const walkPath = (path) => {
-    let n = root;
+    let n = root.firstChild || root;
     if (!path) return n;
     for (const seg of path.split(".")) {
       if (!n || seg === "") break;
