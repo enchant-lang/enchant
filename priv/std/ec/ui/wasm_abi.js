@@ -9,6 +9,9 @@
   let mem, ex, ws = null, manualOffline = false;
   const root = document.getElementById("ec-live-root") || document.getElementById("live-root") || document.body;
 
+  // Compatibility no-op for legacy Loom shells calling `Live.connect(...)`
+  window.Live = window.Live || { connect() {} };
+
   const str = (p, l) => dec.decode(new Uint8Array(mem.buffer, p, l));
   const bytes = (p, l) => new Uint8Array(mem.buffer, p, l).slice();
   const withBuf = (u8, fn) => {
@@ -50,7 +53,7 @@
         const path = str(pp, pl), a = str(ap, al), b = str(bp, bl);
         if (op === 8) { root.innerHTML = a; document.documentElement.setAttribute("data-mounted", "1"); return; }
         if (op === 9) {
-          let st = document.getElementById("ec-live-style");
+          let st = document.getElementById("ec-live-style") || document.getElementById("live-style");
           if (!st) { st = document.createElement("style"); st.id = "ec-live-style"; document.head.appendChild(st); }
           st.textContent = a;
           return;
@@ -99,8 +102,9 @@
     }
   };
 
+  const legacyLiveRoot = root.id === "live-root" && !root.dataset.ecBoot;
   const wasmUrl = root.dataset.ecWasm || "/__ec/enchant-browser.wasm";
-  const bootUrl = root.dataset.ecBoot || "/__ec/app.ec";
+  const bootUrl = root.dataset.ecBoot || (legacyLiveRoot ? "/__ec/live-boot.ec" : "/__ec/app.ec");
   const wsPath  = root.dataset.ecWs   || "/__ec/ws";
 
   const { instance } = await WebAssembly.instantiateStreaming(fetch(wasmUrl), imports);
@@ -138,9 +142,9 @@
       fire("intent", intent.getAttribute("data-ev-intent"), "value" in intent ? intent.value : intent.textContent);
       return;
     }
-    const el = e.target.closest("[data-ev-click]");
+    const el = e.target.closest("[data-ev-click],[data-ec-click]");
     if (!el) return;
-    const term = el.getAttribute("data-ev-click");
+    const term = el.getAttribute("data-ev-click") || el.getAttribute("data-ec-click");
     if (term === "toggle-offline") {
       manualOffline = !manualOffline;
       if (manualOffline) { if (ws) ws.close(); } else { connectWs(); }
@@ -170,14 +174,19 @@
     else fire("submit", form.getAttribute("data-ev-submit"), serializeForm(form));
   });
   document.addEventListener("keydown", (e) => {
-    const el = e.target && e.target.closest && e.target.closest("[data-ev-keydown]");
-    if (el) fire("keydown", el.getAttribute("data-ev-keydown"), e.key);
+    const el = e.target && e.target.closest && e.target.closest("[data-ev-keydown],[data-ev-keydown\\.enter]");
+    if (!el) return;
+    if (e.key === "Enter" && !e.shiftKey && el.hasAttribute("data-ev-keydown.enter")) {
+      e.preventDefault();
+      fire("keydown.enter", el.getAttribute("data-ev-keydown.enter"), "value" in el ? el.value : e.key);
+    } else if (el.hasAttribute("data-ev-keydown")) {
+      fire("keydown", el.getAttribute("data-ev-keydown"), e.key);
+    }
   });
   window.addEventListener("popstate", () => {
     fire("popstate", location.pathname + location.search, "");
   });
 
-  // Sync initial browser path/query into WASM router when mounted on a sub-route
   const initUrl = location.pathname + location.search;
   if (initUrl && initUrl !== "/") fire("init-path", initUrl, "");
 
@@ -185,7 +194,7 @@
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const sep = wsPath.includes("?") ? "&" : "?";
     const qs = new URLSearchParams();
-    if (root.dataset.ecWsPath === "1") qs.set("path", location.pathname + location.search);
+    if (root.dataset.ecWsPath === "1" || legacyLiveRoot) qs.set("path", location.pathname + location.search);
     if (root.dataset.ecTenant) qs.set("tenant", root.dataset.ecTenant);
     const qstr = qs.toString();
     return proto + "//" + location.host + wsPath + (qstr ? sep + qstr : "");
