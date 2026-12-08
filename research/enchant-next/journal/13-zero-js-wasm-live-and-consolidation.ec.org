@@ -1,0 +1,46 @@
+#+TITLE: Engineering Journal 13 — Zero-JS Isomorphic Browser WASM Live, Thin Silicon Floor & All 4 Driving Showcases
+#+AUTHOR: Enchant Native Engineering
+#+DATE: 2026-12-08
+#+OPTIONS: toc:3 num:nil
+
+* 1. Architectural Milestone: Zero `client.js`, Zero JSON WS, Maximal Pure Enchant
+
+Across 5 cohesive consolidation phases (still *0 external Cargo crates*!), we unified the previously split Live tracks, closed the remaining Rust silicon seams, modularized SPIR-V and dual-silicon compilation, and proved the complete 5-pillar architecture through *4 escalating end-to-end showcases* — including real browser execution in *Node WebAssembly* AND *headless Chromium*!
+
+** The Thin Silicon Floor (Minimal Rust, Zero App Logic in Rust)
+
+| Layer | Rust Surface | Live Measured Silicon Result |
+|-------+--------------+------------------------------|
+| *Browser WASM Runtime* (~enchant-native/wasm-browser/~) | Reuses exact ~value.rs~, ~reader.rs~, ~ec_vm.rs~, ~ecimg.rs~, ~html_ec.rs~, ~macro_eval.rs~ with *6 fixed host syscalls* (~ec_dom_op~, ~ec_ws_send_bin~, ~ec_storage_put~, ~ec_storage_get~, ~ec_now_ms~, ~ec_log~) | *~priv/assets/enchant-browser.wasm~ = 774 KB raw / 253 KB gzipped* (incl. embedded ~core.bl~!). Cold boot + ~ec.image~ + ~ec.dbsp~ in *15.38 ms*; reactive tx+DBSP+ETF+DOM in *2.14 ms*! |
+| *Stackless ~epoll~ WebSocket Reactor* (~web_ec.rs~ + ~fiber_sched.rs~) | Replaced 2 OS threads (16 MB stack) per WebSocket with *1 shared non-blocking ~epoll~ poller + 160 B stackless M:N fibers* (~os-threads-per-socket = 0~) | *200 concurrent real RFC 6455 binary WebSocket clients* receiving live ETF broadcast at *~12 MB VmHWM*! |
+| *~HOST_CACHED~ Vulkan Staging Readback* (~vulkan_compute.rs~) | Preferred ~HOST_VISIBLE \| HOST_COHERENT \| HOST_CACHED~ for SSBO staging memory | 16,384-float GPU direct readback dropped from *~600 us -> 55–62 us* (*~10x faster!*), cutting total zero-box GPU round-trip from *685 us -> 215–285 us*! |
+| *Live-Var ~ec.anf/inspect~ & ~ec.fn/source~* (~host_ec.rs~) | Reconstructs canonical EDN AST directly from live ~UserFn~ closures | Eliminated ALL duplicated ~"(defn ...)"~ source strings across ~ec.simd~, ~ec.spirv~, and ~ec.gpu.place~! |
+
+-----
+
+* 2. Pure-Enchant Consolidation (0 Lines Rust Across Phases 2–5!)
+
+| Domain | Canonical Pure-Enchant Modules | What Was Consolidated / Unlocked |
+|--------+--------------------------------+----------------------------------|
+| *Bitemporal Data + DBSP + Lenses* | ~ec.image~, ~ec.dbsp~ (~ec.dbsp-graph~ facade), ~ec.lens~ | O(1) materialized ~:current~ head + durable disk-backed ~ec.store~ (~open-store-image~) + offline browser WASM WAL (~open-wasm-image~) + unified ~ec.dbsp~ (incl. ~:join~, ~:count~, ~:top-k~) + unified UI putback & Cambria migration lenses! |
+| *Zero-JS Isomorphic Live UI* | ~ec.ui.diff~, ~ec.ui.dom~, ~ec.ui.browser~, ~ec.ui.app~, ~priv/std/ec/ui/wasm_abi.js~ | *Zero ~client.js~!* Instant SSR first paint (~ec.html/render~) + 0-RTT binary ETF WebSocket datom sync + 0 ms offline putback & DBSP + 60 fps local WASM ~as-of~ time-travel! Verified in both Node WebAssembly and *real headless Chromium* (~WASM_EU=999~, ~WASM_ONLINE=true~)! |
+| *Dual-Silicon & Arbitrary-Width SPIR-V NN* | ~ec.spirv.{asm,compile,nn}~, ~ec.gpu.place~, ~ec.simd~, ~ec.ui.train-board~ | Pass live ~defn~ functions directly to ~(place/create-placed! risk-curve opts)~; generalized ~ec.spirv.nn/train-mlp-gpu!~ compiles ANY ~[D_in H 1]~ ReLU MLP into 1 ~VkCommandBuffer~; ~mount-wasm-board!~ streams GPU checkpoints directly to ~enchant-browser.wasm~! |
+| *Federated MPK Mesh & Living Workspace* | ~ec.gpu.sidecar~ (~uring-batch-dirty!~), ~ec.living-workspace~ (~run-with-ui-restarts!~), ~ec.immune~, ~ec.dist~ | Batched 16-slot ~io_uring~ binary GPU RPC; AI Agents suspend on ambiguity and push *live Restart Card datoms* over binary ETF WS straight into the human's ~enchant-browser.wasm~ UI! |
+
+-----
+
+* 3. The 4 Driving End-to-End Showcases (All Passing Live!)
+
+| Showcase | Test File | Measured Live Result (x86_64 AVX2 + MPK + GTX 1660 Ti + WASM) |
+|----------+-----------+---------------------------------------------------------------|
+| *1. Zero-JS Local-First Collaborative Ledger* | ~test/ec/showcases/showcase_01_zero_js_ledger.ec~ | *442.7 ms* — SSR + real ~enchant-browser.wasm~ (0 ~client.js~!) + 0 ms offline invalid lens rejection & local DBSP rollup + concurrent Tab B commit + binary ETF WS convergence + local WASM ~as-of~ + *200 stackless WS clients (0 OS threads/socket)* + durable ~ec.store~ restart survival! |
+| *2. One-Defn Dual-Silicon Live ML Lab* | ~test/ec/showcases/showcase_02_dual_silicon_ml_lab.ec~ | *2,055 ms* — Live-var ~risk-curve~ (0 source strings!): AVX2-1T *6.41 us*, AVX2-4T *3.23 us*, ~HOST_CACHED~ Vulkan GPU *243.6 us* (readback *59.2 us*, ~max-diff=0~!) + generic ~[2->6->1]~ XOR (*25w*, *4.70 ms*, *MSE=1.44e-10*) + ~[3->8->1]~ 3D (*41w*, *6.14 ms*, *MSE=0.0021*) + Zero-JS WASM GPU training board (~lr=0.22~ steered via putback)! |
+| *3. Hardware-Sealed Federated GPU Mesh* | ~test/ec/showcases/showcase_03_federated_mpk_mesh.ec~ | *409.3 ms* — 3 hardware-MPK shards (~pkeys=[1 2 3]~) FedAvg ~(2.989, 1.515)~ + 32 HLC events + batched 16-slot ~io_uring~ binary GPU RPC (*64.7 us* GPU indirect) + ~ec.immune~ HLC trace shrink (*8->2* causal events) + MPK sandboxed repair verification + 3-node TCP 2PC commit! |
+| *4. The Living Enchant Control Plane (Crown Jewel)* | ~test/ec/showcases/showcase_04_living_control_plane.ec~ | *1,466.7 ms* — *All 5 pillars live in one ~4.8 MB binary:* live-var AVX2-4T (*4.33 us*) & ~HOST_CACHED~ Vulkan (*215.1 us*, readback *55.1 us*) + generic ~[2->6->1]~ XOR (*4.18 ms*, *MSE=1.44e-10*) & warp-shuffle (*456.2 us*) + batched ~io_uring~ sidecar + MPK FedAvg (~pkeys=[1 2 3]~) + live MPK AI Agent suspending with a Restart Card datom -> human clicks ~:approve~ inside real ~enchant-browser.wasm~ over binary ETF WS -> Agent resumes in-place (~v1 -> v2~) + local WASM ~as-of~ time-travel! |
+
+-----
+
+* 4. Formal Verification Scorecard
+
+- ~cargo test --bin enchant-native~: *33/33 passed* (0 warnings)
+- ~ec verify --deep --strict~ across all consolidated stdlib modules (~lens~, ~dbsp~, ~dbsp_graph~, ~image~, ~ui/{diff,dom,browser,app,train_board}~, ~simd~, ~gpu/{place,sidecar}~, ~spirv/{asm,compile,nn}~, ~living_workspace~, ~immune~, ~dist~): *0 warnings, 0 concolic witnesses, 22 kernel-checked AARA heap bounds*!

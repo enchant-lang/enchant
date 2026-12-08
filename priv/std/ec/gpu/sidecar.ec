@@ -274,15 +274,24 @@
                  "127.0.0.1" 0
                  (fn [req-bytes]
                    (let [msg   (ec.bytes/term-decode req-bytes)
+                         op    (first msg)
                          pairs (second msg)
                          rep   (gm/patch-dirty-indirect! mirror pairs)
                          fidx  (first (first pairs))
                          fval  (second (first pairs))
-                         out   (if (:gpu? mirror)
-                                 (first (ec.gpu/read-ssbo (:out (:ssbos mirror)) fidx 1))
-                                 (+ (* fval init-scale) init-bias))]
-                     (ec.bytes/term-encode {:ok true :tx (:tx rep)
-                                            :dispatch-us (:dispatch-us rep) :val out}))))
+                         outs  (if (= op :batch-dirty)
+                                 (if (:gpu? mirror)
+                                   (mapv (fn [pr] (first (ec.gpu/read-ssbo (:out (:ssbos mirror)) (first pr) 1))) pairs)
+                                   (mapv (fn [pr] (+ (* (second pr) init-scale) init-bias)) pairs))
+                                 nil)
+                         out   (if (= op :batch-dirty)
+                                 (first outs)
+                                 (if (:gpu? mirror)
+                                   (first (ec.gpu/read-ssbo (:out (:ssbos mirror)) fidx 1))
+                                   (+ (* fval init-scale) init-bias)))]
+                     (ec.bytes/term-encode (cond-> {:ok true :tx (:tx rep)
+                                                    :dispatch-us (:dispatch-us rep) :val out}
+                                             outs (assoc :vals outs))))))
         cid    (ec.rpc/connect-bin "127.0.0.1" (:port srv))]
     {:mirror  mirror
      :server  srv
@@ -304,3 +313,11 @@
   (ec.rpc/stop-bin! (:id (:server sidecar)))
   (gm/destroy-mirror! (:mirror sidecar))
   :stopped)
+
+(defn uring-batch-dirty!
+  "Execute a batched native `io_uring` keep-alive binary-framed GPU dirty-indirect
+   update across multiple `[idx val]` pairs in a SINGLE RPC round-trip + SINGLE dispatch!"
+  [sidecar pairs]
+  (let [resp-b (ec.rpc/call-bin! (:client sidecar)
+                                 (ec.bytes/term-encode [:batch-dirty (vec pairs)]))]
+    (ec.bytes/term-decode resp-b)))

@@ -2,6 +2,7 @@
   (:require [ec.image :as img]
             [ec.smt :as smt]
             [ec.verify-rules :as rules]
+            [ec.ui.app :as ui-app]
             [ec.workbench :as wb]))
 
 ;; ============================================================================
@@ -152,3 +153,39 @@
   (ec.http/stop! (:id (:server ws)))
   (reset! (:pending ws) {})
   :stopped)
+
+;; ── Unified Zero-JS `ec.ui.app` Human-in-the-Loop Restart Bridge ────────────
+
+(defn run-with-ui-restarts!
+  "Suspend a live agent fiber on `cond-type`, emit a live Restart Card datom
+   straight into `ui-app` (streaming binary ETF to every `enchant-browser.wasm`
+   tab!), and resume in-place as soon as a human commits a `:ws/decision` datom!"
+  [ui-app cond-type restarts default-restart timeout-ms thunk]
+  (wb/with-condition-handler
+    (fn [cond-map _avail]
+      (when (= (:type cond-map) cond-type)
+        (let [cid    (or (:id cond-map) "card-1")
+              opts   (vec (keys restarts))
+              _      (ui-app/transact! ui-app
+                                       [[:add :ws/card cid
+                                         {:id cid :status :pending :options opts :arg (:arg cond-map)}]])
+              t-end  (+ (ec.time/monotonic :millisecond) timeout-ms)
+              choice (loop []
+                       (let [snap (ui-app/snapshot ui-app)
+                             dec  (get-in (:world snap) [:ws/decision cid])]
+                         (cond
+                           (and dec (contains? restarts dec)) dec
+                           (>= (ec.time/monotonic :millisecond) t-end) default-restart
+                           :else (do (ec.proc/sleep 5) (recur)))))]
+          (ui-app/transact! ui-app
+                            [[:add :ws/card cid
+                              {:id cid :status :resolved :choice choice :options opts}]])
+          [:invoke choice (:arg cond-map)])))
+    (fn []
+      (wb/with-restarts restarts thunk))))
+
+(defn resolve-ui-restart!
+  "Commit a human restart decision (`:clamp`, `:approve`, `:skip`, `:reject`)
+   into `ui-app` (either programmatically or via browser WASM binary ETF WS!)."
+  [ui-app card-id choice]
+  (ui-app/transact! ui-app [[:add :ws/decision card-id choice]]))

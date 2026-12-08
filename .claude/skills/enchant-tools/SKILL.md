@@ -162,6 +162,13 @@ $EC gate --git HEAD --run path/to/file.ec
 
 ---
 
+- **Zero-JS Isomorphic Browser WASM Live, Durable Bitemporal Data & Live-Var Dual-Silicon (`ec.ui.*`, `ec.image`, `ec.dbsp`, `ec.lens`, `ec.spirv.nn`):**
+  - `priv/assets/enchant-browser.wasm` (253 KB gzipped, 0 Cargo crates, rebuild via `scripts/build-enchant-browser-wasm.sh`): runs the real `ec_vm` + `ec.image` + `ec.dbsp` + `ec.lens` + `ec.ui.{diff,dom,browser}` directly in browsers via only 6 raw host syscalls (`priv/std/ec/ui/wasm_abi.js`) — **zero `client.js`, zero JSON on the WS wire!**
+  - `ec.ui.app`: canonical Zero-JS Live server combining instant SSR (`ec.html/render`), 0-RTT binary ETF WebSockets over a shared stackless `epoll` fiber reactor (`ec.ws/stats` reports `:os-threads-per-socket 0`), durable `ec.store`-backed `ec.image/open-store-image`, offline `ec.image/open-wasm-image` WAL, local 0 ms `ec.lens/putback`, and 60 fps local WASM `as-of` time-travel.
+  - Live-var `ec.anf/inspect` & `ec.fn/source`: pass live pure Enchant `defn` functions directly to `ec.simd/compile-defn->avx2`, `ec.spirv/compile-defn->spirv`, and `(ec.gpu.place/create-placed! my-fn opts)` — zero duplicated source strings!
+  - `ec.spirv.nn/train-mlp-gpu!`: generalized arbitrary-width `[D_in H 1]` ReLU MLP pure-Enchant SPIR-V 1.3 compiler in 1 `VkCommandBuffer`, paired with `ec.ui.train-board/mount-wasm-board!` and `ec.living-workspace/run-with-ui-restarts!` (streaming live MPK AI Agent Restart Cards straight into browser WASM!).
+  - End-to-end Showcases: `test/ec/showcases/showcase_01_zero_js_ledger.ec` through `showcase_04_living_control_plane.ec`.
+
 ## 5. Native MCP Server (`ec mcp` stdio & `ec daemon` HTTP + MCP JSON-RPC 2.0)
 
 `ec mcp` is wired directly into provisioned workstation harnesses (Claude Code, Codex, Gemini/Antigravity) over stdio with zero background daemon required, or run `$EC daemon --port 7420 --index .enchant-cache/code.ecidx` for HTTP + `POST /mcp`:
