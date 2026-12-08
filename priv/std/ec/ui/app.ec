@@ -40,7 +40,7 @@
           datoms))
 
 (defn- build-browser-bundle [client-src]
-  (str "(ns binary)\n(defn split [s sep & _] (ec.str/split s sep))\n(ns user)\n(defmacro declare [& names] nil)\n(defmacro defonce [nm expr] (list 'def nm expr))\n\n"
+  (str "(ns binary)\n(defn split [s sep & _] (ec.str/split s sep))\n(ns user)\n(defmacro declare [& names] nil)\n(defmacro defonce [nm expr] (list 'def nm expr))\n(defn double [x] (* 1.0 x))\n\n"
        (read-text-safe "priv/std/ec/lens.ec") "\n\n"
        (read-text-safe "priv/std/ec/dbsp.ec") "\n\n"
        (read-text-safe "priv/std/ec/image.ec") "\n\n"

@@ -91,8 +91,8 @@
    input[type=text],input[type=number]{background:#0a0d14;color:#f8fafc;border:1px solid #27354c;border-radius:8px;padding:5px 8px;font:12.5px ui-monospace,monospace;width:74px}")
 
 (defn- pct-w [v mx]
-  (let [m (if (> mx 0) mx 1)
-        p (int (* 100.0 (/ (double (max 0 v)) (double m))))]
+  (let [d (double mx)
+        p (if (or (= d 0.0) (<= d 0.0)) 3 (int (* 100.0 (/ (double (max 0 v)) d))))]
     (str (min 100 (max 3 p)) "%")))
 
 (defn- curve-points [scale bias]
