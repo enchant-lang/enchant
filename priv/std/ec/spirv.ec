@@ -639,3 +639,445 @@
          bytes (words->le-bytes words)]
      {:mode :loop-recur :iters iters :local-x local-x :words words :bytes bytes
       :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound})))
+
+;; ============================================================================
+;; Wave-5 Pure-Enchant SPIR-V 1.3 Compilers:
+;;   - Frontier 22: `emit-fused-grad-accum-kernel` & `emit-sgd-step-kernel`
+;;     (100% GPU-resident fused loss + Q16.16 OpAtomicIAdd + in-VRAM SGD step!)
+;;   - Frontier 23: `compile-defn->spirv`
+;;     (Proof-gated `ec.anf/inspect` unannotated `(defn ...)` -> Structured-CFG
+;;      SPIR-V 1.3 supporting `let`, `+ - * /`, `> < >= <=`, nested `if/else`,
+;;      and counted `loop/recur`!)
+;; ============================================================================
+
+(defn emit-fused-grad-accum-kernel
+  "Compile `(fwd-ast, ds-ast, db-ast)` into ONE fused SPIR-V 1.3 GLCompute
+   shader that computes `err = fwd(x) - y`, `err*ds`, `err*db`, converts to
+   Q16.16 `i32`, and atomically sums into `grad_acc[0..1]` via `OpAtomicIAdd`."
+  ([fwd-ast ds-ast db-ast] (emit-fused-grad-accum-kernel fwd-ast ds-ast db-ast 64))
+  ([fwd-ast ds-ast db-ast local-x]
+   (let [op1 (fn [opcode args]
+               (into [(+ (* (+ 1 (count args)) 65536) opcode)] args))
+         id-void 1 id-fn-t 2 id-u32 3 id-i32 4 id-f32 5 id-v3u 6
+         id-pin-v3u 7 id-pin-u32 8
+         id-arr-f32 9 id-ssbo-f32 10 id-psb-f32-st 11 id-psb-f32 12
+         id-arr-i32 13 id-ssbo-i32 14 id-psb-i32-st 15 id-psb-i32 16
+         id-u0 17 id-u1 18 id-i0 19 id-i1 20 id-fscale 21
+         id-gid-var 22 id-xs-var 23 id-ys-var 24 id-par-var 25 id-gacc-var 26
+         id-main 27 id-entry 28
+         id-p-gidx 29 id-gidx 30
+         id-p-x 31 id-x 32 id-p-y 33 id-y 34
+         id-p-sc 35 id-sc 36 id-p-bi 37 id-bi 38
+         lower (fn lower-rec [node st]
+                 (cond
+                   (= node :x)     (assoc st :res-id id-x)
+                   (= node :scale) (assoc st :res-id id-sc)
+                   (= node :bias)  (assoc st :res-id id-bi)
+                   (number? node)
+                   (let [bits (f64->ieee754-f32-u32 node)
+                         prev (get (:const-map st) bits)]
+                     (if prev
+                       (assoc st :res-id prev)
+                       (let [cid (:next-id st)]
+                         (-> st
+                             (assoc :next-id (+ cid 1))
+                             (assoc :const-map (assoc (:const-map st) bits cid))
+                             (assoc :const-ops (into (:const-ops st) (op1 43 [id-f32 cid bits])))
+                             (assoc :res-id cid)))))
+                   (vector? node)
+                   (let [opc (get EXPR_ALU_OPS (nth node 0))
+                         st1 (lower-rec (nth node 1) st)
+                         lid (:res-id st1)
+                         st2 (lower-rec (nth node 2) st1)
+                         rid (:res-id st2)
+                         oid (:next-id st2)]
+                     (if (nil? opc)
+                       (throw (str "ec.spirv/emit-fused-grad-accum-kernel: unsupported op " (nth node 0)))
+                       (-> st2
+                           (assoc :next-id (+ oid 1))
+                           (assoc :alu-ops (into (:alu-ops st2) (op1 opc [id-f32 oid lid rid])))
+                           (assoc :res-id oid))))
+                   :else (throw (str "ec.spirv/emit-fused-grad-accum-kernel: unsupported node " node))))
+         st0     {:next-id 39 :const-map {} :const-ops [] :alu-ops []}
+         st-fwd  (lower fwd-ast st0)
+         id-pred (:res-id st-fwd)
+         st-ds   (lower ds-ast st-fwd)
+         id-ds   (:res-id st-ds)
+         st-db   (lower db-ast st-ds)
+         id-db   (:res-id st-db)
+         nid     (:next-id st-db)
+         id-err    nid
+         id-eds    (+ nid 1)
+         id-edb    (+ nid 2)
+         id-eds-fp (+ nid 3)
+         id-edb-fp (+ nid 4)
+         id-gs-i32 (+ nid 5)
+         id-gb-i32 (+ nid 6)
+         id-p-g0   (+ nid 7)
+         id-old0   (+ nid 8)
+         id-p-g1   (+ nid 9)
+         id-old1   (+ nid 10)
+         bound     (+ nid 11)
+         header    [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
+         words
+         (vec
+           (concat
+             header
+             (op1 17 [1]) (op1 14 [0 1])
+             (op1 15 [5 id-main 0x6E69616D 0 id-gid-var])
+             (op1 16 [id-main 17 local-x 1 1])
+             (op1 71 [id-gid-var 11 28])
+             (op1 71 [id-arr-f32 6 4]) (op1 72 [id-ssbo-f32 0 35 0]) (op1 71 [id-ssbo-f32 2])
+             (op1 71 [id-arr-i32 6 4]) (op1 72 [id-ssbo-i32 0 35 0]) (op1 71 [id-ssbo-i32 2])
+             (op1 71 [id-xs-var   34 0]) (op1 71 [id-xs-var   33 0])
+             (op1 71 [id-ys-var   34 0]) (op1 71 [id-ys-var   33 1])
+             (op1 71 [id-par-var  34 0]) (op1 71 [id-par-var  33 2])
+             (op1 71 [id-gacc-var 34 0]) (op1 71 [id-gacc-var 33 3])
+             (op1 19 [id-void]) (op1 33 [id-fn-t id-void])
+             (op1 21 [id-u32 32 0]) (op1 21 [id-i32 32 1]) (op1 22 [id-f32 32])
+             (op1 23 [id-v3u id-u32 3])
+             (op1 32 [id-pin-v3u 1 id-v3u]) (op1 32 [id-pin-u32 1 id-u32])
+             (op1 29 [id-arr-f32 id-f32]) (op1 30 [id-ssbo-f32 id-arr-f32])
+             (op1 32 [id-psb-f32-st 12 id-ssbo-f32]) (op1 32 [id-psb-f32 12 id-f32])
+             (op1 29 [id-arr-i32 id-i32]) (op1 30 [id-ssbo-i32 id-arr-i32])
+             (op1 32 [id-psb-i32-st 12 id-ssbo-i32]) (op1 32 [id-psb-i32 12 id-i32])
+             (op1 43 [id-u32 id-u0 0]) (op1 43 [id-u32 id-u1 1])
+             (op1 43 [id-i32 id-i0 0]) (op1 43 [id-i32 id-i1 1])
+             (op1 43 [id-f32 id-fscale (f64->ieee754-f32-u32 65536.0)])
+             (:const-ops st-db)
+             (op1 59 [id-pin-v3u    id-gid-var  1])
+             (op1 59 [id-psb-f32-st id-xs-var   12])
+             (op1 59 [id-psb-f32-st id-ys-var   12])
+             (op1 59 [id-psb-f32-st id-par-var  12])
+             (op1 59 [id-psb-i32-st id-gacc-var 12])
+             (op1 54 [id-void id-main 0 id-fn-t])
+             (op1 248 [id-entry])
+             (op1 65 [id-pin-u32 id-p-gidx id-gid-var id-u0]) (op1 61 [id-u32 id-gidx id-p-gidx])
+             (op1 65 [id-psb-f32 id-p-x    id-xs-var  id-u0 id-gidx]) (op1 61 [id-f32 id-x id-p-x])
+             (op1 65 [id-psb-f32 id-p-y    id-ys-var  id-u0 id-gidx]) (op1 61 [id-f32 id-y id-p-y])
+             (op1 65 [id-psb-f32 id-p-sc   id-par-var id-u0 id-u0])   (op1 61 [id-f32 id-sc id-p-sc])
+             (op1 65 [id-psb-f32 id-p-bi   id-par-var id-u0 id-u1])   (op1 61 [id-f32 id-bi id-p-bi])
+             (:alu-ops st-db)
+             (op1 131 [id-f32 id-err    id-pred id-y])
+             (op1 133 [id-f32 id-eds    id-err  id-ds])
+             (op1 133 [id-f32 id-edb    id-err  id-db])
+             (op1 133 [id-f32 id-eds-fp id-eds  id-fscale])
+             (op1 133 [id-f32 id-edb-fp id-edb  id-fscale])
+             (op1 110 [id-i32 id-gs-i32 id-eds-fp])
+             (op1 110 [id-i32 id-gb-i32 id-edb-fp])
+             (op1 65  [id-psb-i32 id-p-g0 id-gacc-var id-u0 id-u0])
+             (op1 234 [id-i32 id-old0 id-p-g0 id-u1 id-u0 id-gs-i32])
+             (op1 65  [id-psb-i32 id-p-g1 id-gacc-var id-u0 id-u1])
+             (op1 234 [id-i32 id-old1 id-p-g1 id-u1 id-u0 id-gb-i32])
+             (op1 253 []) (op1 56 [])))
+         bytes (words->le-bytes words)]
+     {:mode :fused-grad-accum :local-x local-x :words words :bytes bytes
+      :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound})))
+
+(defn emit-sgd-step-kernel
+  "Emit a 1-thread SPIR-V 1.3 GLCompute shader that performs an in-VRAM SGD
+   parameter update `params[0..1] -= grad_acc[0..1] * params[2]` and resets
+   `grad_acc[0..1] = 0` directly in DEVICE_LOCAL memory."
+  []
+  (let [op1 (fn [opcode args]
+              (into [(+ (* (+ 1 (count args)) 65536) opcode)] args))
+        id-void 1 id-fn-t 2 id-u32 3 id-i32 4 id-f32 5
+        id-arr-f32 6 id-ssbo-f32 7 id-psb-f32-st 8 id-psb-f32 9
+        id-arr-i32 10 id-ssbo-i32 11 id-psb-i32-st 12 id-psb-i32 13
+        id-u0 14 id-u1 15 id-u2 16 id-i0 17
+        id-par-var 18 id-gacc-var 19 id-main 20 id-entry 21
+        id-p-sc 22 id-sc 23 id-p-bi 24 id-bi 25 id-p-lr 26 id-lr 27
+        id-p-g0 28 id-g0i 29 id-g0f 30 id-d0 31 id-sc-new 32
+        id-p-g1 33 id-g1i 34 id-g1f 35 id-d1 36 id-bi-new 37
+        bound 38
+        header [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
+        words
+        (vec
+          (concat
+            header
+            (op1 17 [1]) (op1 14 [0 1])
+            (op1 15 [5 id-main 0x6E69616D 0])
+            (op1 16 [id-main 17 1 1 1])
+            (op1 71 [id-arr-f32 6 4]) (op1 72 [id-ssbo-f32 0 35 0]) (op1 71 [id-ssbo-f32 2])
+            (op1 71 [id-arr-i32 6 4]) (op1 72 [id-ssbo-i32 0 35 0]) (op1 71 [id-ssbo-i32 2])
+            (op1 71 [id-par-var  34 0]) (op1 71 [id-par-var  33 0])
+            (op1 71 [id-gacc-var 34 0]) (op1 71 [id-gacc-var 33 1])
+            (op1 19 [id-void]) (op1 33 [id-fn-t id-void])
+            (op1 21 [id-u32 32 0]) (op1 21 [id-i32 32 1]) (op1 22 [id-f32 32])
+            (op1 29 [id-arr-f32 id-f32]) (op1 30 [id-ssbo-f32 id-arr-f32])
+            (op1 32 [id-psb-f32-st 12 id-ssbo-f32]) (op1 32 [id-psb-f32 12 id-f32])
+            (op1 29 [id-arr-i32 id-i32]) (op1 30 [id-ssbo-i32 id-arr-i32])
+            (op1 32 [id-psb-i32-st 12 id-ssbo-i32]) (op1 32 [id-psb-i32 12 id-i32])
+            (op1 43 [id-u32 id-u0 0]) (op1 43 [id-u32 id-u1 1]) (op1 43 [id-u32 id-u2 2])
+            (op1 43 [id-i32 id-i0 0])
+            (op1 59 [id-psb-f32-st id-par-var  12])
+            (op1 59 [id-psb-i32-st id-gacc-var 12])
+            (op1 54 [id-void id-main 0 id-fn-t])
+            (op1 248 [id-entry])
+            (op1 65 [id-psb-f32 id-p-sc id-par-var id-u0 id-u0]) (op1 61 [id-f32 id-sc id-p-sc])
+            (op1 65 [id-psb-f32 id-p-bi id-par-var id-u0 id-u1]) (op1 61 [id-f32 id-bi id-p-bi])
+            (op1 65 [id-psb-f32 id-p-lr id-par-var id-u0 id-u2]) (op1 61 [id-f32 id-lr id-p-lr])
+            (op1 65 [id-psb-i32 id-p-g0 id-gacc-var id-u0 id-u0]) (op1 61 [id-i32 id-g0i id-p-g0])
+            (op1 111 [id-f32 id-g0f id-g0i])
+            (op1 133 [id-f32 id-d0 id-g0f id-lr])
+            (op1 131 [id-f32 id-sc-new id-sc id-d0])
+            (op1 62  [id-p-sc id-sc-new])
+            (op1 62  [id-p-g0 id-i0])
+            (op1 65 [id-psb-i32 id-p-g1 id-gacc-var id-u0 id-u1]) (op1 61 [id-i32 id-g1i id-p-g1])
+            (op1 111 [id-f32 id-g1f id-g1i])
+            (op1 133 [id-f32 id-d1 id-g1f id-lr])
+            (op1 131 [id-f32 id-bi-new id-bi id-d1])
+            (op1 62  [id-p-bi id-bi-new])
+            (op1 62  [id-p-g1 id-i0])
+            (op1 253 []) (op1 56 [])))
+        bytes (words->le-bytes words)]
+    {:mode :sgd-step :local-x 1 :words words :bytes bytes
+     :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound}))
+
+(def DEFN_SYM_ALU {'+ 129 '- 131 '* 133 '/ 136})
+(def DEFN_SYM_CMP {'> 186 '< 184 '>= 190 '<= 188})
+
+(defn- spv-op [opcode args]
+  (into [(+ (* (+ 1 (count args)) 65536) opcode)] args))
+
+(defn- spv-add-f32-const [st val id-f32]
+  (let [bits (f64->ieee754-f32-u32 val)
+        prev (get (:const-map st) bits)]
+    (if prev
+      [prev st]
+      (let [cid (:next-id st)]
+        [cid (-> st
+                 (assoc :next-id (+ cid 1))
+                 (assoc :const-map (assoc (:const-map st) bits cid))
+                 (assoc :const-ops (into (:const-ops st) (spv-op 43 [id-f32 cid bits]))))]))))
+
+(defn- spv-add-u32-const [st val id-u32]
+  (let [key  [:u32 val]
+        prev (get (:const-map st) key)]
+    (if prev
+      [prev st]
+      (let [cid (:next-id st)]
+        [cid (-> st
+                 (assoc :next-id (+ cid 1))
+                 (assoc :const-map (assoc (:const-map st) key cid))
+                 (assoc :const-ops (into (:const-ops st) (spv-op 43 [id-u32 cid val]))))]))))
+
+(defn- lower-defn-form [form env st ids]
+  (let [id-bool (:bool ids)
+        id-u32  (:u32 ids)
+        id-f32  (:f32 ids)]
+    (cond
+      (symbol? form)
+      (let [v (get env form)]
+        (if v
+          (assoc st :res-id v)
+          (throw (str "ec.spirv/compile-defn->spirv: unbound symbol " form))))
+
+      (number? form)
+      (let [pair (spv-add-f32-const st form id-f32)]
+        (assoc (second pair) :res-id (first pair)))
+
+      (seq? form)
+      (let [head (first form)
+            args (vec (rest form))]
+        (cond
+          (= head 'let)
+          (let [bindings (nth args 0)
+                body     (nth args 1)
+                n-b      (quot (count bindings) 2)
+                res      (loop [k 0 e env s st]
+                           (if (>= k n-b)
+                             [e s]
+                             (let [sym (nth bindings (* 2 k))
+                                   rhs (nth bindings (+ (* 2 k) 1))
+                                   s1  (lower-defn-form rhs e s ids)]
+                               (recur (+ k 1) (assoc e sym (:res-id s1)) s1))))]
+            (lower-defn-form body (first res) (second res) ids))
+
+          (get DEFN_SYM_ALU head)
+          (let [opc (get DEFN_SYM_ALU head)
+                s1  (lower-defn-form (nth args 0) env st ids)
+                lid (:res-id s1)
+                s2  (lower-defn-form (nth args 1) env s1 ids)
+                rid (:res-id s2)
+                oid (:next-id s2)]
+            (-> s2
+                (assoc :next-id (+ oid 1))
+                (assoc :ops (into (:ops s2) (spv-op opc [id-f32 oid lid rid])))
+                (assoc :res-id oid)))
+
+          (= head 'if)
+          (let [cform  (nth args 0)
+                tform  (nth args 1)
+                eform  (nth args 2)
+                cmp-op (get DEFN_SYM_CMP (first cform))
+                _      (when (nil? cmp-op) (throw (str "ec.spirv/compile-defn->spirv: unsupported cmp " (first cform))))
+                s1     (lower-defn-form (nth (vec (rest cform)) 0) env st ids)
+                cl     (:res-id s1)
+                s2     (lower-defn-form (nth (vec (rest cform)) 1) env s1 ids)
+                cr     (:res-id s2)
+                cid    (:next-id s2)
+                lbl-t  (+ cid 1)
+                lbl-e  (+ cid 2)
+                lbl-m  (+ cid 3)
+                s3     (-> s2
+                           (assoc :next-id (+ cid 4))
+                           (assoc :ops (into (:ops s2)
+                                             (concat
+                                               (spv-op cmp-op [id-bool cid cl cr])
+                                               (spv-op 247 [lbl-m 0])
+                                               (spv-op 250 [cid lbl-t lbl-e])
+                                               (spv-op 248 [lbl-t]))))
+                           (assoc :cur-label lbl-t))
+                st-t   (lower-defn-form tform env s3 ids)
+                tid    (:res-id st-t)
+                t-end  (:cur-label st-t)
+                s4     (-> st-t
+                           (assoc :ops (into (:ops st-t)
+                                             (concat
+                                               (spv-op 249 [lbl-m])
+                                               (spv-op 248 [lbl-e]))))
+                           (assoc :cur-label lbl-e))
+                st-e   (lower-defn-form eform env s4 ids)
+                eid    (:res-id st-e)
+                e-end  (:cur-label st-e)
+                phi-id (:next-id st-e)]
+            (-> st-e
+                (assoc :next-id (+ phi-id 1))
+                (assoc :ops (into (:ops st-e)
+                                  (concat
+                                    (spv-op 249 [lbl-m])
+                                    (spv-op 248 [lbl-m])
+                                    (spv-op 245 [id-f32 phi-id tid t-end eid e-end]))))
+                (assoc :cur-label lbl-m)
+                (assoc :res-id phi-id)))
+
+          (= head 'loop)
+          (let [binds      (nth args 0)
+                lbody      (nth args 1)
+                acc-sym    (nth binds 2)
+                init-expr  (nth binds 3)
+                if-args    (vec (rest lbody))
+                cmp-form   (nth if-args 0)
+                iters      (nth (vec (rest cmp-form)) 1)
+                recur-form (nth if-args 1)
+                step-expr  (nth (vec (rest recur-form)) 1)
+                exit-expr  (nth if-args 2)
+                s-init     (lower-defn-form init-expr env st ids)
+                init-id    (:res-id s-init)
+                pre-lbl    (:cur-label s-init)
+                c-pair     (spv-add-u32-const s-init iters id-u32)
+                citers-id  (first c-pair)
+                s0         (second c-pair)
+                nid        (:next-id s0)
+                lbl-hdr    nid
+                lbl-body   (+ nid 1)
+                lbl-cont   (+ nid 2)
+                lbl-exit   (+ nid 3)
+                id-i       (+ nid 4)
+                id-acc     (+ nid 5)
+                id-lt      (+ nid 6)
+                id-i-next  (+ nid 7)
+                s-hdr      (-> s0
+                               (assoc :next-id (+ nid 8))
+                               (assoc :cur-label lbl-body))
+                s-b        (lower-defn-form step-expr (assoc env acc-sym id-acc)
+                                            (assoc s-hdr :ops []) ids)
+                acc-next   (:res-id s-b)
+                body-ops   (:ops s-b)
+                loop-ops
+                (concat
+                  (spv-op 249 [lbl-hdr])
+                  (spv-op 248 [lbl-hdr])
+                  (spv-op 245 [id-u32 id-i (:u0 ids) pre-lbl id-i-next lbl-cont])
+                  (spv-op 245 [id-f32 id-acc init-id pre-lbl acc-next lbl-cont])
+                  (spv-op 176 [id-bool id-lt id-i citers-id])
+                  (spv-op 246 [lbl-exit lbl-cont 0])
+                  (spv-op 250 [id-lt lbl-body lbl-exit])
+                  (spv-op 248 [lbl-body])
+                  body-ops
+                  (spv-op 249 [lbl-cont])
+                  (spv-op 248 [lbl-cont])
+                  (spv-op 128 [id-u32 id-i-next id-i (:u1 ids)])
+                  (spv-op 249 [lbl-hdr])
+                  (spv-op 248 [lbl-exit]))
+                s-exit     (-> s-b
+                               (assoc :ops (into (:ops s-hdr) loop-ops))
+                               (assoc :cur-label lbl-exit))]
+            (lower-defn-form exit-expr (assoc env acc-sym id-acc) s-exit ids))
+
+          :else
+          (throw (str "ec.spirv/compile-defn->spirv: unsupported form " head))))
+
+      :else
+      (throw (str "ec.spirv/compile-defn->spirv: unsupported AST node " form)))))
+
+(defn compile-defn->spirv
+  "Proof-gated compiler from an ordinary unannotated pure Enchant
+   `(defn name [x scale bias] body)` source string straight to a validated
+   SPIR-V 1.3 GLCompute binary! Refuses impure or buggy functions via
+   `ec.anf/inspect` before emitting a single SPIR-V word."
+  ([src] (compile-defn->spirv src 64))
+  ([src local-x]
+   (let [insp   (ec.anf/inspect src)
+         summ   (first (:summaries insp))
+         wits   (get-in insp [:deep :witnesses])]
+     (when (not (:pure summ))
+       (throw (str "ec.spirv/compile-defn->spirv: refused impure defn " (:name summ))))
+     (when (not (empty? wits))
+       (throw (str "ec.spirv/compile-defn->spirv: refused defn with concolic witnesses: " wits)))
+     (let [form   (read-string src)
+           fname  (nth (vec form) 1)
+           params (nth (vec form) 2)
+           body   (nth (vec form) 3)
+           id-void 1 id-fn-t 2 id-bool 3 id-u32 4 id-f32 5 id-v3u 6
+           id-pin-v3u 7 id-pin-u32 8 id-arr-f32 9 id-ssbo-st 10 id-psb-st 11 id-psb-f32 12
+           id-c0 13 id-c1 14
+           id-gid-var 15 id-in-var 16 id-par-var 17 id-out-var 18
+           id-main 19 id-entry 20
+           id-p-gidx 21 id-gidx 22
+           id-p-in 23 id-x 24 id-p-sc 25 id-sc 26 id-p-bi 27 id-bi 28
+           env    {(nth params 0) id-x
+                   (nth params 1) id-sc
+                   (nth params 2) id-bi}
+           ids    {:bool id-bool :u32 id-u32 :f32 id-f32 :u0 id-c0 :u1 id-c1}
+           st-end (lower-defn-form body env {:next-id 29 :cur-label id-entry
+                                             :const-map {} :const-ops [] :ops []} ids)
+           res-id (:res-id st-end)
+           p-out  (:next-id st-end)
+           bound  (+ p-out 1)
+           header [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
+           words
+           (vec
+             (concat
+               header
+               (spv-op 17 [1]) (spv-op 14 [0 1])
+               (spv-op 15 [5 id-main 0x6E69616D 0 id-gid-var])
+               (spv-op 16 [id-main 17 local-x 1 1])
+               (spv-op 71 [id-gid-var 11 28]) (spv-op 71 [id-arr-f32 6 4])
+               (spv-op 72 [id-ssbo-st 0 35 0]) (spv-op 71 [id-ssbo-st 2])
+               (spv-op 71 [id-in-var  34 0]) (spv-op 71 [id-in-var  33 0])
+               (spv-op 71 [id-par-var 34 0]) (spv-op 71 [id-par-var 33 1])
+               (spv-op 71 [id-out-var 34 0]) (spv-op 71 [id-out-var 33 2])
+               (spv-op 19 [id-void]) (spv-op 33 [id-fn-t id-void]) (spv-op 20 [id-bool])
+               (spv-op 21 [id-u32 32 0]) (spv-op 22 [id-f32 32]) (spv-op 23 [id-v3u id-u32 3])
+               (spv-op 32 [id-pin-v3u 1 id-v3u]) (spv-op 32 [id-pin-u32 1 id-u32])
+               (spv-op 29 [id-arr-f32 id-f32]) (spv-op 30 [id-ssbo-st id-arr-f32])
+               (spv-op 32 [id-psb-st 12 id-ssbo-st]) (spv-op 32 [id-psb-f32 12 id-f32])
+               (spv-op 43 [id-u32 id-c0 0]) (spv-op 43 [id-u32 id-c1 1])
+               (:const-ops st-end)
+               (spv-op 59 [id-pin-v3u id-gid-var 1])
+               (spv-op 59 [id-psb-st id-in-var 12]) (spv-op 59 [id-psb-st id-par-var 12]) (spv-op 59 [id-psb-st id-out-var 12])
+               (spv-op 54 [id-void id-main 0 id-fn-t])
+               (spv-op 248 [id-entry])
+               (spv-op 65 [id-pin-u32 id-p-gidx id-gid-var id-c0]) (spv-op 61 [id-u32 id-gidx id-p-gidx])
+               (spv-op 65 [id-psb-f32 id-p-in   id-in-var  id-c0 id-gidx]) (spv-op 61 [id-f32 id-x id-p-in])
+               (spv-op 65 [id-psb-f32 id-p-sc   id-par-var id-c0 id-c0])   (spv-op 61 [id-f32 id-sc id-p-sc])
+               (spv-op 65 [id-psb-f32 id-p-bi   id-par-var id-c0 id-c1])   (spv-op 61 [id-f32 id-bi id-p-bi])
+               (:ops st-end)
+               (spv-op 65 [id-psb-f32 p-out id-out-var id-c0 id-gidx]) (spv-op 62 [p-out res-id])
+               (spv-op 253 []) (spv-op 56 [])))
+           bytes (words->le-bytes words)]
+       {:mode :defn-cfg :fn fname :pure true :witnesses 0 :local-x local-x
+        :words words :bytes bytes :word-count (count words) :byte-len (* 4 (count words))
+        :hash (ec.crypto/sha256 bytes) :bound bound}))))

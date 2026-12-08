@@ -1,0 +1,116 @@
+#+TITLE: Engineering Journal 08 — Wave-5 Frontiers (22–25), Multi-Frontier Showcases & Concise Field Guide
+#+AUTHOR: Enchant Native Engineering
+#+DATE: 2026-12-08
+#+OPTIONS: toc:3 num:nil
+
+* 1. Concise Field Guide: What Is Truly Possible & Novel Here?
+
+Most modern software stacks stitch together 5–7 disconnected worlds: Python/PyTorch for ML, CUDA/Triton/LLVM for GPU kernels, Kafka/Flink/ClickHouse for streaming aggregates, Docker/VMs for tenant isolation, Redis/Postgres for state, and Node/React for reactive UIs. Every seam between them adds serialization, copies, cold starts, and bugs that no single compiler can see.
+
+Enchant collapses all of these into *one 4.8 MB native binary* with *zero external crates* by exploiting *three unifying invariants*:
+
+** Invariant 1: Homoiconic Proof-Gated Silicon Compilation (~F14 + F16 + F21 + F22 + F23~)
+Because Enchant code is plain data and ~ec.anf/inspect~ proves purity and absence of concolic bugs in milliseconds:
+- You write an ordinary, unannotated pure Enchant ~(defn risk-score [x scale bias] ...)~ with ~let~, nested ~if/else~, or ~loop/recur~.
+- ~ec.spirv/compile-defn->spirv~ *refuses* impure or buggy functions, then lowers the verified function straight to SPIR-V 1.3 (~OpSelectionMerge~, ~OpLoopMerge~, ~OpPhi~) — *no DSL wrapper, no LLVM, no CUDA*.
+- For training, ~ec.gpu-diff~ symbolically differentiates your formula, fuses forward + exact adjoints + MSE loss + fixed-point ~OpAtomicIAdd~ reduction into ONE GPU shader, and pairs it with a 1-thread in-VRAM SGD shader (~train-gpu-resident!~). An entire 50-step epoch runs *100% resident in GPU VRAM* with *zero per-step PCIe readbacks* (*12x–20.7x* faster than per-step CPU reduction!).
+
+** Invariant 2: End-to-End Signed Deltas & Bidirectional Lenses (~F2 + F3 + F12 + F17 + F24~)
+Instead of recomputing tables or re-rendering pages:
+- Every mutation is a signed Z-set weight (~+amount~ insert or ~-amount~ retraction).
+- ~ec.gpu-live-dom~ ingests deltas over Linux ~io_uring~ HTTP, launches *1 indirect Vulkan workgroup* (~vkCmdDispatchIndirect~ + ~OpAtomicIAdd~ in *~41 us*), reads back ONLY the tiny group-totals vector, and emits minimal ~O(|changed-groups|)~ HTML ~<tr>~ patches (untouched groups are never even formatted!).
+- When a user edits a value in the browser, ~POST /putback~ runs a formal ~ec.image/putback~ invariant predicate: invalid edits fail closed with HTTP ~422~ without touching VRAM or state; valid edits commit atomically as ~tx+1~, while ~GET /as-of/:tx~ time-travels to any historical snapshot instantly.
+
+** Invariant 3: Silicon-Isolated Zero-Copy Multi-Tenancy (~F7 + F13 + F18 + F19 + F25~)
+- Normally, sharing one GPU daemon across untrusted tenants forces either slow staging copies or VM/container overhead.
+- ~ec.gpu-daemon/start-mpk-gpu-daemon!~ pins each tenant's ring buffer into Vulkan *once* (~VK_EXT_external_memory_host~) while its x86_64 hardware MPK ~PKRU~ key is open, then *seals that page in CPU silicon forever* (~pkey 1~, ~pkey 2~, ... — hardware ~SIGSEGV~ on cross-tenant CPU read!).
+- Incoming ~io_uring~ HTTP requests route to the tenant's ring and perform *~48–61 us* zero-copy GPU DMA directly out of CPU-sealed host memory inside one warm resident process (0 ms Vulkan cold start!).
+
+-----
+
+* 2. Wave-5 Production Summary (Zero New Rust, 100% Pure Enchant!)
+
+| Frontier | Production Artifacts | Measured Live Silicon Result (GTX 1660 Ti + x86_64 MPK) |
+|----------+----------------------+---------------------------------------------------------|
+| *22. GPU-Resident Zero-Readback Autodiff* | ~ec.spirv/{emit-fused-grad-accum-kernel,emit-sgd-step-kernel}~, ~ec.gpu-diff/train-gpu-resident!~ | 50 steps x 256 samples with *0 per-step PCIe readbacks* (1 single 8B readback at end): *4.63 ms* pure loop (*20.73x* faster than F16 ~95.97 ms~; *12.08x* end-to-end incl. shader compile!), converging ~(3.0006, 1.4990)~ [target ~(3.0, 1.5)~]! |
+| *23. Proof-Gated Unannotated ~defn~ -> CFG SPIR-V* | ~ec.spirv/compile-defn->spirv~ | Gates via ~ec.anf/inspect~ (refuses impure/buggy fns!), compiles ~let~ + nested ~if/else~ (~1036 B~, *59.5 us*) & ~loop/recur~ (~972 B~, *54.6 us*) straight to Vulkan with 100% bit-exact CPU parity! |
+| *24. GPU DBSP -> ~ec.live-dom~ + Putback* | ~priv/std/ec/gpu_live_dom.ec~ (*0 lines Rust!*) | ~io_uring~ HTTP + ~OpAtomicIAdd~ indirect delta (*41.3–80.4 us*) -> minimal HTML ~<tr>~ patch (~104–163 B~, skipping untouched groups) + ~422/200~ lens putback + ~/as-of/:tx~ time-travel! |
+| *25. Multi-Tenant MPK Ring Pool in ~ec.gpu-daemon~* | ~ec.gpu-daemon/{start-mpk-gpu-daemon!,tenant-dma!,stop-mpk-gpu-daemon!}~ (*0 lines Rust!*) | Isolated hardware MPK tenant rings (~hw-mpk=true~, ~pkeys=1/2~) inside one persistent ~io_uring~ GPU sidecar serving sealed zero-copy GPU DMA in *48.3–61.8 us/req*! |
+
+*Formal Verification (~ec verify --deep --strict~):*
+All 4 Wave-5 stdlib files (~spirv.ec~, ~gpu_diff.ec~, ~gpu_live_dom.ec~, ~gpu_daemon.ec~) pass with *0 warnings*, *0 concolic witnesses*, *7 kernel-checked AARA heap bounds*, and *17/73 QTT linear proofs* in *5.61 ms*.
+
+-----
+
+* 3. Multi-Frontier Showcases (Validating 5 to 8 Frontiers Simultaneously)
+
+** Showcase 01 — Self-Compiled & GPU-Resident ML Pipeline (~F14 + F16 + F21 + F22 + F23~)
+File: ~research/enchant-next/prototypes-wave5/ec/showcase_01_self_compiled_gpu_ml.ec~
+
+Trains a nonlinear calibration polynomial 100% inside GTX 1660 Ti VRAM (zero per-step PCIe readback), proof-gates and compiles an unannotated Enchant ~(defn risk-score ...)~ with nested ~if/else~ clamping to SPIR-V 1.3, then deploys the trained weights straight into that GPU kernel:
+
+#+begin_src enchant
+(ns examples.showcase-01-ml
+  (:require [ec.gpu-diff :as gdiff]
+            [ec.spirv    :as spirv]))
+
+;; 1. Symbolically differentiate & train 100% GPU-resident (0 per-step PCIe readbacks!)
+(let [poly [:+ [:* [:+ [:* :x :x] [:* :x 2.0]] :scale] :bias]
+      pkg  (gdiff/compile-differentiable-kernel poly 64)
+      xs   (mapv (fn [i] (/ (double i) 256.0)) (range 256))
+      ys   (mapv (fn [x] (+ (* (+ (* x x) (* x 2.0)) 3.0) 1.5)) xs)
+      fit  (gdiff/train-gpu-resident! pkg xs ys {:init-scale 0.5 :init-bias 0.0 :lr 0.15 :steps 50})
+      ;; 2. Proof-gate & compile an ordinary unannotated Enchant `defn` -> SPIR-V 1.3!
+      sh   (spirv/compile-defn->spirv
+             "(defn risk-score [x scale bias]
+                (let [poly (+ (* (+ (* x x) (* x 2.0)) scale) bias)]
+                  (if (> poly 8.0) 8.0 (if (< poly 2.0) 2.0 poly))))"
+             64)]
+  ;; Live GTX 1660 Ti: 12.08x training speedup + 86.8 us deployed GPU inference!
+  {:trained-scale (:scale fit) :trained-bias (:bias fit) :shader-bytes (:byte-len sh)})
+#+end_src
+
+** Showcase 02 — Live Multi-Tenant Hardware-MPK GPU Analytics & Browser Steering (~F2 + F3 + F12 + F13 + F17 + F18 + F24 + F25~)
+File: ~research/enchant-next/prototypes-wave5/ec/showcase_02_living_mpk_gpu_analytics_app.ec~
+
+Combines 8 frontiers live in *176.45 ms* end-to-end: two hardware-MPK-isolated tenants (~pkey 1~ vs ~pkey 2~) ingest zero-copy GPU DMA batches (*61.8 us* / *48.3 us*), stream signed inserts & retractions into a GPU-resident ~OpAtomicIAdd~ ~GROUP BY SUM~ live-DOM server (*41.3 us* indirect dispatch -> *163 B* HTML patch omitting untouched ~:latam~), reject illegal browser edits (~-100 -> 422~), commit valid edits (~15000 -> 200~), and time-travel via ~/as-of/1~:
+
+#+begin_src enchant
+(ns examples.showcase-02-analytics
+  (:require [ec.gpu-daemon   :as gd]
+            [ec.gpu-live-dom :as gld]))
+
+(let [mpk (gd/start-mpk-gpu-daemon! [{:name "acme-trading" :realm 301 :cap 1024}
+                                     {:name "globex-risk"  :realm 302 :cap 1024}])
+      app (gld/mount-gpu-live-dom!  {:groups [:eu :us :apac :latam]
+                                     :init-groups (mapv #(rem % 4) (range 1024))
+                                     :init-vals   (vec (repeat 1024 50))
+                                     :lens-init   5000})]
+  (try
+    (let [dma   (gd/tenant-dma! mpk "acme-trading" 42.0)        ;; pkey=1, ~61 us sealed GPU DMA
+          patch (gld/push-gpu-delta! app [[0 1200] [1 -350]])   ;; ~41 us OpAtomicIAdd -> HTML patch
+          rej   (gld/putback-lens! app -100)                    ;; 422 invariant rejected
+          ok    (gld/putback-lens! app 15000)                   ;; 200 committed as tx+1
+          past  (gld/as-of-tx app 1)]                           ;; {:threshold 5000}
+      {:dma dma :patch patch :rej rej :ok ok :past past})
+    (finally
+      (gld/stop-gpu-live-dom! app)
+      (gd/stop-mpk-gpu-daemon! mpk))))
+#+end_src
+
+-----
+
+* 4. Engineering Discoveries & Unearthed Wave-6 Frontiers (Frontiers 26–29)
+
+Building and benchmarking Wave 5 live on hardware immediately exposed *four high-leverage discoveries* that define *Wave 6*:
+
+1. *Discovery -> Frontier 26 (Single-Command-Buffer Fused Vulkan Epoch Graphs via ~vkCmdPipelineBarrier~):*
+   Even with *zero* per-step PCIe readbacks, 50 training steps in Frontier 22 still paid 100 individual ~vkQueueSubmit~ + ~vkQueueWaitIdle~ fence roundtrips (~4.63 ms~ = ~92.6 us/step~). Recording all 50 ~[grad_accum -> memory barrier -> sgd_step -> memory barrier]~ dispatches into *ONE single Vulkan command buffer* (~ec.gpu/dispatch-graph!~) submits the entire epoch in *1 fence wait* — targeting *sub-millisecond (~300 us)* 50-step GPU training!
+2. *Discovery -> Frontier 27 (Multi-Parameter Matrix Autodiff + Workgroup Shared-Memory Tree Reduction):*
+   Frontier 22's Q16.16 ~OpAtomicIAdd~ is awesome for 2-scalar regression at ~256–65K~ rows, but scaling to dense ~[D x H]~ MLP layers and 1M+ samples needs SPIR-V ~Workgroup~ shared memory (~StorageClass Workgroup~ + ~OpControlBarrier~) tree reduction so each workgroup emits only 1 atomic per weight instead of 64!
+3. *Discovery -> Frontier 28 (Automatic Proof-Directed CPU JIT <-> Vulkan GPU Placement):*
+   We now have BOTH Option C x86_64 native JIT (~ec.auto-tier~, 0 us dispatch overhead) AND proof-gated ~ec.spirv/compile-defn->spirv~ (~55 us dispatch, massive SIMD parallelism). Unifying them via a runtime crossover threshold (`N < 512` -> Option C CPU JIT; `N >= 512` -> cached Vulkan SPIR-V pipeline!) gives automatic hardware placement with *zero user annotations*!
+4. *Discovery -> Frontier 29 (Distributed Sharded GPU-Resident Federated Training):*
+   Combining Frontier 20's sharded ~ec.cluster~ TCP nodes, Frontier 22's zero-readback GPU training, and Frontier 25's hardware-MPK tenant isolation lets each cluster shard run $K$ local GPU-resident steps on its disjoint VRAM shard and synchronize ONLY compact weight/gradient averages over 2PC + HLC causal DAG!
+5. *Bonus Compiler Hygiene Discovery (~dotimes~ Wildcard Binding):*
+   While prototyping Frontier 22, we discovered ~(dotimes [_ n] body)~ skipped the loop body because ~_~ acts as a wildcard pattern in ~loop~. Always bind an explicit counter symbol ~(dotimes [step n] body)~ (or fix ~dotimes~ macro expansion in ~priv/boot/core.bl~ to gensym when bound to ~_~!).

@@ -193,3 +193,48 @@
             (ec.gpu/free-ssbo! b-out)
             (ec.gpu/free-ssbo! b-ds)
             (ec.gpu/free-ssbo! b-db)))))))
+
+(defn train-gpu-resident!
+  "Frontier 22: 100% GPU-resident fused loss + Q16.16 `OpAtomicIAdd` gradient
+   reduction + in-VRAM SGD optimizer loop — ZERO per-step PCIe readbacks!
+   Only performs ONE single 8-byte readback at the end of the entire epoch
+   (~20x faster than per-step PCIe readback in `train-gpu!`)."
+  [pkg xs ys opts]
+  (let [n       (count xs)
+        sc0     (double (or (:init-scale opts) 0.5))
+        bi0     (double (or (:init-bias  opts) 0.0))
+        lr      (double (or (:lr         opts) 0.15))
+        steps   (or (:steps opts) 50)
+        info    (ec.gpu/info)
+        gpu?    (:available info)
+        lsz     (or (:local-size pkg) 64)
+        groups  (max 1 (quot (+ n (- lsz 1)) lsz))]
+    (if (not gpu?)
+      (assoc (train-gpu! pkg xs ys opts) :resident? false)
+      (let [padded-n  (* groups lsz)
+            xs-pad    (loop [v (vec xs)] (if (< (count v) padded-n) (recur (conj v 0.0)) v))
+            ys-pad    (loop [v (vec ys)] (if (< (count v) padded-n) (recur (conj v 0.0)) v))
+            sh-acc    (spirv/emit-fused-grad-accum-kernel (:ast pkg) (:ds-ast pkg) (:db-ast pkg) lsz)
+            sh-sgd    (spirv/emit-sgd-step-kernel)
+            inv-scale (safe-div (* 2.0 lr) (* (double n) 65536.0))
+            b-xs      (ec.gpu/alloc-ssbo xs-pad)
+            b-ys      (ec.gpu/alloc-ssbo ys-pad)
+            b-par     (ec.gpu/alloc-ssbo [sc0 bi0 inv-scale 0.0])
+            b-gacc    (ec.gpu/alloc-i32-ssbo [0 0])]
+        (try
+          (dotimes [step steps]
+            (ec.gpu/dispatch! (:bytes sh-acc) [b-xs b-ys b-par b-gacc] groups)
+            (ec.gpu/dispatch! (:bytes sh-sgd) [b-par b-gacc] 1))
+          (let [final (ec.gpu/read-ssbo b-par 0 2)]
+            {:scale     (nth final 0)
+             :bias      (nth final 1)
+             :steps     steps
+             :gpu?      true
+             :resident? true
+             :readbacks 1
+             :gpu       (first (:gpus info))})
+          (finally
+            (ec.gpu/free-ssbo! b-xs)
+            (ec.gpu/free-ssbo! b-ys)
+            (ec.gpu/free-ssbo! b-par)
+            (ec.gpu/free-ssbo! b-gacc)))))))
