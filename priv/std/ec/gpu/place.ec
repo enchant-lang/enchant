@@ -20,11 +20,13 @@
 ;; ============================================================================
 
 (defn create-placed!
-  "Create a proof-gated, automatically placed CPU/GPU kernel from unannotated
-   pure Enchant source `src` + its matching `cpu-fn`.
-   `opts`: `{:crossover 1024 :par-crossover 131072 :gpu-buf-crossover 262144
-            :max-gpu-elems 16384 :threads 4}`."
-  [src cpu-fn opts]
+  "Create a proof-gated, automatically placed 3-tier CPU/AVX2/GPU kernel from
+   an unannotated pure Enchant `defn` function (zero duplicated source strings!).
+   Supports 1-arity `(create-placed! fn)`, 2-arity `(create-placed! fn opts)`,
+   and legacy 3-arity `(create-placed! src fn opts)`."
+  ([cpu-fn] (create-placed! (ec.fn/source cpu-fn) cpu-fn {}))
+  ([cpu-fn opts] (create-placed! (ec.fn/source cpu-fn) cpu-fn opts))
+  ([src cpu-fn opts]
   (let [crossover     (or (:crossover opts) 1024)
         par-crossover (or (:par-crossover opts) 131072)
         gpu-buf-cross (or (:gpu-buf-crossover opts) 262144)
@@ -51,7 +53,7 @@
      :threads       threads
      :gpu?          gpu?
      :gpu-name      (first (:gpus info))
-     :pool          pool}))
+     :pool          pool})))
 
 (defn map-placed!
   "Execute `placed` over an Enchant vector `xs`, automatically routing small N

@@ -121,11 +121,12 @@
 
 (defn compile-defn->avx2
   "Proof-gated compiler from an ordinary unannotated pure Enchant
-   `(defn name [x scale bias] body)` source string straight to executable
-   256-bit x86_64 AVX2 machine code (`vaddps`/`vmulps`/`vcmpps`/`vblendvps`).
+   `(defn name [x scale bias] body)` (live function value OR source string!)
+   straight to executable 256-bit x86_64 AVX2 machine code (`vaddps`/`vmulps`/`vcmpps`/`vblendvps`).
    Supports `let`, `+ - * /`, nested `if/else`, and counted `loop/recur`!"
-  [src]
-  (let [insp (ec.anf/inspect src)
+  [fn-or-src]
+  (let [src  (if (string? fn-or-src) fn-or-src (ec.fn/source fn-or-src))
+        insp (ec.anf/inspect src)
         summ (first (:summaries insp))
         wits (get-in insp [:deep :witnesses])]
     (when (not (:pure summ))

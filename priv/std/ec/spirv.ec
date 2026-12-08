@@ -1017,9 +1017,10 @@
    `(defn name [x scale bias] body)` source string straight to a validated
    SPIR-V 1.3 GLCompute binary! Refuses impure or buggy functions via
    `ec.anf/inspect` before emitting a single SPIR-V word."
-  ([src] (compile-defn->spirv src 64))
-  ([src local-x]
-   (let [insp   (ec.anf/inspect src)
+  ([fn-or-src] (compile-defn->spirv fn-or-src 64))
+  ([fn-or-src local-x]
+   (let [src    (if (string? fn-or-src) fn-or-src (ec.fn/source fn-or-src))
+         insp   (ec.anf/inspect src)
          summ   (first (:summaries insp))
          wits   (get-in insp [:deep :witnesses])]
      (when (not (:pure summ))
