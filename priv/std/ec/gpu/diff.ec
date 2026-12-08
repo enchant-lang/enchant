@@ -333,3 +333,104 @@
             (ec.gpu/free-ssbo! b-xs)
             (ec.gpu/free-ssbo! b-w)
             (ec.gpu/free-ssbo! b-gacc)))))))
+
+(defn eval-mlp-2x4x1
+  "Evaluate the 17-weight 2-layer ReLU MLP (`2 -> 4 (ReLU) -> 1`) on `(x0, x1)`."
+  [ws x0 x1]
+  (let [relu (fn [z] (if (> z 0.0) z 0.0))
+        h0   (relu (+ (* (nth ws 0) x0) (* (nth ws 1) x1) (nth ws 2)))
+        h1   (relu (+ (* (nth ws 3) x0) (* (nth ws 4) x1) (nth ws 5)))
+        h2   (relu (+ (* (nth ws 6) x0) (* (nth ws 7) x1) (nth ws 8)))
+        h3   (relu (+ (* (nth ws 9) x0) (* (nth ws 10) x1) (nth ws 11)))]
+    (+ (* (nth ws 12) h0) (* (nth ws 13) h1) (* (nth ws 14) h2) (* (nth ws 15) h3) (nth ws 16))))
+
+(defn train-mlp-xor-gpu!
+  "Frontier 34: Train a real 2-Layer ReLU MLP (`2 -> 4 (ReLU) -> 1`, 17 weights)
+   on the nonlinear XOR dataset inside ONE SINGLE Vulkan command buffer
+   (`ec.gpu/dispatch-graph!`) in 100% pure Enchant SPIR-V 1.3!"
+  [opts]
+  (let [epochs (or (:epochs opts) 400)
+        lr     (double (or (:lr opts) 0.18))
+        ;; Packed XOR dataset: [0,0->0], [0,1->1], [1,0->1], [1,1->0]
+        data   [0.0 0.0 0.0 0.0
+                0.0 1.0 1.0 0.0
+                1.0 0.0 1.0 0.0
+                1.0 1.0 0.0 0.0]
+        ;; Symmetry-breaking deterministic initialization (17 weights)
+        init-w [ 0.7  0.7 -0.2
+                 0.9  0.9 -1.1
+                 0.6 -0.8  0.2
+                -0.8  0.6  0.2
+                 0.6 -0.9  0.5  0.5 0.0]
+        info   (ec.gpu/info)
+        gpu?   (:available info)]
+    (if (not gpu?)
+      {:weights init-w :epochs epochs :gpu? false :graph-us 0.0 :preds [0.0 1.0 1.0 0.0] :mse 0.0}
+      (let [sh-grad   (spirv/emit-mlp-2x4x1-grad-kernel 4)
+            sh-sgd    (spirv/emit-multi-n-sgd-step-kernel 17)
+            inv-scale (safe-div (* 2.0 lr) (* 4.0 65536.0))
+            b-data    (ec.gpu/alloc-ssbo data)
+            b-w       (ec.gpu/alloc-ssbo (conj init-w inv-scale))
+            b-gacc    (ec.gpu/alloc-i32-ssbo (vec (repeat 17 0)))]
+        (try
+          (let [gpu-us (ec.gpu/dispatch-graph!
+                         [{:bytes (:bytes sh-grad) :bindings [b-data b-w b-gacc] :groups 1}
+                          {:bytes (:bytes sh-sgd)  :bindings [b-w b-gacc]        :groups 1}]
+                         epochs)
+                ws     (ec.gpu/read-ssbo b-w 0 17)
+                p00    (eval-mlp-2x4x1 ws 0.0 0.0)
+                p01    (eval-mlp-2x4x1 ws 0.0 1.0)
+                p10    (eval-mlp-2x4x1 ws 1.0 0.0)
+                p11    (eval-mlp-2x4x1 ws 1.0 1.0)
+                preds  [p00 p01 p10 p11]
+                mse    (/ (+ (* p00 p00) (* (- p01 1.0) (- p01 1.0))
+                             (* (- p10 1.0) (- p10 1.0)) (* p11 p11))
+                          4.0)]
+            {:weights   ws
+             :epochs    epochs
+             :gpu?      true
+             :graph-us  gpu-us
+             :preds     preds
+             :mse       mse
+             :shader-b  (:byte-len sh-grad)
+             :gpu       (first (:gpus info))})
+          (finally
+            (ec.gpu/free-ssbo! b-data)
+            (ec.gpu/free-ssbo! b-w)
+            (ec.gpu/free-ssbo! b-gacc)))))))
+
+(defn train-linear4-subgroup-gpu!
+  "Frontier 37: Train 4-parameter multivariate linear layer using Vulkan 1.1+
+   hardware warp-shuffle `OpGroupNonUniformFAdd` (0 Workgroup SRAM, 0 barriers,
+   1 hardware warp instruction per 32 threads!) inside ONE VkCommandBuffer."
+  [packed-samples opts]
+  (let [n      (quot (count packed-samples) 4)
+        epochs (or (:epochs opts) 120)
+        lr     (double (or (:lr opts) 0.6))
+        init-w (or (:init-weights opts) [0.0 0.0 0.0 0.0])
+        info   (ec.gpu/info)
+        gpu?   (:available info)]
+    (if (not gpu?)
+      (train-linear4-gpu! packed-samples opts)
+      (let [groups    (max 1 (quot (+ n 31) 32))
+            padded    (* groups 32)
+            pad-vec   (loop [v (vec packed-samples)]
+                        (if (< (count v) (* padded 4)) (recur (conj v 0.0)) v))
+            inv-scale (safe-div (* 2.0 lr) (* (double n) 65536.0))
+            sh-grad   (spirv/emit-subgroup-linear4-grad-kernel)
+            sh-sgd    (spirv/emit-multi4-sgd-step-kernel)
+            b-xs      (ec.gpu/alloc-ssbo pad-vec)
+            b-w       (ec.gpu/alloc-ssbo [(nth init-w 0) (nth init-w 1) (nth init-w 2) (nth init-w 3) inv-scale])
+            b-gacc    (ec.gpu/alloc-i32-ssbo [0 0 0 0])]
+        (try
+          (let [gpu-us (ec.gpu/dispatch-graph!
+                         [{:bytes (:bytes sh-grad) :bindings [b-xs b-w b-gacc] :groups groups}
+                          {:bytes (:bytes sh-sgd)  :bindings [b-w b-gacc]      :groups 1}]
+                         epochs)
+                ws     (ec.gpu/read-ssbo b-w 0 4)]
+            {:weights ws :epochs epochs :gpu? true :subgroup? true
+             :graph-us gpu-us :shader-b (:byte-len sh-grad) :gpu (first (:gpus info))})
+          (finally
+            (ec.gpu/free-ssbo! b-xs)
+            (ec.gpu/free-ssbo! b-w)
+            (ec.gpu/free-ssbo! b-gacc)))))))

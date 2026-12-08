@@ -1306,3 +1306,336 @@
         bytes (words->le-bytes words)]
     {:mode :multi4-sgd :local-x 1 :words words :bytes bytes
      :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound}))
+
+;; ============================================================================
+;; Phase B Pure-Enchant SPIR-V 1.3 Breakthroughs (0 lines of Rust!):
+;;   - Frontier 34: `emit-mlp-2x4x1-grad-kernel` & `emit-multi-n-sgd-step-kernel`
+;;     (Real 2-layer ReLU MLP 2->4(ReLU)->1 with full hidden-layer backprop +
+;;      17 trainable weights trained in ONE single Vulkan command buffer!)
+;;   - Frontier 37: `emit-subgroup-linear4-grad-kernel`
+;;     (Vulkan 1.1+ Hardware Warp-Shuffle `OpGroupNonUniformFAdd` replacing the
+;;      64-step SRAM loop with 1 hardware warp instruction per 32 threads!)
+;; ============================================================================
+
+(defn emit-multi-n-sgd-step-kernel
+  "1-thread SPIR-V 1.3 GLCompute shader: updates `weights[0..n-1] -= grad_acc[0..n-1] * weights[n]`
+   and resets `grad_acc[0..n-1] = 0` directly in DEVICE_LOCAL VRAM for any `n` weights!"
+  [n-weights]
+  (let [id-void 1 id-fn-t 2 id-bool 3 id-u32 4 id-i32 5 id-f32 6
+        id-arr-f32 7 id-ssbo-f32 8 id-psb-f32-st 9 id-psb-f32 10
+        id-arr-i32 11 id-ssbo-i32 12 id-psb-i32-st 13 id-psb-i32 14
+        id-u0 15 id-u1 16 id-un 17 id-i0 18
+        id-w-var 19 id-gacc-var 20 id-main 21
+        id-entry 22 id-hdr 23 id-body 24 id-cont 25 id-exit 26
+        id-plr 27 id-lr 28 id-j 29 id-lt 30 id-pw 31 id-w 32
+        id-pg 33 id-gi 34 id-gf 35 id-dl 36 id-wn 37 id-jn 38
+        bound 39
+        header [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
+        words
+        (vec
+          (concat
+            header
+            (spv-op 17 [1]) (spv-op 14 [0 1])
+            (spv-op 15 [5 id-main 0x6E69616D 0])
+            (spv-op 16 [id-main 17 1 1 1])
+            (spv-op 71 [id-arr-f32 6 4]) (spv-op 72 [id-ssbo-f32 0 35 0]) (spv-op 71 [id-ssbo-f32 2])
+            (spv-op 71 [id-arr-i32 6 4]) (spv-op 72 [id-ssbo-i32 0 35 0]) (spv-op 71 [id-ssbo-i32 2])
+            (spv-op 71 [id-w-var    34 0]) (spv-op 71 [id-w-var    33 0])
+            (spv-op 71 [id-gacc-var 34 0]) (spv-op 71 [id-gacc-var 33 1])
+            (spv-op 19 [id-void]) (spv-op 33 [id-fn-t id-void]) (spv-op 20 [id-bool])
+            (spv-op 21 [id-u32 32 0]) (spv-op 21 [id-i32 32 1]) (spv-op 22 [id-f32 32])
+            (spv-op 29 [id-arr-f32 id-f32]) (spv-op 30 [id-ssbo-f32 id-arr-f32])
+            (spv-op 32 [id-psb-f32-st 12 id-ssbo-f32]) (spv-op 32 [id-psb-f32 12 id-f32])
+            (spv-op 29 [id-arr-i32 id-i32]) (spv-op 30 [id-ssbo-i32 id-arr-i32])
+            (spv-op 32 [id-psb-i32-st 12 id-ssbo-i32]) (spv-op 32 [id-psb-i32 12 id-i32])
+            (spv-op 43 [id-u32 id-u0 0]) (spv-op 43 [id-u32 id-u1 1]) (spv-op 43 [id-u32 id-un n-weights])
+            (spv-op 43 [id-i32 id-i0 0])
+            (spv-op 59 [id-psb-f32-st id-w-var    12])
+            (spv-op 59 [id-psb-i32-st id-gacc-var 12])
+            (spv-op 54 [id-void id-main 0 id-fn-t])
+            (spv-op 248 [id-entry])
+            (spv-op 65 [id-psb-f32 id-plr id-w-var id-u0 id-un]) (spv-op 61 [id-f32 id-lr id-plr])
+            (spv-op 249 [id-hdr])
+            (spv-op 248 [id-hdr])
+            (spv-op 245 [id-u32 id-j id-u0 id-entry id-jn id-cont])
+            (spv-op 176 [id-bool id-lt id-j id-un])
+            (spv-op 246 [id-exit id-cont 0])
+            (spv-op 250 [id-lt id-body id-exit])
+            (spv-op 248 [id-body])
+            (spv-op 65 [id-psb-f32 id-pw id-w-var    id-u0 id-j]) (spv-op 61 [id-f32 id-w  id-pw])
+            (spv-op 65 [id-psb-i32 id-pg id-gacc-var id-u0 id-j]) (spv-op 61 [id-i32 id-gi id-pg])
+            (spv-op 111 [id-f32 id-gf id-gi])
+            (spv-op 133 [id-f32 id-dl id-gf id-lr])
+            (spv-op 131 [id-f32 id-wn id-w id-dl])
+            (spv-op 62 [id-pw id-wn])
+            (spv-op 62 [id-pg id-i0])
+            (spv-op 249 [id-cont])
+            (spv-op 248 [id-cont])
+            (spv-op 128 [id-u32 id-jn id-j id-u1])
+            (spv-op 249 [id-hdr])
+            (spv-op 248 [id-exit])
+            (spv-op 253 []) (spv-op 56 [])))
+        bytes (words->le-bytes words)]
+    {:mode :multi-n-sgd :n-weights n-weights :local-x 1 :words words :bytes bytes
+     :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound}))
+
+(defn emit-mlp-2x4x1-grad-kernel
+  "Frontier 34: Complete 2-Layer ReLU MLP (`2 -> 4 (ReLU) -> 1`, 17 trainable weights)
+   Forward + Full Hidden-Layer Analytical Reverse-Mode Backprop + Q16.16 `OpAtomicIAdd`
+   in 100% Pure Enchant SPIR-V 1.3!
+   Bindings:
+     0 = data f32[] (packed 4 floats/sample: [x0, x1, y, 0.0])
+     1 = weights f32[18] ([w1_00 w1_01 b1_0 ... w1_30 w1_31 b1_3, w2_0..3, b2, inv_scale])
+     2 = grad_acc i32[17]"
+  ([] (emit-mlp-2x4x1-grad-kernel 4))
+  ([local-x]
+   (let [id-void 1 id-fn-t 2 id-bool 3 id-u32 4 id-i32 5 id-f32 6 id-v3u 7
+         id-pin-v3u 8 id-pin-u32 9
+         id-arr-f32 10 id-ssbo-f32 11 id-psb-f32-st 12 id-psb-f32 13
+         id-arr-i32 14 id-ssbo-i32 15 id-psb-i32-st 16 id-psb-i32 17
+         id-f0 18 id-f1 19 id-fscale 20
+         id-gid-var 21 id-data-var 22 id-w-var 23 id-gacc-var 24
+         id-main 25 id-entry 26
+         ;; u32 constants 0..16 occupy IDs 27..43 (uconst k = (+ 27 k))
+         uconst (fn [k] (+ 27 k))
+         uconst-ops (vec (mapcat (fn [k] (spv-op 43 [id-u32 (+ 27 k) k])) (range 17)))
+         ;; Dynamic SSA allocator starting at ID 44
+         alloc-id (fn [st] [(:nid st) (assoc st :nid (+ (:nid st) 1))])
+         emit-op  (fn [st opcode args]
+                    (let [p  (alloc-id st)
+                          id (first p)
+                          s1 (second p)]
+                      [id (assoc s1 :ops (into (:ops s1) (spv-op opcode args)))]))
+         emit-raw (fn [st opcode args]
+                    (assoc st :ops (into (:ops st) (spv-op opcode args))))
+         emit-atomic-add
+         (fn [st w-idx grad-f32-id]
+           (let [p1 (alloc-id st) id-qf (first p1) s1 (second p1)
+                 s1 (emit-raw s1 133 [id-f32 id-qf grad-f32-id id-fscale])
+                 p2 (alloc-id s1) id-qi (first p2) s2 (second p2)
+                 s2 (emit-raw s2 110 [id-i32 id-qi id-qf])
+                 p3 (alloc-id s2) id-pg (first p3) s3 (second p3)
+                 s3 (emit-raw s3 65 [id-psb-i32 id-pg id-gacc-var (uconst 0) (uconst w-idx)])
+                 p4 (alloc-id s3) id-old (first p4) s4 (second p4)
+                 s4 (emit-raw s4 234 [id-i32 id-old id-pg (uconst 1) (uconst 0) id-qi])]
+             s4))
+         ;; Emit prologue: load gid, x0, x1, y
+         st0 {:nid 44 :ops []}
+         p-pgid (alloc-id st0) id-pgid (first p-pgid) st (emit-raw (second p-pgid) 65 [id-pin-u32 id-pgid id-gid-var (uconst 0)])
+         p-gid  (alloc-id st)  id-gid  (first p-gid)  st (emit-raw (second p-gid)  61 [id-u32 id-gid id-pgid])
+         p-b4   (alloc-id st)  id-b4   (first p-b4)   st (emit-raw (second p-b4)  132 [id-u32 id-b4 id-gid (uconst 4)])
+         p-i1   (alloc-id st)  id-i1   (first p-i1)   st (emit-raw (second p-i1)  128 [id-u32 id-i1 id-b4 (uconst 1)])
+         p-i2   (alloc-id st)  id-i2   (first p-i2)   st (emit-raw (second p-i2)  128 [id-u32 id-i2 id-b4 (uconst 2)])
+         p-px0  (alloc-id st)  id-px0  (first p-px0)  st (emit-raw (second p-px0)  65 [id-psb-f32 id-px0 id-data-var (uconst 0) id-b4])
+         p-x0   (alloc-id st)  id-x0   (first p-x0)   st (emit-raw (second p-x0)   61 [id-f32 id-x0 id-px0])
+         p-px1  (alloc-id st)  id-px1  (first p-px1)  st (emit-raw (second p-px1)  65 [id-psb-f32 id-px1 id-data-var (uconst 0) id-i1])
+         p-x1   (alloc-id st)  id-x1   (first p-x1)   st (emit-raw (second p-x1)   61 [id-f32 id-x1 id-px1])
+         p-py   (alloc-id st)  id-py   (first p-py)   st (emit-raw (second p-py)   65 [id-psb-f32 id-py id-data-var (uconst 0) id-i2])
+         p-y    (alloc-id st)  id-y    (first p-y)    st (emit-raw (second p-y)    61 [id-f32 id-y id-py])
+         ;; Load all 17 weights w[0..16]
+         w-res  (loop [k 0 s st ids []]
+                  (if (>= k 17)
+                    [ids s]
+                    (let [pp (alloc-id s) pid (first pp) s1 (emit-raw (second pp) 65 [id-psb-f32 pid id-w-var (uconst 0) (uconst k)])
+                          pv (alloc-id s1) vid (first pv) s2 (emit-raw (second pv) 61 [id-f32 vid pid])]
+                      (recur (+ k 1) s2 (conj ids vid)))))
+         w-ids  (first w-res)
+         st     (second w-res)
+         ;; Forward hidden layer (4 ReLU neurons, branchless OpSelect = 169!)
+         h-res  (loop [j 0 s st h-ids [] dr-ids []]
+                  (if (>= j 4)
+                    [h-ids dr-ids s]
+                    (let [w0 (nth w-ids (* j 3))
+                          w1 (nth w-ids (+ (* j 3) 1))
+                          b1 (nth w-ids (+ (* j 3) 2))
+                          pm0 (alloc-id s)   m0 (first pm0) s1 (emit-raw (second pm0) 133 [id-f32 m0 w0 id-x0])
+                          pm1 (alloc-id s1)  m1 (first pm1) s2 (emit-raw (second pm1) 133 [id-f32 m1 w1 id-x1])
+                          ps0 (alloc-id s2)  s0 (first ps0) s3 (emit-raw (second ps0) 129 [id-f32 s0 m0 m1])
+                          pz  (alloc-id s3)  z  (first pz)  s4 (emit-raw (second pz)  129 [id-f32 z  s0 b1])
+                          pgt (alloc-id s4)  gt (first pgt) s5 (emit-raw (second pgt) 186 [id-bool gt z id-f0])
+                          ph  (alloc-id s5)  h  (first ph)  s6 (emit-raw (second ph)  169 [id-f32 h  gt z id-f0])
+                          pdr (alloc-id s6)  dr (first pdr) s7 (emit-raw (second pdr) 169 [id-f32 dr gt id-f1 id-f0])]
+                      (recur (+ j 1) s7 (conj h-ids h) (conj dr-ids dr)))))
+         h-ids  (nth h-res 0)
+         dr-ids (nth h-res 1)
+         st     (nth h-res 2)
+         ;; Forward output layer: pred = sum_j(w2[j] * h[j]) + b2; err = pred - y
+         o-res  (loop [j 0 s st acc (nth w-ids 16)]
+                  (if (>= j 4)
+                    [acc s]
+                    (let [pw (nth w-ids (+ 12 j))
+                          ph (nth h-ids j)
+                          pm (alloc-id s)  m  (first pm) s1 (emit-raw (second pm) 133 [id-f32 m pw ph])
+                          pa (alloc-id s1) an (first pa) s2 (emit-raw (second pa) 129 [id-f32 an acc m])]
+                      (recur (+ j 1) s2 an))))
+         id-pred (first o-res)
+         st      (second o-res)
+         p-err   (alloc-id st) id-err (first p-err) st (emit-raw (second p-err) 131 [id-f32 id-err id-pred id-y])
+         ;; Backprop output bias b2 (weight 16)
+         st      (emit-atomic-add st 16 id-err)
+         ;; Backprop all 4 hidden neurons -> atomic add into grad_acc[0..15]
+         st-end  (loop [j 0 s st]
+                   (if (>= j 4)
+                     s
+                     (let [h-j  (nth h-ids j)
+                           dr-j (nth dr-ids j)
+                           w2-j (nth w-ids (+ 12 j))
+                           pdw2 (alloc-id s)  dw2 (first pdw2) s1 (emit-raw (second pdw2) 133 [id-f32 dw2 id-err h-j])
+                           s2   (emit-atomic-add s1 (+ 12 j) dw2)
+                           pew  (alloc-id s2) ew  (first pew)  s3 (emit-raw (second pew)  133 [id-f32 ew id-err w2-j])
+                           pdz  (alloc-id s3) dz  (first pdz)  s4 (emit-raw (second pdz)  133 [id-f32 dz ew dr-j])
+                           pd0  (alloc-id s4) d0  (first pd0)  s5 (emit-raw (second pd0)  133 [id-f32 d0 dz id-x0])
+                           pd1  (alloc-id s5) d1  (first pd1)  s6 (emit-raw (second pd1)  133 [id-f32 d1 dz id-x1])
+                           s7   (emit-atomic-add s6 (* j 3) d0)
+                           s8   (emit-atomic-add s7 (+ (* j 3) 1) d1)
+                           s9   (emit-atomic-add s8 (+ (* j 3) 2) dz)]
+                       (recur (+ j 1) s9))))
+         bound  (:nid st-end)
+         header [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
+         words
+         (vec
+           (concat
+             header
+             (spv-op 17 [1]) (spv-op 14 [0 1])
+             (spv-op 15 [5 id-main 0x6E69616D 0 id-gid-var])
+             (spv-op 16 [id-main 17 local-x 1 1])
+             (spv-op 71 [id-gid-var 11 28])
+             (spv-op 71 [id-arr-f32 6 4]) (spv-op 72 [id-ssbo-f32 0 35 0]) (spv-op 71 [id-ssbo-f32 2])
+             (spv-op 71 [id-arr-i32 6 4]) (spv-op 72 [id-ssbo-i32 0 35 0]) (spv-op 71 [id-ssbo-i32 2])
+             (spv-op 71 [id-data-var 34 0]) (spv-op 71 [id-data-var 33 0])
+             (spv-op 71 [id-w-var    34 0]) (spv-op 71 [id-w-var    33 1])
+             (spv-op 71 [id-gacc-var 34 0]) (spv-op 71 [id-gacc-var 33 2])
+             (spv-op 19 [id-void]) (spv-op 33 [id-fn-t id-void]) (spv-op 20 [id-bool])
+             (spv-op 21 [id-u32 32 0]) (spv-op 21 [id-i32 32 1]) (spv-op 22 [id-f32 32])
+             (spv-op 23 [id-v3u id-u32 3])
+             (spv-op 32 [id-pin-v3u 1 id-v3u]) (spv-op 32 [id-pin-u32 1 id-u32])
+             (spv-op 29 [id-arr-f32 id-f32]) (spv-op 30 [id-ssbo-f32 id-arr-f32])
+             (spv-op 32 [id-psb-f32-st 12 id-ssbo-f32]) (spv-op 32 [id-psb-f32 12 id-f32])
+             (spv-op 29 [id-arr-i32 id-i32]) (spv-op 30 [id-ssbo-i32 id-arr-i32])
+             (spv-op 32 [id-psb-i32-st 12 id-ssbo-i32]) (spv-op 32 [id-psb-i32 12 id-i32])
+             (spv-op 43 [id-f32 id-f0 0])
+             (spv-op 43 [id-f32 id-f1 (f64->ieee754-f32-u32 1.0)])
+             (spv-op 43 [id-f32 id-fscale (f64->ieee754-f32-u32 65536.0)])
+             uconst-ops
+             (spv-op 59 [id-pin-v3u    id-gid-var  1])
+             (spv-op 59 [id-psb-f32-st id-data-var 12])
+             (spv-op 59 [id-psb-f32-st id-w-var    12])
+             (spv-op 59 [id-psb-i32-st id-gacc-var 12])
+             (spv-op 54 [id-void id-main 0 id-fn-t])
+             (spv-op 248 [id-entry])
+             (:ops st-end)
+             (spv-op 253 []) (spv-op 56 [])))
+         bytes (words->le-bytes words)]
+     {:mode :mlp-2x4x1-grad :local-x local-x :words words :bytes bytes
+      :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound})))
+
+(defn emit-subgroup-linear4-grad-kernel
+  "Frontier 37: Vulkan 1.1+ Hardware Warp-Shuffle (`OpCapability GroupNonUniform` +
+   `OpCapability GroupNonUniformArithmetic` + `OpGroupNonUniformFAdd` opcode 350!)
+   32-thread warp reduction for 4-parameter multivariate linear layer!
+   ZERO Workgroup SRAM, ZERO `OpControlBarrier`, ZERO 64-step reduction loop —
+   reduces all 32 warp lanes in 1 hardware warp-shuffle instruction per weight!"
+  []
+  (let [id-void 1 id-fn-t 2 id-bool 3 id-u32 4 id-i32 5 id-f32 6 id-v3u 7
+        id-pin-v3u 8 id-pin-u32 9
+        id-arr-f32 10 id-ssbo-f32 11 id-psb-f32-st 12 id-psb-f32 13
+        id-arr-i32 14 id-ssbo-i32 15 id-psb-i32-st 16 id-psb-i32 17
+        id-u0 18 id-u1 19 id-u2 20 id-u3 21 id-u4 22 id-fscale 23
+        id-gid-var 24 id-lid-var 25 id-xs-var 26 id-w-var 27 id-gacc-var 28
+        id-main 29 id-entry 30 id-then 31 id-merge 32
+        id-p-gid 33 id-gid 34 id-p-lid 35 id-lid 36
+        id-b4 37 id-i1 38 id-i2 39 id-i3 40
+        id-px0 41 id-x0 42 id-px1 43 id-x1 44 id-px2 45 id-x2 46 id-py 47 id-y 48
+        id-pw0 49 id-w0 50 id-pw1 51 id-w1 52 id-pw2 53 id-w2 54 id-pb 55 id-b 56
+        id-m0 57 id-m1 58 id-m2 59 id-s01 60 id-s012 61 id-pred 62 id-err 63
+        id-g0 64 id-g1 65 id-g2 66
+        id-sg0 67 id-sg1 68 id-sg2 69 id-sg3 70
+        id-is0 71
+        id-q0f 72 id-q1f 73 id-q2f 74 id-q3f 75
+        id-q0i 76 id-q1i 77 id-q2i 78 id-q3i 79
+        id-pa0 80 id-o0 81 id-pa1 82 id-o1 83 id-pa2 84 id-o2 85 id-pa3 86 id-o3 87
+        bound 88
+        header [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
+        words
+        (vec
+          (concat
+            header
+            ;; OpCapability Shader(1), GroupNonUniform(61), GroupNonUniformArithmetic(64)
+            (spv-op 17 [1]) (spv-op 17 [61]) (spv-op 17 [64])
+            (spv-op 14 [0 1])
+            (spv-op 15 [5 id-main 0x6E69616D 0 id-gid-var id-lid-var])
+            ;; local_size_x = 32 (1 exact NVIDIA warp!)
+            (spv-op 16 [id-main 17 32 1 1])
+            (spv-op 71 [id-gid-var 11 28]) (spv-op 71 [id-lid-var 11 27])
+            (spv-op 71 [id-arr-f32 6 4]) (spv-op 72 [id-ssbo-f32 0 35 0]) (spv-op 71 [id-ssbo-f32 2])
+            (spv-op 71 [id-arr-i32 6 4]) (spv-op 72 [id-ssbo-i32 0 35 0]) (spv-op 71 [id-ssbo-i32 2])
+            (spv-op 71 [id-xs-var   34 0]) (spv-op 71 [id-xs-var   33 0])
+            (spv-op 71 [id-w-var    34 0]) (spv-op 71 [id-w-var    33 1])
+            (spv-op 71 [id-gacc-var 34 0]) (spv-op 71 [id-gacc-var 33 2])
+            (spv-op 19 [id-void]) (spv-op 33 [id-fn-t id-void]) (spv-op 20 [id-bool])
+            (spv-op 21 [id-u32 32 0]) (spv-op 21 [id-i32 32 1]) (spv-op 22 [id-f32 32])
+            (spv-op 23 [id-v3u id-u32 3])
+            (spv-op 32 [id-pin-v3u 1 id-v3u]) (spv-op 32 [id-pin-u32 1 id-u32])
+            (spv-op 29 [id-arr-f32 id-f32]) (spv-op 30 [id-ssbo-f32 id-arr-f32])
+            (spv-op 32 [id-psb-f32-st 12 id-ssbo-f32]) (spv-op 32 [id-psb-f32 12 id-f32])
+            (spv-op 29 [id-arr-i32 id-i32]) (spv-op 30 [id-ssbo-i32 id-arr-i32])
+            (spv-op 32 [id-psb-i32-st 12 id-ssbo-i32]) (spv-op 32 [id-psb-i32 12 id-i32])
+            (spv-op 43 [id-u32 id-u0 0]) (spv-op 43 [id-u32 id-u1 1])
+            (spv-op 43 [id-u32 id-u2 2]) (spv-op 43 [id-u32 id-u3 3])
+            (spv-op 43 [id-u32 id-u4 4])
+            (spv-op 43 [id-f32 id-fscale (f64->ieee754-f32-u32 65536.0)])
+            (spv-op 59 [id-pin-v3u    id-gid-var  1])
+            (spv-op 59 [id-pin-v3u    id-lid-var  1])
+            (spv-op 59 [id-psb-f32-st id-xs-var   12])
+            (spv-op 59 [id-psb-f32-st id-w-var    12])
+            (spv-op 59 [id-psb-i32-st id-gacc-var 12])
+            (spv-op 54 [id-void id-main 0 id-fn-t])
+            (spv-op 248 [id-entry])
+            (spv-op 65 [id-pin-u32 id-p-gid id-gid-var id-u0]) (spv-op 61 [id-u32 id-gid id-p-gid])
+            (spv-op 65 [id-pin-u32 id-p-lid id-lid-var id-u0]) (spv-op 61 [id-u32 id-lid id-p-lid])
+            (spv-op 132 [id-u32 id-b4 id-gid id-u4])
+            (spv-op 128 [id-u32 id-i1 id-b4 id-u1])
+            (spv-op 128 [id-u32 id-i2 id-b4 id-u2])
+            (spv-op 128 [id-u32 id-i3 id-b4 id-u3])
+            (spv-op 65 [id-psb-f32 id-px0 id-xs-var id-u0 id-b4]) (spv-op 61 [id-f32 id-x0 id-px0])
+            (spv-op 65 [id-psb-f32 id-px1 id-xs-var id-u0 id-i1]) (spv-op 61 [id-f32 id-x1 id-px1])
+            (spv-op 65 [id-psb-f32 id-px2 id-xs-var id-u0 id-i2]) (spv-op 61 [id-f32 id-x2 id-px2])
+            (spv-op 65 [id-psb-f32 id-py  id-xs-var id-u0 id-i3]) (spv-op 61 [id-f32 id-y  id-py])
+            (spv-op 65 [id-psb-f32 id-pw0 id-w-var id-u0 id-u0]) (spv-op 61 [id-f32 id-w0 id-pw0])
+            (spv-op 65 [id-psb-f32 id-pw1 id-w-var id-u0 id-u1]) (spv-op 61 [id-f32 id-w1 id-pw1])
+            (spv-op 65 [id-psb-f32 id-pw2 id-w-var id-u0 id-u2]) (spv-op 61 [id-f32 id-w2 id-pw2])
+            (spv-op 65 [id-psb-f32 id-pb  id-w-var id-u0 id-u3]) (spv-op 61 [id-f32 id-b  id-pb])
+            (spv-op 133 [id-f32 id-m0 id-w0 id-x0])
+            (spv-op 133 [id-f32 id-m1 id-w1 id-x1])
+            (spv-op 133 [id-f32 id-m2 id-w2 id-x2])
+            (spv-op 129 [id-f32 id-s01 id-m0 id-m1])
+            (spv-op 129 [id-f32 id-s012 id-s01 id-m2])
+            (spv-op 129 [id-f32 id-pred id-s012 id-b])
+            (spv-op 131 [id-f32 id-err id-pred id-y])
+            (spv-op 133 [id-f32 id-g0 id-err id-x0])
+            (spv-op 133 [id-f32 id-g1 id-err id-x1])
+            (spv-op 133 [id-f32 id-g2 id-err id-x2])
+            ;; Hardware Warp-Shuffle Reduce: OpGroupNonUniformFAdd (350) Scope=Subgroup(id-u3=3), Reduce(0)!
+            (spv-op 350 [id-f32 id-sg0 id-u3 0 id-g0])
+            (spv-op 350 [id-f32 id-sg1 id-u3 0 id-g1])
+            (spv-op 350 [id-f32 id-sg2 id-u3 0 id-g2])
+            (spv-op 350 [id-f32 id-sg3 id-u3 0 id-err])
+            ;; Only lane 0 atomically adds the 32-lane warp sum!
+            (spv-op 170 [id-bool id-is0 id-lid id-u0])
+            (spv-op 247 [id-merge 0])
+            (spv-op 250 [id-is0 id-then id-merge])
+            (spv-op 248 [id-then])
+            (spv-op 133 [id-f32 id-q0f id-sg0 id-fscale]) (spv-op 110 [id-i32 id-q0i id-q0f])
+            (spv-op 133 [id-f32 id-q1f id-sg1 id-fscale]) (spv-op 110 [id-i32 id-q1i id-q1f])
+            (spv-op 133 [id-f32 id-q2f id-sg2 id-fscale]) (spv-op 110 [id-i32 id-q2i id-q2f])
+            (spv-op 133 [id-f32 id-q3f id-sg3 id-fscale]) (spv-op 110 [id-i32 id-q3i id-q3f])
+            (spv-op 65 [id-psb-i32 id-pa0 id-gacc-var id-u0 id-u0]) (spv-op 234 [id-i32 id-o0 id-pa0 id-u1 id-u0 id-q0i])
+            (spv-op 65 [id-psb-i32 id-pa1 id-gacc-var id-u0 id-u1]) (spv-op 234 [id-i32 id-o1 id-pa1 id-u1 id-u0 id-q1i])
+            (spv-op 65 [id-psb-i32 id-pa2 id-gacc-var id-u0 id-u2]) (spv-op 234 [id-i32 id-o2 id-pa2 id-u1 id-u0 id-q2i])
+            (spv-op 65 [id-psb-i32 id-pa3 id-gacc-var id-u0 id-u3]) (spv-op 234 [id-i32 id-o3 id-pa3 id-u1 id-u0 id-q3i])
+            (spv-op 249 [id-merge])
+            (spv-op 248 [id-merge])
+            (spv-op 253 []) (spv-op 56 [])))
+        bytes (words->le-bytes words)]
+    {:mode :subgroup-linear4-grad :local-x 32 :words words :bytes bytes
+     :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound}))
