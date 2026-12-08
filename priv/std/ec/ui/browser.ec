@@ -56,7 +56,7 @@
                   :as-of      as-of-tx
                   :locals     (:locals st)
                   :connected? (:connected? st)
-                  :pending    (count (:pending st))
+                  :pending    (+ (count (:pending st)) (count (or (:in-flight st) [])))
                   :status     (:status st)}
         next-tree ((:view-fn st) ctx)
         old-tree  (:tree st)]
@@ -268,7 +268,7 @@
                      (:view st))]
       {:latest-tx  lt
        :synced-tx  (:synced-tx st)
-       :pending    (count (:pending st))
+       :pending    (+ (count (:pending st)) (count (or (:in-flight st) [])))
        :connected? (:connected? st)
        :totals     (:group-totals eff-view)
        :as-of      as-of-tx
