@@ -5,7 +5,7 @@
 (async function () {
   "use strict";
   const dec = new TextDecoder(), enc = new TextEncoder();
-  let mem, ex, ws = null, root = document.getElementById("ec-live-root") || document.body;
+  let mem, ex, ws = null, manualOffline = false, root = document.getElementById("ec-live-root") || document.body;
 
   const str = (p, l) => dec.decode(new Uint8Array(mem.buffer, p, l));
   const bytes = (p, l) => new Uint8Array(mem.buffer, p, l).slice();
@@ -50,7 +50,7 @@
         const el = walkPath(path);
         if (!el) return;
         if (op === 1) el.textContent = a;
-        else if (op === 2 && el.setAttribute) { el.setAttribute(a, b); if (a === "value" && "value" in el) el.value = b; }
+        else if (op === 2 && el.setAttribute) { el.setAttribute(a, b); if (a === "value" && "value" in el && document.activeElement !== el) el.value = b; }
         else if (op === 3 && el.removeAttribute) el.removeAttribute(a);
         else if (op === 4 && el.parentNode) { const f = parseFrag(a); if (f) el.parentNode.replaceChild(f, el); }
         else if (op === 5) { const f = parseFrag(b); if (f) el.insertBefore(f, el.childNodes[idx] || null); }
@@ -102,7 +102,14 @@
 
   document.addEventListener("click", (e) => {
     const el = e.target.closest("[data-ev-click]");
-    if (el) fire("click", el.getAttribute("data-ev-click"), "value" in el ? el.value : el.textContent);
+    if (!el) return;
+    const term = el.getAttribute("data-ev-click");
+    if (term === "toggle-offline") {
+      manualOffline = !manualOffline;
+      if (manualOffline) { if (ws) ws.close(); } else { connectWs(); }
+      return;
+    }
+    fire("click", term, "value" in el ? el.value : el.textContent);
   });
   document.addEventListener("input", (e) => {
     const el = e.target.closest("[data-ev-input]");
@@ -124,7 +131,7 @@
     ws = new WebSocket(proto + "//" + location.host + wsPath);
     ws.binaryType = "arraybuffer";
     ws.onopen = () => ex.ec_on_ws_state(1);
-    ws.onclose = () => { ex.ec_on_ws_state(0); setTimeout(connectWs, 500); };
+    ws.onclose = () => { ex.ec_on_ws_state(0); if (!manualOffline) setTimeout(connectWs, 500); };
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
         withBuf(new Uint8Array(ev.data), (p, l) => ex.ec_on_ws_bin(p, l));

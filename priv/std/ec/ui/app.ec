@@ -104,6 +104,7 @@
         topic      (or (:topic spec) (str "ec.ui.app:" (ec.time/monotonic :nanosecond)))
         plan       (or (:dbsp-plan spec) [])
         lenses     (or (:lenses spec) {})
+        on-cmd     (:on-cmd spec)
         view-fn    (or (:view spec) (fn [_] [:div "Enchant Live"]))
         style-css  (or (:style spec) "")
         bundle     (build-browser-bundle (:client-src spec))
@@ -118,6 +119,7 @@
         v1         (reduce (fn [v ent] (step-view-datoms v (:datoms ent)))
                            (dbsp/compile-view plan)
                            (:tx-log img1))
+        app-ref    (atom nil)
         ;; Single authoritative stackless M:N actor owning bitemporal image + DBSP!
         hub-pid
         (actor/start-server
@@ -160,6 +162,16 @@
                                                                             :datoms datoms})]
                                              ;; Fan out client's newly committed datoms to OTHER tabs!
                                              (ec.pubsub/broadcast (:topic st) [:ec.ui/broadcast-except sender bct])
+                                             (when on-cmd
+                                               (doseq [d datoms]
+                                                 (when (and (= (first d) :add) (= (nth d 1) :cmd/req))
+                                                   (let [cmd-val (nth d 3)]
+                                                     (ec.proc/spawn-fiber
+                                                       (fn []
+                                                         (try
+                                                           (when-let [a @app-ref] (on-cmd a cmd-val))
+                                                           (catch e
+                                                             (println "[ec.ui.app] on-cmd error:" e)))))))))
                                              (assoc st :image (:image txr) :view v2)))
                                  new-tx  (img/latest-tx (:image st2))
                                  reply   (ec.bytes/term-encode {:op     :sync-delta
@@ -275,12 +287,14 @@
 
                 :else
                 {:status 404 :resp-body "not found"}))))]
-    {:server  srv
-     :hub     hub-pid
-     :topic   topic
-     :port    (:port srv)
-     :reactor (:reactor srv)
-     :url     (str "http://" host ":" (:port srv))}))
+    (let [app-map {:server  srv
+                   :hub     hub-pid
+                   :topic   topic
+                   :port    (:port srv)
+                   :reactor (:reactor srv)
+                   :url     (str "http://" host ":" (:port srv))}]
+      (reset! app-ref app-map)
+      app-map)))
 
 (defn transact!
   "Authoritatively commit `datoms` on the server and push O(|Delta|) binary ETF
