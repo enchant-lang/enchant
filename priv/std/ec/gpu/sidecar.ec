@@ -1,0 +1,178 @@
+(ns ec.gpu.sidecar
+  (:require [ec.actor      :as actor]
+            [ec.gpu.mirror :as gm]
+            [ec.mesh       :as mesh]))
+
+;; ============================================================================
+;; ec.gpu.sidecar — Persistent Zero-Cold-Start GPU Sidecar & Multi-Tenant MPK
+;;
+;; Clean single-node GPU daemon namespace (Frontiers 19 & 25):
+;;   1. `start-sidecar!` / `dirty!` / `stop-sidecar!`
+;;      Warm `io_uring` HTTP daemon holding a resident `ec.gpu.mirror` VRAM actor.
+;;   2. `start-mpk-daemon!` / `tenant-dma!` / `stop-mpk-daemon!`
+;;      Multi-tenant Pin-Once, Seal-Forever hardware-MPK zero-copy GPU ring pool.
+;; ============================================================================
+
+(defn start-sidecar!
+  "Start a persistent `io_uring` HTTP GPU sidecar daemon backed by a warm
+   `ec.gpu.mirror` VRAM mirror and serialized stackless actor."
+  [init-vec init-scale init-bias]
+  (let [t0        (ec.time/monotonic :nanosecond)
+        mirror    (gm/create-mirror! init-vec init-scale init-bias)
+        _         (gm/run-pass! mirror 0 (min 8 (count init-vec)))
+        boot-ms   (/ (- (ec.time/monotonic :nanosecond) t0) 1000000.0)
+        gpu-actor (actor/start-server
+                    {:mirror mirror :scale init-scale :bias init-bias}
+                    {:call (fn [req st]
+                             (let [op (first req)
+                                   m  (:mirror st)]
+                               (cond
+                                 (= op :dirty)
+                                 (let [pairs     (second req)
+                                       rep       (gm/patch-dirty-indirect! m pairs)
+                                       first-idx (first (first pairs))
+                                       first-val (second (first pairs))
+                                       out       (if (:gpu? m)
+                                                   (first (ec.gpu/read-ssbo (:out (:ssbos m)) first-idx 1))
+                                                   (+ (* first-val (:scale st)) (:bias st)))]
+                                   [(assoc rep :val out) st])
+
+                                 (= op :stats)
+                                 [(gm/stats m) st]
+
+                                 :else
+                                 [{:error :unknown-op} st])))})
+        srv       (ec.http/serve!
+                    "127.0.0.1" 0
+                    (fn [conn]
+                      (cond
+                        (and (= (:method conn) "POST") (= (:path conn) "/gpu/dirty"))
+                        (let [body (ec.json/decode (:body conn))
+                              idx  (get body "idx")
+                              val  (double (get body "val"))
+                              rep  (actor/call gpu-actor [:dirty [[idx val]]] 2000)]
+                          {:status 200
+                           :resp-body (ec.json/encode
+                                        {:tx          (:tx rep)
+                                         :groups      (:groups rep)
+                                         :dispatch_us (:dispatch-us rep)
+                                         :val         (:val rep)})})
+
+                        (and (= (:method conn) "GET") (= (:path conn) "/gpu/stats"))
+                        (let [st (actor/call gpu-actor [:stats] 2000)]
+                          {:status 200 :resp-body (ec.json/encode st)})
+
+                        :else
+                        {:status 404 :resp-body "not found"})))]
+    {:mirror  mirror
+     :actor   gpu-actor
+     :server  srv
+     :url     (str "http://127.0.0.1:" (:port srv))
+     :boot-ms boot-ms
+     :gpu?    (:gpu? mirror)
+     :gpus    (:gpus mirror)}))
+
+(defn dirty!
+  "Send a warm O(|Delta|) scattered update `(idx, val)` to a running GPU sidecar."
+  [sidecar idx val]
+  (let [resp (ec.http/request {:method "POST"
+                               :url    (str (:url sidecar) "/gpu/dirty")
+                               :body   (ec.json/encode {:idx idx :val (double val)})})
+        body (ec.json/decode (:body resp))]
+    {:status      (:status resp)
+     :tx          (get body "tx")
+     :groups      (get body "groups")
+     :dispatch-us (get body "dispatch_us")
+     :val         (get body "val")}))
+
+(defn stop-sidecar!
+  "Gracefully stop the GPU sidecar HTTP server, actor, and Vulkan VRAM mirror."
+  [sidecar]
+  (ec.http/stop! (:id (:server sidecar)))
+  (actor/stop! (:actor sidecar))
+  (gm/destroy-mirror! (:mirror sidecar))
+  :stopped)
+
+(defn start-mpk-daemon!
+  "Start a persistent `io_uring` HTTP GPU sidecar daemon owning an isolated
+   Pin-Once, Seal-Forever hardware-MPK zero-copy GPU ring per tenant in
+   `tenant-specs` (vector of `{:name str :realm int :cap int}`)."
+  [tenant-specs]
+  (let [info    (ec.gpu/info)
+        gpu?    (:available info)
+        tenants (reduce (fn [acc spec]
+                          (let [tname (:name spec)
+                                cap   (or (:cap spec) 1024)
+                                ring  (when gpu? (ec.gpu/alloc-mpk-ring cap))]
+                            (assoc acc tname
+                                   {:name   tname
+                                    :realm  (or (:realm spec) 100)
+                                    :cap    cap
+                                    :id     (when ring (:id ring))
+                                    :pkey   (if ring (:pkey ring) 0)
+                                    :hw-mpk (if ring (:hw-mpk ring) false)})))
+                        {}
+                        tenant-specs)
+        d-actor (actor/start-server
+                  {:tenants tenants :requests 0}
+                  {:call (fn [req st]
+                           (let [tname (first req)
+                                 seed  (double (second req))
+                                 tinfo (get (:tenants st) tname)]
+                             (if (nil? tinfo)
+                               [{:ok false :status 404} st]
+                               (let [_   (mesh/touch-realm-lru! (:realm tinfo))
+                                     rep (if gpu?
+                                           (let [v (mapv (fn [i] (+ seed (double (rem i 16)))) (range (:cap tinfo)))]
+                                             (ec.gpu/write-mpk-ring! (:id tinfo) v))
+                                           {:dma-us 0.0 :exact-match true})]
+                                 [{:ok          true
+                                   :status      200
+                                   :tenant      tname
+                                   :pkey        (:pkey tinfo)
+                                   :hw-mpk      (:hw-mpk tinfo)
+                                   :dma-us      (:dma-us rep)
+                                   :exact-match (:exact-match rep)}
+                                  (assoc st :requests (+ (:requests st) 1))]))))})
+        srv     (ec.http/serve!
+                  "127.0.0.1" 0
+                  (fn [conn]
+                    (if (and (= (:method conn) "POST") (= (:path conn) "/tenant/dma"))
+                      (let [body (ec.json/decode (:body conn))
+                            rep  (actor/call d-actor [(get body "tenant") (get body "seed")] 2000)]
+                        {:status (:status rep) :resp-body (ec.json/encode rep)})
+                      {:status 404 :resp-body "not found"})))]
+    {:server  srv
+     :actor   d-actor
+     :tenants tenants
+     :gpu?    gpu?
+     :gpus    (:gpus info)
+     :reactor (:reactor srv)
+     :url     (str "http://127.0.0.1:" (:port srv))}))
+
+(defn tenant-dma!
+  "Submit an isolated zero-copy hardware-MPK GPU DMA request for `tenant-name`."
+  [daemon tenant-name seed]
+  (let [resp (ec.http/request {:method "POST"
+                               :url    (str (:url daemon) "/tenant/dma")
+                               :body   (ec.json/encode {:tenant tenant-name :seed (double seed)})})
+        body (ec.json/decode (:body resp))]
+    {:status      (:status resp)
+     :ok          (get body "ok")
+     :tenant      (get body "tenant")
+     :pkey        (get body "pkey")
+     :hw-mpk      (get body "hw-mpk")
+     :dma-us      (get body "dma-us")
+     :exact-match (get body "exact-match")}))
+
+(defn stop-mpk-daemon!
+  "Stop the multi-tenant MPK GPU daemon and release all pinned hardware MPK rings."
+  [daemon]
+  (ec.http/stop! (:id (:server daemon)))
+  (actor/stop! (:actor daemon))
+  (when (:gpu? daemon)
+    (doseq [pair (vec (:tenants daemon))]
+      (let [tinfo (second pair)]
+        (when (:id tinfo)
+          (ec.gpu/free-mpk-ring! (:id tinfo))))))
+  :stopped)

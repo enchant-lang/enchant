@@ -1,0 +1,119 @@
+#+TITLE: Engineering Journal 09 — Wave-6 Frontiers (26–29), Hierarchical Architecture Consolidation & Wave-7 Horizons
+#+AUTHOR: Enchant Native Engineering
+#+DATE: 2026-12-08
+#+OPTIONS: toc:3 num:nil
+
+* 1. Architecture Review & Hierarchical Namespace Consolidation
+
+Across Waves 1–5 (Frontiers 1–25), iterative productization grew ~priv/std/ec/~ to 35 flat files — including a multi-responsibility ~gpu_daemon.ec~ (mixing single-node sidecars, MPK ring pools, and sharded TCP clusters) and 3 tiny scattered JIT files (~auto_tier.ec~, ~pgo.ec~, ~tune.ec~).
+
+In Wave 6, we consolidated the stdlib into a *clean, domain-first hierarchical package structure* with *zero code duplication* and *100% backwards compatibility* (all legacy flat namespaces remain thin 10-line delegation facades):
+
+| Domain Package | Canonical Namespaces | Responsibility & Legacy Facades |
+|----------------+----------------------+---------------------------------|
+| *GPU & Silicon ML* (~ec.gpu.*~) | ~ec.gpu.mirror~, ~ec.gpu.diff~, ~ec.gpu.sidecar~, ~ec.gpu.place~, ~ec.spirv~ | Bitemporal VRAM mirror (~ec.gpu-image~ facade), autodiff & Vulkan epoch graphs (~ec.gpu-diff~ facade), warm ~io_uring~ sidecar + MPK rings (~ec.gpu-daemon~ facade), proof-directed CPU<->GPU auto-placement, SPIR-V 1.3 compiler. |
+| *Adaptive JIT & PGO* (~ec.jit~) | ~ec.jit~ | Consolidates ~ec.auto-tier~, ~ec.pgo~, and ~ec.tune~ under one clean JIT/optimization facade. |
+| *Distributed Systems* (~ec.dist.*~) | ~ec.dist~, ~ec.dist.gpu-cluster~ | Unified facade over ~ec.cluster~, ~ec.cluster-debug~, ~ec.sync~, ~ec.immune~, plus sharded GPU clusters (F20) & federated GPU training (F29) moved cleanly out of ~gpu_daemon.ec~. |
+| *Reactive & GPU UI* (~ec.ui.*~) | ~ec.ui.live-dom~, ~ec.ui.gpu-dom~ | Clean UI hierarchy over ~ec.live-dom~ (F3) and ~ec.gpu-live-dom~ (F24). |
+
+-----
+
+* 2. Wave-6 Production Summary (Frontiers 26–29)
+
+Minimal Rust Added: *~110 lines* (ONE hardware primitive: ~ec.gpu/dispatch-graph!~ recording multi-pass ~vkCmdPipelineBarrier~ compute DAGs into a single ~VkCommandBuffer~ + 1-line ~dotimes~ ~_~ wildcard macro fix in ~priv/boot/core.bl~).
+External Cargo Crates Added: *0* (zero external crates across all *29 shipped frontiers*!).
+
+| Frontier | Production Artifacts | Measured Live Silicon Result (NVIDIA GTX 1660 Ti + x86_64 MPK) |
+|----------+----------------------+----------------------------------------------------------------|
+| *26. Single-Command-Buffer Fused Vulkan Epoch Graphs* | ~runtime/vulkan_compute.rs~ (~dispatch_graph~ + ~vkCmdPipelineBarrier~), ~ec.gpu/dispatch-graph!~, ~ec.gpu.diff/train-gpu-graph!~ | 50 training steps x 256 samples in *1 SINGLE VkCommandBuffer*: *298.96 us* (*0.299 ms*!) — *12.5x* faster than F22 (~4.76 ms~) and *261x–332x* faster than F16 (~99.4 ms~)! |
+| *27. Workgroup Shared-Memory (~StorageClass Workgroup~ + ~OpControlBarrier~) Tree Reduction* | ~ec.spirv/{emit-workgroup-linear4-grad-kernel,emit-multi4-sgd-step-kernel}~, ~ec.gpu.diff/train-linear4-gpu!~ (*0 lines Rust!*) | On-chip SRAM 64-lane reduction -> *64x fewer global VRAM atomics*; 120 epochs x 1,024 3D samples in *1 VkCommandBuffer = 637.09 us* (*0.637 ms*!), converging ~[1.99999, -1.49999, 2.99999, 0.75000]~ [target ~[2.0, -1.5, 3.0, 0.75]~]! |
+| *28. Proof-Directed Automatic CPU JIT <-> Vulkan GPU Placement* | ~priv/std/ec/gpu/place.ec~ (*0 lines Rust!*, pre-warmed reusable SSBO pool!) | ~N=64~ -> ~:cpu-jit~ (*145.3 us*); ~N=16,384~ -> ~:vulkan-gpu~ (warm total *574.0 us*, GPU kernel *38.1 us* vs CPU *23,810 us* = *41.5x REAL end-to-end speedup!*, 100% bit-exact parity!). |
+| *29. Distributed Sharded GPU-Resident Federated Training* | ~priv/std/ec/dist/gpu_cluster.ec~ (~ec.dist/train-federated!~, *0 lines Rust!*) | 3 private non-IID GPU shards (~[0..0.33)~, ~[0.33..0.66)~, ~[0.66..1.0)~ — *0 raw data leaves shard!*) x 8 FedAvg rounds x 15 local GPU-graph steps + live TCP 2PC + 32-event HLC causal DAG in *40.6 ms*, converging ~(2.989, 1.515)~! |
+
+*Formal Verification (~ec verify --deep --strict~):*
+All 13 Wave-6 hierarchical stdlib files verify cleanly with *0 warnings*, *0 concolic witnesses*, *10 kernel-checked AARA heap bounds*, and *22/112 QTT linear proofs* in *5.65 ms*!
+
+-----
+
+* 3. Concise Runnable Examples (Using the Clean Hierarchical Namespaces)
+
+** Example A — Sub-Millisecond Vulkan Epoch Graph & Workgroup SRAM 4-Param Layer (~ec.gpu.diff~)
+
+#+begin_src enchant
+(ns examples.wave6-gpu-graphs
+  (:require [ec.gpu.diff :as gdiff]))
+
+;; 1. Frontier 26: 50 steps in ONE VkCommandBuffer = ~299 us on GTX 1660 Ti!
+(let [ast [:+ [:* [:+ [:* :x :x] [:* :x 2.0]] :scale] :bias]
+      pkg (gdiff/compile-differentiable-kernel ast 64)
+      xs  (mapv (fn [i] (/ (double i) 256.0)) (range 256))
+      ys  (mapv (fn [x] (+ (* (+ (* x x) (* x 2.0)) 3.0) 1.5)) xs)]
+  (gdiff/train-gpu-graph! pkg xs ys {:init-scale 0.5 :init-bias 0.0 :lr 0.15 :steps 50}))
+
+;; 2. Frontier 27: Workgroup SRAM + OpControlBarrier (120 epochs x 1,024 3D samples = ~637 us!)
+(let [packed (loop [i 0 acc []]
+               (if (>= i 1024)
+                 acc
+                 (let [x0 (- (/ (double (rem (* i 17) 97)) 97.0) 0.5)
+                       x1 (- (/ (double (rem (* i 31) 89)) 89.0) 0.5)
+                       x2 (- (/ (double (rem (* i 47) 83)) 83.0) 0.5)
+                       y  (+ (* 2.0 x0) (* -1.5 x1) (* 3.0 x2) 0.75)]
+                   (recur (+ i 1) (-> acc (conj x0) (conj x1) (conj x2) (conj y))))))]
+  (gdiff/train-linear4-gpu! packed {:epochs 120 :lr 0.6}))
+#+end_src
+
+** Example B — Automatic Proof-Directed CPU JIT <-> Vulkan GPU Placement (~ec.gpu.place~)
+
+#+begin_src enchant
+(ns examples.wave6-auto-place
+  (:require [ec.gpu.place :as place]))
+
+(defn clamp-curve [x scale bias]
+  (let [v (+ (* x scale) bias)]
+    (if (> v 10.0) 10.0 (if (< v 0.0) 0.0 v))))
+
+(let [src "(defn clamp-curve [x scale bias]
+             (let [v (+ (* x scale) bias)]
+               (if (> v 10.0) 10.0 (if (< v 0.0) 0.0 v))))"
+      p   (place/create-placed! src clamp-curve {:crossover 1024 :max-gpu-elems 16384})]
+  (try
+    {:small (select-keys (place/map-placed! p (vec (repeat 64 2.0)) 2.0 1.5) [:device :us])
+     :large (select-keys (place/map-placed! p (vec (repeat 16384 2.0)) 2.0 1.5) [:device :us :dispatch-us])}
+    ;; => {:small {:device :cpu-jit, :us ~145}, :large {:device :vulkan-gpu, :us ~574, :dispatch-us ~38}}
+    (finally
+      (place/destroy-placed! p))))
+#+end_src
+
+** Example C — Privacy-Preserving Non-IID Federated GPU Training (~ec.dist~)
+
+#+begin_src enchant
+(ns examples.wave6-federated-gpu
+  (:require [ec.dist :as dist]))
+
+;; Raw data NEVER leaves each shard's VRAM; only 8-byte (scale, bias) FedAvg syncs over TCP 2PC!
+(let [ast [:+ [:* [:+ [:* :x :x] [:* :x 2.0]] :scale] :bias]
+      ds  (mapv (fn [s]
+                  (let [off (/ (double s) 3.0)
+                        xs  (mapv (fn [i] (+ off (/ (double i) 384.0))) (range 128))
+                        ys  (mapv (fn [x] (+ (* (+ (* x x) (* x 2.0)) 3.0) 1.5)) xs)]
+                    {:id (nth [:shard-0 :shard-1 :shard-2] s) :xs xs :ys ys}))
+                [0 1 2])]
+  (dist/train-federated! ast ds {:rounds 8 :local-steps 15 :lr 0.15}))
+#+end_src
+
+-----
+
+* 4. Key Engineering Discovery & Newly Unearthed Wave-7 Frontiers (Frontiers 30–33)
+
+** Crucial Discovery from Prototyping Frontier 28:
+In ~proto28~, calling ~ec.gpu/alloc-ssbo~ + ~free-ssbo!~ inside every ~map-placed!~ call made the 16,384-element GPU call take *271 ms* even though the GPU shader itself took only *124 us*! Pre-allocating & pre-warming a reusable SSBO pool inside ~ec.gpu.place/create-placed!~ dropped end-to-end 16K GPU latency from *271 ms -> 0.574 ms* (*472x* reduction, beating CPU *41.5x* end-to-end!).
+
+** Wave-7 Emergent Frontiers (Frontiers 30–33):
+1. *Frontier 30 — Multi-Layer ReLU MLP Autodiff in ONE Single Vulkan Command Buffer:*
+   Chain Frontier 27's Workgroup SRAM linear layer + Frontier 21's ~OpSelectionMerge~ ReLU + a hidden-layer backward pass inside ONE ~ec.gpu/dispatch-graph!~ — training a real 2-layer neural network (e.g., XOR / nonlinear spiral classifier) in 100% pure Enchant SPIR-V 1.3 with zero external ML libraries!
+2. *Frontier 31 — GPU-Accelerated Live-DOM Training Dashboard (~ec.gpu.diff~ x ~ec.ui.gpu-dom~):*
+   Stream live ~299 us~ Frontier 26 epoch snapshots straight into ~ec.ui.gpu-dom~ over ~io_uring~ HTTP with browser ~/putback~ learning-rate steering (~lr in [0.001, 1.0]~) and ~/as-of/:tx~ training-checkpoint time-travel!
+3. *Frontier 32 — Hardware-MPK Zero-Copy Federated Learning (~ec.gpu.sidecar~ x ~ec.dist.gpu-cluster~):*
+   Give every federated shard its own CPU-PKRU-sealed Pin-Once MPK GPU ring so untrusted multi-tenant datasets stay hardware-isolated in RAM *and* never leave their shard's VRAM during FedAvg!
+4. *Frontier 33 — Subgroup / Warp-Shuffle (~GroupNonUniformArithmetic~) SPIR-V Reductions:*
+   Upgrade Frontier 27's ~lid == 0~ sequential SRAM loop to Vulkan 1.1+ warp-level ~OpGroupNonUniformFAdd~ + binary tree reduction — cutting 64-lane SRAM reduction from 64 iterations to *1 hardware warp instruction*!

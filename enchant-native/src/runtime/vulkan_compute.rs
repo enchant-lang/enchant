@@ -1306,6 +1306,185 @@ mod linux_vk {
         fn dispatch_indirect(&mut self, spv_bytes: &[u8], bindings: &[u64], groups_x: u32) -> Result<f64, String> {
             self.dispatch_compute_inner(spv_bytes, bindings, groups_x, true)
         }
+        fn ensure_pipeline(&mut self, spv_bytes: &[u8], n_bindings: usize) -> Result<(u64, usize), String> {
+            if spv_bytes.len() < 20 || spv_bytes.len() % 4 != 0 {
+                return Err("invalid SPIR-V byte length".into());
+            }
+            let key = (fnv64(spv_bytes), n_bindings);
+            if !self.pipelines.contains_key(&key) {
+                let words: Vec<u32> = spv_bytes
+                    .chunks_exact(4)
+                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect();
+                if words[0] != 0x0723_0203 {
+                    return Err("invalid SPIR-V magic".into());
+                }
+                let sm_ci = VkShaderModuleCreateInfo {
+                    s_type: VK_STYPE_SHADER_MODULE_CI, p_next: std::ptr::null(), flags: 0,
+                    code_size: spv_bytes.len(), p_code: words.as_ptr(),
+                };
+                let mut sm: VkShaderModule = 0;
+                let rc = (self.fns.create_sm)(self.dev, &sm_ci, std::ptr::null(), &mut sm);
+                if rc != 0 || sm == 0 {
+                    return Err(format!("vkCreateShaderModule failed rc={}", rc));
+                }
+                let dsl_bindings: Vec<VkDescriptorSetLayoutBinding> = (0..n_bindings)
+                    .map(|i| VkDescriptorSetLayoutBinding {
+                        binding: i as u32,
+                        descriptor_type: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                        descriptor_count: 1,
+                        stage_flags: VK_SHADER_STAGE_COMPUTE_BIT,
+                        p_samplers: std::ptr::null(),
+                    })
+                    .collect();
+                let dsl_ci = VkDescriptorSetLayoutCreateInfo {
+                    s_type: VK_STYPE_DESC_SET_LAYOUT_CI, p_next: std::ptr::null(), flags: 0,
+                    binding_count: dsl_bindings.len() as u32, p_bindings: dsl_bindings.as_ptr(),
+                };
+                let mut dsl: VkDescriptorSetLayout = 0;
+                if (self.fns.create_dsl)(self.dev, &dsl_ci, std::ptr::null(), &mut dsl) != 0 {
+                    (self.fns.destroy_sm)(self.dev, sm, std::ptr::null());
+                    return Err("vkCreateDescriptorSetLayout failed".into());
+                }
+                let pl_ci = VkPipelineLayoutCreateInfo {
+                    s_type: VK_STYPE_PIPELINE_LAYOUT_CI, p_next: std::ptr::null(), flags: 0,
+                    set_layout_count: 1, p_set_layouts: &dsl, push_cnt: 0, p_push: std::ptr::null(),
+                };
+                let mut layout: VkPipelineLayout = 0;
+                if (self.fns.create_pl)(self.dev, &pl_ci, std::ptr::null(), &mut layout) != 0 {
+                    (self.fns.destroy_sm)(self.dev, sm, std::ptr::null());
+                    return Err("vkCreatePipelineLayout failed".into());
+                }
+                let main_nm = CString::new("main").unwrap();
+                let cp_ci = VkComputePipelineCreateInfo {
+                    s_type: VK_STYPE_COMPUTE_PIPELINE_CI, p_next: std::ptr::null(), flags: 0,
+                    stage: VkPipelineShaderStageCreateInfo {
+                        s_type: VK_STYPE_PIPELINE_SHADER_STAGE_CI, p_next: std::ptr::null(), flags: 0,
+                        stage: VK_SHADER_STAGE_COMPUTE_BIT, module: sm, p_name: main_nm.as_ptr(), p_spec: std::ptr::null(),
+                    },
+                    layout, base_pipeline: 0, base_index: -1,
+                };
+                let mut pipeline: VkPipeline = 0;
+                let rc_p = (self.fns.create_cp)(self.dev, 0, 1, &cp_ci, std::ptr::null(), &mut pipeline);
+                (self.fns.destroy_sm)(self.dev, sm, std::ptr::null());
+                if rc_p != 0 || pipeline == 0 {
+                    return Err(format!("vkCreateComputePipelines failed rc={}", rc_p));
+                }
+                self.pipelines.insert(key, CachedPipeline { dsl, layout, pipeline });
+            }
+            Ok(key)
+        }
+
+        /// Frontier 26: Record `repeats` iterations of a multi-shader compute DAG
+        /// separated by `vkCmdPipelineBarrier` into ONE single VkCommandBuffer
+        /// and submit ONCE with ONE single fence wait!
+        fn dispatch_graph(&mut self, steps: &[(Vec<u8>, Vec<u64>, u32)], repeats: u32) -> Result<f64, String> {
+            if steps.is_empty() || repeats == 0 {
+                return Ok(0.0);
+            }
+            let mut prepared: Vec<(VkPipeline, VkPipelineLayout, VkDescriptorSet, u32)> = Vec::with_capacity(steps.len());
+            let mut alloc_sets: Vec<VkDescriptorSet> = Vec::with_capacity(steps.len());
+
+            for (spv_bytes, bindings, groups_x) in steps {
+                let key = self.ensure_pipeline(spv_bytes, bindings.len())?;
+                let cp = self.pipelines.get(&key).unwrap();
+                let mut buf_infos = Vec::with_capacity(bindings.len());
+                for &bid in bindings {
+                    let ent = self.buffers.get(&bid).ok_or_else(|| format!("unknown SSBO handle {}", bid))?;
+                    buf_infos.push(VkDescriptorBufferInfo { buffer: ent.dev_buf, offset: 0, range: ent.byte_len });
+                }
+                let dsa = VkDescriptorSetAllocateInfo {
+                    s_type: VK_STYPE_DESC_SET_ALLOC_INFO, p_next: std::ptr::null(),
+                    pool: self.desc_pool, set_count: 1, p_set_layouts: &cp.dsl,
+                };
+                let mut ds: VkDescriptorSet = 0;
+                if (self.fns.alloc_ds)(self.dev, &dsa, &mut ds) != 0 {
+                    if !alloc_sets.is_empty() {
+                        (self.fns.free_ds)(self.dev, self.desc_pool, alloc_sets.len() as u32, alloc_sets.as_ptr());
+                    }
+                    return Err("vkAllocateDescriptorSets failed in dispatch_graph".into());
+                }
+                alloc_sets.push(ds);
+                let writes: Vec<VkWriteDescriptorSet> = buf_infos
+                    .iter()
+                    .enumerate()
+                    .map(|(i, bi)| VkWriteDescriptorSet {
+                        s_type: VK_STYPE_WRITE_DESC_SET, p_next: std::ptr::null(),
+                        dst_set: ds, dst_binding: i as u32, dst_array_elem: 0, desc_count: 1,
+                        desc_type: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                        p_img: std::ptr::null(), p_buf: bi as *const VkDescriptorBufferInfo, p_texel: std::ptr::null(),
+                    })
+                    .collect();
+                (self.fns.update_ds)(self.dev, writes.len() as u32, writes.as_ptr(), 0, std::ptr::null());
+                prepared.push((cp.pipeline, cp.layout, ds, (*groups_x).max(1)));
+            }
+
+            let t0 = Instant::now();
+            (self.fns.reset_cmdp)(self.dev, self.cmd_pool, 0);
+            (self.fns.reset_fences)(self.dev, 1, &self.fence);
+            let bi = VkCommandBufferBeginInfo {
+                s_type: VK_STYPE_CMD_BUF_BEGIN_INFO, p_next: std::ptr::null(),
+                flags: VK_CMD_BUF_USAGE_ONE_TIME_SUBMIT_BIT, p_inh: std::ptr::null(),
+            };
+            (self.fns.begin_cmd)(self.cmd_buf, &bi);
+            let bar_in = VkMemoryBarrier {
+                s_type: VK_STYPE_MEMORY_BARRIER, p_next: std::ptr::null(),
+                src_access: VK_ACCESS_TRANSFER_WRITE_BIT,
+                dst_access: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+            };
+            (self.fns.cmd_barrier)(
+                self.cmd_buf,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0, 1, &bar_in, 0, std::ptr::null(), 0, std::ptr::null(),
+            );
+            let bar_mid = VkMemoryBarrier {
+                s_type: VK_STYPE_MEMORY_BARRIER, p_next: std::ptr::null(),
+                src_access: VK_ACCESS_SHADER_WRITE_BIT,
+                dst_access: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+            };
+            for _ in 0..repeats {
+                for &(pipe, layout, ds, gx) in &prepared {
+                    (self.fns.cmd_bind_pipe)(self.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+                    (self.fns.cmd_bind_ds)(self.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &ds, 0, std::ptr::null());
+                    (self.fns.cmd_dispatch)(self.cmd_buf, gx, 1, 1);
+                    (self.fns.cmd_barrier)(
+                        self.cmd_buf,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        0, 1, &bar_mid, 0, std::ptr::null(), 0, std::ptr::null(),
+                    );
+                }
+            }
+            let bar_out = VkMemoryBarrier {
+                s_type: VK_STYPE_MEMORY_BARRIER, p_next: std::ptr::null(),
+                src_access: VK_ACCESS_SHADER_WRITE_BIT,
+                dst_access: VK_ACCESS_TRANSFER_READ_BIT,
+            };
+            (self.fns.cmd_barrier)(
+                self.cmd_buf,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, 1, &bar_out, 0, std::ptr::null(), 0, std::ptr::null(),
+            );
+            (self.fns.end_cmd)(self.cmd_buf);
+            let si = VkSubmitInfo {
+                s_type: VK_STYPE_SUBMIT_INFO, p_next: std::ptr::null(),
+                wait_cnt: 0, p_wait: std::ptr::null(), p_wait_stage: std::ptr::null(),
+                cmd_cnt: 1, p_cmds: &self.cmd_buf, sig_cnt: 0, p_sig: std::ptr::null(),
+            };
+            let rc_q = (self.fns.q_submit)(self.queue, 1, &si, self.fence);
+            if rc_q == 0 {
+                (self.fns.wait_fences)(self.dev, 1, &self.fence, 1, u64::MAX);
+            }
+            let elapsed_us = t0.elapsed().as_secs_f64() * 1e6;
+            (self.fns.free_ds)(self.dev, self.desc_pool, alloc_sets.len() as u32, alloc_sets.as_ptr());
+            if rc_q != 0 {
+                return Err(format!("vkQueueSubmit graph failed rc={}", rc_q));
+            }
+            Ok(elapsed_us)
+        }
+
     }
 
     static ENGINE: OnceLock<Mutex<Result<VkEngine, String>>> = OnceLock::new();
@@ -1408,6 +1587,10 @@ mod linux_vk {
     }
     pub fn dispatch_indirect(spv_bytes: &[u8], bindings: &[u64], groups_x: u32) -> Result<f64, String> {
         with_engine(|eng| eng.dispatch_indirect(spv_bytes, bindings, groups_x))
+    }
+
+    pub fn dispatch_graph(steps: &[(Vec<u8>, Vec<u64>, u32)], repeats: u32) -> Result<f64, String> {
+        with_engine(|eng| eng.dispatch_graph(steps, repeats))
     }
     pub fn mpk_zero_copy_gpu_dma(data: &[f32]) -> Result<MpkGpuDmaReport, String> {
         match with_engine(|eng| eng.mpk_zero_copy_gpu_dma(data)) {
@@ -1582,4 +1765,11 @@ pub fn free_mpk_ring(id: u64) -> Result<(), String> {
     { linux_vk::free_mpk_ring(id) }
     #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
     { let _ = id; Ok(()) }
+}
+
+pub fn dispatch_graph(steps: &[(Vec<u8>, Vec<u64>, u32)], repeats: u32) -> Result<f64, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::dispatch_graph(steps, repeats) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = (steps, repeats); Err("Vulkan compute unavailable".into()) }
 }

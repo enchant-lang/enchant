@@ -5640,6 +5640,37 @@ pub fn dispatch_ec_native(
             crate::runtime::vulkan_compute::free_mpk_ring(id)?;
             Value::keyword("ok")
         }
+        "ec.gpu/dispatch-graph!" => {
+            let steps_v = args.first().ok_or("ec.gpu/dispatch-graph! expects steps vector")?;
+            let repeats = args.get(1).and_then(|v| v.as_int()).unwrap_or(1).max(1) as u32;
+            let step_items = match steps_v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/dispatch-graph! steps must be a vector".into()),
+            };
+            let mut steps: Vec<(Vec<u8>, Vec<u64>, u32)> = Vec::with_capacity(step_items.len());
+            for st in step_items {
+                let bytes_val = st.map_get(&Value::keyword("bytes"));
+                let bytes = match bytes_val.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Bytes { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
+                    _ => return Err("ec.gpu/dispatch-graph! :bytes must be byte buffer".into()),
+                };
+                let binds_val = st.map_get(&Value::keyword("bindings"));
+                let bind_items = match binds_val.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(xs)) => xs,
+                    _ => return Err("ec.gpu/dispatch-graph! :bindings must be vector".into()),
+                };
+                let mut binds = Vec::with_capacity(bind_items.len());
+                for b in bind_items {
+                    binds.push(b.as_int().ok_or("ec.gpu/dispatch-graph! binding must be int")? as u64);
+                }
+                let groups = st.map_get(&Value::keyword("groups"))
+                    .as_int()
+                    .unwrap_or(1)
+                    .max(1) as u32;
+                steps.push((bytes, binds, groups));
+            }
+            Value::float(crate::runtime::vulkan_compute::dispatch_graph(&steps, repeats)?)
+        }
         "ec.gpu/free-ssbo!" => {
             let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/free-ssbo! expects handle")? as u64;
             crate::runtime::vulkan_compute::free_ssbo(id)?;

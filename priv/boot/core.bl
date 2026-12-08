@@ -2024,7 +2024,7 @@
    (vector? bindings) "a vector for its binding"
    (= 2 (count bindings)) "exactly two forms in its binding vector"
    (symbol? (first bindings)) "a symbol for its index")
-  (let [index (first bindings) limit (second bindings)]
+  (let [raw-idx (first bindings) index (if (= raw-idx (quote _)) (gensym "dotimes__") raw-idx) limit (second bindings)]
    `(let [limit# ~limit]
      (loop [~index 0]
       (when (< ~index limit#)
