@@ -176,3 +176,85 @@
         (when (:id tinfo)
           (ec.gpu/free-mpk-ring! (:id tinfo))))))
   :stopped)
+
+;; ============================================================================
+;; Frontier 33: Persistent Keep-Alive Binary `term-encode` TCP GPU Sidecar RPC
+;; (Eliminates HTTP framing, JSON parsing, and per-request TCP handshake!)
+;; ============================================================================
+
+(defn- bin-encode [term]
+  (str (ec.crypto/b64-encode (ec.bytes/term-encode term)) "\n"))
+
+(defn- bin-decode [line]
+  (ec.bytes/term-decode (ec.crypto/b64-decode (ec.str/trim line))))
+
+(defn start-binary-sidecar!
+  "Start a persistent keep-alive binary `term-encode` TCP GPU sidecar holding a
+   warm `ec.gpu.mirror` VRAM mirror. Returns a handle with a pre-connected client
+   socket so hot RPC calls pay zero TCP connect, zero HTTP, and zero JSON!"
+  [init-vec init-scale init-bias]
+  (let [mirror  (gm/create-mirror! init-vec init-scale init-bias)
+        _       (gm/run-pass! mirror 0 (min 8 (count init-vec)))
+        running (atom true)
+        lr      (ec.net/listen-tcp "127.0.0.1" 0 :line)
+        lsock   (second lr)
+        port    (second (ec.net/port lsock))
+        srv-pid (ec.proc/spawn
+                  (fn []
+                    (loop []
+                      (when @running
+                        (let [ar (ec.net/accept lsock 50)]
+                          (when (= (first ar) :ok)
+                            (let [csock (second ar)]
+                              (loop []
+                                (when @running
+                                  (let [rr (ec.net/recv csock 0 200)]
+                                    (if (= (first rr) :ok)
+                                      (let [msg (bin-decode (second rr))
+                                            op  (first msg)]
+                                        (if (= op :stop)
+                                          (ec.net/send csock (bin-encode {:ok true}))
+                                          (let [pairs (second msg)
+                                                rep   (gm/patch-dirty-indirect! mirror pairs)
+                                                fidx  (first (first pairs))
+                                                fval  (second (first pairs))
+                                                out   (if (:gpu? mirror)
+                                                        (first (ec.gpu/read-ssbo (:out (:ssbos mirror)) fidx 1))
+                                                        (+ (* fval init-scale) init-bias))]
+                                            (ec.net/send csock (bin-encode {:ok true :tx (:tx rep)
+                                                                            :dispatch-us (:dispatch-us rep)
+                                                                            :val out}))
+                                            (recur))))
+                                      (when (= (second rr) :timeout)
+                                        (recur))))))
+                              (ec.net/close csock))))
+                        (recur)))))
+        cr      (ec.net/connect-tcp "127.0.0.1" port :line)
+        csock   (second cr)]
+    {:mirror  mirror
+     :running running
+     :lsock   lsock
+     :csock   csock
+     :port    port
+     :srv-pid srv-pid
+     :gpu?    (:gpu? mirror)}))
+
+(defn binary-dirty!
+  "Send a zero-HTTP/zero-JSON binary `term-encode` dirty-indirect GPU update
+   over the keep-alive TCP socket."
+  [sidecar idx val]
+  (ec.net/send (:csock sidecar) (bin-encode [:dirty [[idx (double val)]]]))
+  (let [rr (ec.net/recv (:csock sidecar) 0 2000)]
+    (if (= (first rr) :ok)
+      (bin-decode (second rr))
+      {:ok false :error (second rr)})))
+
+(defn stop-binary-sidecar!
+  "Gracefully shut down the keep-alive binary TCP GPU sidecar & VRAM mirror."
+  [sidecar]
+  (reset! (:running sidecar) false)
+  (try (ec.net/send (:csock sidecar) (bin-encode [:stop])) (catch _ nil))
+  (try (ec.net/close (:csock sidecar)) (catch _ nil))
+  (try (ec.net/close (:lsock sidecar)) (catch _ nil))
+  (gm/destroy-mirror! (:mirror sidecar))
+  :stopped)

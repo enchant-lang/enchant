@@ -5671,6 +5671,147 @@ pub fn dispatch_ec_native(
             }
             Value::float(crate::runtime::vulkan_compute::dispatch_graph(&steps, repeats)?)
         }
+        "ec.gpu/alloc-ssbo-buf" => {
+            let bid = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/alloc-ssbo-buf expects buf id")? as u64;
+            Value::int(crate::runtime::vulkan_compute::alloc_ssbo_from_buf(bid)? as i64)
+        }
+        "ec.gpu/patch-ssbo-buf!" => {
+            let sid = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-ssbo-buf! expects ssbo id")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let bid = args.get(2).and_then(|v| v.as_int()).ok_or("ec.gpu/patch-ssbo-buf! expects buf id")? as u64;
+            Value::float(crate::runtime::vulkan_compute::patch_ssbo_from_buf(sid, off, bid)?)
+        }
+        "ec.gpu/read-ssbo-buf!" => {
+            let sid = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/read-ssbo-buf! expects ssbo id")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let bid = args.get(2).and_then(|v| v.as_int()).ok_or("ec.gpu/read-ssbo-buf! expects buf id")? as u64;
+            let cnt = args.get(3).and_then(|v| v.as_int()).ok_or("ec.gpu/read-ssbo-buf! expects count")?.max(0) as usize;
+            Value::float(crate::runtime::vulkan_compute::read_ssbo_to_buf(sid, off, bid, cnt)?)
+        }
+        "ec.buf/f32-fill" => {
+            let n = args.first().and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let fill = args.get(1).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            Value::int(crate::runtime::typed_buf::alloc_f32_fill(n, fill) as i64)
+        }
+        "ec.buf/f32-ramp" => {
+            let n = args.first().and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let start = args.get(1).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            let step = args.get(2).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0) as f32;
+            let wrap = args.get(3).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            Value::int(crate::runtime::typed_buf::alloc_f32_ramp(n, start, step, wrap) as i64)
+        }
+        "ec.buf/f32-from-vec" => {
+            let v = args.first().ok_or("ec.buf/f32-from-vec expects vector")?;
+            let items = match v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.buf/f32-from-vec expects a vector".into()),
+            };
+            let floats: Vec<f32> = items.iter().map(|x| x.as_float().or_else(|| x.as_int().map(|i| i as f64)).unwrap_or(0.0) as f32).collect();
+            Value::int(crate::runtime::typed_buf::alloc_f32_from_vec(floats) as i64)
+        }
+        "ec.buf/f32-len" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/f32-len expects buf id")? as u64;
+            Value::int(crate::runtime::typed_buf::f32_len(id)? as i64)
+        }
+        "ec.buf/f32-get" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/f32-get expects buf id")? as u64;
+            let idx = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            Value::float(crate::runtime::typed_buf::f32_get(id, idx)? as f64)
+        }
+        "ec.buf/f32-set!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/f32-set! expects buf id")? as u64;
+            let idx = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let val = args.get(2).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            crate::runtime::typed_buf::f32_set(id, idx, val)?;
+            Value::keyword("ok")
+        }
+        "ec.buf/f32-slice" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/f32-slice expects buf id")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let cnt = args.get(2).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let vals = crate::runtime::typed_buf::f32_slice_clone(id, off, cnt)?;
+            Value::vec(vals.into_iter().map(|f| Value::float(f as f64)).collect())
+        }
+        "ec.buf/f32-sum" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/f32-sum expects buf id")? as u64;
+            Value::float(crate::runtime::typed_buf::f32_sum(id)?)
+        }
+        "ec.buf/f32-dot" => {
+            let a = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/f32-dot expects buf a")? as u64;
+            let b = args.get(1).and_then(|v| v.as_int()).ok_or("ec.buf/f32-dot expects buf b")? as u64;
+            Value::float(crate::runtime::typed_buf::f32_dot(a, b)?)
+        }
+        "ec.buf/free!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/free! expects id")? as u64;
+            crate::runtime::typed_buf::free_buf(id);
+            Value::keyword("ok")
+        }
+        "ec.buf/compile-kernel" => {
+            use crate::runtime::typed_buf::F32Op;
+            let ops_v = args.first().ok_or("ec.buf/compile-kernel expects ops vector")?;
+            let res_slot = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let items = match ops_v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.buf/compile-kernel expects a vector of op specs".into()),
+            };
+            let mut ops = Vec::with_capacity(items.len());
+            for it in items {
+                let parts = match it.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(xs)) if !xs.is_empty() => xs,
+                    _ => return Err("ec.buf/compile-kernel op must be vector".into()),
+                };
+                let tag_s = parts[0].as_atom().map(atom_name).unwrap_or_default();
+                let tag = tag_s.as_str();
+                let op = match tag {
+                    "const" => {
+                        let c = parts.get(1).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+                        F32Op::Const(c)
+                    }
+                    "add" => F32Op::Add(parts.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize, parts.get(2).and_then(|v| v.as_int()).unwrap_or(0) as usize),
+                    "sub" => F32Op::Sub(parts.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize, parts.get(2).and_then(|v| v.as_int()).unwrap_or(0) as usize),
+                    "mul" => F32Op::Mul(parts.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize, parts.get(2).and_then(|v| v.as_int()).unwrap_or(0) as usize),
+                    "div" => F32Op::Div(parts.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize, parts.get(2).and_then(|v| v.as_int()).unwrap_or(0) as usize),
+                    "gt"  => F32Op::Gt (parts.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize, parts.get(2).and_then(|v| v.as_int()).unwrap_or(0) as usize),
+                    "lt"  => F32Op::Lt (parts.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize, parts.get(2).and_then(|v| v.as_int()).unwrap_or(0) as usize),
+                    "ge"  => F32Op::Ge (parts.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize, parts.get(2).and_then(|v| v.as_int()).unwrap_or(0) as usize),
+                    "le"  => F32Op::Le (parts.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize, parts.get(2).and_then(|v| v.as_int()).unwrap_or(0) as usize),
+                    "select" => F32Op::Select(
+                        parts.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize,
+                        parts.get(2).and_then(|v| v.as_int()).unwrap_or(0) as usize,
+                        parts.get(3).and_then(|v| v.as_int()).unwrap_or(0) as usize,
+                    ),
+                    _ => return Err(format!("ec.buf/compile-kernel: unknown op :{}", tag)),
+                };
+                ops.push(op);
+            }
+            let (id, is_avx2, code_bytes) = crate::runtime::typed_buf::compile_f32_kernel(ops, res_slot);
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("id"), Value::int(id as i64));
+            m = m.map_assoc(Value::keyword("avx2?"), Value::bool(is_avx2));
+            m = m.map_assoc(Value::keyword("code-bytes"), Value::int(code_bytes as i64));
+            m
+        }
+        "ec.buf/run-kernel!" => {
+            let kid = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/run-kernel! expects kernel id")? as u64;
+            let in_id = args.get(1).and_then(|v| v.as_int()).ok_or("ec.buf/run-kernel! expects in buf id")? as u64;
+            let out_id = args.get(2).and_then(|v| v.as_int()).ok_or("ec.buf/run-kernel! expects out buf id")? as u64;
+            let sc = args.get(3).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0) as f32;
+            let bi = args.get(4).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            Value::float(crate::runtime::typed_buf::run_f32_kernel(kid, in_id, out_id, sc, bi)?)
+        }
+        "ec.buf/run-kernel-par!" => {
+            let kid = args.first().and_then(|v| v.as_int()).ok_or("ec.buf/run-kernel-par! expects kernel id")? as u64;
+            let in_id = args.get(1).and_then(|v| v.as_int()).ok_or("ec.buf/run-kernel-par! expects in buf id")? as u64;
+            let out_id = args.get(2).and_then(|v| v.as_int()).ok_or("ec.buf/run-kernel-par! expects out buf id")? as u64;
+            let sc = args.get(3).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0) as f32;
+            let bi = args.get(4).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            let threads = args.get(5).and_then(|v| v.as_int()).unwrap_or(4).max(1) as usize;
+            let (us, used) = crate::runtime::typed_buf::run_f32_kernel_par(kid, in_id, out_id, sc, bi, threads)?;
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("us"), Value::float(us));
+            m = m.map_assoc(Value::keyword("threads"), Value::int(used as i64));
+            m
+        }
         "ec.gpu/free-ssbo!" => {
             let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/free-ssbo! expects handle")? as u64;
             crate::runtime::vulkan_compute::free_ssbo(id)?;

@@ -1,47 +1,61 @@
 (ns ec.gpu.place
-  (:require [ec.spirv :as spirv]))
+  (:require [ec.simd  :as buf]
+            [ec.spirv :as spirv]))
 
 ;; ============================================================================
-;; ec.gpu.place — Frontier 28: Automatic Proof-Directed CPU JIT <-> Vulkan GPU
-;; Placement Engine with Pre-Warmed Reusable SSBO Pool!
+;; ec.gpu.place — Frontiers 28, 30, 31 & 32: Proof-Directed 3-Tier Silicon
+;; Placement Engine (256-Bit AVX2 CPU JIT <-> Multi-Core AVX2 <-> Zero-Boxing
+;; Vulkan GPU SPIR-V 1.3)!
 ;;
-;; 100% pure Enchant (0 lines of Rust):
-;;   - Certifies `src` pure & 0-witness via `ec.anf/inspect` (`spirv/compile-defn->spirv`)
-;;   - Pre-allocates & warms reusable Vulkan SSBOs (`:max-gpu-elems`) so warm GPU
-;;     dispatches pay ZERO per-call `vkAllocateMemory` / pipeline-compile tax!
-;;   - Small batches (`N < crossover`): stay on CPU Option C JIT (0 us GPU tax)
-;;   - Large batches (`N >= crossover`): auto-route to warm Vulkan GPU (~20-50x faster!)
+;; 100% pure Enchant:
+;;   - Compiles ONE unannotated pure Enchant `(defn name [x scale bias] body)`
+;;     gated by `ec.anf/inspect` (`:pure true`, 0 witnesses) to BOTH:
+;;       1) Native 256-bit x86_64 AVX2 machine code (`ec.buf/compile-defn->avx2`)
+;;       2) Executable Vulkan SPIR-V 1.3 (`ec.spirv/compile-defn->spirv`)
+;;   - Pre-warms reusable Vulkan SSBOs (`:pool`) with ZERO-BOXING `ec.buf` DMA!
+;;   - `map-placed!`     (convenience API for ordinary Enchant vectors)
+;;   - `map-placed-buf!` (ZERO-BOXING silicon API over unboxed `ec.buf` handles:
+;;                        small N -> 1T AVX2 ~10 us; medium N -> multi-core AVX2;
+;;                        huge N -> zero-boxing Vulkan GPU!)
 ;; ============================================================================
 
 (defn create-placed!
   "Create a proof-gated, automatically placed CPU/GPU kernel from unannotated
    pure Enchant source `src` + its matching `cpu-fn`.
-   `opts`: `{:crossover 1024 :max-gpu-elems 16384}`."
+   `opts`: `{:crossover 1024 :par-crossover 131072 :gpu-buf-crossover 262144
+            :max-gpu-elems 16384 :threads 4}`."
   [src cpu-fn opts]
-  (let [crossover (or (:crossover opts) 1024)
-        max-n     (or (:max-gpu-elems opts) 16384)
-        groups-m  (max 1 (quot (+ max-n 63) 64))
-        cap       (* groups-m 64)
-        sh        (spirv/compile-defn->spirv src 64)
-        info      (ec.gpu/info)
-        gpu?      (:available info)
-        pool      (when gpu?
-                    (let [b-in  (ec.gpu/alloc-ssbo (vec (repeat cap 0.0)))
-                          b-par (ec.gpu/alloc-ssbo [1.0 0.0 0.0 0.0])
-                          b-out (ec.gpu/alloc-ssbo (vec (repeat cap 0.0)))]
-                      ;; Warm pipeline once at creation time!
-                      (ec.gpu/dispatch! (:bytes sh) [b-in b-par b-out] 1)
-                      {:in b-in :params b-par :out b-out :cap cap}))]
-    {:cpu-fn    cpu-fn
-     :shader    sh
-     :crossover crossover
-     :gpu?      gpu?
-     :gpu-name  (first (:gpus info))
-     :pool      pool}))
+  (let [crossover     (or (:crossover opts) 1024)
+        par-crossover (or (:par-crossover opts) 131072)
+        gpu-buf-cross (or (:gpu-buf-crossover opts) 262144)
+        threads       (or (:threads opts) 4)
+        max-n         (or (:max-gpu-elems opts) 16384)
+        groups-m      (max 1 (quot (+ max-n 63) 64))
+        cap           (* groups-m 64)
+        sh            (spirv/compile-defn->spirv src 64)
+        avx2-k        (buf/compile-defn->avx2 src)
+        info          (ec.gpu/info)
+        gpu?          (:available info)
+        pool          (when gpu?
+                        (let [b-in  (ec.gpu/alloc-ssbo (vec (repeat cap 0.0)))
+                              b-par (ec.gpu/alloc-ssbo [1.0 0.0 0.0 0.0])
+                              b-out (ec.gpu/alloc-ssbo (vec (repeat cap 0.0)))]
+                          (ec.gpu/dispatch! (:bytes sh) [b-in b-par b-out] 1)
+                          {:in b-in :params b-par :out b-out :cap cap}))]
+    {:cpu-fn        cpu-fn
+     :shader        sh
+     :avx2          avx2-k
+     :crossover     crossover
+     :par-crossover par-crossover
+     :gpu-buf-cross gpu-buf-cross
+     :threads       threads
+     :gpu?          gpu?
+     :gpu-name      (first (:gpus info))
+     :pool          pool}))
 
 (defn map-placed!
-  "Execute `placed` over `xs` with `(scale, bias)`, automatically choosing
-   `:cpu-jit` for `N < crossover` and warm `:vulkan-gpu` for `N >= crossover`."
+  "Execute `placed` over an Enchant vector `xs`, automatically routing small N
+   to `:cpu-jit` and large N to warm `:vulkan-gpu`."
   [placed xs scale bias]
   (let [n  (count xs)
         t0 (ec.time/monotonic :nanosecond)]
@@ -75,9 +89,51 @@
                 (ec.gpu/free-ssbo! b-par)
                 (ec.gpu/free-ssbo! b-out)))))))))
 
+(defn map-placed-buf!
+  "Frontiers 30+31+32: ZERO-BOXING 3-tier execution over unboxed `ec.buf` handles
+   `(in-buf -> out-buf)`!
+   Pass optional `force-device` (`:avx2-1t`, `:avx2-par`, `:vulkan-gpu`, or `nil` for auto)."
+  ([placed in-buf out-buf scale bias]
+   (map-placed-buf! placed in-buf out-buf scale bias nil))
+  ([placed in-buf out-buf scale bias force-device]
+   (let [n      (buf/len in-buf)
+         choice (or force-device
+                    (cond
+                      (and (:gpu? placed) (>= n (:gpu-buf-cross placed))) :vulkan-gpu
+                      (>= n (:par-crossover placed))                      :avx2-par
+                      :else                                               :avx2-1t))]
+     (cond
+       (= choice :avx2-1t)
+       (let [us (buf/run! (:avx2 placed) in-buf out-buf scale bias)]
+         {:device :avx2-1t :n n :us us :avx2? (:avx2? (:avx2 placed))})
+
+       (= choice :avx2-par)
+       (let [res (buf/run-par! (:avx2 placed) in-buf out-buf scale bias (:threads placed))]
+         {:device :avx2-par :n n :us (:us res) :threads (:threads res)})
+
+       :else
+       (let [t0     (ec.time/monotonic :nanosecond)
+             groups (max 1 (quot (+ n 63) 64))
+             padded (* groups 64)
+             pool   (:pool placed)]
+         (if (and (:gpu? placed) pool (<= padded (:cap pool)))
+           (let [up-us   (ec.gpu/patch-ssbo-buf! (:in pool) 0 in-buf)
+                 _       (ec.gpu/patch-ssbo! (:params pool) 0 [scale bias])
+                 disp-us (ec.gpu/dispatch! (:bytes (:shader placed))
+                                           [(:in pool) (:params pool) (:out pool)]
+                                           groups)
+                 dn-us   (ec.gpu/read-ssbo-buf! (:out pool) 0 out-buf n)
+                 tot-us  (/ (- (ec.time/monotonic :nanosecond) t0) 1000.0)]
+             {:device :vulkan-gpu-zerobox :n n :us tot-us
+              :upload-us up-us :dispatch-us disp-us :readback-us dn-us})
+           (let [us (buf/run! (:avx2 placed) in-buf out-buf scale bias)]
+             {:device :avx2-1t :n n :us us :avx2? (:avx2? (:avx2 placed))})))))))
+
 (defn destroy-placed!
-  "Release pre-allocated GPU pool SSBOs cleanly."
+  "Release pre-allocated GPU pool SSBOs and AVX2 JIT kernel cleanly."
   [placed]
+  (when (:avx2 placed)
+    (buf/free-kernel! (:avx2 placed)))
   (when (and (:gpu? placed) (:pool placed))
     (let [p (:pool placed)]
       (ec.gpu/free-ssbo! (:in p))

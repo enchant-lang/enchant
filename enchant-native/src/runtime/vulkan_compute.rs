@@ -1773,3 +1773,25 @@ pub fn dispatch_graph(steps: &[(Vec<u8>, Vec<u64>, u32)], repeats: u32) -> Resul
     #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
     { let _ = (steps, repeats); Err("Vulkan compute unavailable".into()) }
 }
+
+/// Frontier 30: Zero-boxing Vulkan SSBO allocation directly from an unboxed `ec.buf` f32 handle!
+pub fn alloc_ssbo_from_buf(buf_id: u64) -> Result<u64, String> {
+    crate::runtime::typed_buf::with_f32_slice(buf_id, |slice| alloc_ssbo(slice))
+}
+
+/// Frontier 30: Zero-boxing Vulkan SSBO patch directly from an unboxed `ec.buf` f32 handle!
+pub fn patch_ssbo_from_buf(ssbo_id: u64, offset_elems: usize, buf_id: u64) -> Result<f64, String> {
+    crate::runtime::typed_buf::with_f32_slice(buf_id, |slice| patch_ssbo(ssbo_id, offset_elems, slice))
+}
+
+/// Frontier 30: Zero-boxing Vulkan SSBO readback directly into an unboxed `ec.buf` f32 handle!
+pub fn read_ssbo_to_buf(ssbo_id: u64, offset_elems: usize, buf_id: u64, count: usize) -> Result<f64, String> {
+    let t0 = std::time::Instant::now();
+    let vals = read_ssbo(ssbo_id, offset_elems, count)?;
+    crate::runtime::typed_buf::with_f32_slice_mut(buf_id, |dst| {
+        let n = vals.len().min(dst.len());
+        dst[..n].copy_from_slice(&vals[..n]);
+        Ok(())
+    })?;
+    Ok(t0.elapsed().as_secs_f64() * 1e6)
+}
