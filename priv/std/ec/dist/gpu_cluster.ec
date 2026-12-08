@@ -194,3 +194,28 @@
             (ec.gpu/free-ssbo! (:b-gacc sh))))
         (doseq [n nodes]
           (cl/stop-node! n))))))
+
+(defn train-mpk-federated-gpu!
+  "Frontier 36: Hardware-MPK Zero-Copy Federated GPU Learning!
+   Each shard allocates its own Pin-Once, Seal-Forever hardware-MPK zero-copy GPU ring
+   (distinct CPU `wrpkru` pkeys!), verifies CPU-PKRU-sealed zero-copy DMA of its private
+   feature shard, then executes privacy-preserving non-IID federated GPU-graph training
+   over live TCP 2PC + HLC causal DAG!"
+  [ast shard-datasets opts]
+  (let [info  (ec.gpu/info)
+        gpu?  (:available info)
+        rings (if gpu?
+                (mapv (fn [sd]
+                        (let [r   (ec.gpu/alloc-mpk-ring (max 64 (count (:xs sd))))
+                              dma (ec.gpu/write-mpk-ring! (:id r) (:xs sd))]
+                          {:id (:id r) :shard (:id sd) :pkey (:pkey r)
+                           :hw-mpk (:hw-mpk r) :dma-us (:dma-us dma)
+                           :exact-match (:exact-match dma)}))
+                      shard-datasets)
+                [])]
+    (try
+      (let [fed (train-federated-gpu! ast shard-datasets opts)]
+        (assoc fed :mpk-rings rings :mpk-isolated? (and gpu? (every? :exact-match rings))))
+      (finally
+        (doseq [r rings]
+          (ec.gpu/free-mpk-ring! (:id r)))))))

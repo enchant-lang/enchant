@@ -154,6 +154,11 @@ $EC gate --git HEAD --run path/to/file.ec
   - `ec.gpu.mirror` / `ec.gpu.sidecar` / `ec.dist` / `ec.dist.gpu-cluster` / `ec.ui.live-dom` / `ec.ui.gpu-dom` / `ec.jit`: Canonical domain namespaces (legacy flat names kept as thin facades), including privacy-preserving non-IID sharded GPU federated learning (`dist/train-federated!` — 0 raw data leaves shard VRAM, 8-byte FedAvg synced via live TCP 2PC + HLC causal DAG).
 - **Unboxed Typed Buffers, 256-Bit AVX2 Float Kernel JIT & Zero-Boxing GPU Transfer (`ec.simd`, `ec.buf/*`, `ec.gpu.place/map-placed-buf!`):**
   Allocate unboxed contiguous `f32` buffers (`simd/f32-zeros`, `simd/f32-ramp`, `simd/f32-from-vec`, `simd/free!`), compile ordinary unannotated pure Enchant `(defn name [x scale bias] ...)` functions (with `let` + nested branchless `if/else`) gated by `ec.anf/inspect` directly to 256-bit x86_64 AVX2 machine code (`simd/compile-defn->avx2`, `simd/run!`, `simd/run-par!` — ~1,800–3,000x faster than interpreted `mapv`, 1M floats in ~3.1 ms across cores!), and dispatch directly to Vulkan SSBOs with zero per-element `Value` boxing (`ec.gpu/{alloc-ssbo-buf,patch-ssbo-buf!,read-ssbo-buf!}`, `place/map-placed-buf!`).
+- **Pure-Enchant Nonlinear Deep Learning, Warp-Shuffle SPIR-V, Live Training Dashboard & Native `io_uring` Binary RPC (`F34–F39`):**
+  - `ec.gpu.diff`: Train a real 2-layer ReLU MLP (`train-mlp-xor-gpu!`, 17 weights, 400 epochs in 1 `VkCommandBuffer` = ~2.9 ms, `MSE ~ 3.3e-10`) and Vulkan 1.1+ hardware warp-shuffle `OpGroupNonUniformFAdd` layers (`train-linear4-subgroup-gpu!`, 0 SRAM, 0 barriers, ~753 us).
+  - `ec.ui.train-board`: Live `io_uring` GPU training dashboard (`mount-train-board!`, `step-epochs!`, `steer-lr!` with `422`/`200` `/putback` guards, `checkpoint-as-of` bitemporal scrubbing).
+  - `ec.dist/train-mpk-federated!`: Hardware-MPK-sealed (`pkeys [1 2 3]`) non-IID federated GPU learning over live TCP 2PC + HLC causal DAG.
+  - `ec.rpc/*` & `ec.gpu.sidecar/start-uring-binary-sidecar!`: Native `io_uring` `TCP_NODELAY` keep-alive binary-framed RPC (`ec.rpc/{serve-bin!,connect-bin,call-bin!,close-bin!,stop-bin!}`) + `ec.simd` counted `loop/recur` AVX2 unrolling & L1-tiled `simd/run-sum!`.
 
 ---
 

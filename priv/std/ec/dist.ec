@@ -35,3 +35,4 @@
 (def transact-gpu!       gcl/transact-sharded!)
 (def stop-gpu-cluster!   gcl/stop-cluster!)
 (def train-federated!    gcl/train-federated-gpu!)
+(def train-mpk-federated! gcl/train-mpk-federated-gpu!)
