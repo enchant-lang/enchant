@@ -218,6 +218,9 @@
             (let [m (:method conn)
                   p (:path conn)]
               (cond
+                (and (= m "HEAD") (= p "/"))
+                {:status 200 :headers {"content-type" "text/html; charset=utf-8"} :resp-body ""}
+
                 (and (= m "GET") (= p "/"))
                 (let [snap (actor/call hub-pid [:snapshot] 2000)
                       html (ec.html/render (view-fn snap))]
