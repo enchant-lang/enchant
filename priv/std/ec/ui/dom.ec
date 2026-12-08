@@ -4,30 +4,54 @@
 ;; ec.ui.dom — Zero-JS Pure-Enchant Browser DOM Patch Driver
 ;;
 ;; Runs inside `enchant-browser.wasm` and translates `ec.ui.diff` patch ops
-;; directly into the 6 raw WASM host syscalls (`ec.dom/op!`, `ec.dom/mount!`,
+;; directly into raw WASM host syscalls (`ec.dom/op!`, `ec.dom/mount!`,
 ;; `ec.dom/set-style!`), rendering subtrees via `ec.html/render`.
 ;; ============================================================================
 
 (defn- path->str [path]
-  (if (empty? path)
-    ""
-    (ec.str/join "." (mapv str path))))
+  (reduce (fn [acc seg]
+            (let [s (str seg)]
+              (if (= acc "") s (str acc "." s))))
+          ""
+          path))
 
 (defn render-html
   "Render a Hiccup tree to HTML, translating `:key` into `data-key` so keyed
    DOM ops (`insert`/`move`/`remove`) locate elements cleanly."
   [node]
-  (ec.html/render node))
+  (if (string? node)
+    node
+    (ec.html/render node)))
 
 (defn mount!
-  "Paint full initial Hiccup tree into `#ec-live-root` via WASM host syscall."
+  "Paint full initial Hiccup tree (or pre-rendered HTML string) into `#ec-live-root`."
   [tree]
   (ec.dom/mount! (render-html tree)))
+
+(defn mount-html!
+  "Paint pre-rendered HTML string directly into `#ec-live-root`."
+  [html]
+  (ec.dom/mount! (str html)))
 
 (defn set-style!
   "Update `<style id=\"ec-live-style\">` via WASM host syscall."
   [css]
-  (ec.dom/set-style! css))
+  (ec.dom/set-style! (str css)))
+
+(defn push-url!
+  "Update browser URL via History API (`pushState`, op 10)."
+  [url]
+  (ec.dom/op! 10 0 "" (str url) ""))
+
+(defn focus!
+  "Focus the DOM node at `path` (op 11)."
+  [path]
+  (ec.dom/op! 11 0 (path->str path) "" ""))
+
+(defn dispatch-event!
+  "Dispatch a DOM CustomEvent on `document` (op 12, e.g. `live:state`, `live:denied`)."
+  [ev-name detail]
+  (ec.dom/op! 12 0 "" (str ev-name) (str (or detail ""))))
 
 (defn apply-op!
   "Execute one `ec.ui.diff` patch op directly against the real browser DOM

@@ -3,18 +3,23 @@
 
 ;; ============================================================================
 ;; ec.image — Unified Bitemporal Reactive Database (Native `ec.store`,
-;;            In-Memory CHAMP Map, and Browser WASM `ec.storage` WAL!)
+;;            In-Memory CHAMP Map, and Incremental Browser WASM `ec.storage` WAL!)
 ;;
 ;; 100% pure Enchant (0 lines of Rust). Runs identically on Native Servers AND
 ;; inside `enchant-browser.wasm`:
 ;;   - O(1) current-head materialized `:current` world (no full replay on read!)
 ;;   - Exact historical `as-of` time-travel & `branch-from` speculative worlds
 ;;   - Native durable persistence via `ec.store/*` (`open-store-image`)
-;;   - Browser offline persistence via `ec.storage/*` (`open-wasm-image`)
+;;   - O(|Delta|) incremental per-tx browser offline WAL via `ec.storage/*`
+;;     (`open-wasm-image`, backwards-compatible with single-blob snapshots)
+;;   - Pure `apply-datoms` & `replay-datoms` helpers for deterministic optimistic
+;;     rebase & server-rejection rollback
 ;;   - Binary ETF O(|Delta|) sync helpers (`encode-deltas-since` / `apply-encoded-deltas`)
 ;; ============================================================================
 
-(defn- apply-datoms-to-world [world datoms]
+(defn apply-datoms
+  "Purely apply a vector of datoms (`[[:add e a v] | [:retract e a]]`) onto `world`."
+  [world datoms]
   (reduce (fn [w d]
             (let [op (first d)
                   e  (nth d 1)
@@ -51,7 +56,7 @@
   (let [sh      (ec.store/open dir)
         rows    (ec.store/prefix sh "tx/")
         entries (mapv (fn [pair] (ec.bytes/term-decode (second pair))) rows)
-        world   (reduce (fn [w ent] (apply-datoms-to-world w (:datoms ent))) {} entries)
+        world   (reduce (fn [w ent] (apply-datoms w (:datoms ent))) {} entries)
         max-tx  (if (empty? entries) 0 (:tx (nth entries (- (count entries) 1))))]
     {:backend :store
      :dir     dir
@@ -61,12 +66,26 @@
      :next-tx (+ max-tx 1)}))
 
 (defn open-wasm-image
-  "Open (or reload) an offline-persistent browser WASM `ec.image` backed by `ec.storage`."
+  "Open (or reload) an offline-persistent browser WASM `ec.image` backed by
+   incremental per-tx `ec.storage/*` WAL entries (O(|Delta|) per write!)."
   [storage-key]
-  (let [raw     (ec.storage/get storage-key)
-        entries (if (nil? raw) [] (ec.bytes/term-decode raw))
-        world   (reduce (fn [w ent] (apply-datoms-to-world w (:datoms ent))) {} entries)
-        max-tx  (if (empty? entries) 0 (:tx (nth entries (- (count entries) 1))))]
+  (let [meta-raw (ec.storage/get (str storage-key ":meta"))
+        entries  (if (some? meta-raw)
+                   (let [meta (ec.bytes/term-decode meta-raw)
+                         n    (or (:latest-tx meta) 0)]
+                     (loop [i 1 acc []]
+                       (if (> i n)
+                         acc
+                         (let [raw (ec.storage/get (str storage-key ":tx:" i))]
+                           (recur (+ i 1)
+                                  (if (nil? raw)
+                                    acc
+                                    (conj acc (ec.bytes/term-decode raw))))))))
+                   ;; Backwards-compatible read of legacy single-key log
+                   (let [raw (ec.storage/get storage-key)]
+                     (if (nil? raw) [] (ec.bytes/term-decode raw))))
+        world    (reduce (fn [w ent] (apply-datoms w (:datoms ent))) {} entries)
+        max-tx   (if (empty? entries) 0 (:tx (nth entries (- (count entries) 1))))]
     {:backend     :wasm-storage
      :storage-key storage-key
      :tx-log      entries
@@ -91,16 +110,16 @@
   [img]
   (if (contains? img :current)
     (:current img)
-    (reduce (fn [w ent] (apply-datoms-to-world w (:datoms ent))) {} (:tx-log img))))
+    (reduce (fn [w ent] (apply-datoms w (:datoms ent))) {} (:tx-log img))))
 
 (defn transact
   "Commit `datoms` (`[[:add e a v] | [:retract e a]]`) atomically into `img`,
-   persisting automatically if backed by `:store` or `:wasm-storage`."
+   persisting automatically in O(|Delta|) if backed by `:store` or `:wasm-storage`."
   [img datoms]
   (let [tx-id  (:next-tx img)
         entry  {:tx tx-id :datoms (vec datoms)}
         tx-log (conj (:tx-log img) entry)
-        cur2   (apply-datoms-to-world (current-world img) datoms)
+        cur2   (apply-datoms (current-world img) datoms)
         img2   (assoc img
                       :tx-log  tx-log
                       :current cur2
@@ -110,12 +129,32 @@
       (ec.store/put! (:store img) (pad-tx-key tx-id) (ec.bytes/term-encode entry) true)
 
       (and (= (:backend img) :wasm-storage) (:storage-key img))
-      (ec.storage/put! (:storage-key img) (ec.bytes/term-encode tx-log))
+      (let [skey (:storage-key img)]
+        (ec.storage/put! (str skey ":tx:" tx-id) (ec.bytes/term-encode entry))
+        (ec.storage/put! (str skey ":meta") (ec.bytes/term-encode {:latest-tx tx-id})))
 
       :else nil)
     {:tx-id  tx-id
      :datoms (vec datoms)
      :image  img2}))
+
+(defn transact-memory
+  "Pure in-memory commit onto `img` WITHOUT touching disk or `ec.storage`
+   (used for speculative optimistic overlays & rebases on top of confirmed state)."
+  [img datoms]
+  (if (empty? datoms)
+    {:tx-id (latest-tx img) :datoms [] :image (assoc img :backend :memory)}
+    (let [tx-id  (:next-tx img)
+          entry  {:tx tx-id :datoms (vec datoms)}
+          tx-log (conj (:tx-log img) entry)
+          cur2   (apply-datoms (current-world img) datoms)]
+      {:tx-id  tx-id
+       :datoms (vec datoms)
+       :image  (assoc img
+                      :backend :memory
+                      :tx-log  tx-log
+                      :current cur2
+                      :next-tx (+ tx-id 1))})))
 
 (defn as-of
   "Return the exact immutable world snapshot at `max-tx`. O(1) at live head!"
@@ -124,7 +163,7 @@
     (current-world img)
     (reduce (fn [world entry]
               (if (<= (:tx entry) max-tx)
-                (apply-datoms-to-world world (:datoms entry))
+                (apply-datoms world (:datoms entry))
                 world))
             {}
             (:tx-log img))))
@@ -133,7 +172,7 @@
   "Create an in-memory speculative branch of `img` forked at `base-tx`."
   [img base-tx]
   (let [sub-log (vec (filter (fn [e] (<= (:tx e) base-tx)) (:tx-log img)))
-        w       (reduce (fn [acc ent] (apply-datoms-to-world acc (:datoms ent))) {} sub-log)]
+        w       (reduce (fn [acc ent] (apply-datoms acc (:datoms ent))) {} sub-log)]
     {:backend :memory
      :tx-log  sub-log
      :current w
