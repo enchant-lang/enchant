@@ -73,11 +73,18 @@
   (let [st @STATE]
     (when (and st (:connected? st)
                (or (not (empty? (:pending st))) (= (:synced-tx st) 0)))
-      (let [frame (ec.bytes/term-encode
-                    {:op       :client-sync
-                     :since-tx (:synced-tx st)
-                     :datoms   (:pending st)})]
-        (ec.ws/send-bin! frame)))))
+      (let [to-send (:pending st)
+            since   (:synced-tx st)]
+        (when (not (empty? to-send))
+          (swap! STATE (fn [cur]
+                         (let [inf (into (or (:in-flight cur) []) to-send)
+                               cap (or (:max-pending cur) 1024)
+                               inf2 (if (> (count inf) cap) (subvec inf (- (count inf) cap)) inf)]
+                           (assoc cur :pending [] :in-flight inf2)))))
+        (ec.ws/send-bin! (ec.bytes/term-encode
+                           {:op       :client-sync
+                            :since-tx since
+                            :datoms   to-send}))))))
 
 (defn boot!
   "Boot an isomorphic pure-Enchant reactive app inside `enchant-browser.wasm`.
@@ -213,11 +220,13 @@
                                     (let [txr (img/transact (:image st) datoms)
                                           v2  (step-view-datoms (:view st) datoms)]
                                       (assoc st :image (:image txr) :view v2)))
-                           p0     (if (:ack? msg) [] (:pending st1))
+                           p0     (:pending st1)
+                           inf0   (if (:ack? msg) [] (or (:in-flight st1) []))
                            cap    (or (:max-pending st1) 1024)
                            p2     (if (> (count p0) cap) (subvec p0 (- (count p0) cap)) p0)]
                        (assoc st1
                               :synced-tx (max (:synced-tx st1) server-tx)
+                              :in-flight inf0
                               :pending   p2))))
             (render-and-patch!))
           {:synced-tx server-tx :applied (if fresh? (count datoms) 0)})
@@ -234,7 +243,14 @@
   "WASM entrypoint invoked by `wasm_abi.js` on WebSocket open/close."
   [connected?]
   (when @STATE
-    (swap! STATE assoc :connected? connected?)
+    (swap! STATE (fn [st]
+                   (if connected?
+                     (assoc st :connected? true)
+                     ;; On disconnect, move any unacked :in-flight datoms back into :pending!
+                     (let [requeued (into (vec (or (:in-flight st) [])) (:pending st))
+                           cap      (or (:max-pending st) 1024)
+                           p2       (if (> (count requeued) cap) (subvec requeued (- (count requeued) cap)) requeued)]
+                       (assoc st :connected? false :in-flight [] :pending p2)))))
     (render-and-patch!)
     (when connected?
       (flush-pending!))
