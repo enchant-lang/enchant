@@ -44,3 +44,19 @@ Across 5 cohesive consolidation phases (still *0 external Cargo crates*!), we un
 
 - ~cargo test --bin enchant-native~: *33/33 passed* (0 warnings)
 - ~ec verify --deep --strict~ across all consolidated stdlib modules (~lens~, ~dbsp~, ~dbsp_graph~, ~image~, ~ui/{diff,dom,browser,app,train_board}~, ~simd~, ~gpu/{place,sidecar}~, ~spirv/{asm,compile,nn}~, ~living_workspace~, ~immune~, ~dist~): *0 warnings, 0 concolic witnesses, 22 kernel-checked AARA heap bounds*!
+
+-----
+
+* 5. Full Ecosystem Live Cutover (Zero Silos, Zero `client.js`, Zero `:client-src` Duplication)
+
+Following the initial 5-phase consolidation, we completed the full ecosystem cutover in pure Enchant (0 new lines of Rust!):
+
+- *Unified Live Platform (~ec.ui.{app,browser,dom,diff,router}~, ~ec.image~, ~wasm_abi.js~):*
+  - *Single-Source Auto-Serialization:* Pass live ~:view~, ~:routes~, ~:lenses~, ~:dbsp-plan~, ~:on-event~, ~:client-vars~, or ~:client-files~ directly to ~ec.ui.app/mount!~ (zero duplicated ~:client-src~ strings!).
+  - *Full Application Frame:* Multi-route SSR + 0 ms SPA History API (~ec.ui.router~), strict per-tenant ~:principal~/~:tenant~ image & pubsub isolation, closed ~:intents~ with exact server-denial optimistic rollback & offline-reload deterministic rebase, general ~[e a v]~ entity DBSP (~:dbsp-entity-prefix~), incremental O(|Delta|) WASM WAL (~:meta~ + ~:tx:N~), SVG-namespace-aware keyed DOM patching, and built-in ~ec.ui.oracle~ AST audit at ~GET /__ec/oracle~.
+- *Wave 3–8 & 4-Vertical Cutover:* Re-implemented ~ec.live-dom~, ~ec.gpu-live-dom~ (~ec.ui.gpu-dom~), and ~ec.ui.train-board~ directly onto ~ec.ui.app~ — eliminating all inline ~fetch('/putback')~ scripts and immediately upgrading all 4 ~projects/enchant-verticals/~ apps to Zero-JS WASM + binary ETF WS streaming!
+- *Classic ~live.app~ & Loom Cutover (~ec.ui.live-compat~ + ~compat.ec~ + ~ec.ui.client~):*
+  - Replaced ~295 lines of legacy ~client.js~ / full-HTML JSON WS code in ~compat.ec~ with a 21-line delegation to ~ec.ui.live-compat~ (keyed ~ec.ui.diff~ binary ETF patches over stackless ~epoll~ WS, zero ~client.js~, zero dynamic atom interning, seamless Loom ~#live-root~ shell compatibility).
+  - Added ~ec.ui.client~ — a native / Android / CLI binary-ETF sync peer speaking the exact same protocol as ~enchant-browser.wasm~.
+- *Living Silicon Canvas (~examples/enchant_control_plane_app.ec~):* Cut over to single-source zero-duplication (~:client-vars~ + ~:on-event~ + ~:oracle? true~) and verified live in headless Chromium CDP.
+- *New Cutover Tests (all passing live in Node WASM & real headless Chromium CDP):* ~test/ec/reactive/unified_live_cutover_test.ec~ and ~test/ec/reactive/live_app_wasm_cutover_test.ec~.

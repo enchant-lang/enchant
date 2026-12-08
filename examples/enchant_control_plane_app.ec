@@ -419,85 +419,72 @@
          [:button {:data-ev-click "cmd-mpk-fed"} "Run 3-Shard MPK Federated GPU"]
          [:span {:class "pill"} (if fed (str "FedAvg (" (:scale fed) ", " (:bias fed) ") · 0 raw rows shared") "ready")]]]]]]))
 
-;; Ship the EXACT same pure-Enchant view function directly to `enchant-browser.wasm`!
-(def cp-client-src
-  (str
-    "(ns app.canvas-client (:require [ec.ui.browser :as br]))\n"
-    "(def SAFE-FORMULA " (pr-str SAFE-FORMULA) ")\n"
-    "(def BUGGY-FORMULA " (pr-str BUGGY-FORMULA) ")\n"
-    "(def PRESET-RINGS " (pr-str PRESET-RINGS) ")\n"
-    "(def PRESET-XOR " (pr-str PRESET-XOR) ")\n"
-    "(def PRESET-WAVE " (pr-str PRESET-WAVE) ")\n"
-    (ec.fn/source prob->color) "\n"
-    (ec.fn/source pct-bar) "\n"
-    (ec.fn/source loss-spark-pts) "\n"
-    (ec.fn/source round3) "\n"
-    (ec.fn/source round1) "\n"
-    (ec.fn/source render-canvas-tree) "\n"
-    "(def req-seq (atom 100))\n"
-    "(defn next-id [] (swap! req-seq inc))\n"
-    "(br/boot!\n"
-    "  {:storage-key \"enchant-living-silicon-canvas-v3\"\n"
-    "   :dbsp-plan []\n"
-    "   :lenses {\"learning-rate\" {:entity :nn/cfg :attr :lr :default 0.25\n"
-    "                              :valid? (fn [v] (and (number? v) (>= v 0.01) (<= v 1.5)))}}\n"
-    "   :view render-canvas-tree\n"
-    "   :on-event\n"
-    "   (fn [_kind term raw-val st]\n"
-    "     (let [id    (next-id)\n"
-    "           brush (or (get-in st [:locals :brush]) 1)\n"
-    "           w     (ec.image/current-world (:image st))\n"
-    "           cur-k (keys (or (get w :canvas/pts) {}))]\n"
-    "       (cond\n"
-    "         (= term \"jump-live\")  (do (br/set-as-of! nil) {:locals {:did-time? true}})\n"
-    "         (= term \"brush-0\")    {:locals {:brush 0}}\n"
-    "         (= term \"brush-1\")    {:locals {:brush 1}}\n"
-    "         (ec.str/starts-with? term \"pt:\")\n"
-    "         (let [parts (ec.str/split (ec.str/subs term 3 (count term)) \",\")\n"
-    "               gx    (first (ec.str/parse-int (first parts)))\n"
-    "               gy    (first (ec.str/parse-int (second parts)))\n"
-    "               px    (/ (+ (double gx) 0.5) 16.0)\n"
-    "               py    (/ (+ (double gy) 0.5) 16.0)\n"
-    "               pid   (str \"u\" id)]\n"
-    "           {:locals (if (not (:connected? st)) {:did-offline? true} {})\n"
-    "            :datoms [[:add :canvas/pts pid {:id pid :x px :y py :c brush}]]})\n"
-    "         (= term \"preset-rings\")\n"
-    "         {:locals {:did-train? true}\n"
-    "          :datoms (into (into (mapv (fn [k] [:retract :canvas/pts k]) cur-k)\n"
-    "                              [[:add :nn/metrics :epochs 0] [:add :nn/metrics :loss-hist []]])\n"
-    "                        (conj (mapv (fn [pt] [:add :canvas/pts (:id pt) pt]) PRESET-RINGS)\n"
-    "                              [:add :cmd/req id {:op :train :epochs 500 :id id}]))}\n"
-    "         (= term \"preset-xor\")\n"
-    "         {:locals {:did-train? true}\n"
-    "          :datoms (into (into (mapv (fn [k] [:retract :canvas/pts k]) cur-k)\n"
-    "                              [[:add :nn/metrics :epochs 0] [:add :nn/metrics :loss-hist []]])\n"
-    "                        (conj (mapv (fn [pt] [:add :canvas/pts (:id pt) pt]) PRESET-XOR)\n"
-    "                              [:add :cmd/req id {:op :train :epochs 400 :id id}]))}\n"
-    "         (= term \"preset-wave\")\n"
-    "         {:locals {:did-train? true}\n"
-    "          :datoms (into (into (mapv (fn [k] [:retract :canvas/pts k]) cur-k)\n"
-    "                              [[:add :nn/metrics :epochs 0] [:add :nn/metrics :loss-hist []]])\n"
-    "                        (conj (mapv (fn [pt] [:add :canvas/pts (:id pt) pt]) PRESET-WAVE)\n"
-    "                              [:add :cmd/req id {:op :train :epochs 500 :id id}]))}\n"
-    "         (= term \"preset-clear\")\n"
-    "         {:datoms (into (mapv (fn [k] [:retract :canvas/pts k]) cur-k)\n"
-    "                        [[:add :nn/field :cells (vec (repeat 256 50))]\n"
-    "                         [:add :nn/metrics :epochs 0]\n"
-    "                         [:add :nn/metrics :loss-hist []]])}\n"
-    "         (= term \"width-4\")  {:locals {:did-train? true} :datoms [[:add :nn/cfg :hidden 4]  [:add :cmd/req id {:op :train :epochs 400 :id id}]]}\n"
-    "         (= term \"width-8\")  {:locals {:did-train? true} :datoms [[:add :nn/cfg :hidden 8]  [:add :cmd/req id {:op :train :epochs 400 :id id}]]}\n"
-    "         (= term \"width-12\") {:locals {:did-train? true} :datoms [[:add :nn/cfg :hidden 12] [:add :cmd/req id {:op :train :epochs 400 :id id}]]}\n"
-    "         (= term \"cmd-train-300\") {:locals {:did-train? true} :datoms [[:add :cmd/req id {:op :train :epochs 300 :id id}]]}\n"
-    "         (= term \"cmd-train-600\") {:locals {:did-train? true} :datoms [[:add :cmd/req id {:op :train :epochs 600 :id id}]]}\n"
-    "         (= term \"set-formula\")   {:datoms [[:add :code/formula :src raw-val] [:add :cmd/req id {:op :eval-formula :id id}]]}\n"
-    "         (= term \"preset-bug-formula\")  {:datoms [[:add :code/formula :src BUGGY-FORMULA] [:add :cmd/req id {:op :eval-formula :id id}]]}\n"
-    "         (= term \"preset-safe-formula\") {:datoms [[:add :code/formula :src SAFE-FORMULA]  [:add :cmd/req id {:op :eval-formula :id id}]]}\n"
-    "         (= term \"cmd-eval-formula\")    {:datoms [[:add :cmd/req id {:op :eval-formula :id id}]]}\n"
-    "         (= term \"cmd-auto-fix\")        {:datoms [[:add :cmd/req id {:op :auto-fix :id id}]]}\n"
-    "         (= term \"approve-card\")        {:locals {:did-heal? true} :datoms [[:add :ws/decision \"card-canvas-1\" :approve]]}\n"
-    "         (= term \"reject-card\")         {:datoms [[:add :ws/decision \"card-canvas-1\" :reject]]}\n"
-    "         (= term \"cmd-mpk-fed\")         {:datoms [[:add :cmd/req id {:op :mpk-fed :id id}]]}\n"
-    "         :else {})))})\n"))
+;; Pure-Enchant isomorphic event handler — auto-serialized into `enchant-browser.wasm`
+;; by `ec.ui.app` (ZERO `:client-src` string duplication, 100% `ec verify --deep --strict`!)
+(defn- handle-canvas-event [_kind term raw-val st]
+  (let [id    (+ (or (get-in st [:locals :seq]) 100) 1)
+        brush (or (get-in st [:locals :brush]) 1)
+        w     (ec.image/current-world (:image st))
+        cur-k (keys (or (get w :canvas/pts) {}))]
+    (cond
+      (= term "jump-live")
+      (do (ec.ui.browser/set-as-of! nil) {:locals {:seq id :did-time? true}})
+
+      (= term "brush-0") {:locals {:seq id :brush 0}}
+      (= term "brush-1") {:locals {:seq id :brush 1}}
+
+      (ec.str/starts-with? term "pt:")
+      (let [parts (ec.str/split (ec.str/subs term 3 (count term)) ",")
+            gx    (first (ec.str/parse-int (first parts)))
+            gy    (first (ec.str/parse-int (second parts)))
+            px    (/ (+ (double gx) 0.5) 16.0)
+            py    (/ (+ (double gy) 0.5) 16.0)
+            pid   (str "u" id)]
+        {:locals (if (not (:connected? st)) {:seq id :did-offline? true} {:seq id})
+         :datoms [[:add :canvas/pts pid {:id pid :x px :y py :c brush}]]})
+
+      (= term "preset-rings")
+      {:locals {:seq id :did-train? true}
+       :datoms (into (into (mapv (fn [k] [:retract :canvas/pts k]) cur-k)
+                           [[:add :nn/metrics :epochs 0] [:add :nn/metrics :loss-hist []]])
+                     (conj (mapv (fn [pt] [:add :canvas/pts (:id pt) pt]) PRESET-RINGS)
+                           [:add :cmd/req id {:op :train :epochs 500 :id id}]))}
+
+      (= term "preset-xor")
+      {:locals {:seq id :did-train? true}
+       :datoms (into (into (mapv (fn [k] [:retract :canvas/pts k]) cur-k)
+                           [[:add :nn/metrics :epochs 0] [:add :nn/metrics :loss-hist []]])
+                     (conj (mapv (fn [pt] [:add :canvas/pts (:id pt) pt]) PRESET-XOR)
+                           [:add :cmd/req id {:op :train :epochs 400 :id id}]))}
+
+      (= term "preset-wave")
+      {:locals {:seq id :did-train? true}
+       :datoms (into (into (mapv (fn [k] [:retract :canvas/pts k]) cur-k)
+                           [[:add :nn/metrics :epochs 0] [:add :nn/metrics :loss-hist []]])
+                     (conj (mapv (fn [pt] [:add :canvas/pts (:id pt) pt]) PRESET-WAVE)
+                           [:add :cmd/req id {:op :train :epochs 500 :id id}]))}
+
+      (= term "preset-clear")
+      {:locals {:seq id}
+       :datoms (into (mapv (fn [k] [:retract :canvas/pts k]) cur-k)
+                     [[:add :nn/field :cells (vec (repeat 256 50))]
+                      [:add :nn/metrics :epochs 0]
+                      [:add :nn/metrics :loss-hist []]])}
+
+      (= term "width-4")  {:locals {:seq id :did-train? true} :datoms [[:add :nn/cfg :hidden 4]  [:add :cmd/req id {:op :train :epochs 400 :id id}]]}
+      (= term "width-8")  {:locals {:seq id :did-train? true} :datoms [[:add :nn/cfg :hidden 8]  [:add :cmd/req id {:op :train :epochs 400 :id id}]]}
+      (= term "width-12") {:locals {:seq id :did-train? true} :datoms [[:add :nn/cfg :hidden 12] [:add :cmd/req id {:op :train :epochs 400 :id id}]]}
+      (= term "cmd-train-300") {:locals {:seq id :did-train? true} :datoms [[:add :cmd/req id {:op :train :epochs 300 :id id}]]}
+      (= term "cmd-train-600") {:locals {:seq id :did-train? true} :datoms [[:add :cmd/req id {:op :train :epochs 600 :id id}]]}
+      (= term "set-formula")   {:locals {:seq id} :datoms [[:add :code/formula :src raw-val] [:add :cmd/req id {:op :eval-formula :id id}]]}
+      (= term "preset-bug-formula")  {:locals {:seq id} :datoms [[:add :code/formula :src BUGGY-FORMULA] [:add :cmd/req id {:op :eval-formula :id id}]]}
+      (= term "preset-safe-formula") {:locals {:seq id} :datoms [[:add :code/formula :src SAFE-FORMULA]  [:add :cmd/req id {:op :eval-formula :id id}]]}
+      (= term "cmd-eval-formula")    {:locals {:seq id} :datoms [[:add :cmd/req id {:op :eval-formula :id id}]]}
+      (= term "cmd-auto-fix")        {:locals {:seq id} :datoms [[:add :cmd/req id {:op :auto-fix :id id}]]}
+      (= term "approve-card")        {:locals {:seq id :did-heal? true} :datoms [[:add :ws/decision "card-canvas-1" :approve]]}
+      (= term "reject-card")         {:locals {:seq id} :datoms [[:add :ws/decision "card-canvas-1" :reject]]}
+      (= term "cmd-mpk-fed")         {:locals {:seq id} :datoms [[:add :cmd/req id {:op :mpk-fed :id id}]]}
+      :else {})))
 
 ;; ── Live Server Silicon Engines (GTX 1660 Ti SPIR-V + AVX2 + Hardware MPK) ──
 
@@ -659,10 +646,22 @@
                                [:add :code/formula :verified? true]
                                [:add :code/policy :version 1]]
                               seed-pts)
+           :storage-key "enchant-living-silicon-canvas-v4"
+           :oracle?     true
            :lenses      cp-lenses
            :style       cp-style
            :view        render-canvas-tree
-           :client-src  cp-client-src
+           :on-event    handle-canvas-event
+           :client-vars [[:SAFE-FORMULA SAFE-FORMULA]
+                         [:BUGGY-FORMULA BUGGY-FORMULA]
+                         [:PRESET-RINGS PRESET-RINGS]
+                         [:PRESET-XOR PRESET-XOR]
+                         [:PRESET-WAVE PRESET-WAVE]
+                         [:prob->color prob->color]
+                         [:pct-bar pct-bar]
+                         [:loss-spark-pts loss-spark-pts]
+                         [:round3 round3]
+                         [:round1 round1]]
            :on-cmd      run-cmd!})]
     (println (str "[enchant-living-canvas] LIVE on " (:url app)
                   " | reactor=" (:reactor app) " | store=" store-dir))
