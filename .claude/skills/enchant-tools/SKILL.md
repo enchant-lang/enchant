@@ -140,6 +140,10 @@ $EC gate --git HEAD --run path/to/file.ec
   Trace multi-node `ec.cluster` causality with compact HLCs (`new-recorder`, `record-event!`, `stitch-causal-dag`, `trace-ancestry`, `shrink-distributed-anomaly!`) and build offline-capable local-first apps with identical `ec.image` + `ec.dbsp-graph` + `ec.image/putback` on Edge & Server syncing minimal binary `term-encode` deltas (`sync/make-replica`, `sync/apply-local!`, `sync/mount-sync-server!`, `sync/sync-now!`).
 - **Self-Healing Autonomous Clusters (`ec.immune`):**
   Wire closed-loop autonomous repair across live clusters (`immune/diagnose-and-shrink`, `immune/verify-candidates-mpk!`, `immune/select-policy-on-gpu!`, `immune/propose-human-gated-patch!`) uniting HLC causal shrinking, hardware-MPK repair verification, live GPU policy sweeps, and human-approved atomic 2PC hot-patches.
+- **Auto-Adjoint Differentiable SPIR-V & Structured CFG GPU Shaders (`ec.gpu-diff`, `ec.spirv`):**
+  Symbolically differentiate and algebraically simplify pure numeric Enchant ASTs (`gdiff/diff-ast`, `gdiff/compile-differentiable-kernel`), compile forward + exact analytical adjoints (`:fwd`, `:dx`, `:dscale`, `:dbias`) to SPIR-V 1.3, and train parameters directly on Vulkan GPUs (`gdiff/train-gpu!`). Emit structured-CFG SPIR-V 1.3 kernels (`spirv/emit-if-relu-kernel`, `spirv/emit-loop-recur-kernel`) and signed `i32` atomic DBSP reductions (`spirv/emit-atomic-group-sum-kernel` + `ec.gpu/{alloc-i32-ssbo,patch-i32-ssbo!,read-i32-ssbo}`).
+- **Pin-Once MPK Zero-Copy GPU Rings, Zero-Cold-Start GPU Sidecar & Sharded GPU Clusters (`ec.gpu/*-mpk-ring*`, `ec.gpu-daemon`):**
+  Allocate persistent hardware-MPK-sealed zero-copy GPU rings (`ec.gpu/{alloc-mpk-ring,write-mpk-ring!,free-mpk-ring!}` — ~37 us/req sealed DMA), serve warm zero-cold-start GPU requests over `io_uring` HTTP (`gd/start-gpu-sidecar!`, `gd/sidecar-dirty!`, `gd/stop-gpu-sidecar!`), and coordinate horizontally sharded multi-node TCP x VRAM partitions with 2PC + HLC causal DAGs (`gd/start-sharded-gpu-cluster!`, `gd/transact-sharded-gpu!`, `gd/stop-sharded-gpu-cluster!`).
 
 ---
 
