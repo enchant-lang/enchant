@@ -13,6 +13,9 @@
 ;;   4. Sound GPU memoization keyed by `[tx shader-hash scale bias]` (bounded LRU)
 ;;   5. Batched speculative "what-if" branch evaluation (`speculative-eval!`)
 ;;   6. Validated `ec.image/putback` parameter steering (`steer-params!`)
+;;   7. O(|Delta|) scattered GPU DBSP indirect dispatch (`patch-dirty-indirect!`)
+;;      with pre-compiled dirty shader & reusable dirty-index SSBO (zero per-call
+;;      shader recompile or VRAM alloc/free on the hot path!)
 ;; ============================================================================
 
 (defn- cpu-eval-fallback [xs mode scale bias]
@@ -24,34 +27,38 @@
 
 (defn create-mirror!
   "Create a bitemporal GPU SoA mirror backed by `ec.image` and (when Vulkan is
-   available) lazy `DEVICE_LOCAL` Vulkan SSBOs (`in`, `params`, `out`).
+   available) lazy `DEVICE_LOCAL` Vulkan SSBOs (`in`, `params`, `out`, `dirty`).
    Falls back transparently to CPU execution when no Vulkan GPU is present."
   [init-vec init-scale init-bias]
   (let [n      (count init-vec)
         info   (ec.gpu/info)
         gpu?   (:available info)
         sh-v1  (spirv/emit-ssbo-kernel :affine 64)
+        sh-drt (spirv/emit-dirty-ssbo-kernel 64)
         db0    (img/new-image)
         tx1    (img/transact db0 [[:add :shader/active :mode :affine]
                                   [:add :shader/active :hash (:hash sh-v1)]
                                   [:add :sim/params    :scale init-scale]
                                   [:add :sim/params    :bias  init-bias]])
         ssbos  (if gpu?
-                 {:in     (ec.gpu/alloc-ssbo init-vec)
-                  :params (ec.gpu/alloc-ssbo [init-scale init-bias 0.0 0.0])
-                  :out    (ec.gpu/alloc-ssbo (vec (repeat n 0.0)))}
+                 {:in        (ec.gpu/alloc-ssbo init-vec)
+                  :params    (ec.gpu/alloc-ssbo [init-scale init-bias 0.0 0.0])
+                  :out       (ec.gpu/alloc-ssbo (vec (repeat n 0.0)))
+                  :dirty     (ec.gpu/alloc-u32-ssbo (vec (repeat 256 0)))
+                  :dirty-cap 256}
                  nil)]
-    {:gpu?        gpu?
-     :gpus        (:gpus info)
-     :n           n
-     :ssbos       ssbos
-     :cpu-buf     (atom (vec init-vec))
-     :image       (atom (:image tx1))
-     :shaders     (atom {(:hash sh-v1) sh-v1})
-     :memo        (atom {})
-     :memo-cap    64
-     :dispatches  (atom 0)
-     :memo-hits   (atom 0)}))
+    {:gpu?         gpu?
+     :gpus         (:gpus info)
+     :n            n
+     :ssbos        ssbos
+     :dirty-shader sh-drt
+     :cpu-buf      (atom (vec init-vec))
+     :image        (atom (:image tx1))
+     :shaders      (atom {(:hash sh-v1) sh-v1})
+     :memo         (atom {})
+     :memo-cap     64
+     :dispatches   (atom 0)
+     :memo-hits    (atom 0)}))
 
 (defn register-shader!
   "Compile a pure-Enchant SPIR-V 1.3 SSBO kernel (`:affine` or `:quad`),
@@ -192,16 +199,19 @@
     (let [ss (:ssbos mirror)]
       (ec.gpu/free-ssbo! (:in ss))
       (ec.gpu/free-ssbo! (:params ss))
-      (ec.gpu/free-ssbo! (:out ss))))
+      (ec.gpu/free-ssbo! (:out ss))
+      (when (:dirty ss)
+        (ec.gpu/free-ssbo! (:dirty ss)))))
   (reset! (:memo mirror) {})
   :destroyed)
 
 (defn patch-dirty-indirect!
   "True O(|Delta|) GPU DBSP update for scattered `[index new-val]` pairs:
    1. Patches ONLY the changed 4-byte floats in `DEVICE_LOCAL` VRAM via `ec.gpu/patch-scattered!`
-   2. Uploads the compact dirty-index list to a u32 SSBO (padded to multiple of 64)
+   2. Streams the compact dirty-index list into the pre-allocated dirty u32 SSBO
+      (zero per-call VRAM alloc/free for up to 256 dirty indices!)
    3. Dispatches ONLY `ceil(|Delta| / 64)` workgroups via `ec.gpu/dispatch-indirect!`
-      using `ec.spirv/emit-dirty-ssbo-kernel` — zero full-buffer compute!"
+      using the cached `dirty-shader` — zero full-buffer compute!"
   [mirror pairs]
   (let [cnt     (count pairs)
         txr     (img/transact @(:image mirror) [[:add :sim/dirty :count cnt]])
@@ -223,17 +233,25 @@
                       (if (< (count acc) padded)
                         (recur (conj acc last-i))
                         acc))
-            sh-d    (spirv/emit-dirty-ssbo-kernel 64)
+            sh-d    (or (:dirty-shader mirror) (spirv/emit-dirty-ssbo-kernel 64))
             dma-us  (ec.gpu/patch-scattered! (:in ss) pairs)
             _       (ec.gpu/patch-ssbo! (:params ss) 0 [scale bias])
-            d-buf   (ec.gpu/alloc-u32-ssbo full-id)
-            disp-us (try
-                      (ec.gpu/dispatch-indirect!
-                        (:bytes sh-d)
-                        [(:in ss) (:params ss) (:out ss) d-buf]
-                        groups)
-                      (finally
-                        (ec.gpu/free-ssbo! d-buf)))]
+            reuse?  (and (:dirty ss) (<= padded (or (:dirty-cap ss) 0)))
+            disp-us (if reuse?
+                      (do
+                        (ec.gpu/patch-u32-ssbo! (:dirty ss) 0 full-id)
+                        (ec.gpu/dispatch-indirect!
+                          (:bytes sh-d)
+                          [(:in ss) (:params ss) (:out ss) (:dirty ss)]
+                          groups))
+                      (let [d-buf (ec.gpu/alloc-u32-ssbo full-id)]
+                        (try
+                          (ec.gpu/dispatch-indirect!
+                            (:bytes sh-d)
+                            [(:in ss) (:params ss) (:out ss) d-buf]
+                            groups)
+                          (finally
+                            (ec.gpu/free-ssbo! d-buf)))))]
         (swap! (:dispatches mirror) inc)
         {:tx          (:tx-id txr)
          :dirty-count cnt

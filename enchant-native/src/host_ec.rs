@@ -5585,6 +5585,61 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("evictions"), Value::int(evictions as i64));
             m
         }
+        "ec.gpu/alloc-i32-ssbo" => {
+            let v = args.first().ok_or("ec.gpu/alloc-i32-ssbo expects int vector")?;
+            let items = match v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/alloc-i32-ssbo expects a vector".into()),
+            };
+            let vals: Vec<i32> = items.iter().map(|x| x.as_int().unwrap_or(0) as i32).collect();
+            Value::int(crate::runtime::vulkan_compute::alloc_i32_ssbo(&vals)? as i64)
+        }
+        "ec.gpu/patch-i32-ssbo!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-i32-ssbo! expects handle")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).ok_or("ec.gpu/patch-i32-ssbo! expects offset")? as usize;
+            let v = args.get(2).ok_or("ec.gpu/patch-i32-ssbo! expects int vector")?;
+            let items = match v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/patch-i32-ssbo! expects a vector".into()),
+            };
+            let vals: Vec<i32> = items.iter().map(|x| x.as_int().unwrap_or(0) as i32).collect();
+            Value::float(crate::runtime::vulkan_compute::patch_i32_ssbo(id, off, &vals)?)
+        }
+        "ec.gpu/read-i32-ssbo" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/read-i32-ssbo expects handle")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let cnt = args.get(2).and_then(|v| v.as_int()).ok_or("ec.gpu/read-i32-ssbo expects count")?.max(0) as usize;
+            let vals = crate::runtime::vulkan_compute::read_i32_ssbo(id, off, cnt)?;
+            Value::vec(vals.into_iter().map(|v| Value::int(v as i64)).collect())
+        }
+        "ec.gpu/alloc-mpk-ring" => {
+            let cap = args.first().and_then(|v| v.as_int()).unwrap_or(1024).max(1) as usize;
+            let (id, pkey, hw_mpk) = crate::runtime::vulkan_compute::alloc_mpk_ring(cap)?;
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("id"), Value::int(id as i64));
+            m = m.map_assoc(Value::keyword("pkey"), Value::int(pkey as i64));
+            m = m.map_assoc(Value::keyword("hw-mpk"), Value::bool(hw_mpk));
+            m
+        }
+        "ec.gpu/write-mpk-ring!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/write-mpk-ring! expects ring id")? as u64;
+            let v = args.get(1).ok_or("ec.gpu/write-mpk-ring! expects numeric vector")?;
+            let items = match v.as_heap().map(|h| &h.payload) {
+                Some(HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gpu/write-mpk-ring! expects a vector".into()),
+            };
+            let floats: Vec<f32> = items.iter().map(|x| x.as_float().or_else(|| x.as_int().map(|i| i as f64)).unwrap_or(0.0) as f32).collect();
+            let (dma_us, exact) = crate::runtime::vulkan_compute::write_and_dma_mpk_ring(id, &floats)?;
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("dma-us"), Value::float(dma_us));
+            m = m.map_assoc(Value::keyword("exact-match"), Value::bool(exact));
+            m
+        }
+        "ec.gpu/free-mpk-ring!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/free-mpk-ring! expects ring id")? as u64;
+            crate::runtime::vulkan_compute::free_mpk_ring(id)?;
+            Value::keyword("ok")
+        }
         "ec.gpu/free-ssbo!" => {
             let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/free-ssbo! expects handle")? as u64;
             crate::runtime::vulkan_compute::free_ssbo(id)?;

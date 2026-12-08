@@ -361,6 +361,19 @@ mod linux_vk {
         pipeline: VkPipeline,
     }
 
+    struct MpkPinnedRing {
+        region: crate::runtime::mpk::MpkRealmRegion,
+        imp_buf: VkBuffer,
+        imp_mem: VkDeviceMemory,
+        dst_buf: VkBuffer,
+        dst_mem: VkDeviceMemory,
+        dst_ptr: *mut c_void,
+        page_len: usize,
+        elem_cap: usize,
+        pkey: i32,
+        hw_mpk: bool,
+    }
+
     struct VkEngine {
         _lib: *mut c_void,
         lib_path: String,
@@ -382,6 +395,8 @@ mod linux_vk {
         next_buf_id: u64,
         buffers: HashMap<u64, SsboEntry>,
         pipelines: HashMap<(u64, usize), CachedPipeline>,
+        next_ring_id: u64,
+        mpk_rings: HashMap<u64, MpkPinnedRing>,
     }
 
     unsafe impl Send for VkEngine {}
@@ -616,6 +631,8 @@ mod linux_vk {
                     next_buf_id: 1,
                     buffers: HashMap::new(),
                     pipelines: HashMap::new(),
+                    next_ring_id: 1,
+                    mpk_rings: HashMap::new(),
                 })
             }
         }
@@ -767,6 +784,153 @@ mod linux_vk {
                 (self.fns.free_mem)(self.dev, ent.dev_mem, std::ptr::null());
                 (self.fns.destroy_buf)(self.dev, ent.stg_buf, std::ptr::null());
                 (self.fns.free_mem)(self.dev, ent.stg_mem, std::ptr::null());
+            }
+            Ok(())
+        }
+
+        fn alloc_i32_ssbo(&mut self, data: &[i32]) -> Result<u64, String> {
+            let u32_view: Vec<u32> = data.iter().map(|&v| v as u32).collect();
+            self.alloc_u32_ssbo(&u32_view)
+        }
+
+        fn patch_i32_ssbo(&mut self, id: u64, offset_elems: usize, data: &[i32]) -> Result<f64, String> {
+            let u32_view: Vec<u32> = data.iter().map(|&v| v as u32).collect();
+            self.patch_u32_ssbo(id, offset_elems, &u32_view)
+        }
+
+        fn read_i32_ssbo(&self, id: u64, offset_elems: usize, count: usize) -> Result<Vec<i32>, String> {
+            let ent = self.buffers.get(&id).ok_or_else(|| format!("unknown i32 SSBO {}", id))?;
+            if offset_elems + count > ent.elem_count {
+                return Err("read_i32_ssbo out of bounds".into());
+            }
+            if count == 0 {
+                return Ok(Vec::new());
+            }
+            let byte_off = (offset_elems * 4) as u64;
+            let byte_sz = (count * 4) as u64;
+            self.submit_copy(ent.dev_buf, ent.stg_buf, VkBufferCopy { src_offset: byte_off, dst_offset: byte_off, size: byte_sz })?;
+            let mut out = vec![0i32; count];
+            unsafe {
+                std::ptr::copy_nonoverlapping((ent.stg_ptr as *const i32).add(offset_elems), out.as_mut_ptr(), count);
+            }
+            Ok(out)
+        }
+
+        fn alloc_mpk_ring(&mut self, elem_cap: usize) -> Result<(u64, i32, bool), String> {
+            if !self.has_ext_host {
+                return Err("VK_EXT_external_memory_host not supported".into());
+            }
+            let get_hp = self.get_host_ptr_props.unwrap();
+            let raw_bytes = elem_cap.max(1) * 4;
+            let page_len = ((raw_bytes + 4095) / 4096) * 4096;
+            let mut region = crate::runtime::mpk::MpkRealmRegion::allocate(page_len)?;
+            let pkey_opt = region.pkey_id();
+            let hw_mpk = pkey_opt.is_some();
+            let pkey = pkey_opt.unwrap_or(-1);
+
+            // Pin ONCE into Vulkan while owning realm's PKRU key is open; seals via wrpkru on return!
+            let (imp_buf, imp_mem) = region.with_access(|buf| -> Result<(VkBuffer, VkDeviceMemory), String> {
+                let host_ptr = buf.as_mut_ptr() as *mut c_void;
+                let mut hprops = VkMemoryHostPointerPropertiesEXT {
+                    s_type: VK_STYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
+                    p_next: std::ptr::null_mut(),
+                    memory_type_bits: 0,
+                };
+                if get_hp(self.dev, VK_EXT_MEM_HANDLE_HOST_ALLOC_BIT, host_ptr, &mut hprops) != 0 {
+                    return Err("vkGetMemoryHostPointerPropertiesEXT failed".into());
+                }
+                let ext_bci = VkExternalMemoryBufferCreateInfo {
+                    s_type: VK_STYPE_EXTERNAL_MEMORY_BUFFER_CI,
+                    p_next: std::ptr::null(),
+                    handle_types: VK_EXT_MEM_HANDLE_HOST_ALLOC_BIT,
+                };
+                let mut imp_buf: VkBuffer = 0;
+                if (self.fns.create_buf)(self.dev, &VkBufferCreateInfo {
+                    s_type: VK_STYPE_BUFFER_CI,
+                    p_next: &ext_bci as *const _ as *const c_void,
+                    flags: 0,
+                    size: page_len as u64,
+                    usage: VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    sharing_mode: 0, qf_cnt: 0, p_qfs: std::ptr::null(),
+                }, std::ptr::null(), &mut imp_buf) != 0 {
+                    return Err("vkCreateBuffer mpk ring failed".into());
+                }
+                let mut req = VkMemoryRequirements::default();
+                (self.fns.get_buf_req)(self.dev, imp_buf, &mut req);
+                let usable = req.memory_type_bits & hprops.memory_type_bits;
+                let mt = (0..self.mem_props.memory_type_count)
+                    .find(|&i| (usable & (1 << i)) != 0)
+                    .ok_or("no matching mpk ring memory type")?;
+                let imp_info = VkImportMemoryHostPointerInfoEXT {
+                    s_type: VK_STYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+                    p_next: std::ptr::null(),
+                    handle_type: VK_EXT_MEM_HANDLE_HOST_ALLOC_BIT,
+                    p_host_pointer: host_ptr,
+                };
+                let mut imp_mem: VkDeviceMemory = 0;
+                if (self.fns.alloc_mem)(self.dev, &VkMemoryAllocateInfo {
+                    s_type: VK_STYPE_MEM_ALLOC_INFO,
+                    p_next: &imp_info as *const _ as *const c_void,
+                    allocation_size: req.size,
+                    memory_type_index: mt,
+                }, std::ptr::null(), &mut imp_mem) != 0 {
+                    (self.fns.destroy_buf)(self.dev, imp_buf, std::ptr::null());
+                    return Err("vkAllocateMemory mpk ring failed".into());
+                }
+                (self.fns.bind_buf)(self.dev, imp_buf, imp_mem, 0);
+                Ok((imp_buf, imp_mem))
+            })?;
+
+            let host_flags = VK_MEM_PROP_HOST_VISIBLE_BIT | VK_MEM_PROP_HOST_COHERENT_BIT;
+            let (dst_buf, dst_mem) = self.create_raw_buf(page_len as u64, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host_flags)?;
+            let mut dst_ptr: *mut c_void = std::ptr::null_mut();
+            if (self.fns.map_mem)(self.dev, dst_mem, 0, page_len as u64, 0, &mut dst_ptr) != 0 {
+                return Err("vkMapMemory mpk ring dst failed".into());
+            }
+            let id = self.next_ring_id;
+            self.next_ring_id += 1;
+            self.mpk_rings.insert(id, MpkPinnedRing {
+                region, imp_buf, imp_mem, dst_buf, dst_mem, dst_ptr, page_len, elem_cap, pkey, hw_mpk,
+            });
+            Ok((id, pkey, hw_mpk))
+        }
+
+        fn write_and_dma_mpk_ring(&mut self, id: u64, data: &[f32]) -> Result<(f64, bool), String> {
+            let (imp_buf, dst_buf, dst_ptr, copy_bytes) = {
+                let r = self.mpk_rings.get_mut(&id).ok_or_else(|| format!("unknown mpk ring {}", id))?;
+                if data.len() > r.elem_cap {
+                    return Err("write_and_dma_mpk_ring out of bounds".into());
+                }
+                // Unseal ONLY this tenant ring (~7.8 ns), write payload, IMMEDIATELY re-seal!
+                r.region.with_access(|buf| {
+                    if !data.is_empty() {
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, buf.as_mut_ptr(), data.len() * 4);
+                        }
+                    }
+                });
+                (r.imp_buf, r.dst_buf, r.dst_ptr, (data.len().max(1) * 4) as u64)
+            };
+            // Ring is NOW CPU-PKRU-SEALED! Zero-copy GPU DMA with ZERO vkAllocateMemory!
+            let dma_us = self.submit_copy(imp_buf, dst_buf, VkBufferCopy { src_offset: 0, dst_offset: 0, size: copy_bytes })?;
+            let exact = unsafe {
+                let got = std::slice::from_raw_parts(dst_ptr as *const f32, data.len());
+                got.iter().zip(data.iter()).all(|(a, b)| (a - b).abs() < 1e-5)
+            };
+            Ok((dma_us, exact))
+        }
+
+        fn free_mpk_ring(&mut self, id: u64) -> Result<(), String> {
+            if let Some(r) = self.mpk_rings.remove(&id) {
+                (self.fns.unmap_mem)(self.dev, r.dst_mem);
+                (self.fns.destroy_buf)(self.dev, r.imp_buf, std::ptr::null());
+                (self.fns.free_mem)(self.dev, r.imp_mem, std::ptr::null());
+                (self.fns.destroy_buf)(self.dev, r.dst_buf, std::ptr::null());
+                (self.fns.free_mem)(self.dev, r.dst_mem, std::ptr::null());
+                let _ = r.page_len;
+                let _ = r.pkey;
+                let _ = r.hw_mpk;
+                drop(r.region);
             }
             Ok(())
         }
@@ -1218,6 +1382,24 @@ mod linux_vk {
     pub fn alloc_u32_ssbo(data: &[u32]) -> Result<u64, String> {
         with_engine(|eng| eng.alloc_u32_ssbo(data))
     }
+    pub fn alloc_i32_ssbo(data: &[i32]) -> Result<u64, String> {
+        with_engine(|eng| eng.alloc_i32_ssbo(data))
+    }
+    pub fn patch_i32_ssbo(id: u64, offset_elems: usize, data: &[i32]) -> Result<f64, String> {
+        with_engine(|eng| eng.patch_i32_ssbo(id, offset_elems, data))
+    }
+    pub fn read_i32_ssbo(id: u64, offset_elems: usize, count: usize) -> Result<Vec<i32>, String> {
+        with_engine(|eng| eng.read_i32_ssbo(id, offset_elems, count))
+    }
+    pub fn alloc_mpk_ring(elem_cap: usize) -> Result<(u64, i32, bool), String> {
+        with_engine(|eng| eng.alloc_mpk_ring(elem_cap))
+    }
+    pub fn write_and_dma_mpk_ring(id: u64, data: &[f32]) -> Result<(f64, bool), String> {
+        with_engine(|eng| eng.write_and_dma_mpk_ring(id, data))
+    }
+    pub fn free_mpk_ring(id: u64) -> Result<(), String> {
+        with_engine(|eng| eng.free_mpk_ring(id))
+    }
     pub fn patch_u32_ssbo(id: u64, offset_elems: usize, data: &[u32]) -> Result<f64, String> {
         with_engine(|eng| eng.patch_u32_ssbo(id, offset_elems, data))
     }
@@ -1358,4 +1540,46 @@ pub fn mpk_zero_copy_gpu_dma(data: &[f32]) -> Result<MpkGpuDmaReport, String> {
             reason: "unsupported platform".into(),
         })
     }
+}
+
+pub fn alloc_i32_ssbo(data: &[i32]) -> Result<u64, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::alloc_i32_ssbo(data) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = data; Err("Vulkan compute unavailable".into()) }
+}
+
+pub fn patch_i32_ssbo(id: u64, offset_elems: usize, data: &[i32]) -> Result<f64, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::patch_i32_ssbo(id, offset_elems, data) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = (id, offset_elems, data); Err("Vulkan compute unavailable".into()) }
+}
+
+pub fn read_i32_ssbo(id: u64, offset_elems: usize, count: usize) -> Result<Vec<i32>, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::read_i32_ssbo(id, offset_elems, count) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = (id, offset_elems, count); Err("Vulkan compute unavailable".into()) }
+}
+
+pub fn alloc_mpk_ring(elem_cap: usize) -> Result<(u64, i32, bool), String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::alloc_mpk_ring(elem_cap) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = elem_cap; Err("Vulkan MPK ring unavailable".into()) }
+}
+
+pub fn write_and_dma_mpk_ring(id: u64, data: &[f32]) -> Result<(f64, bool), String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::write_and_dma_mpk_ring(id, data) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = (id, data); Err("Vulkan MPK ring unavailable".into()) }
+}
+
+pub fn free_mpk_ring(id: u64) -> Result<(), String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::free_mpk_ring(id) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = id; Ok(()) }
 }

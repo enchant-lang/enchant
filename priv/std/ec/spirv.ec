@@ -468,3 +468,174 @@
       :byte-len   (* 4 (count words))
       :hash       (ec.crypto/sha256 bytes)
       :bound      bound})))
+
+(defn emit-atomic-group-sum-kernel
+  "Emit an executable SPIR-V 1.3 `OpAtomicIAdd` GPU DBSP incremental group-sum
+   shader (Binding 0 = delta_groups u32[], Binding 1 = delta_amounts i32[],
+   Binding 2 = persistent VRAM group_totals i32[])."
+  ([] (emit-atomic-group-sum-kernel 64))
+  ([local-x]
+   (let [op1 (fn [opcode args]
+               (into [(+ (* (+ 1 (count args)) 65536) opcode)] args))
+         id-void 1 id-fn-t 2 id-u32 3 id-i32 4 id-v3u 5
+         id-pin-v3u 6 id-pin-u32 7
+         id-arr-u32 8  id-ssbo-u32 9  id-psb-u32-st 10 id-psb-u32 11
+         id-arr-i32 12 id-ssbo-i32 13 id-psb-i32-st 14 id-psb-i32 15
+         id-c0 16 id-c1 17
+         id-gid-var 18 id-grp-var 19 id-amt-var 20 id-tot-var 21
+         id-main 22 id-entry 23
+         id-p-gidx 24 id-gidx 25 id-p-grp 26 id-grp 27 id-p-amt 28 id-amt 29
+         id-p-tot 30 id-old 31
+         bound 32
+         header [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
+         words
+         (vec
+           (concat
+             header
+             (op1 17 [1]) (op1 14 [0 1])
+             (op1 15 [5 id-main 0x6E69616D 0 id-gid-var])
+             (op1 16 [id-main 17 local-x 1 1])
+             (op1 71 [id-gid-var 11 28])
+             (op1 71 [id-arr-u32 6 4]) (op1 72 [id-ssbo-u32 0 35 0]) (op1 71 [id-ssbo-u32 2])
+             (op1 71 [id-arr-i32 6 4]) (op1 72 [id-ssbo-i32 0 35 0]) (op1 71 [id-ssbo-i32 2])
+             (op1 71 [id-grp-var 34 0]) (op1 71 [id-grp-var 33 0])
+             (op1 71 [id-amt-var 34 0]) (op1 71 [id-amt-var 33 1])
+             (op1 71 [id-tot-var 34 0]) (op1 71 [id-tot-var 33 2])
+             (op1 19 [id-void]) (op1 33 [id-fn-t id-void])
+             (op1 21 [id-u32 32 0]) (op1 21 [id-i32 32 1])
+             (op1 23 [id-v3u id-u32 3])
+             (op1 32 [id-pin-v3u 1 id-v3u]) (op1 32 [id-pin-u32 1 id-u32])
+             (op1 29 [id-arr-u32 id-u32]) (op1 30 [id-ssbo-u32 id-arr-u32])
+             (op1 32 [id-psb-u32-st 12 id-ssbo-u32]) (op1 32 [id-psb-u32 12 id-u32])
+             (op1 29 [id-arr-i32 id-i32]) (op1 30 [id-ssbo-i32 id-arr-i32])
+             (op1 32 [id-psb-i32-st 12 id-ssbo-i32]) (op1 32 [id-psb-i32 12 id-i32])
+             (op1 43 [id-u32 id-c0 0]) (op1 43 [id-u32 id-c1 1])
+             (op1 59 [id-pin-v3u    id-gid-var 1])
+             (op1 59 [id-psb-u32-st id-grp-var 12])
+             (op1 59 [id-psb-i32-st id-amt-var 12])
+             (op1 59 [id-psb-i32-st id-tot-var 12])
+             (op1 54 [id-void id-main 0 id-fn-t])
+             (op1 248 [id-entry])
+             (op1 65 [id-pin-u32 id-p-gidx id-gid-var id-c0]) (op1 61 [id-u32 id-gidx id-p-gidx])
+             (op1 65 [id-psb-u32 id-p-grp  id-grp-var id-c0 id-gidx]) (op1 61 [id-u32 id-grp id-p-grp])
+             (op1 65 [id-psb-i32 id-p-amt  id-amt-var id-c0 id-gidx]) (op1 61 [id-i32 id-amt id-p-amt])
+             (op1 65 [id-psb-i32 id-p-tot  id-tot-var id-c0 id-grp])
+             (op1 234 [id-i32 id-old id-p-tot id-c1 id-c0 id-amt])
+             (op1 253 []) (op1 56 [])))
+         bytes (words->le-bytes words)]
+     {:mode :atomic-group-sum :local-x local-x :words words :bytes bytes
+      :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound})))
+
+(defn emit-if-relu-kernel
+  "Emit a structured-CFG (`OpSelectionMerge` + `OpPhi`) SPIR-V 1.3 GLCompute
+   shader: `(if (> x 0.0) (* x scale) bias)`."
+  ([] (emit-if-relu-kernel 64))
+  ([local-x]
+   (let [op1 (fn [opcode args]
+               (into [(+ (* (+ 1 (count args)) 65536) opcode)] args))
+         id-void 1 id-fn-t 2 id-bool 3 id-u32 4 id-f32 5 id-v3u 6
+         id-pin-v3u 7 id-pin-u32 8 id-arr-f32 9 id-ssbo-st 10 id-psb-st 11 id-psb-f32 12
+         id-c0 13 id-c1 14 id-f0 15
+         id-gid-var 16 id-in-var 17 id-par-var 18 id-out-var 19
+         id-main 20 id-entry 21 id-then 22 id-else 23 id-merge 24
+         id-p-gidx 25 id-gidx 26 id-p-in 27 id-x 28 id-p-sc 29 id-sc 30 id-p-bi 31 id-bi 32
+         id-cond 33 id-tval 34 id-res 35 id-p-out 36
+         bound 37
+         header [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
+         words
+         (vec
+           (concat
+             header
+             (op1 17 [1]) (op1 14 [0 1])
+             (op1 15 [5 id-main 0x6E69616D 0 id-gid-var])
+             (op1 16 [id-main 17 local-x 1 1])
+             (op1 71 [id-gid-var 11 28]) (op1 71 [id-arr-f32 6 4])
+             (op1 72 [id-ssbo-st 0 35 0]) (op1 71 [id-ssbo-st 2])
+             (op1 71 [id-in-var  34 0]) (op1 71 [id-in-var  33 0])
+             (op1 71 [id-par-var 34 0]) (op1 71 [id-par-var 33 1])
+             (op1 71 [id-out-var 34 0]) (op1 71 [id-out-var 33 2])
+             (op1 19 [id-void]) (op1 33 [id-fn-t id-void]) (op1 20 [id-bool])
+             (op1 21 [id-u32 32 0]) (op1 22 [id-f32 32]) (op1 23 [id-v3u id-u32 3])
+             (op1 32 [id-pin-v3u 1 id-v3u]) (op1 32 [id-pin-u32 1 id-u32])
+             (op1 29 [id-arr-f32 id-f32]) (op1 30 [id-ssbo-st id-arr-f32])
+             (op1 32 [id-psb-st 12 id-ssbo-st]) (op1 32 [id-psb-f32 12 id-f32])
+             (op1 43 [id-u32 id-c0 0]) (op1 43 [id-u32 id-c1 1]) (op1 43 [id-f32 id-f0 0])
+             (op1 59 [id-pin-v3u id-gid-var 1])
+             (op1 59 [id-psb-st id-in-var 12]) (op1 59 [id-psb-st id-par-var 12]) (op1 59 [id-psb-st id-out-var 12])
+             (op1 54 [id-void id-main 0 id-fn-t])
+             (op1 248 [id-entry])
+             (op1 65 [id-pin-u32 id-p-gidx id-gid-var id-c0]) (op1 61 [id-u32 id-gidx id-p-gidx])
+             (op1 65 [id-psb-f32 id-p-in   id-in-var  id-c0 id-gidx]) (op1 61 [id-f32 id-x id-p-in])
+             (op1 65 [id-psb-f32 id-p-sc   id-par-var id-c0 id-c0])   (op1 61 [id-f32 id-sc id-p-sc])
+             (op1 65 [id-psb-f32 id-p-bi   id-par-var id-c0 id-c1])   (op1 61 [id-f32 id-bi id-p-bi])
+             (op1 186 [id-bool id-cond id-x id-f0])
+             (op1 247 [id-merge 0]) (op1 250 [id-cond id-then id-else])
+             (op1 248 [id-then]) (op1 133 [id-f32 id-tval id-x id-sc]) (op1 249 [id-merge])
+             (op1 248 [id-else]) (op1 249 [id-merge])
+             (op1 248 [id-merge])
+             (op1 245 [id-f32 id-res id-tval id-then id-bi id-else])
+             (op1 65 [id-psb-f32 id-p-out id-out-var id-c0 id-gidx]) (op1 62 [id-p-out id-res])
+             (op1 253 []) (op1 56 [])))
+         bytes (words->le-bytes words)]
+     {:mode :if-relu :local-x local-x :words words :bytes bytes
+      :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound})))
+
+(defn emit-loop-recur-kernel
+  "Emit a structured-CFG (`OpLoopMerge` + `OpPhi`) SPIR-V 1.3 GLCompute shader:
+   `(loop [i 0 acc x] (if (< i iters) (recur (+ i 1) (+ (* acc scale) bias)) acc))`."
+  ([iters] (emit-loop-recur-kernel iters 64))
+  ([iters local-x]
+   (let [op1 (fn [opcode args]
+               (into [(+ (* (+ 1 (count args)) 65536) opcode)] args))
+         id-void 1 id-fn-t 2 id-bool 3 id-u32 4 id-f32 5 id-v3u 6
+         id-pin-v3u 7 id-pin-u32 8 id-arr-f32 9 id-ssbo-st 10 id-psb-st 11 id-psb-f32 12
+         id-c0 13 id-c1 14 id-citers 15
+         id-gid-var 16 id-in-var 17 id-par-var 18 id-out-var 19
+         id-main 20 id-entry 21 id-header 22 id-body 23 id-cont 24 id-exit 25
+         id-p-gidx 26 id-gidx 27 id-p-in 28 id-x 29 id-p-sc 30 id-sc 31 id-p-bi 32 id-bi 33
+         id-i 34 id-acc 35 id-lt 36 id-prod 37 id-acc-next 38 id-i-next 39 id-p-out 40
+         bound 41
+         header [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
+         words
+         (vec
+           (concat
+             header
+             (op1 17 [1]) (op1 14 [0 1])
+             (op1 15 [5 id-main 0x6E69616D 0 id-gid-var])
+             (op1 16 [id-main 17 local-x 1 1])
+             (op1 71 [id-gid-var 11 28]) (op1 71 [id-arr-f32 6 4])
+             (op1 72 [id-ssbo-st 0 35 0]) (op1 71 [id-ssbo-st 2])
+             (op1 71 [id-in-var  34 0]) (op1 71 [id-in-var  33 0])
+             (op1 71 [id-par-var 34 0]) (op1 71 [id-par-var 33 1])
+             (op1 71 [id-out-var 34 0]) (op1 71 [id-out-var 33 2])
+             (op1 19 [id-void]) (op1 33 [id-fn-t id-void]) (op1 20 [id-bool])
+             (op1 21 [id-u32 32 0]) (op1 22 [id-f32 32]) (op1 23 [id-v3u id-u32 3])
+             (op1 32 [id-pin-v3u 1 id-v3u]) (op1 32 [id-pin-u32 1 id-u32])
+             (op1 29 [id-arr-f32 id-f32]) (op1 30 [id-ssbo-st id-arr-f32])
+             (op1 32 [id-psb-st 12 id-ssbo-st]) (op1 32 [id-psb-f32 12 id-f32])
+             (op1 43 [id-u32 id-c0 0]) (op1 43 [id-u32 id-c1 1]) (op1 43 [id-u32 id-citers iters])
+             (op1 59 [id-pin-v3u id-gid-var 1])
+             (op1 59 [id-psb-st id-in-var 12]) (op1 59 [id-psb-st id-par-var 12]) (op1 59 [id-psb-st id-out-var 12])
+             (op1 54 [id-void id-main 0 id-fn-t])
+             (op1 248 [id-entry])
+             (op1 65 [id-pin-u32 id-p-gidx id-gid-var id-c0]) (op1 61 [id-u32 id-gidx id-p-gidx])
+             (op1 65 [id-psb-f32 id-p-in   id-in-var  id-c0 id-gidx]) (op1 61 [id-f32 id-x id-p-in])
+             (op1 65 [id-psb-f32 id-p-sc   id-par-var id-c0 id-c0])   (op1 61 [id-f32 id-sc id-p-sc])
+             (op1 65 [id-psb-f32 id-p-bi   id-par-var id-c0 id-c1])   (op1 61 [id-f32 id-bi id-p-bi])
+             (op1 249 [id-header])
+             (op1 248 [id-header])
+             (op1 245 [id-u32 id-i id-c0 id-entry id-i-next id-cont])
+             (op1 245 [id-f32 id-acc id-x id-entry id-acc-next id-cont])
+             (op1 176 [id-bool id-lt id-i id-citers])
+             (op1 246 [id-exit id-cont 0]) (op1 250 [id-lt id-body id-exit])
+             (op1 248 [id-body])
+             (op1 133 [id-f32 id-prod id-acc id-sc]) (op1 129 [id-f32 id-acc-next id-prod id-bi])
+             (op1 249 [id-cont])
+             (op1 248 [id-cont])
+             (op1 128 [id-u32 id-i-next id-i id-c1]) (op1 249 [id-header])
+             (op1 248 [id-exit])
+             (op1 65 [id-psb-f32 id-p-out id-out-var id-c0 id-gidx]) (op1 62 [id-p-out id-acc])
+             (op1 253 []) (op1 56 [])))
+         bytes (words->le-bytes words)]
+     {:mode :loop-recur :iters iters :local-x local-x :words words :bytes bytes
+      :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound})))
