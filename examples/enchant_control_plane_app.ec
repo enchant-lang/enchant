@@ -96,15 +96,15 @@
     (str (min 100 (max 3 p)) "%")))
 
 (defn- curve-points [scale bias]
-  (ec.str/join
-    " "
-    (mapv (fn [i]
+  (reduce (fn [acc i]
             (let [x  (/ (double i) 12.0)
                   y  (+ (* (+ (* x x) (* x 2.0)) (double scale)) (double bias))
                   px (int (+ 6.0 (* x 208.0)))
-                  py (int (- 92.0 (* (min 12.0 (max 0.0 y)) 7.2)))]
-              (str px "," py)))
-          (range 13))))
+                  py (int (- 92.0 (* (min 12.0 (max 0.0 y)) 7.2)))
+                  pt (str px "," py)]
+              (if (= acc "") pt (str acc " " pt))))
+          ""
+          (range 13)))
 
 (defn render-cp-tree [ctx]
   (let [w       (:world ctx)
