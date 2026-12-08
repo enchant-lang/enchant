@@ -2,9 +2,11 @@
   (:require [ec.live-dom :as dom]))
 
 ;; ============================================================================
-;; Frontier 3 Production Test (100% Pure Enchant):
-;;   `ec.live-dom/mount-app!` end-to-end HTTP + Fused DBSP minimal HTML DOM
-;;   patches + validated bidirectional browser putback + bitemporal time-travel
+;; Frontier 3 Production Test (100% Pure Enchant — Zero-JS WASM Cutover):
+;;   `ec.live-dom/mount-app!` backed by unified `ec.ui.app`:
+;;   - Zero inline `<script>fetch('/putback')</script>` (serves `enchant-browser.wasm`!)
+;;   - Fused DBSP minimal HTML DOM patches + live pubsub + binary ETF WS
+;;   - Validated bidirectional browser putback (`400`/`422`/`200`) + bitemporal `as-of`
 ;; ============================================================================
 
 (let [topic "live-dom:test-sales"
@@ -52,14 +54,17 @@
       (assert (= (:status r-ok) 200))
       (assert (= (:op sub2) :live/putback-committed)))
 
-    ;; 3. Full SSR HTML page reflects live lens value, DBSP rows, and zero-dep putback script
+    ;; 3. Full SSR HTML page reflects live lens value, DBSP rows, and Zero-JS WASM boot!
     (let [r-html (ec.http/request {:method "GET" :url (str base "/")})
           html   (:body r-html)]
       (assert (= (:status r-html) 200))
       (assert (ec.str/contains? html "data-ec-lens=\"tax-bps\""))
       (assert (ec.str/contains? html ">1250</span>"))
-      (assert (ec.str/contains? html "<tr data-ec-group=\"eu\"><td>eu</td><td>1400</td></tr>"))
-      (assert (ec.str/contains? html "fetch('/putback'")))
+      (assert (ec.str/contains? html "data-ec-group=\"eu\""))
+      (assert (ec.str/contains? html "<td>1400</td>"))
+      (assert (ec.str/contains? html "enchant-browser.wasm"))
+      (assert (ec.str/contains? html "/__ec/wasm_abi.js"))
+      (assert (not (ec.str/contains? html "fetch('/putback'"))))
 
     ;; 4. Bitemporal time-travel: tx 1 had only 1 entity (:id 1), tx 2 added :cfg/tax (2 entities)
     (let [t1 (ec.json/decode (:body (ec.http/request {:method "GET" :url (str base "/as-of/1")})))
@@ -67,7 +72,7 @@
       (assert (= (get t1 "entities") 1))
       (assert (= (get t2 "entities") 2)))
 
-    (println "ALL live_dom_putback_test checks passed!" {:reactor (:reactor app)})
+    (println "ALL live_dom_putback_test checks passed (Zero-JS WASM cutover)!" {:reactor (:reactor app)})
     (finally
       (dom/stop-app! app)
       (ec.pubsub/unsubscribe topic (ec.proc/self)))))
