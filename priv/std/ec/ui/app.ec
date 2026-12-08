@@ -40,7 +40,15 @@
           datoms))
 
 (defn- build-browser-bundle [client-src]
-  (str "(ns binary)\n(defn split [s sep & _] (ec.str/split s sep))\n(ns user)\n(defmacro declare [& names] nil)\n(defmacro defonce [nm expr] (list 'def nm expr))\n(defn double [x] (* 1.0 x))\n\n"
+  (str "(ns binary)\n(defn split [s sep & _] (ec.str/split s sep))\n"
+       "(ns BeamLisp.Record)\n(defn record? [_] false)\n"
+       "(ns BeamLisp.Ns.Rt)\n(defn key_del [m k] (if (map? m) (reduce (fn [acc pair] (if (= (first pair) k) acc (assoc acc (first pair) (second pair)))) {} (vec m)) m))\n"
+       "(ns core)\n(defmacro declare [& names] nil)\n(defmacro defonce [nm expr] (list 'def nm expr))\n"
+       "(defn double [x] (* 1.0 x))\n(defn repeat [n x] (mapv (fn [_] x) (range n)))\n"
+       "(defn sorted-map? [_] false)\n(defn sorted-set? [_] false)\n(defn sorted? [_] false)\n"
+       "(defn dissoc ([m] m) ([m k] (BeamLisp.Ns.Rt/key_del m k)) ([m k & ks] (reduce (fn [acc x] (BeamLisp.Ns.Rt/key_del acc x)) (BeamLisp.Ns.Rt/key_del m k) ks)))\n"
+       "(defn name [x] (let [s (str x) s2 (if (and (> (count s) 0) (= (ec.str/subs s 0 1) \":\")) (ec.str/subs s 1 (count s)) s) parts (ec.str/split s2 \"/\")] (if (> (count parts) 1) (second parts) s2)))\n"
+       "(ns user)\n\n"
        (read-text-safe "priv/std/ec/lens.ec") "\n\n"
        (read-text-safe "priv/std/ec/dbsp.ec") "\n\n"
        (read-text-safe "priv/std/ec/image.ec") "\n\n"

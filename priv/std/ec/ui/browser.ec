@@ -72,15 +72,15 @@
 (defn- flush-pending! []
   (let [st @STATE]
     (when (and st (:connected? st)
+               (empty? (or (:in-flight st) []))
                (or (not (empty? (:pending st))) (= (:synced-tx st) 0)))
       (let [to-send (:pending st)
             since   (:synced-tx st)]
         (when (not (empty? to-send))
           (swap! STATE (fn [cur]
-                         (let [inf (into (or (:in-flight cur) []) to-send)
-                               cap (or (:max-pending cur) 1024)
-                               inf2 (if (> (count inf) cap) (subvec inf (- (count inf) cap)) inf)]
-                           (assoc cur :pending [] :in-flight inf2)))))
+                         (let [cap (or (:max-pending cur) 1024)
+                               inf (if (> (count to-send) cap) (subvec to-send (- (count to-send) cap)) to-send)]
+                           (assoc cur :pending [] :in-flight inf)))))
         (ec.ws/send-bin! (ec.bytes/term-encode
                            {:op       :client-sync
                             :since-tx since
@@ -229,12 +229,16 @@
                               :in-flight inf0
                               :pending   p2))))
             (render-and-patch!))
+          (when (and (:ack? msg) (not (empty? (:pending @STATE))))
+            (flush-pending!))
           {:synced-tx server-tx :applied (if fresh? (count datoms) 0)})
 
         (= op :denied)
         (do
-          (swap! STATE assoc :status {:ok false :error (:why msg)})
+          (swap! STATE assoc :in-flight [] :status {:ok false :error (:why msg)})
           (render-and-patch!)
+          (when (not (empty? (:pending @STATE)))
+            (flush-pending!))
           msg)
 
         :else :ignored))))

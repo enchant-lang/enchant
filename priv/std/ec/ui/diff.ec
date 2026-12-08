@@ -43,6 +43,12 @@
     (let [a (attrs-of n)]
       (or (:key a) (:data-key a)))))
 
+(defn- attr-name [k]
+  (let [s (str k)]
+    (if (and (> (count s) 0) (= (ec.str/subs s 0 1) ":"))
+      (ec.str/subs s 1 (count s))
+      s)))
+
 (defn- diff-attrs [path old-a new-a]
   (let [ops1 (reduce (fn [acc pair]
                        (let [k (first pair)
@@ -51,14 +57,14 @@
                            acc
                            (if (= (get old-a k) v)
                              acc
-                             (conj acc [:set-attr path (name k) (str v)])))))
+                             (conj acc [:set-attr path (attr-name k) (str v)])))))
                      []
                      (vec new-a))]
     (reduce (fn [acc pair]
               (let [k (first pair)]
                 (if (or (= k :key) (= k :ec/memo) (= k :live/memo) (contains? new-a k))
                   acc
-                  (conj acc [:remove-attr path (name k)]))))
+                  (conj acc [:remove-attr path (attr-name k)]))))
             ops1
             (vec old-a))))
 

@@ -49,7 +49,7 @@
         }
         const el = walkPath(path);
         if (!el) return;
-        if (op === 1) el.textContent = a;
+        if (op === 1) { el.textContent = a; if (el.tagName === "TEXTAREA" && document.activeElement !== el) el.value = a; }
         else if (op === 2 && el.setAttribute) { el.setAttribute(a, b); if (a === "value" && "value" in el && document.activeElement !== el) el.value = b; }
         else if (op === 3 && el.removeAttribute) el.removeAttribute(a);
         else if (op === 4 && el.parentNode) { const f = parseFrag(a); if (f) el.parentNode.replaceChild(f, el); }
