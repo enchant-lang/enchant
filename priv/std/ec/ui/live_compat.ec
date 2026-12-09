@@ -26,8 +26,40 @@
   "(ns app.live-client (:require [ec.ui.browser :as br]))
    (br/boot! {:mode :server-diff})")
 
+(defn- resolve-priv-asset [rel-path]
+  (let [strip-priv (if (ec.str/starts-with? rel-path "priv/")
+                     (ec.str/subs rel-path 5 (count rel-path))
+                     rel-path)
+        env-priv   (ec.sys/env "ENCHANT_PRIV_DIR")
+        core-p     (ec.sys/env "ENCHANT_CORE")
+        compat-p   (ec.sys/env "ENCHANT_COMPAT_EC")
+        lp-cands   (reduce
+                     (fn [acc lp]
+                       (cond
+                         (ec.str/ends-with? lp "/priv/std")  (conj acc (str (ec.path/dirname lp) "/" strip-priv))
+                         (ec.str/ends-with? lp "/priv/lib")  (conj acc (str (ec.path/dirname lp) "/" strip-priv))
+                         (ec.str/ends-with? lp "/priv/boot") (conj acc (str (ec.path/dirname lp) "/" strip-priv))
+                         (ec.str/ends-with? lp "/priv")      (conj acc (str lp "/" strip-priv))
+                         :else acc))
+                     []
+                     (or (ec.sys/load-paths) []))
+        c0         [rel-path]
+        c1         (if (and (string? env-priv) (not= env-priv ""))
+                     (conj c0 (str env-priv "/" strip-priv))
+                     c0)
+        c2         (if (and (string? core-p) (ec.str/contains? core-p "/priv/"))
+                     (conj c1 (str (ec.str/subs core-p 0 (ec.str/index-of core-p "/priv/")) "/" rel-path))
+                     c1)
+        c3         (if (and (string? compat-p) (ec.str/contains? compat-p "/priv/"))
+                     (conj c2 (str (ec.str/subs compat-p 0 (ec.str/index-of compat-p "/priv/")) "/" rel-path))
+                     c2)
+        cands      (reduce conj c3 lp-cands)]
+    (some (fn [cand] (when (and (string? cand) (ec.fs/exists? cand)) cand)) cands)))
+
 (defn- read-asset-safe [path]
-  (if (ec.fs/exists? path) (ec.fs/read path) ""))
+  (if-let [resolved (resolve-priv-asset path)]
+    (ec.fs/read resolved)
+    ""))
 
 (defn- strip-colon [x]
   (let [s (str x)]
@@ -85,6 +117,10 @@
                                    [(assoc m attr js) r2])
                                  (= k :key)
                                  [(assoc m :key (str v) "data-key" (str v)) r]
+                                 (= k :live/region)
+                                 [(assoc m "data-live-region" (ec.json/encode v)) r]
+                                 (= k :live/memo)
+                                 [m r]
                                  :else
                                  [(assoc m k v) r])))
                            [{} reg]
@@ -116,19 +152,60 @@
               :else op)))
         ops))
 
-(defn- render-screen [app-spec view-fn locals me route-ctx]
-  (let [worlds-fn  (:worlds app-spec)
-        ctx-base   (merge {:locals locals :me me :params {} :query {} :path "/"} route-ctx)
-        mparams    (merge (or (:query ctx-base) {}) (or (:params ctx-base) {}))
-        worlds     (if worlds-fn (or (worlds-fn me mparams) {}) {})
-        full-ctx   (assoc ctx-base :params mparams :worlds worlds :db (fn [k] (get worlds k)))
-        has-token? (and (ec.sys/loaded-ns? "loom.token")
-                        (ec.ns/has-var? "loom.token" "with-sheet"))]
+(defn- decode-param-val [v]
+  (if (string? v)
+    (try (ec.http/url-decode v) (catch _ v))
+    v))
+
+(defn- keywordize-param-map [m]
+  (if (map? m)
+    (reduce (fn [acc [k v]]
+              (let [dv (decode-param-val v)]
+                (if (string? k)
+                  (let [dk (decode-param-val k)]
+                    (assoc acc dk dv (ec.str/to-keyword dk) dv))
+                  (assoc acc k dv))))
+            {} (seq m))
+    {}))
+
+(defn- keywordize-keys-deep [x]
+  (cond
+    (map? x)    (reduce (fn [m [k v]]
+                          (assoc m (if (string? k) (ec.str/to-keyword (strip-colon k)) k)
+                                   (keywordize-keys-deep v)))
+                        {} (seq x))
+    (vector? x) (mapv keywordize-keys-deep x)
+    :else       x))
+
+(defn- decode-maybe-json-val [v]
+  (if (and (string? v) (> (count v) 0)
+           (or (= (ec.str/subs v 0 1) "{") (= (ec.str/subs v 0 1) "[")))
+    (try (keywordize-keys-deep (ec.json/decode v)) (catch _ v))
+    v))
+
+(defn- render-screen [app-spec view-fn locals me route-ctx & [ssr?]]
+  (let [worlds-fn   (:worlds app-spec)
+        ctx-base    (merge {:locals locals :me me :params {} :query {} :path "/"} route-ctx)
+        kw-query    (keywordize-param-map (or (:query ctx-base) {}))
+        kw-params   (keywordize-param-map (or (:params ctx-base) {}))
+        mparams     (merge kw-query kw-params)
+        worlds      (if worlds-fn (or (worlds-fn me mparams) {}) {})
+        full-ctx    (assoc ctx-base
+                           :route  (or (:route ctx-base) (:path ctx-base))
+                           :query  kw-query
+                           :params mparams
+                           :worlds worlds
+                           :db     (fn [k] (get worlds k)))
+        has-hiccup? (and (ec.sys/loaded-ns? "live.hiccup")
+                         (ec.ns/has-var? "live.hiccup" "hiccup->html"))
+        has-token?  (and (ec.sys/loaded-ns? "loom.token")
+                         (ec.ns/has-var? "loom.token" "with-sheet"))
+        skip-norm?  (and ssr? has-hiccup?)]
     (if has-token?
       (let [with-sheet (ec.ns/fetch "loom.token" "with-sheet")
             res        (with-sheet (fn [] (view-fn full-ctx)))
             raw-tree   (:tree res)
-            [tree reg] (normalize-tree-and-reg raw-tree {})
+            [tree reg] (if skip-norm? [nil {}] (normalize-tree-and-reg raw-tree {}))
             style-node (:style res)
             style-css  (cond
                          (and (vector? style-node) (>= (count style-node) 3) (map? (second style-node)))
@@ -142,14 +219,14 @@
                          :else "")]
         {:tree       tree
          :term-reg   reg
-         :html       (render-hiccup-html raw-tree)
+         :html       (render-hiccup-html (if has-hiccup? raw-tree tree))
          :style      style-css
          :style-html style-html})
       (let [raw-tree   (view-fn full-ctx)
-            [tree reg] (normalize-tree-and-reg raw-tree {})]
+            [tree reg] (if skip-norm? [nil {}] (normalize-tree-and-reg raw-tree {}))]
         {:tree       tree
          :term-reg   reg
-         :html       (render-hiccup-html raw-tree)
+         :html       (render-hiccup-html (if has-hiccup? raw-tree tree))
          :style      ""
          :style-html ""}))))
 
@@ -186,13 +263,28 @@
                     (vec (or m {})))]
     (or hit raw-k)))
 
+(defn- normalize-assign-key [locals raw-k]
+  (if (keyword? raw-k)
+    raw-k
+    (let [hit (resolve-existing-key locals raw-k)]
+      (if (and (string? hit) (not (contains? locals hit)))
+        (ec.str/to-keyword (strip-colon hit))
+        hit))))
+
 (defn- apply-assign [locals target v]
   (if (vector? target)
     (if (= (count target) 0)
       locals
-      (assoc-in locals target v))
-    (let [k (if (keyword? target) target (resolve-existing-key locals target))]
-      (assoc locals k v))))
+      (let [ks (mapv (fn [seg] (if (string? seg) (ec.str/to-keyword (strip-colon seg)) seg)) target)]
+        (assoc-in locals ks v)))
+    (assoc locals (normalize-assign-key locals target) v)))
+
+(defn- extract-intent-error [e]
+  (let [d (try (ex-data e) (catch _ nil))
+        o (when (map? d) (:intent/outcome d))]
+    (or (when (map? o) (:why o))
+        (try (ex-message e) (catch _ nil))
+        (str e))))
 
 (defn- apply-event-term [intents-idx term elem-val st]
   (cond
@@ -208,17 +300,20 @@
           (assoc st :locals (apply-assign (:locals st) target v) :denied nil))
 
         (= op "intent")
-        (let [raw-nm  (strip-colon (nth term 1))
-              payload (resolve-from-val (if (> (count term) 2) (nth term 2) {}) elem-val)
-              entry   (get intents-idx raw-nm)
-              ifn     (when entry (second entry))
-              t0      (ec.time/monotonic :nanosecond)]
+        (let [raw-nm   (strip-colon (nth term 1))
+              raw-pay  (if (> (count term) 2) (nth term 2) {})
+              dec-val  (decode-maybe-json-val elem-val)
+              pay0     (resolve-from-val (keywordize-keys-deep raw-pay) dec-val)
+              payload  (if (and (map? pay0) (map? dec-val)) (merge dec-val pay0) pay0)
+              entry    (get intents-idx raw-nm)
+              ifn      (when entry (second entry))
+              t0       (ec.time/monotonic :nanosecond)]
           (if (nil? ifn)
             (assoc st :denied (str "unknown-intent:" raw-nm))
             (let [outcome (try
                             {:ok true :res (ifn {} payload (:me st))}
                             (catch e
-                              {:ok false :why (str e)}))
+                              {:ok false :why (extract-intent-error e)}))
                   dt-ms   (/ (- (ec.time/monotonic :nanosecond) t0) 1000000.0)
                   ms-rnd  (/ (int (* dt-ms 100.0)) 100.0)
                   spans0  (conj (or (:spans st) []) {:name raw-nm :ms ms-rnd})
@@ -282,7 +377,8 @@
     (let [rendered (render-screen app-spec (:view rmatch) {} me
                                   {:params (:params rmatch)
                                    :path   (:path rmatch)
-                                   :query  (:query rmatch)})]
+                                   :query  (:query rmatch)}
+                                  true)]
       (if shell-fn
         (shell-fn title (:html rendered) (or (:style-html rendered) ""))
         (ui-app/render-wasm-document
@@ -303,7 +399,7 @@
      (ui-app/mount! (merge app-spec opts))
      (do
        (when (and (not (ec.sys/loaded-ns? "live.hiccup"))
-                  (ec.fs/exists? "priv/lib/live/hiccup.bl"))
+                  (resolve-priv-asset "priv/lib/live/hiccup.bl"))
          (try (ec.sys/ensure-loaded "live.hiccup") (catch _ nil)))
        (when-let [theme-fn (:theme app-spec)]
          (try (theme-fn) (catch _ nil)))
@@ -371,33 +467,48 @@
                      ;; Unified Stackless Binary-ETF WebSocket (also accepts legacy text JSON!)
                      (or (= p "/__ec/ws") (= p "/__live/ws") (= p "/ws") (ec.str/starts-with? p "/ws/"))
                      (let [rurl   (cond
-                                    (ec.str/starts-with? p "/ws/") (ec.str/subs p 3 (count p))
-                                    (= p "/ws") home
-                                    :else (or (get qmap "path") home))
-                           rmatch (match-app-route routes home rurl)]
+                                    (ec.str/starts-with? p "/ws/")
+                                    (let [sub (ec.str/subs p 3 (count p))]
+                                      (if (and (string? qs) (not= qs "")) (str sub "?" qs) sub))
+                                    (= p "/ws")
+                                    (if (and (string? qs) (not= qs "")) (str home "?" qs) home)
+                                    :else (let [qp (get qmap "path")]
+                                            (if (and (string? qp) (not= qp ""))
+                                              (decode-param-val qp)
+                                              home)))
+                           rmatch (match-app-route routes home rurl)
+                           ensure-baseline
+                           (fn [s]
+                             (if (some? (:tree s))
+                               s
+                               (let [base (render-screen app-spec (:view s) (:locals s) (:me s)
+                                                         {:params (:params s)
+                                                          :path   (:path s)
+                                                          :query  (:query s)})]
+                                 (assoc s
+                                        :tree     (:tree base)
+                                        :term-reg (:term-reg base)
+                                        :style    (:style base)))))]
                        (ec.ws/upgrade
                          conn
                          {:init
                           (fn [_]
-                            (let [init-r (render-screen app-spec (:view rmatch) {} me
-                                                        {:params (:params rmatch)
-                                                         :path   (:path rmatch)
-                                                         :query  (:query rmatch)})
-                                  st0    {:locals   {}
-                                          :me       me
-                                          :view     (:view rmatch)
-                                          :params   (:params rmatch)
-                                          :path     (:path rmatch)
-                                          :query    (:query rmatch)
-                                          :tree     (:tree init-r)
-                                          :term-reg (:term-reg init-r)
-                                          :style    (:style init-r)}]
+                            (let [st0 {:locals   {}
+                                       :me       me
+                                       :view     (:view rmatch)
+                                       :params   (:params rmatch)
+                                       :path     (:path rmatch)
+                                       :query    (:query rmatch)
+                                       :tree     nil
+                                       :term-reg {}
+                                       :style    ""}]
                               (if (= p "/__ec/ws")
                                 {:state st0}
                                 st0)))
                           :handle-in
                           (fn [[payload kind] raw-st]
-                            (let [st (if (and (map? raw-st) (contains? raw-st :state)) (:state raw-st) raw-st)]
+                            (let [st1 (if (and (map? raw-st) (contains? raw-st :state)) (:state raw-st) raw-st)
+                                  st  (if (= kind :binary) (ensure-baseline st1) st1)]
                               (if (= kind :binary)
                                 ;; ── Canonical Zero-JS WASM Binary ETF Event -> Keyed Diff Patch! ──
                                 (let [msg      (ec.bytes/term-decode payload)
@@ -460,7 +571,8 @@
                                         (= tag "settle")
                                         [:push :text (ec.json/encode ["settled" (nth msg 1)]) st]
                                         (= tag "event")
-                                        (let [term     (parse-incoming-term (:term-reg st) (nth msg 1))
+                                        (let [st       (ensure-baseline st)
+                                              term     (parse-incoming-term (:term-reg st) (nth msg 1))
                                               edata    (if (> (count msg) 2) (nth msg 2) {})
                                               elem-val (if (map? edata) (or (get edata "value") (get edata :value) edata) edata)
                                               next-st  (apply-event-term intents-idx term elem-val st)
@@ -484,7 +596,8 @@
                            rendered (render-screen app-spec (:view rmatch) {} me
                                                    {:params (:params rmatch)
                                                     :path   (:path rmatch)
-                                                    :query  (:query rmatch)})
+                                                    :query  (:query rmatch)}
+                                                   true)
                            doc      (if shell-fn
                                       (shell-fn title (:html rendered) (or (:style-html rendered) ""))
                                       (ui-app/render-wasm-document

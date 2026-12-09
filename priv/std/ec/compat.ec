@@ -1865,10 +1865,27 @@
 (defn url-decode [s] (ec.http/url-decode s))
 
 (defn priv-dir []
-  (or (ec.sys/env "ENCHANT_PRIV_DIR")
-      (let [paths (ec.sys/load-paths)]
-        (or (some (fn [p] (when (ec.str/ends-with? p "/lib") (ec.path/dirname p))) paths)
-            (ec.sys/cwd)))))
+  (let [env-priv (ec.sys/env "ENCHANT_PRIV_DIR")
+        core-p   (ec.sys/env "ENCHANT_CORE")
+        compat-p (ec.sys/env "ENCHANT_COMPAT_EC")
+        paths    (or (ec.sys/load-paths) [])]
+    (or (when (and (string? env-priv) (not= env-priv "") (ec.fs/exists? env-priv)) env-priv)
+        (when (and (string? core-p) (ec.str/contains? core-p "/priv/"))
+          (str (ec.str/subs core-p 0 (ec.str/index-of core-p "/priv/")) "/priv"))
+        (when (and (string? compat-p) (ec.str/contains? compat-p "/priv/"))
+          (str (ec.str/subs compat-p 0 (ec.str/index-of compat-p "/priv/")) "/priv"))
+        (some (fn [lp]
+                (cond
+                  (or (ec.str/ends-with? lp "/priv/lib")
+                      (ec.str/ends-with? lp "/priv/std")
+                      (ec.str/ends-with? lp "/priv/boot")
+                      (ec.str/ends-with? lp "/lib"))
+                  (ec.path/dirname lp)
+                  (ec.str/ends-with? lp "/priv")
+                  lp
+                  :else nil))
+              paths)
+        (ec.sys/cwd))))
 
 (defn asset [rel-path]
   (let [p (ec.path/join (priv-dir) rel-path)]
@@ -2674,8 +2691,9 @@
 
 (ns Code)
 (defn ensure_loaded? [m]
-  (or (ec.sys/loaded-ns? (str m))
-      (try (ec.sys/ensure-loaded (str m)) true (catch _ false))))
+  (let [nm (if (or (keyword? m) (symbol? m)) (name m) (str m))]
+    (or (ec.sys/loaded-ns? nm)
+        (try (ec.sys/ensure-loaded nm) true (catch _ false)))))
 
 (ns String)
 (defn valid? [s] (ec.bytes/valid-utf8? s))
@@ -2736,7 +2754,8 @@
       (tuple (elem pair 0) (elem pair 1) (rest it)))))
 
 (ns erlang)
-(defn node ([] :enchant_native@local) ([_x] :enchant_native@local))
+(def ^:private __local_node (ec.str/to-keyword "enchant_native@local"))
+(defn node ([] __local_node) ([_x] __local_node))
 (defn universaltime [] (calendar/universal_time))
 (defn garbage_collect [& _args] true)
 (defn yield [] true)
@@ -2875,6 +2894,7 @@
 
 (ns clojure.edn)
 (defn read-string-all [s] (ec.edn/read-string-all s))
+(defn write-string [v] (pr-str v))
 
 (ns core)
 (defn sorted-map-of [entries] (into {} entries))
@@ -3354,6 +3374,18 @@
     (new! (String/to_integer (nth parts 0))
           (String/to_integer (nth parts 1))
           (String/to_integer (nth parts 2)))))
+(defn from_iso8601 [s]
+  (try
+    (let [parts (ec.str/split (str s) "-")]
+      (if (= (count parts) 3)
+        (let [y (String/to_integer (nth parts 0))
+              m (String/to_integer (nth parts 1))
+              d (String/to_integer (nth parts 2))]
+          (if (and (>= m 1) (<= m 12) (>= d 1) (<= d 31))
+            (tuple :ok (new! y m d))
+            (tuple :error :invalid_date)))
+        (tuple :error :invalid_format)))
+    (catch _ (tuple :error :invalid_format))))
 
 
 (ns DateTime)
@@ -4312,3 +4344,25 @@
          v (ec.bytes/decode-unsigned bs :big)
          k (max 1 (int n))]
      (inc (rem (if (< v 0) (- v) v) k)))))
+
+
+(ns base64)
+(defn encode [b] (ec.crypto/b64-encode b))
+(defn decode [s] (ec.crypto/b64-decode s))
+
+(ns public_key)
+(defn generate_key [spec]
+  (let [kp (ec.crypto/ed25519-keypair)
+        pub (elem kp 0)
+        seed (elem kp 1)]
+    ;; Matches OTP {:ECPrivateKey, 1, seed, {:namedCurve, :ed25519}, pub, :asn1_NOVALUE}
+    (tuple :ECPrivateKey 1 seed spec pub :asn1_NOVALUE)))
+
+(ns crypto)
+(defn exor [a b]
+  (let [n (min (ec.str/byte-size a) (ec.str/byte-size b))]
+    (ec.bytes/from-iolist
+      (loop [i 0 acc (list)]
+        (if (>= i n)
+          (reverse acc)
+          (recur (+ i 1) (conj acc (erlang/bxor (ec.bytes/at a i) (ec.bytes/at b i)))))))))

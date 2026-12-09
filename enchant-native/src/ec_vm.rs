@@ -1000,6 +1000,8 @@ fn num_as_f64(v: &Value) -> f64 {
         i as f64
     } else if let Some(f) = v.as_float() {
         f
+    } else if let Some(b) = v.as_bigint() {
+        format!("{}", b).parse::<f64>().unwrap_or(0.0)
     } else {
         0.0
     }
@@ -1531,7 +1533,7 @@ pub fn exec_bc_fn(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x < y,
-                    _ => num_as_f64(va) < num_as_f64(vb),
+                    _ => crate::value::cmp_erlang_term(va, vb) == std::cmp::Ordering::Less,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -1541,7 +1543,7 @@ pub fn exec_bc_fn(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x <= y,
-                    _ => num_as_f64(va) <= num_as_f64(vb),
+                    _ => crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Greater,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -1551,7 +1553,7 @@ pub fn exec_bc_fn(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x > y,
-                    _ => num_as_f64(va) > num_as_f64(vb),
+                    _ => crate::value::cmp_erlang_term(va, vb) == std::cmp::Ordering::Greater,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -1561,7 +1563,7 @@ pub fn exec_bc_fn(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x >= y,
-                    _ => num_as_f64(va) >= num_as_f64(vb),
+                    _ => crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Less,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -1582,7 +1584,7 @@ pub fn exec_bc_fn(
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => Value::int(x.max(y)),
                     _ => {
-                        if num_as_f64(va) >= num_as_f64(vb) {
+                        if crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Less {
                             va.clone()
                         } else {
                             vb.clone()
@@ -1597,7 +1599,7 @@ pub fn exec_bc_fn(
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => Value::int(x.min(y)),
                     _ => {
-                        if num_as_f64(va) <= num_as_f64(vb) {
+                        if crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Greater {
                             va.clone()
                         } else {
                             vb.clone()
@@ -1643,18 +1645,45 @@ pub fn exec_bc_fn(
                 pc += 1;
             }
             Op::MapGet(dst, mr, kr) => {
-                let out = rt.vm_regs[bp + mr as usize].map_get(&rt.vm_regs[bp + kr as usize]);
+                let m = &rt.vm_regs[bp + mr as usize];
+                let k = &rt.vm_regs[bp + kr as usize];
+                let out = match m.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(xs)) => {
+                        k.as_int().and_then(|i| if i >= 0 { xs.get(i as usize).cloned() } else { None }).unwrap_or_else(Value::nil)
+                    }
+                    Some(HeapPayload::Tuple(xs)) => {
+                        k.as_int().and_then(|i| if i >= 0 { xs.get(i as usize).cloned() } else { None }).unwrap_or_else(Value::nil)
+                    }
+                    Some(HeapPayload::Set(_)) => {
+                        if m.set_contains(k) { k.clone() } else { Value::nil() }
+                    }
+                    _ => m.map_get(k),
+                };
                 rt.vm_regs[bp + dst as usize] = out;
                 pc += 1;
             }
             Op::MapGetDefault(dst, mr, kr, dr) => {
                 let m = &rt.vm_regs[bp + mr as usize];
                 let k = &rt.vm_regs[bp + kr as usize];
-                rt.vm_regs[bp + dst as usize] = if m.map_contains_key(k) {
-                    m.map_get(k)
-                } else {
-                    rt.vm_regs[bp + dr as usize].clone()
+                let out = match m.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(xs)) => {
+                        k.as_int().and_then(|i| if i >= 0 { xs.get(i as usize).cloned() } else { None }).unwrap_or_else(|| rt.vm_regs[bp + dr as usize].clone())
+                    }
+                    Some(HeapPayload::Tuple(xs)) => {
+                        k.as_int().and_then(|i| if i >= 0 { xs.get(i as usize).cloned() } else { None }).unwrap_or_else(|| rt.vm_regs[bp + dr as usize].clone())
+                    }
+                    Some(HeapPayload::Set(_)) => {
+                        if m.set_contains(k) { k.clone() } else { rt.vm_regs[bp + dr as usize].clone() }
+                    }
+                    _ => {
+                        if m.map_contains_key(k) {
+                            m.map_get(k)
+                        } else {
+                            rt.vm_regs[bp + dr as usize].clone()
+                        }
+                    }
                 };
+                rt.vm_regs[bp + dst as usize] = out;
                 pc += 1;
             }
             Op::Assoc(dst, mr, kr, vr) => {
@@ -1665,7 +1694,26 @@ pub fn exec_bc_fn(
                 } else {
                     rt.vm_regs[bp + mr as usize].clone()
                 };
-                rt.vm_regs[bp + dst as usize] = m.map_assoc(k, v);
+                rt.vm_regs[bp + dst as usize] = if let Some(HeapPayload::Vec(xs)) = m.as_heap().map(|h| &h.payload) {
+                    if let Some(i) = k.as_int() {
+                        let idx = i as usize;
+                        if i >= 0 && idx < xs.len() {
+                            let mut nv = xs.clone();
+                            nv[idx] = v;
+                            Value::vec(nv)
+                        } else if i >= 0 && idx == xs.len() {
+                            let mut nv = xs.clone();
+                            nv.push(v);
+                            Value::vec(nv)
+                        } else {
+                            m
+                        }
+                    } else {
+                        m
+                    }
+                } else {
+                    m.map_assoc(k, v)
+                };
                 pc += 1;
             }
             Op::Conj(dst, cr, ir) => {
@@ -1681,6 +1729,8 @@ pub fn exec_bc_fn(
                     Value::cons(item, Value::empty_list())
                 } else if matches!(coll.as_heap().map(|h| &h.payload), Some(HeapPayload::Vec(_))) {
                     coll.vec_conj(item)
+                } else if matches!(coll.as_heap().map(|h| &h.payload), Some(HeapPayload::Set(_))) {
+                    coll.set_conj(item)
                 } else if matches!(coll.as_heap().map(|h| &h.payload), Some(HeapPayload::Cons(_, _))) {
                     Value::cons(item, coll)
                 } else {
@@ -1732,70 +1782,64 @@ pub fn exec_bc_fn(
                 pc += 1;
             }
             Op::First(dst, cr) => {
-                let cv = &rt.vm_regs[bp + cr as usize];
-                let mut res = Value::nil();
-                if let Some(h) = cv.as_heap() {
-                    match &h.payload {
-                        HeapPayload::Vec(xs) => {
-                            if let Some(v) = xs.first() {
-                                res = v.clone();
-                            }
-                        }
-                        HeapPayload::Tuple(xs) => {
-                            if let Some(v) = xs.first() {
-                                res = v.clone();
-                            }
-                        }
-                        HeapPayload::Cons(hd, _) => res = hd.clone(),
-                        _ => {}
-                    }
-                }
+                let cv = rt.vm_regs[bp + cr as usize].clone();
+                let res = match cv.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(xs)) => xs.first().cloned().unwrap_or_else(Value::nil),
+                    Some(HeapPayload::Tuple(xs)) => xs.first().cloned().unwrap_or_else(Value::nil),
+                    Some(HeapPayload::Cons(hd, _)) => hd.clone(),
+                    None => Value::nil(),
+                    Some(_) => rt.seq_first(&cv)?,
+                };
                 rt.vm_regs[bp + dst as usize] = res;
                 pc += 1;
             }
             Op::Second(dst, cr) => {
-                let cv = &rt.vm_regs[bp + cr as usize];
-                let mut res = Value::nil();
-                if let Some(h) = cv.as_heap() {
-                    match &h.payload {
-                        HeapPayload::Vec(xs) => {
-                            if let Some(v) = xs.get(1) {
-                                res = v.clone();
+                let cv = rt.vm_regs[bp + cr as usize].clone();
+                let res = match cv.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(xs)) => xs.get(1).cloned().unwrap_or_else(Value::nil),
+                    Some(HeapPayload::Tuple(xs)) => xs.get(1).cloned().unwrap_or_else(Value::nil),
+                    Some(HeapPayload::Cons(_, tl)) => {
+                        if let Some(h2) = tl.as_heap() {
+                            if let HeapPayload::Cons(hd2, _) = &h2.payload {
+                                hd2.clone()
+                            } else {
+                                rt.seq_first(tl)?
                             }
+                        } else {
+                            Value::nil()
                         }
-                        HeapPayload::Tuple(xs) => {
-                            if let Some(v) = xs.get(1) {
-                                res = v.clone();
-                            }
-                        }
-                        HeapPayload::Cons(_, tl) => {
-                            if let Some(h2) = tl.as_heap() {
-                                if let HeapPayload::Cons(hd2, _) = &h2.payload {
-                                    res = hd2.clone();
-                                }
-                            }
-                        }
-                        _ => {}
                     }
-                }
+                    None => Value::nil(),
+                    Some(_) => {
+                        let r = rt.seq_rest(&cv)?;
+                        rt.seq_first(&r)?
+                    }
+                };
                 rt.vm_regs[bp + dst as usize] = res;
                 pc += 1;
             }
             Op::ToVec(dst, cr) => {
-                let cv = &rt.vm_regs[bp + cr as usize];
-                rt.vm_regs[bp + dst as usize] = if let Some(h) = cv.as_heap() {
-                    match &h.payload {
-                        HeapPayload::Vec(_) => cv.clone(),
-                        HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
-                            let entries = cv.map_entries();
-                            Value::vec(entries.into_iter().map(|(k, v)| Value::vec(vec![k, v])).collect())
-                        }
-                        HeapPayload::Tuple(xs) => Value::vec(xs.to_vec()),
-                        HeapPayload::Cons(_, _) => Value::vec(list_to_vec(cv).unwrap_or_default()),
-                        _ => Value::vec(vec![]),
+                let cv = rt.vm_regs[bp + cr as usize].clone();
+                rt.vm_regs[bp + dst as usize] = match cv.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(_)) => cv,
+                    Some(HeapPayload::ChampMap(_)) | Some(HeapPayload::ShapeMap { .. }) => {
+                        let entries = cv.map_entries();
+                        Value::vec(entries.into_iter().map(|(k, v)| Value::vec(vec![k, v])).collect())
                     }
-                } else {
-                    Value::vec(vec![])
+                    Some(HeapPayload::Set(_)) => Value::vec(cv.set_elems()),
+                    Some(HeapPayload::Tuple(xs)) => Value::vec(xs.to_vec()),
+                    Some(HeapPayload::Cons(_, _)) => Value::vec(list_to_vec(&cv).unwrap_or_default()),
+                    None => Value::vec(vec![]),
+                    Some(_) => {
+                        let mut out = Vec::new();
+                        let mut cur = cv;
+                        while !EvalRuntime::is_forced_empty(&cur) {
+                            let h = rt.seq_first(&cur)?;
+                            out.push(h);
+                            cur = rt.seq_rest(&cur)?;
+                        }
+                        Value::vec(out)
+                    }
                 };
                 pc += 1;
             }

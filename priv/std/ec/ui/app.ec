@@ -24,14 +24,43 @@
 ;;   - Extensible HTTP frame hooks (`:assets`, `:http`, `:around`, `:shell`, `:oracle?`)
 ;; ============================================================================
 
+(defn- resolve-priv-asset [rel-path]
+  (let [strip-priv (if (ec.str/starts-with? rel-path "priv/")
+                     (ec.str/subs rel-path 5 (count rel-path))
+                     rel-path)
+        env-priv   (ec.sys/env "ENCHANT_PRIV_DIR")
+        core-p     (ec.sys/env "ENCHANT_CORE")
+        compat-p   (ec.sys/env "ENCHANT_COMPAT_EC")
+        lp-cands   (reduce
+                     (fn [acc lp]
+                       (cond
+                         (ec.str/ends-with? lp "/priv/std")  (conj acc (str (ec.path/dirname lp) "/" strip-priv))
+                         (ec.str/ends-with? lp "/priv/lib")  (conj acc (str (ec.path/dirname lp) "/" strip-priv))
+                         (ec.str/ends-with? lp "/priv/boot") (conj acc (str (ec.path/dirname lp) "/" strip-priv))
+                         (ec.str/ends-with? lp "/priv")      (conj acc (str lp "/" strip-priv))
+                         :else acc))
+                     []
+                     (or (ec.sys/load-paths) []))
+        c0         [rel-path]
+        c1         (if (and (string? env-priv) (not= env-priv ""))
+                     (conj c0 (str env-priv "/" strip-priv))
+                     c0)
+        c2         (if (and (string? core-p) (ec.str/contains? core-p "/priv/"))
+                     (conj c1 (str (ec.str/subs core-p 0 (ec.str/index-of core-p "/priv/")) "/" rel-path))
+                     c1)
+        c3         (if (and (string? compat-p) (ec.str/contains? compat-p "/priv/"))
+                     (conj c2 (str (ec.str/subs compat-p 0 (ec.str/index-of compat-p "/priv/")) "/" rel-path))
+                     c2)
+        cands      (reduce conj c3 lp-cands)]
+    (some (fn [cand] (when (and (string? cand) (ec.fs/exists? cand)) cand)) cands)))
+
 (defn- read-asset-safe [path]
-  (if (ec.fs/exists? path)
-    (ec.fs/read path)
-    nil))
+  (when-let [resolved (resolve-priv-asset path)]
+    (ec.fs/read resolved)))
 
 (defn- read-text-safe [path]
-  (if (ec.fs/exists? path)
-    (ec.fs/read path)
+  (if-let [resolved (resolve-priv-asset path)]
+    (ec.fs/read resolved)
     ""))
 
 (defn- strip-colon [x]
