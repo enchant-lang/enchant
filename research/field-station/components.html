@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Understory · components</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Epilogue:wght@300;400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/design.css">
+<style>
+  body.design-cari{background:#fff;color:#000;margin:0;font-family:'Epilogue',sans-serif}
+  .x-page{padding:16px;max-width:1200px;margin:0 auto}
+  .x-top{display:flex;align-items:center;gap:10px;border-bottom:1px solid #cdcdcd;padding-bottom:12px;margin-bottom:12px}
+  .x-disc{width:18px;height:18px;border-radius:50%;background:#000;flex:0 0 18px}
+  .x-top b{font-weight:600;font-size:17px;letter-spacing:-.02em;text-transform:lowercase}
+  .x-top span{margin-left:auto;font-size:11px;color:#5f5f5f}
+  .x-search{display:flex;gap:8px;align-items:center;border:1px solid #cdcdcd;border-radius:4px;background:#fdfdfd;padding:8px 10px;margin-bottom:10px;font-size:13px;color:#5f5f5f}
+  .x-search input{border:0;outline:0;background:none;font:inherit;color:#000;flex:1;min-width:0}
+  .x-views{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+  .x-views a{font-size:11.5px;color:#000;text-decoration:none;border:1px solid #cdcdcd;border-radius:4px;padding:4px 9px;background:#fdfdfd;text-transform:lowercase}
+  .x-views a.on{background:#e7e7e7;border-color:#000}
+  .x-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;align-items:start}
+  .x-item{border:1px solid #cdcdcd;border-radius:10px;background:#fdfdfd;overflow:hidden;display:flex;flex-direction:column}
+  .x-head{display:flex;justify-content:space-between;align-items:baseline;padding:9px 11px;border-bottom:1px solid #cdcdcd}
+  .x-name b{font-size:13px;font-weight:600;text-transform:lowercase}
+  .x-name span{font-size:11px;color:#5f5f5f;margin-left:8px;text-transform:lowercase}
+  .x-stage{background:#fff;padding:12px;display:flex;flex-direction:column;gap:8px;min-height:70px}
+  .x-use{display:flex;gap:8px;padding:8px 11px;border-top:1px solid #cdcdcd;font-size:11.5px;color:#5f5f5f;line-height:1.4}
+  .x-family{font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:#000;text-transform:lowercase}
+  .x-label{font-size:11px;font-weight:600;text-transform:lowercase;text-decoration:underline;text-underline-offset:3px;text-decoration-color:#cdcdcd}
+  .x-opts{display:flex;gap:6px;flex-wrap:wrap}
+  .x-opt{font-size:12px;border:1px solid #cdcdcd;border-radius:4px;padding:5px 9px;background:#fdfdfd}
+  .x-opt.on{background:#e7e7e7;border-color:#000}
+  .x-empty{padding:30px;text-align:center;color:#5f5f5f;font-size:14px;grid-column:1/-1}
+  .design-cari .s-section{display:flex;justify-content:space-between;align-items:baseline}
+  .design-cari .s-row{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+  .design-cari .s-row b{font-weight:600;text-align:right}
+  .design-cari .s-card-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .design-cari .s-card-top b{font-weight:600}
+  .design-cari .s-card-top span{white-space:nowrap;font-size:10.5px;color:#5f5f5f}
+  .design-cari .s-section .cnt{font:500 11px 'IBM Plex Mono',monospace;color:#5f5f5f}
+  .design-cari .s-card{padding:10px 11px}
+  .design-cari .s-row{padding:6px 0}
+  .design-cari .s-actions{gap:6px}
+  .design-cari .btn{font-size:12px;padding:6px 10px}
+  .design-cari .s-input{padding:7px 9px;font-size:12px;display:flex;align-items:center;gap:6px}
+  .design-cari .s-input .s-send{margin-left:auto;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:11px}
+</style>
+</head>
+<body class="design-cari">
+<main class="x-page">
+  <div class="x-top"><i class="x-disc"></i><b>understory · components</b><span id="count"></span></div>
+  <div class="x-search"><input id="q" placeholder="family:Record state:Empty" aria-label="Filter components"></div>
+  <nav class="x-views" aria-label="Views">
+    <a href="?">all</a>
+    <a href="?q=family:Record">records</a>
+    <a href="?q=family:Index">index</a>
+    <a href="?q=family:Action">actions</a>
+    <a href="?q=family:Marker">markers</a>
+    <a href="?q=family:Form">forms</a>
+    <a href="?q=state:Empty">empty</a>
+    <a href="?q=state:Error">error</a>
+    <a href="?q=state:Live">live</a>
+    <a href="?q=state:Open">open</a>
+  </nav>
+  <div class="x-grid" id="grid">
+
+    <article class="x-item" data-id="index-bar" data-family="Index" data-state="Default">
+      <header class="x-head"><div class="x-name"><b>index bar</b><span>default</span></div></header>
+      <div class="x-stage">
+        <div class="s-section"><span>by area</span><span class="cnt">4</span></div>
+        <div class="s-row"><span>codebase</span><b>61 records</b></div>
+        <div class="s-row"><span>datom</span><b>live · 4 patterns</b></div>
+      </div>
+      <footer class="x-use"><span class="x-family">index</span><span>A gray bar opens a group of records.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="area-row" data-family="Index" data-state="Default">
+      <header class="x-head"><div class="x-name"><b>area row</b><span>default</span></div></header>
+      <div class="x-stage">
+        <div class="s-card run"><i class="s-dot"></i><div class="s-card-main"><div class="s-card-top"><b>codebase</b><span>61 records</span></div><div class="s-card-body">Indexed 09:41. Two files changed.</div></div></div>
+      </div>
+      <footer class="x-use"><span class="x-family">index</span><span>One area of the map, with its size and age.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="record-default" data-family="Record" data-state="Default">
+      <header class="x-head"><div class="x-name"><b>record</b><span>default</span></div></header>
+      <div class="x-stage">
+        <div class="s-card run"><i class="s-dot"></i><div class="s-card-main"><div class="s-card-top"><b>codebase · index-source</b><span>fn · 187 lines</span></div><div class="s-card-body">The index is current. Two direct callers.</div></div><div class="s-acts"><span class="ib">◉</span></div></div>
+      </div>
+      <footer class="x-use"><span class="x-family">record</span><span>One function, its meta, and the next evidence.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="record-empty" data-family="Record" data-state="Empty">
+      <header class="x-head"><div class="x-name"><b>record</b><span>empty</span></div></header>
+      <div class="x-stage">
+        <div class="s-card idle"><i class="s-dot"></i><div class="s-card-main"><div class="s-card-top"><b>no record selected</b><span>archive</span></div><div class="s-card-body">Try a name, a path or a question.</div></div></div>
+        <div class="s-input">name, path or question<span class="s-send">↑</span></div>
+      </div>
+      <footer class="x-use"><span class="x-family">record</span><span>Empty says what to do next; it never shrugs.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="record-error" data-family="Record" data-state="Error">
+      <header class="x-head"><div class="x-name"><b>record</b><span>error</span></div></header>
+      <div class="x-stage">
+        <div class="s-banner warn">That name is not in this index.</div>
+        <div class="s-row"><span>tried</span><b>index-sources</b></div>
+        <div class="s-row"><span>next</span><b>search by meaning</b></div>
+      </div>
+      <footer class="x-use"><span class="x-family">record</span><span>A failed read keeps the name and names the next move.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="path-step" data-family="Record" data-state="Default">
+      <header class="x-head"><div class="x-name"><b>path step</b><span>default</span></div></header>
+      <div class="x-stage">
+        <div class="s-row"><span>transact-source!</span><b>direct · 567</b></div>
+        <div class="s-row"><span>analyze-cached</span><b>reaches · 810</b></div>
+        <div class="s-row"><span>index-source</span><b>this record · 538</b></div>
+      </div>
+      <footer class="x-use"><span class="x-family">record</span><span>One step on the impact path, with its line.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="gap-tag" data-family="Marker" data-state="Error">
+      <header class="x-head"><div class="x-name"><b>gap tag</b><span>error</span></div></header>
+      <div class="x-stage"><div class="s-banner warn">gap · one name is unresolved</div></div>
+      <footer class="x-use"><span class="x-family">marker</span><span>A gap stays visible; it is never rounded to zero.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="action-primary" data-family="Action" data-state="Default">
+      <header class="x-head"><div class="x-name"><b>primary action</b><span>default</span></div></header>
+      <div class="x-stage"><div class="s-actions"><span class="btn primary">Trace impact!</span></div></div>
+      <footer class="x-use"><span class="x-family">action</span><span>The one green action the surface exists to make.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="action-quiet" data-family="Action" data-state="Default">
+      <header class="x-head"><div class="x-name"><b>quiet action</b><span>default</span></div></header>
+      <div class="x-stage"><div class="s-actions"><span class="btn">Add a note</span><span class="btn">Later</span></div></div>
+      <footer class="x-use"><span class="x-family">action</span><span>Everything the surface does not need to shout about.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="marker-live" data-family="Marker" data-state="Live">
+      <header class="x-head"><div class="x-name"><b>live marker</b><span>live</span></div></header>
+      <div class="x-stage">
+        <div class="s-card done"><i class="s-dot"></i><div class="s-card-main"><div class="s-card-top"><b>datom · watch</b><span>live · 4 patterns</span></div><div class="s-card-body">A new caller was recorded at 14:19.</div></div></div>
+      </div>
+      <footer class="x-use"><span class="x-family">marker</span><span>Green means this record is being observed.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="marker-refused" data-family="Marker" data-state="Error">
+      <header class="x-head"><div class="x-name"><b>refused marker</b><span>error</span></div></header>
+      <div class="x-stage">
+        <div class="s-card fail"><i class="s-dot"></i><div class="s-card-main"><div class="s-card-top"><b>verify-process</b><span>z3 port closed</span></div><div class="s-card-body">The check did not run. The claim stays open.</div></div></div>
+      </div>
+      <footer class="x-use"><span class="x-family">marker</span><span>Red is an exception, never a decoration.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="verdict-holds" data-family="Bar" data-state="Live">
+      <header class="x-head"><div class="x-name"><b>verdict</b><span>holds</span></div></header>
+      <div class="x-stage"><div class="s-banner ok">holds · 18 states explored</div><div class="s-row"><span>checker</span><b>z3 · verify-process</b></div></div>
+      <footer class="x-use"><span class="x-family">bar</span><span>A verdict is a bar, not a sentence.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="verdict-violated" data-family="Bar" data-state="Error">
+      <header class="x-head"><div class="x-name"><b>verdict</b><span>violated</span></div></header>
+      <div class="x-stage"><div class="s-banner warn">violated · one witness</div><div class="s-row"><span>witness</span><b>analyze-cached · 810</b></div><div class="s-row"><span>repair</span><b>filter the unresolved name</b></div></div>
+      <footer class="x-use"><span class="x-family">bar</span><span>A failure carries the thing that breaks it.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="event-row" data-family="Record" data-state="Live">
+      <header class="x-head"><div class="x-name"><b>event row</b><span>live</span></div></header>
+      <div class="x-stage"><div class="s-row"><span>14:19 · call</span><b>index-source · 61 facts</b></div><div class="s-row"><span>14:19 · mailbox</span><b>session/worker · 3 waiting</b></div></div>
+      <footer class="x-use"><span class="x-family">record</span><span>Time on the left, scope on the right.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="note-card" data-family="Record" data-state="Default">
+      <header class="x-head"><div class="x-name"><b>note card</b><span>pinned</span></div></header>
+      <div class="x-stage"><div class="s-card done"><i class="s-dot"></i><div class="s-card-main"><div class="s-card-top"><b>index-source has two direct callers</b><span>pinned · 14 nov</span></div><div class="s-card-body">Evidence: codebase.bl:530 · sha 9f2c…</div></div></div></div>
+      <footer class="x-use"><span class="x-family">record</span><span>A finding with the thing that earned it.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="open-tag" data-family="Marker" data-state="Open">
+      <header class="x-head"><div class="x-name"><b>open tag</b><span>open</span></div></header>
+      <div class="x-stage"><div class="s-row"><span>open question</span><b>does the wider policy admit arrays?</b></div></div>
+      <footer class="x-use"><span class="x-family">marker</span><span>Open is a state, not a failure.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="answer-form" data-family="Form" data-state="Default">
+      <header class="x-head"><div class="x-name"><b>answer form</b><span>default</span></div></header>
+      <div class="x-stage">
+        <div class="x-label">is this the right next step?</div>
+        <div class="x-opts"><span class="x-opt">Yes</span><span class="x-opt on">Rework</span><span class="x-opt">No</span></div>
+        <div class="s-input">Why?<span class="s-send">↑</span></div>
+      </div>
+      <footer class="x-use"><span class="x-family">form</span><span>The reader's answer is written back into the file.</span></footer>
+    </article>
+
+    <article class="x-item" data-id="search-form" data-family="Form" data-state="Empty">
+      <header class="x-head"><div class="x-name"><b>search form</b><span>empty</span></div></header>
+      <div class="x-stage"><div class="s-input">name, path or question<span class="s-send">↑</span></div></div>
+      <footer class="x-use"><span class="x-family">form</span><span>The only empty state input: one field, one send.</span></footer>
+    </article>
+
+  </div>
+</main>
+<script>
+(function(){
+  var q = new URLSearchParams(location.search).get('q') || '';
+  var input = document.getElementById('q');
+  input.value = q;
+  var items = [].slice.call(document.querySelectorAll('.x-item'));
+  var count = document.getElementById('count');
+  function match(el, term){
+    var kv = term.split(':');
+    var k = kv[0].toLowerCase(), v = (kv[1]||'').toLowerCase();
+    var hay = {family:el.dataset.family, state:el.dataset.state, id:el.dataset.id, title:(el.querySelector('.x-name b')||{}).textContent||''};
+    if(!v){ return Object.keys(hay).some(function(x){ return String(hay[x]).toLowerCase() === term.toLowerCase(); }); }
+    return v.split('|').some(function(one){ return String(hay[k]||'').toLowerCase() === one; });
+  }
+  function apply(){
+    var terms = input.value.trim().split(/\s+/).filter(Boolean);
+    var shown = 0;
+    items.forEach(function(el){
+      var ok = terms.every(function(t){ return match(el, t); });
+      el.hidden = !ok;
+      if(ok) shown++;
+    });
+    count.textContent = shown + ' of ' + items.length + ' · ' + (input.value.trim() || 'all states');
+    [].forEach.call(document.querySelectorAll('.x-views a'), function(a){
+      var href = a.getAttribute('href') || '';
+      a.classList.toggle('on', href === (input.value.trim() ? '?q=' + encodeURIComponent(input.value.trim()) : '?'));
+    });
+  }
+  input.addEventListener('keydown', function(e){
+    if(e.key === 'Enter'){ e.preventDefault(); history.replaceState(null,'', input.value.trim() ? '?q=' + encodeURIComponent(input.value.trim()) : location.pathname); apply(); }
+  });
+  apply();
+})();
+</script>
+</body>
+</html>

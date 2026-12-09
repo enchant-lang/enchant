@@ -1,0 +1,68 @@
+#+title: M3 · live
+#+subtitle: See the actual processes, mailboxes and events, with a time and a scope.
+#+kicker: UNDERSTORY · MILESTONE M3 · LIVE
+#+date: 2026-11-14
+#+status: Design · drawn for 390 × 620 · rehearsal events · the interface is not shipped
+#+author: Claude for Othman
+#+design: cari
+
+* Moment
+When the running system behaves differently from what I expected, I want to see the actual processes, mailboxes and events, so I can see instead of guess.
+
+* Screen
+Two screens: the live index, and one process opened.
+
+#+begin_screen :id m3-live :title "Live" :job "What is actually happening?" :caption "Time on the left, scope on the right; one gray index bar per group. The events are a rehearsal."
+bar live | @bell
+sub this vm · live · captured 14:19:05
+chips all* | calls | processes | refusals
+section calls | 2
+card run | 14:19:02 · call | index-source · scope this vm | 61 facts · 42 ms · not truncated | @eye?
+section processes | 3
+card turn | 14:19:04 · mailbox | session/worker · scope this vm | 3 waiting · length only | @pause?
+banner ok | 3 of 3 processes · 128 resources examined · not truncated
+actions Subscribe!
+#+end_screen
+
+#+begin_screen :id m3-process :title "Process" :job "What is this process doing?" :caption "Status, memory, reductions and a mailbox length; contents are never read. A dead process reports unavailable."
+bar < live | @more
+sub process · observer-1 · scope this vm
+section processes | 1
+row status | running · 14:19:05
+row memory | 148 MB
+row reductions | 2,431,002
+row mailbox | 3 waiting · length only
+section refusals | 1
+card fail | 14:18:41 · refused | verify-process · scope this vm | z3 port closed · no retry | @eye?
+banner warn | 09:12:44 · process-4 is dead · report unavailable
+actions Watch this name!
+#+end_screen
+
+* Components
+| id | family | title | states | purpose |
+|----+--------+-------+--------+---------|
+| EventRow | Record | event row | default, live, error | one event, time on the left and scope on the right, bounded fields only |
+| LiveDot | Marker | live dot | live, waiting, error | the state of a process or a watch, carried by the dot and its word |
+| ScopeBar | Bar | scope bar | default, selected | choose this vm, this application or this peer; the report names what it examined |
+| WatchAction | Action | watch action | default, live, waiting, error | subscribe to a name or pattern; pause and resume the stream |
+| EmptyLive | Tile | empty live | empty, waiting, error | nothing is running, or a dead process reports unavailable |
+| ReportNote | Bar | report note | default, open | how much was examined, and whether the report truncated |
+
+* Views
+view events | events | family:Record state:live
+view waiting | waiting | family:Marker state:waiting
+view refusals | refusals | family:Record state:error
+view scope | scope | family:Bar state:selected
+view empty | empty | family:Tile state:empty
+
+* Words
+| word | meaning here |
+|------+--------------|
+| live | running now; every report carries the time it was captured |
+| event | one bounded change: a call, a commit, a refusal |
+| mailbox | a length, never contents; the number is all we read |
+| watch | a standing subscription to a name; it notifies, it does not act |
+| scope | what the report examined: this vm, this application or this peer |
+
+* Note
+=vm.observation/capture= and =snapshot= bound the report, =proc.inventory/snapshot= says which processes still exist, and =datom/watch= supplies the events. Status, memory, reductions and mailbox length are shown; mailbox contents are never read, a dead process reports unavailable, and a truncated report says so in its banner. The events above are a rehearsal with real names.

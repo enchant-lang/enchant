@@ -1,0 +1,65 @@
+#+title: M1 — the function card
+#+subtitle: One name, its source, promise, callers and evidence on one page.
+#+kicker: UNDERSTORY · MILESTONE M1 · 14 NOVEMBER 2026
+#+date: 2026-11-14
+#+status: Design · drawn for 390 × 620 · a rehearsal · the interface is not shipped
+#+author: Claude for Othman
+#+design: cari
+
+* Moment
+When a name appears in a stack trace or a conversation, I want its source, promise, callers and evidence on one page, so I can decide whether it matters.
+
+* Screen
+#+begin_screen :id m1-function :title "Function" :job "What is this name?" :caption "A rehearsal. Source, promise, callers and their lines from priv/std/codebase.bl in this checkout."
+bar < index | @more
+sub codebase/index-source · priv/std/codebase.bl:530 · file has 61 definitions
+section source | 3
+row kind | fn · arity 3 and 4
+row promise | source text → indexed facts
+row returns | :fn · :calls · :instr · :requires
+section callers | 3
+card run | index-source · arity 3 | line 538 · same file | The three-argument clause calls the four-argument one. | @eye?
+row direct | transact-source! · line 567
+row reaching | analyze-cached · line 850
+actions Open the source! | Add a note
+#+end_screen
+
+#+begin_screen :id m1-unindexed :title "Not indexed" :job "What if the name is missing?" :caption "A rehearsal of the empty state: the name is real, the file is not in this view."
+bar < function | @more
+sub system.core/verify-process · priv/lib/system/core.bl:1633
+section source | 1
+row in this index | no
+banner warn | No source, promise or callers were found
+section next | 1
+card idle | index priv/lib/system/core.bl | the file is not in the view | The record will show source, promise, callers and evidence.
+actions Index this file! | Search another name
+#+end_screen
+
+* Components
+| id | family | title | states | purpose |
+|---|---|---|---|---|
+| m1-bar | Bar | function bar | default | names the record and keeps the way back. |
+| m1-section | Index | section bar | default, open, empty | opens source, callers or next; carries the count. |
+| m1-row | Record | fact row | default | one label and one value; paths and lines stay visible. |
+| m1-caller | Record | caller card | default, selected | one caller with its line and what it does. |
+| m1-banner | Marker | status banner | default, error | says when source, promise or callers were not found. |
+| m1-actions | Action | next actions | default, waiting | one primary action and one plain action. |
+
+* Views
+view m1-card | function card | family:Record state:default
+view m1-open | callers open | family:Index state:open
+view m1-none | no record | family:Index state:empty
+view m1-missing | not in the index | family:Marker state:error
+view m1-next | next action | family:Action state:waiting
+
+* Words
+| word | means |
+|---|---|
+| function | one named definition in the source. |
+| record | one page holding a function's source, promise, callers and evidence. |
+| source | the file and line where the function is written. |
+| callers | functions that reach this one, directly or through others. |
+| evidence | the line or value that makes a claim checkable. |
+
+* Note
+The card puts the facts that decide relevance on one page: source line, promise, callers and the lines that support them. Sections carry the reading order, and the one green action opens the source because that is the next thing to inspect. These screens are a rehearsal; the function card reads priv/std/codebase.bl in this checkout, and the unindexed example names system.core/verify-process at priv/lib/system/core.bl:1633.

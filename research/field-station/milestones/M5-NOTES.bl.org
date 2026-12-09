@@ -1,0 +1,63 @@
+#+title: M5 · notes
+#+subtitle: A finding, its evidence and one open question, on a page that is also the file.
+#+kicker: UNDERSTORY · MILESTONE M5 · NOTES
+#+date: 2026-11-14
+#+status: Proposal · screens are rehearsals; the file and its answers exist today
+#+author: Claude for Othman
+#+design: cari
+
+* Moment
+When I learn something, I want to pin it with its evidence into a page I can share, so the next person starts where I stopped.
+
+* Screen
+#+begin_screen :id m5-note :title "the note" :job "What did I learn, and can I share it?" :caption "Rehearsal · names, paths and hashes are illustrative."
+bar finding · f-014 | @share
+sub rehearsal · note · 14 nov 2026
+card done | index-source has two direct callers | pinned · sha 9f2c… · 14:22 | both callers are defined; the index is current. | @check?
+row evidence | priv/std/codebase.bl:530
+row evidence | sha 9f2c… · indexed 14 nov 09:41
+section open | 1
+card turn | does the wider policy admit arrays? | answer · open | asked by a reader; no answer yet. | @eye?
+actions Share this page! | Add a note
+#+end_screen
+
+#+begin_screen :id m5-file :title "the file" :job "Where did the answer go?" :caption "Rehearsal · the block header holds what the reader answered."
+bar < finding · f-014 | @file
+sub m5-note.bl.org · one block · 14 nov 2026
+section on the block header | 3
+row :answer | yes
+row :note | arrays are admitted; logged, then reindexed
+row :by | othman · 14:22
+banner ok | The answer is in the file; git diff shows what was learned.
+actions Open the diff | Back to the note
+#+end_screen
+
+* Components
+| id           | family | title        | states                          | purpose                                                             |
+|--------------+--------+--------------+---------------------------------+---------------------------------------------------------------------|
+| note-card    | Record | note card    | default, open, waiting, error   | one finding, pinned with its evidence and the reader who pinned it  |
+| evidence-row | Index  | evidence row | default, open, waiting          | path, line and sha beside the claim they support                    |
+| answer-form  | Form   | answer form  | default, waiting, error, selected | the reader's answer, written into the block header                |
+| share-action | Action | share action | default, waiting, done, error   | one green action: a page the next person can open                   |
+| open-tag     | Marker | open tag     | open, default                   | marks a question with no answer yet                                 |
+
+* Views
+view note | the note | Record:default Marker:open
+view evidence | the evidence | Index:default Record:selected
+view answer | the answer | Form:waiting Record:live
+view open | still open | Marker:open Form:default
+view share | the shared page | Action:default Record:default
+
+* Words
+| word     | meaning                                                        |
+|----------+----------------------------------------------------------------|
+| note     | the page where a finding is pinned with its evidence           |
+| finding  | one sentence I learned, kept with what makes it checkable      |
+| evidence | a path, line and sha beside the claim it supports              |
+| answer   | what a reader wrote, saved on the block header                 |
+
+* Note
+The .bl.org file is the source, the page and the answer sheet at once. An
+answer is written as an attribute on the block header, so =git diff= shows
+exactly what was learned. A finding that no longer matches its evidence says so
+instead of disappearing.

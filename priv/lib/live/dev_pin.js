@@ -23,6 +23,10 @@
     selected: null,
     sourceInfo: null,
     screenshot: null,
+    capturing: false,
+    captureError: null,
+    capturePromise: null,
+    captureGen: 0,
     tag: 'fix',
     note: '',
     harness: 'Agy',
@@ -192,7 +196,11 @@
       ctx.strokeStyle = '#ffbe7a';
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.roundRect(rx, ry, rw, rh, 6);
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(rx, ry, rw, rh, 6);
+      } else {
+        ctx.rect(rx, ry, rw, rh);
+      }
       ctx.fill();
       ctx.stroke();
 
@@ -334,11 +342,46 @@
     }
 
     if (!svgRendered) {
-      renderFallbackWireframe(ctx, outW, outH - 26, cropX, cropY, scale, targetEl);
+      try {
+        renderFallbackWireframe(ctx, outW, outH - 26, cropX, cropY, scale, targetEl);
+      } catch (_) {
+        try {
+          ctx.fillStyle = '#141a21';
+          ctx.fillRect(0, 0, outW, outH - 26);
+        } catch (_2) {}
+      }
     }
 
-    drawOverlayBadges(ctx, outW, outH, rect, cropX, cropY, scale, pinNumber, footer);
-    return canvas.toDataURL('image/png');
+    try {
+      drawOverlayBadges(ctx, outW, outH, rect, cropX, cropY, scale, pinNumber, footer);
+    } catch (_) {}
+
+    try {
+      const png = canvas.toDataURL('image/png');
+      if (png && png.startsWith('data:image/png;base64,')) return png;
+    } catch (_) {
+      // Fallback: produce a clean untainted wireframe canvas if SVG tainted the primary canvas
+      try {
+        const fb = document.createElement('canvas');
+        fb.width = outW;
+        fb.height = outH;
+        const fbCtx = fb.getContext('2d');
+        if (fbCtx) {
+          try {
+            renderFallbackWireframe(fbCtx, outW, outH - 26, cropX, cropY, scale, targetEl);
+          } catch (_2) {
+            fbCtx.fillStyle = '#141a21';
+            fbCtx.fillRect(0, 0, outW, outH - 26);
+          }
+          try {
+            drawOverlayBadges(fbCtx, outW, outH, rect, cropX, cropY, scale, pinNumber, footer);
+          } catch (_2) {}
+          const png = fb.toDataURL('image/png');
+          if (png && png.startsWith('data:image/png;base64,')) return png;
+        }
+      } catch (_2) {}
+    }
+    return null;
   };
 
   const downscalePng = (dataUrl, factor) => new Promise((resolve) => {
@@ -507,7 +550,10 @@
         state.panel = null;
         state.note = '';
         render();
-        showToast(msg, false);
+        const warn = Array.isArray(data.screenshot_warnings) && data.screenshot_warnings.length
+          ? ` (screenshot warning: ${data.screenshot_warnings[0]})`
+          : '';
+        showToast(msg + warn, Boolean(warn));
         fetchHistory(true);
         return data;
       } else {
@@ -546,7 +592,25 @@
     };
   };
 
+  const isValidPngDataUrl = (s) => typeof s === 'string' && s.startsWith('data:image/png;base64,') && s.length > 32;
+
+  const preserveTextareaAndRender = () => {
+    const active = shadow.activeElement;
+    const wasTa = active && active.classList && active.classList.contains('lp-textarea');
+    const selStart = wasTa ? active.selectionStart : null;
+    const selEnd = wasTa ? active.selectionEnd : null;
+    render();
+    const ta = shadow.querySelector('.lp-textarea');
+    if (ta && wasTa) {
+      ta.focus();
+      if (typeof selStart === 'number' && typeof selEnd === 'number') {
+        try { ta.setSelectionRange(selStart, selEnd); } catch (_) {}
+      }
+    }
+  };
+
   const selectElement = async (el) => {
+    const gen = ++state.captureGen;
     state.picking = false;
     state.hovered = null;
     state.selected = el || document.body;
@@ -555,28 +619,86 @@
     state.statusKind = '';
     state.sourceInfo = null;
     state.screenshot = null;
+    state.capturing = true;
+    state.captureError = null;
     render();
+    const ta0 = shadow.querySelector('.lp-textarea');
+    if (ta0) ta0.focus();
 
-    const hint = buildSourceHint(state.selected);
+    const target = state.selected;
+    const hint = buildSourceHint(target);
     const pinNum = state.batch.length + 1;
     const canSrc = Boolean(state.config && state.config.can_view_source);
     const footerLabel = canSrc ? formatSrcShort(null, hint.src) : window.location.pathname;
-    const [srcInfo, shot] = await Promise.all([
-      fetchSource(hint),
-      captureScreenshot(state.selected, pinNum, footerLabel)
-    ]);
-    state.sourceInfo = srcInfo;
-    if (canSrc && srcInfo && srcInfo.found && !hint.src) {
-      state.screenshot = await captureScreenshot(state.selected, pinNum, formatSrcShort(srcInfo, null));
-    } else {
-      state.screenshot = shot;
-    }
-    render();
-    const ta = shadow.querySelector('.lp-textarea');
-    if (ta) ta.focus();
+
+    const job = (async () => {
+      try {
+        const srcPromise = fetchSource(hint).catch(() => null);
+        const shotPromise = captureScreenshot(target, pinNum, footerLabel)
+          .then((shot) => {
+            if (state.captureGen === gen && isValidPngDataUrl(shot)) {
+              state.screenshot = shot;
+              preserveTextareaAndRender();
+            }
+            return shot;
+          })
+          .catch((err) => {
+            if (state.captureGen === gen) state.captureError = err?.message || 'Capture failed';
+            return null;
+          });
+
+        const [srcInfo, shot] = await Promise.all([srcPromise, shotPromise]);
+        if (state.captureGen !== gen) return;
+        state.sourceInfo = srcInfo;
+        if (isValidPngDataUrl(shot) && !state.screenshot) {
+          state.screenshot = shot;
+        }
+        if (canSrc && srcInfo && srcInfo.found && !hint.src) {
+          try {
+            const labeledShot = await captureScreenshot(target, pinNum, formatSrcShort(srcInfo, null));
+            if (state.captureGen === gen && isValidPngDataUrl(labeledShot)) {
+              state.screenshot = labeledShot;
+            }
+          } catch (_) {}
+        }
+      } finally {
+        if (state.captureGen === gen) {
+          state.capturing = false;
+          if (state.capturePromise === job) state.capturePromise = null;
+          if (!isValidPngDataUrl(state.screenshot) && !state.captureError) {
+            state.captureError = 'Could not capture PNG screenshot';
+          }
+          preserveTextareaAndRender();
+        }
+      }
+    })();
+
+    state.capturePromise = job;
+    await job;
   };
 
-  const addCurrentToBatch = () => {
+  const ensureScreenshotReady = async () => {
+    if (state.capturePromise) {
+      try { await state.capturePromise; } catch (_) {}
+    }
+    if (!isValidPngDataUrl(state.screenshot)) {
+      const target = state.selected || document.body;
+      const hint = buildSourceHint(target);
+      const canSrc = Boolean(state.config && state.config.can_view_source);
+      const label = canSrc ? formatSrcShort(state.sourceInfo, hint.src) : window.location.pathname;
+      try {
+        const shot = await captureScreenshot(target, state.batch.length + 1, label);
+        if (isValidPngDataUrl(shot)) {
+          state.screenshot = shot;
+          state.captureError = null;
+        }
+      } catch (err) {
+        state.captureError = err?.message || 'Could not capture PNG screenshot';
+      }
+    }
+  };
+
+  const pushCurrentToBatch = () => {
     if (state.batch.length >= 5) {
       showToast('A batch holds up to 5 pins — send this batch first!', true);
       state.panel = 'batch';
@@ -599,7 +721,16 @@
     showToast(`Added pin #${state.batch.length} to batch`);
   };
 
+  const addCurrentToBatch = () => {
+    if (isValidPngDataUrl(state.screenshot) && !state.capturePromise) {
+      pushCurrentToBatch();
+      return;
+    }
+    return ensureScreenshotReady().then(() => pushCurrentToBatch());
+  };
+
   const sendCurrent = async (launch) => {
+    await ensureScreenshotReady();
     const pin = buildCurrentPin();
     return await sendPinsPayload([pin], { launch: launch || state.autoLaunch, sendInbox: true });
   };
@@ -725,7 +856,15 @@
                <button type="button" class="lp-mini-btn" data-act="native-shot">OS Shot</button>
              </div>
            </div>`
-        : `<div class="lp-shot-wrap" style="height:64px;color:var(--lp-muted);font-size:12px;">Capturing screenshot…</div>`;
+        : state.capturing
+        ? `<div class="lp-shot-wrap" style="height:64px;color:var(--lp-muted);font-size:12px;">Capturing screenshot…</div>`
+        : `<div class="lp-shot-wrap" style="height:64px;color:var(--lp-muted);font-size:12px;">
+             <span>${esc(state.captureError || 'Screenshot unavailable')}</span>
+             <div class="lp-shot-pill">
+               <button type="button" class="lp-mini-btn" data-act="recapture">Recapture</button>
+               <button type="button" class="lp-mini-btn" data-act="native-shot">OS Shot</button>
+             </div>
+           </div>`;
 
       panelHtml = `
         <div class="lp-panel" role="dialog" aria-label="Loom Pin">
@@ -1000,8 +1139,22 @@
     onAct('recapture', async () => {
       const hint = buildSourceHint(state.selected || document.body);
       const label = cfg.can_view_source ? formatSrcShort(state.sourceInfo, hint.src) : window.location.pathname;
-      state.screenshot = await captureScreenshot(state.selected || document.body, state.batch.length + 1, label);
-      render();
+      state.capturing = true;
+      state.captureError = null;
+      preserveTextareaAndRender();
+      try {
+        const shot = await captureScreenshot(state.selected || document.body, state.batch.length + 1, label);
+        if (isValidPngDataUrl(shot)) {
+          state.screenshot = shot;
+        } else {
+          state.captureError = 'Could not capture PNG screenshot';
+        }
+      } catch (err) {
+        state.captureError = err?.message || 'Capture failed';
+      } finally {
+        state.capturing = false;
+        preserveTextareaAndRender();
+      }
     });
     onAct('native-shot', captureNativeScreen);
     onAct('add-batch', addCurrentToBatch);

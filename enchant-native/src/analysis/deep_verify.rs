@@ -540,33 +540,14 @@ fn collect_loops_and_aara(
             collect_loops_and_aara(arena, body, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, &next, param_names, fn_rets);
         }
         AnfNode::If { test, then_br, else_br } => {
-            // Refine guard branch if test is `(not= x 0)` or `(> x 0)` so guarded divisions do NOT false-positive!
+            // Refine both branches for comparisons, `(and ...)`, `(or ...)`, `(not ...)`,
+            // symmetric zero literals (`0` / `0.0`), and negated guards (`(= x 0)` / `(<= x 0)`).
             collect_loops_and_aara(arena, test, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
             let mut then_env = env.clone();
-            if let AnfNode::Arith { op, lhs, rhs } = arena.node(test) {
-                if let (AnfNode::Var { slot, .. }, AnfNode::Lit(LitVal::Int(0))) = (arena.node(lhs), arena.node(rhs)) {
-                    if matches!(op, ArithOp::Gt) {
-                        then_env.insert(slot, Interval { lo: 1, hi: I48_MAX });
-                    } else if matches!(op, ArithOp::Lt) {
-                        then_env.insert(slot, Interval { lo: I48_MIN, hi: -1 });
-                    } else if matches!(op, ArithOp::Neq) {
-                        then_env.insert(slot, Interval { lo: 1, hi: I48_MAX });
-                    }
-                }
-            } else if let AnfNode::Call { callee, args_start, args_len } = arena.node(test) {
-                if let AnfNode::Global { name, .. } = arena.node(callee) {
-                    if arena.sym_str(name) == "not=" && args_len == 2 {
-                        let args = arena.child_slice(args_start, args_len);
-                        if let (AnfNode::Var { slot, .. }, AnfNode::Lit(LitVal::Int(0))) =
-                            (arena.node(args[0]), arena.node(args[1]))
-                        {
-                            then_env.insert(slot, Interval { lo: 1, hi: I48_MAX });
-                        }
-                    }
-                }
-            }
+            let mut else_env = env.clone();
+            refine_branch_envs(arena, test, &mut then_env, &mut else_env);
             collect_loops_and_aara(arena, then_br, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, &then_env, param_names, fn_rets);
-            collect_loops_and_aara(arena, else_br, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, env, param_names, fn_rets);
+            collect_loops_and_aara(arena, else_br, fn_name, invariants, max_loop_iters, alloc_sites, witnesses, &else_env, param_names, fn_rets);
         }
         AnfNode::Do { stmts_start, stmts_len } => {
             for &s in arena.child_slice(stmts_start, stmts_len) {
@@ -575,6 +556,127 @@ fn collect_loops_and_aara(
         }
         _ => {}
     }
+}
+
+fn is_zero_lit(node: AnfNode) -> bool {
+    match node {
+        AnfNode::Lit(LitVal::Int(0)) => true,
+        AnfNode::Lit(LitVal::Float(f)) => f == 0.0,
+        _ => false,
+    }
+}
+
+fn refine_cmp_zero(op: ArithOp, slot: u16, flipped: bool, truthy: bool, out: &mut HashMap<u16, Interval>) {
+    let eff_op = if flipped {
+        match op {
+            ArithOp::Gt => ArithOp::Lt,
+            ArithOp::Ge => ArithOp::Le,
+            ArithOp::Lt => ArithOp::Gt,
+            ArithOp::Le => ArithOp::Ge,
+            other => other,
+        }
+    } else {
+        op
+    };
+    let final_op = if truthy {
+        eff_op
+    } else {
+        match eff_op {
+            ArithOp::Gt => ArithOp::Le,
+            ArithOp::Ge => ArithOp::Lt,
+            ArithOp::Lt => ArithOp::Ge,
+            ArithOp::Le => ArithOp::Gt,
+            ArithOp::Eq => ArithOp::Neq,
+            ArithOp::Neq => ArithOp::Eq,
+            other => other,
+        }
+    };
+    match final_op {
+        ArithOp::Gt => {
+            out.insert(slot, Interval { lo: 1, hi: I48_MAX });
+        }
+        ArithOp::Lt => {
+            out.insert(slot, Interval { lo: I48_MIN, hi: -1 });
+        }
+        ArithOp::Neq => {
+            out.insert(slot, Interval { lo: 1, hi: I48_MAX });
+        }
+        _ => {}
+    }
+}
+
+fn refine_cond_env(arena: &AnfArena, cond: NodeId, truthy: bool, out: &mut HashMap<u16, Interval>) {
+    match arena.node(cond) {
+        AnfNode::Arith { op, lhs, rhs } => {
+            if let AnfNode::Var { slot, .. } = arena.node(lhs) {
+                if is_zero_lit(arena.node(rhs)) {
+                    refine_cmp_zero(op, slot, false, truthy, out);
+                    return;
+                }
+            }
+            if let AnfNode::Var { slot, .. } = arena.node(rhs) {
+                if is_zero_lit(arena.node(lhs)) {
+                    refine_cmp_zero(op, slot, true, truthy, out);
+                }
+            }
+        }
+        AnfNode::Call { callee, args_start, args_len } => {
+            if let AnfNode::Global { name, .. } = arena.node(callee) {
+                let cname = arena.sym_str(name);
+                let args = arena.child_slice(args_start, args_len);
+                if cname == "not" && args.len() == 1 {
+                    refine_cond_env(arena, args[0], !truthy, out);
+                } else if (cname == "not=" || cname == "=") && args.len() == 2 {
+                    let op = if cname == "not=" { ArithOp::Neq } else { ArithOp::Eq };
+                    if let AnfNode::Var { slot, .. } = arena.node(args[0]) {
+                        if is_zero_lit(arena.node(args[1])) {
+                            refine_cmp_zero(op, slot, false, truthy, out);
+                        }
+                    } else if let AnfNode::Var { slot, .. } = arena.node(args[1]) {
+                        if is_zero_lit(arena.node(args[0])) {
+                            refine_cmp_zero(op, slot, true, truthy, out);
+                        }
+                    }
+                }
+            }
+        }
+        AnfNode::Let { slot, init, body, .. } => {
+            if let AnfNode::If { test, then_br, else_br } = arena.node(body) {
+                let test_is_slot = matches!(arena.node(test), AnfNode::Var { slot: s, .. } if s == slot);
+                let else_is_slot = matches!(arena.node(else_br), AnfNode::Var { slot: s, .. } if s == slot);
+                let then_is_slot = matches!(arena.node(then_br), AnfNode::Var { slot: s, .. } if s == slot);
+                // Lowered `(and first rest)`: truthy => BOTH `first` and `rest` are truthy!
+                if test_is_slot && else_is_slot && truthy {
+                    refine_cond_env(arena, init, true, out);
+                    refine_cond_env(arena, then_br, true, out);
+                }
+                // Lowered `(or first rest)`: falsy => BOTH `first` and `rest` are falsy!
+                if test_is_slot && then_is_slot && !truthy {
+                    refine_cond_env(arena, init, false, out);
+                    refine_cond_env(arena, else_br, false, out);
+                }
+            }
+        }
+        AnfNode::If { test, then_br, else_br } => {
+            // Lowered `(not x)` => `(if x false true)`
+            if matches!(arena.node(then_br), AnfNode::Lit(LitVal::Bool(false)))
+                && matches!(arena.node(else_br), AnfNode::Lit(LitVal::Bool(true)))
+            {
+                refine_cond_env(arena, test, !truthy, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn refine_branch_envs(
+    arena: &AnfArena,
+    test: NodeId,
+    then_env: &mut HashMap<u16, Interval>,
+    else_env: &mut HashMap<u16, Interval>,
+) {
+    refine_cond_env(arena, test, true, then_env);
+    refine_cond_env(arena, test, false, else_env);
 }
 
 /// Run the complete 6-stage `ec verify --deep` solver ladder over an Enchant source file.
@@ -834,5 +936,29 @@ mod tests {
         // Second run hits SHA-256 content-keyed proof memo cache!
         let rep2 = deep_verify_source_bytes("demo_deep.ec", src).unwrap();
         assert_eq!(rep2.cache_hits, 3);
+    }
+
+    #[test]
+    fn deep_verify_compound_and_else_guards_no_false_positive() {
+        let src = br#"
+(defn safe-and-div [a b]
+  (if (and (>= a 0) (> b 0)) (/ a b) 0))
+
+(defn safe-eq-else-div [a b]
+  (if (= b 0) 0 (/ a b)))
+
+(defn safe-or-else-div [a b]
+  (if (or (< a 0) (<= b 0)) 0 (/ a b)))
+
+(defn safe-float-div [a b]
+  (if (not= b 0.0) (/ a b) 0.0))
+
+(defn still-unsafe [a b]
+  (if (> a 0) (/ a b) 0))
+"#;
+        let rep = deep_verify_source_bytes("guards.ec", src).unwrap();
+        assert_eq!(rep.concolic_witnesses.len(), 1, "only still-unsafe should emit a witness: {:?}", rep.concolic_witnesses);
+        assert_eq!(rep.concolic_witnesses[0].fn_name, "still-unsafe");
+        assert_eq!(rep.concolic_witnesses[0].hazard, "DIV_BY_ZERO");
     }
 }

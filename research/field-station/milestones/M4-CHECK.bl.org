@@ -1,0 +1,71 @@
+#+title: M4 · checks
+#+subtitle: A claim gets a verdict — holds, violated with a witness, or open — and a suggested repair when one can be found.
+#+kicker: understory · milestone 4 · checks · 14 november 2026
+#+date: 2026-11-14
+#+status: Proposal · the primitives ship; this surface is drawn, not built
+#+author: Claude for Othman
+#+design: cari
+
+* Moment
+When code claims a promise, I want a verdict with a witness or a suggested repair, so I can trust it or fix it.
+
+* Screen
+One surface for the verdict. A violated claim carries the witness that breaks
+it and the guard that would repair it; a claim the analysis cannot decide stays
+open.
+
+#+begin_screen :id m4-violated :title "Check" :job "Does the claim hold?" :caption "A violated claim, its witness and the suggested repair. The witness is a rehearsal, not a recorded run."
+bar < index-source | @more
+sub claim · z3 · verify-process
+section claim | 1
+card fail | every call edge resolves | invariant · 5 transitions | one transition names a callee with no definition | @alert
+section verdict | 2
+row verdict | violated · 1 witness
+row witness | analyze-cached · codebase.bl:810 · rehearsal
+banner warn | repair · guard unresolved = false, or admit the callee
+actions Run the check! | Open the witness
+#+end_screen
+
+#+begin_screen :id m4-open :title "Verdicts" :job "What can a check decide?" :caption "holds, violated and open are the only verdicts. An open result stays open; it is never shown as a pass."
+bar < claims | @more
+sub this checkout · 3 recent checks
+section recent | 2
+card done | every session runs one turn | holds · 4 transitions · complete | no state breaks it | @check
+card idle | no turn outlives its write | open · 2 transitions unmodelled | the analysis stops where a transition cannot be expressed | @scale
+banner warn | open · neither holds nor violated · it stays open
+actions Run the check! | Open the report
+#+end_screen
+
+* Components
+| id | family | title | states | purpose |
+|---|---|---|---|---|
+| verdictcard | Record | verdict card | default, live, error | one claim, its verdict, its scope and the time of the check |
+| witnessrow | Bar | witness row | default, empty, selected | the state or edge that breaks a claim, or the line that says none was found |
+| repairbar | Bar | repair bar | default, waiting, open | the guard =repair-process= suggests; it is suggested, never applied |
+| checkaction | Action | check action | default, waiting, error | runs =verify-process=; the one green action on the surface |
+| opentag | Marker | open tag | default, open | marks a result the analysis did not decide; it never becomes a pass |
+| claimform | Form | claim form | default, empty, selected | writes or picks one claim before it is checked |
+
+* Views
+view m4-holds | holds | record:default state:default
+view m4-violated | violated | record:default state:error
+view m4-open | open | marker:open state:open
+view m4-witness | witness | bar:default state:selected
+view m4-repair | repair | bar:default state:waiting
+
+* Words
+| word | means |
+|---|---|
+| claim | one promise the code makes, in one sentence |
+| verdict | =holds=, =violated= or =open=; nothing else |
+| witness | the exact state or edge that breaks a claim |
+| repair | the guard that would restore it; suggested, not applied |
+| open | the analysis did not decide; the claim stays open |
+
+* Note
+=verify-process= returns a model verdict and records =:source-correspondence
+:not-established=: holds means the model has no counterexample, not that the
+source matches the claim. An incomplete analysis is shown as open with its
+unmodelled transitions named, and a result the solver did not decide stays open
+until a person closes it. The witnesses drawn here are rehearsals, not recorded
+runs.

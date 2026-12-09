@@ -3,6 +3,11 @@ name = "enchant-native"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "enchant_android"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
 [[bin]]
 name = "enchant-native"
 path = "src/main.rs"

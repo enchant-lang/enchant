@@ -1,0 +1,275 @@
+#+title: Understory, wired
+#+subtitle: The station built from primitives that already ship — facts, analysis, observation, proof and the notes page.
+#+kicker: ENCHANT · IMPLEMENTATION VISION · 14 NOVEMBER 2026
+#+status: Architecture · every capability named below exists in this checkout · the interface is proposed
+#+author: Claude for Othman
+#+design: cari
+
+* The whole station, in one diagram
+No new engine is required. The station is a reading of what already answers:
+a fact index, nine named questions, a whole-program analyser, a live VM
+observer, a datom watch, a z3 checker and a notes page. The surfaces
+this machinery serves are drawn in
+[[https://work.tailcb5318.ts.net:18136/][Understory — a field station for living code]].
+
+#+begin_graph :title "Seven primitives, one evidence plate"
+node source | A checkout | files · names | 0,0 | you
+node facts | The fact index | fns · calls · hashes | 1,0 | builder
+node questions | Nine named questions | impact · callers | 2,0 | station
+node analysis | Whole-program analysis | returns · effects | 2,1 | builder
+node runtime | Live observation | processes · mailboxes | 1,1 | station
+node proof | z3 verification | holds · violated | 3,1 | door
+node notebook | The notes page | claims · evidence | 3,0 | you
+edge source -> facts | index | solid
+edge facts -> questions | query | solid
+edge source -> analysis | summarize | solid
+edge questions -> notebook | claim | solid
+edge analysis -> notebook | promise | solid
+edge runtime -> notebook | live events | solid
+edge proof -> notebook | verdict | solid
+edge notebook -> source | next hand | dash
+#+end_graph
+
+* What a question is made of
+Each row is a question a person asks, the primitive that already answers it
+today, and the honest edge of that answer.
+
+#+begin_rosetta
+Question | Primitive today | What comes back | The edge that stays visible
+What is defined here? | =codebase/index-source= | =:fn :calls :instr :requires= with line and qualified name | Dynamic dispatch and missing definitions stay =:unresolved=.
+Who calls it? | =codebase/reachable= · the =REACH= rules | A caller, its call site and the resolved qualified callee | The target is bound at the call site; aliases were resolved at index time.
+What breaks if it changes? | =codebase/impact= | Every function that transitively reaches the target | Escapes and unindexed files remain gaps, not silent zeroes.
+What does it promise? | =codebase/name-annotation= · =system.analyze= | Return tags, footprint, termination, coverage | An incomplete summary fails closed to =:opaque=.
+Does the invariant hold? | =system.core/verify-process= | =holds=, or =violated= with a witness and a guard | A model claim, not a source-correspondence proof.
+What is running now? | =vm.observation/capture= · =proc.inventory/snapshot= | Status, memory, reductions, mailbox length, scope | Mailbox contents are never exposed; dead processes report =:available false=.
+When does it change? | =datom/watch= | An added or retracted fact on a pattern | One pattern, one subscription; coalesced ticks.
+What does this page know? | =bl.doc/spans= · =cells-source= | Prose, cells, results and a byte-exact source | Running cells requires the trusted policy.
+#+end_rosetta
+
+* Four cards from the source
+The station's surfaces are thin projections of these seams. Proposed seams
+are labelled; the behaviour and the source are what exists.
+
+#+begin_code_graph :id primitives :title "The seams the station reads" :start index
+node index | code | Index a source into facts | existing
+summary One source string becomes definitions, calls, requires and instructions, with a line for each.
+current codebase/index-source numbers entities from a fixed base; aliases are resolved from the namespace header.
+proposed One plate renders a chosen definition from the same facts; no second index is built for the UI.
+field Facts | :fn :calls :instr :requires
+field Identity | :fn/qualified and :call/callee-qualified
+field Cache | sha256(FACTS-VERSION + source) through analyze-cached
+rule The browser never invokes code; it reads evidence a trusted host produced.
+source priv/std/codebase.bl:530 | codebase/index-source | Binds definitions and calls; the base of every surface.
+check The self-index cell below | The page indexes its own program and sees this call.
+edge index -> impact | call facts feed reachability
+node impact | code | Transitive callers | existing
+summary The target-bound answer to "what breaks if I change this?"
+current impact and reachable ask the REACH rules; the target is bound in the query, not left free.
+proposed An impact path draws the same rows on the map, with unresolved edges dashed.
+field Shape | [{:caller :callee :callee-qualified :line}]
+field Modes | :bf :fb :bb and full closure through reaches-provider
+rule A row that cannot resolve names its status; it is not dropped.
+source priv/std/codebase.bl:1083 | codebase/impact | Measured on a file: three functions in the reaching set, two of them direct callers.
+check The measured query | bl ask impact index-source priv/std/codebase.bl returned 3 rows.
+edge impact -> verify | call data and annotations join on the definition
+node verify | code | Prove a process invariant | existing
+summary A z3 model of the process is checked; a failure can return the weakest repair.
+current verify-process proves an invariant for every state and input; repair-process runs the checker backwards.
+proposed A check page shows the verdict, the witness and the guard together.
+field Verdict | holds · violated · undecided
+field Repair | The weakest guard that restores the invariant
+rule A model result is labelled as a model claim; it does not certify the source.
+source priv/lib/system/core.bl:1633 | system.core/verify-process | The checker behind the check.
+check The researched cancellation model | 76 states and 162 transitions in both race orders; see the concurrency dossier.
+edge verify -> observe | the same definition can be watched at runtime
+node observe | code | See the living system | existing
+summary A bounded description of what is running: status, work, mailboxes and scope.
+current vm.observation/capture and snapshot return a versioned envelope with resources and truncation; proc.inventory/snapshot rechecks validity.
+proposed A live page projects events with a time and a scope, never a log tail.
+field Rows | status · memory bytes · reductions · mailbox length
+field Bounds | 128 resources per report; 96 KiB data; 6 s peer expiry
+rule Observation grants no ownership or kill authority; contents stay private.
+source priv/std/vm/observation.bl:7 | vm.observation/capture | The live-event source.
+check Bounded capture | The envelope names what it examined and whether it truncated.
+edge observe -> watch | a fact change is the cheap live event
+node watch | code | Be told when it changes | existing
+summary A datom watch fires when a commit asserts or retracts a matching fact.
+current datom/watch registers a pattern watch; the MCP prototype exposes it as subscribe and poll.
+proposed The station keeps one watch per open record and coalesces ticks.
+field Pattern | [?c :call/callee <fn>]
+field Event | The caller resolved from the sibling datom on the same entity
+rule A watch is a notification, not authority to write.
+source priv/lib/datom/watch.bl:485 | datom/watch | The subscription seam.
+check The prototype | A new caller produced {caller, callee, added: true}.
+#+end_code_graph
+
+* One request through the station
+The same target identity crosses every boundary. Nothing is re-derived from
+a different question.
+
+#+begin_sequence :title "What reaches index-source?"
+lanes question · you | index · facts | questions · datalog | analysis · summaries | proof · z3 | notebook · record
+question -> index : Target and question
+index --> question : fn, callers, hash, line
+question -> questions : impact over REACH
+questions -> analysis : summarize every reached fn
+analysis --> question : returns, footprint, termination
+question => proof : the invariant and its transition model
+proof --> question : holds, or violated with a guard
+question -> notebook : claim, evidence, next hand
+notebook --> question : a page the next person can read
+note index, notebook : A stale index or a truncated observation is shown as stale; the station never repairs evidence silently.
+#+end_sequence
+
+* The evidence model
+One record owns its calls, summaries, live events, checks and findings. The
+notebook is a projection, not a second database.
+
+#+begin_schema :id field-model :title "What the station remembers"
+record @file | one named definition, picked with its provenance
+  name text | qualified, stable
+  path text | file and line
+  sha text | the indexed source hash
+  arity number | declared arity
+  returns text | proven return tags
+  calls ->> call | outgoing edges
+  summary -> summary | the whole-program view
+call @link | one call edge
+  caller -> record | who calls
+  callee -> record | what is called
+  line number | where it happens
+  status a, b, c | defined, undefined, unresolved
+summary @chart | the analyser's view of one record
+  returns text | joined return tags
+  footprint text | resource modes
+  terminates bool | proven terminating
+  coverage a, b, c | complete, partial, opaque
+live-event @eye | one bounded observation of the running system
+  at date | when it was seen
+  scope text | VM, application or peer
+  process text | the observed resource
+  state a, b, c | running, waiting, dead
+check @check | a promise and its verdict
+  claim text | the question in words
+  verdict a > b / c | open, holds, violated
+  witness text | the state or input that breaks it
+  checker text | the installed checker
+finding @file | a pinned answer in the notebook
+  claim text | one sentence
+  evidence ->> evidence | what makes it checkable
+  reader text | who pinned it
+  at date | when
+evidence @seal | the thing that makes an answer trustable
+  path text | source location
+  line number | exact line
+  sha text | exact source
+  run text | the recorded check
+#+end_schema
+
+* This page runs its own index
+The two cells below are part of this document. The first indexes a small
+program and asserts its call edge; the second reads this file through
+=bl.doc=, indexes its own cells, and asserts that it can see itself calling
+=codebase/index-source=.
+
+#+begin_src beam-lisp :id model
+(ns station.index)
+(def program "(defn leaves [xs] (if (empty? xs) 0 (branch (rest xs))))\n(defn branch [xs] (leaves xs))")
+(def facts (codebase/index-source {} "station.model" program))
+(def defs (vec (map (fn [f] (:fn/name f)) (:fn facts))))
+(def edges (vec (map (fn [c] [(:call/caller c) (:call/callee c)]) (:calls facts))))
+(assert (= ["leaves" "branch"] defs) (pr-str defs))
+(assert (some (fn [e] (and (= "branch" (first e)) (= "leaves" (second e)))) edges) (pr-str edges))
+{:definitions defs :call-edges edges}
+#+end_src
+#+RESULTS: model
+: {:definitions ["leaves" "branch"], :call-edges [["leaves" "empty?"] ["leaves" "branch"] ["leaves" "rest"] ["branch" "leaves"]]}
+
+
+#+begin_src beam-lisp :id self
+(ns station.self)
+(def self (first (filter (fn [p] (ends-with? p ".bl.org")) (BeamLisp/argv))))
+(def doc (:ok (bl.doc/slice-doc self)))
+(def src (bl.doc/cells-source doc))
+(def facts (codebase/index-source {} "station.self" src))
+(def callees (vec (distinct (map (fn [c] (:call/callee c)) (:calls facts)))))
+(assert (some (fn [c] (= "codebase/index-source" c)) callees) (pr-str callees))
+{:cells (count (bl.doc/cells doc)) :sees (vec (take 8 callees))}
+#+end_src
+#+RESULTS: self
+: {:cells 2, :sees ["codebase/index-source" "vec" "map" "=" "clojure.core/ex-info" "pr-str" "some" "first"]}
+
+
+#+begin_honest :title "What this page does not claim"
+The index sees static calls; dynamic dispatch and unindexed files remain
+=:unresolved=. The analyser fails closed to =:opaque= at its fixpoint cap.
+=verify-process= establishes a claim about its model, not a proof that the
+source implements that model. Observation reports what it examined, within a
+bound, and never exposes mailbox contents. The station can show these gaps;
+it cannot make them disappear.
+#+end_honest
+
+* What ships, what the station adds
+#+begin_matrix :title "Capability, today and proposed"
+Capability | In this checkout | The station adds
+Fact index | y =codebase/index-source= | y one plate per definition
+Named questions | y nine in =bl ask= | ~ one gesture per question
+Impact and reachability | y =REACH=, target-bound | y an impact path with unresolved edges
+Whole-program summaries | y =system.analyze= | ~ the summary beside its record
+Process verification | y z3 through =verify-process= | ~ a verdict, witness and guard plate
+Live observation | y =vm.observation= and =proc.inventory= | ~ live events with scope and time
+Change watch | y =datom/watch= | ~ one subscription per open plate
+Notebook write-back | y dossier answers | y findings in the file itself
+The interface | n no station app | proposed here
+#+end_matrix
+
+* Build it in five moves
+#+begin_milestones :id build :title "From facts to an archive" :start M1
+milestone M0 | done | Facts, questions and proofs | Foundation
+check =codebase/index-source=, =impact=, =reachable=, =system.analyze= and =verify-process= run in this checkout.
+check The dossier notes page writes answers back into the block that asked.
+milestone M1 | proposed | One function card | First surface
+needs M0
+step Render a definition, its promise, its callers and its evidence hashes as one page.
+check A reader can go from a name to its callers in one gesture, with path, line and sha visible.
+gate Agree on the record's fields and the first evidence line.
+milestone M2 | proposed | The map and the impact path | Orientation
+needs M1
+step Index a checkout and draw its areas; draw impact through real call data.
+check Unresolved edges and unindexed paths are visible, and the index age is shown.
+gate Agree on the scope of the first indexed map.
+milestone M3 | proposed | Live | The running system
+needs M1
+step Project =vm.observation= and =proc.inventory= into a bounded log with scope and time.
+check A witness reports what it examined, its truncation and its age; no mailbox contents.
+gate Agree on which VM and which subscriptions are in scope.
+milestone M4 | proposed | Checks | The verdict
+needs M1
+step Join =verify-process= to the record; show holds, violated, witness and guard.
+check Every verdict names its checker and its model scope; an open result stays open.
+gate Agree on the first invariant worth proving.
+milestone M5 | proposed | The notes page | The record
+needs M2 M3 M4
+step Pin findings from every surface into the .bl.org file with their evidence.
+check =git diff= shows exactly what the reader learned; a stale finding is marked.
+gate Agree on the sharing boundary for published pages.
+#+end_milestones
+
+* What I need from you
+#+begin_ask :id first-plane :title "Which plane first?" :options "Facts and records|Live observation|Checks and proofs"
+The fact plane is static, cheap and already measured. The live plane is the most surprising. The proof plane is the most distinctive but the heaviest to present honestly.
+#+end_ask
+
+#+begin_ask :id first-index :title "What should the first map contain?" :options "This checkout|Enchant and Beam Lisp|Every project on the machine"
+A single checkout keeps the first map legible. A wider map makes the station feel like a place; it also makes every gap in the index visible at once.
+#+end_ask
+
+#+begin_ask :id notebook-host :title "Where does the notebook live?" :options "The dossier service|An editor panel|A terminal command"
+The dossier already serves, answers and writes the file. An editor panel would put the plate beside the code. A terminal command is the smallest first step.
+#+end_ask
+
+#+begin_roadmap :id implementation :title "The shortest honest path"
+now | A function card over the facts index | One page, one definition, its callers, its promise and one pinned finding. | M1
+next | A map and an impact path | Index a checkout; draw consequence through real call data, with gaps visible. | M2
+later | Live and checks | Join the live VM and the z3 checker; keep scope, staleness and model limits on the plate. | M3 M4
+#+end_roadmap

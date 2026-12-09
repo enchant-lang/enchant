@@ -1,0 +1,63 @@
+#+title: The map and the impact path
+#+subtitle: Understory, milestone m2 — see a codebase's areas, then see what reaches one function.
+#+kicker: understory · milestone m2 · map · impact path
+#+date: 2026-11-14
+#+status: Rehearsal · figures measured in this checkout · no interface ships
+#+author: Claude for Othman
+#+design: cari
+
+* Moment
+When I open an unfamiliar codebase, I want to see its areas and what reaches a function, so I know where to stand and what a change risks.
+
+* Screen
+#+begin_screen :id m2-map :title "The map" :job "Where do I stand?" :caption "Areas as records; the index age and the open gap in one line."
+bar understory | @more
+sub map · priv/std/codebase.bl · 61 definitions
+chips map* | path | gaps
+section areas | 4
+card run | index | priv/std/codebase.bl · 61 definitions | Names resolve at index time; the index is current at 09:41. | @eye?
+card done | calls | priv/lib/code/index · the tree index | ensure-tree reads each file; one it cannot read is named, not dropped. | @eye?
+row cache | priv/std/codebase.bl:571 · on disk
+row queries | priv/std/codebase.bl:884 · reverse reach
+banner ok | index current · 2 direct callers reach index-source
+actions Open the first area!
+#+end_screen
+
+#+begin_screen :id m2-path :title "The impact path" :job "What does a change risk?" :caption "The reaching set for one function, with the gap left in place."
+bar < index-source | @more
+sub impact path · priv/std/codebase.bl:530
+chips path* | callers | gaps
+section reaching it | 3
+card done | transact-source! | codebase.bl:567 · direct | Indexes one source, then writes its facts. | @eye?
+card done | analyze-cached | codebase.bl:810 · transitive | Reaches the target through transact-source!. | @eye?
+row direct | 2 · transact-source! · index-source itself
+row rule | impact is reachable, read backwards
+banner ok | 0 gaps in this file · aliases resolved at index time
+actions Trace impact!
+#+end_screen
+
+* Components
+| id | family | title | states | purpose |
+| AreaRow | Record | area row | default, selected, empty | one area of the map: its path, definition count and index state |
+| MapBar | Bar | map bar | default, waiting, live | the gray bar that says how many areas the index found and when |
+| PathStep | Record | path step | default, open | one caller on the impact path: its line, its hop, what it calls |
+| GapTag | Marker | gap tag | default, error | a name the index could not resolve; it stays visible |
+| IndexAge | Index | index age | live, waiting, error | when the tree index was made; a stale index says so |
+| TraceAction | Action | trace impact | default, waiting, error | the one green action: draw every caller that reaches a function |
+
+* Views
+view m2-areas | areas | record:default state:selected
+view m2-path | impact path | record:open state:live
+view m2-gaps | gaps | marker:error state:empty
+view m2-stale | stale index | index:waiting state:error
+
+* Words
+| word | means |
+| area | one part of the map: a file or folder the tree index can see |
+| map | every area in a checkout, with the age of the index that found them |
+| impact path | the chain of callers that reaches one function |
+| caller | a function that names the target in its source |
+| gap | a name the index could not resolve; it stays visible |
+
+* Note
+The map answers where to stand before the impact path answers what a change risks. Both read one index: =code/index.ensure-tree= finds the areas, and =codebase/impact= is =codebase/reachable= read backwards through the REACH rules. A gap is never repaired silently — an unresolved name stays on the screen, because a map that hides its edges is a guess.

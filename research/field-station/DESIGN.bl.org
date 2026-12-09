@@ -1,0 +1,181 @@
+#+title: What CARI gave us
+#+subtitle: The Consumer Aesthetics Research Institute keeps a visual lexicon; we keep one for code. This is the research, the exact values, and the design language we drew from them.
+#+kicker: RESEARCH NOTE · CARI · 14 NOVEMBER 2026
+#+status: Design language decided · dossier.design.cari · inspired by CARI, not affiliated with it
+#+author: Claude for Othman
+#+design: cari
+
+* The correction
+#+begin_lede
+CARI is the Consumer Aesthetics Research Institute — an online, volunteer-run
+archive that names and catalogs consumer visual culture from the 1970s to now.
+Not the Cary Institute of Ecosystem Studies. The right inspiration is not a
+forest palette; it is a catalog: a white page, a black disc, one gray rule, a
+lowercase index, and a record you can open.
+#+end_lede
+
+#+begin_stats
+1 | catalog idea | a name, a summary, a timeline, a gallery of examples
+4 | greys | #ffffff · #fdfdfd · #e7e7e7 · #cdcdcd
+1 | green action | #51ae39
+1200 | px column | body max-width, 16 px page padding, line-height 2
+#+end_stats
+
+#+begin_honest :title "Standing"
+This page is a design study. It borrows CARI's layout grammar, not its name,
+logo or content. No CARI wordmark, image or mark is reproduced. The language
+uses a plain black disc as a structural mark, never the CARI logo.
+#+end_honest
+
+* What the source actually is
+#+begin_rosetta
+CARI element | What we measured | How the dossier uses it
+Page | White ground, 1200 px column, 16 px padding, Epilogue for everything, body line-height 2. | The dossier is a white archive page with a measured column and generous leading.
+Header | A black disc and lowercase wordmark at top left; a white, rounded, 1 px bordered navigation bar; lowercase links; one green donate button. | A black disc marks the page and section starts; navigation is lowercase; one green action.
+Record | An icon tile, a title, a namesake, a description, a bordered metadata sidebar with underlined labels and bold values. | A function is a record: title, path, promise, callers, evidence.
+Index bar | A full-width #e7e7e7 bar with a 1 px #cdcdcd border and a disclosure triangle, e.g. "▾ Gallery". | Every section on a screen is a gray index bar that opens its contents.
+Gallery | A grid of square 200 px tiles, thin borders, tight gaps, opening a full-screen viewer with a 25 vw sidebar. | Evidence is a tile gallery; opening a tile shows source, line and hash.
+Rule | Full-width 1 px #cdcdcd rules separate blocks; no shadows, no gradients. | Rules carry structure; shadows are removed.
+Action | #fdfdfd buttons with #cdcdcd borders; a green #51ae39 button for the one positive action; #990000 reserved for destructive or error. | One green button per surface; red only for exceptions.
+#+end_rosetta
+
+* The record is the unit
+#+begin_schema :id record :title "An archive of code records"
+record @file | one named definition in the archive
+  name text | qualified, lowercase
+  path text | file and line
+  sha text | the indexed source hash
+  promise text | returns, effects, termination
+  callers ->> record | other records that reach it
+  evidence ->> evidence | source, run, sighting, check
+evidence @eye | one thing that makes the record checkable
+  kind a, b, c, d | source, run, sighting, check
+  at date | when it was recorded
+  path text | where it lives
+  detail text | the exact line or value
+index @grid | the archive's visible order
+  group a, b, c | by area, by kind, by state
+  count number | records in the group
+view @layout | one way to read the archive
+  kind a, b, c | list, record, gallery
+  filter text | the named query
+#+end_schema
+
+* Components, drawn from the language
+The screens below are the base components of the archive. Every screen is a
+list of gray index bars, white records, thin rules and at most one green
+action.
+
+#+begin_screen :id cari-index :title "The index" :job "What is in this archive?" :caption "A lowercase heading, a gray index bar per group, and records as rows."
+bar understory | @more
+sub archive · this checkout · 2,431 records
+chips index* | recent | open
+section by area | 4
+card run | codebase · index-source | facts · 61 records | The index is current. | @eye?
+card run | datom · watch | live · 4 patterns | Three subscriptions. | @eye?
+actions Open the first record!
+#+end_screen
+
+#+begin_screen :id cari-record :title "The record" :job "What is this one thing?" :caption "An icon tile, a title, a namesake line, a body and a metadata sidebar with underlined labels."
+bar < index | @more
+sub codebase/index-source · priv/std/codebase.bl:530
+section source | 1
+row kind | fn · 187 lines · arity 4
+row returns | indexed facts
+row indexed | sha256 · 14 Nov 09:41
+section callers | 2
+row direct | index-source · transact-source!
+row reaching | analyze-cached
+section promise | 2
+row returns | :fn :calls :instr :requires
+row coverage | complete in this file
+actions Trace impact!
+#+end_screen
+
+#+begin_screen :id cari-gallery :title "The gallery" :job "What evidence is there?" :caption "A gray bar opens a gallery; tiles open a viewer with a metadata sidebar."
+bar < index-source | @more
+sub evidence · 6 items · 14 Nov
+section gallery | 3
+card run | source | codebase.bl:530 | The indexer reads forms. | @eye?
+card run | callers | lines 538, 567 | Two direct callers. | @eye?
+card done | check · holds | 18 states | verify-process |
+actions Open the gallery!
+#+end_screen
+
+#+begin_screen :id cari-empty :title "The empty state" :job "What if there is nothing?" :caption "Empty is a record too: a name, a plain sentence, and one next action."
+bar < index | @more
+sub no record selected
+section start | 1
+card idle | Search or pick a record | the archive is indexed | Try a name, a path or a question. |
+input name, path or question | ↑
+actions Search! | Browse by area
+#+end_screen
+
+* Palette
+Day on the left of each chip, night on the right. The greys are the system;
+green is the only action; red is an exception.
+
+#+begin_palette :design cari
+#+end_palette
+
+* Type
+Epilogue carries the page; mono carries paths and values.
+
+#+begin_type :design cari
+#+end_type
+
+* Shape
+Thin rules, small radii, no shadows. Circles are the mark and the icon tile.
+
+#+begin_shape :design cari
+#+end_shape
+
+* The base rules
+#+begin_principles
+One disc | A filled black circle marks the page and the start of a record. No other ornament.
+White, not cream | The ground is #ffffff; records are #fdfdfd; rules are #cdcdcd. No shadows.
+Grey bars carry structure | A section is a #e7e7e7 bar with a 1 px border and a disclosure triangle.
+Lowercase labels | Navigation, chips, meta and states are lowercase. Titles keep their case.
+One green action | #51ae39 belongs to the one button a surface exists to make. Red is an exception.
+Underline the label, bold the value | Metadata rows read as catalogue entries, not as prose.
+#+end_principles
+
+* Decisions
+#+begin_decision :id mark :title "A black disc, not a borrowed logo" :status decided
+- [x] Use a plain filled disc as the structural mark.
+- [ ] Reproduce the CARI disc-and-wordmark lockup.
+- [ ] Use no mark at all.
+Why: the disc is the grammar; the wordmark would be an impersonation. The page says Understory, not CARI.
+#+end_decision
+
+#+begin_decision :id action :title "One green action per surface" :status decided
+- [x] Exactly one green #51ae39 button, for the move the surface exists to make.
+- [ ] Green for every button.
+- [ ] No accent colour.
+Why: in CARI, green is the donate button — the one thing the page asks. In Understory it is the one thing the surface asks.
+#+end_decision
+
+#+begin_decision :id grey :title "Grey index bars, not cards" :status decided
+- [x] Sections are full-width #e7e7e7 bars with a disclosure triangle.
+- [ ] Rounded cards with shadows for every section.
+- [ ] Floating panels.
+Why: the bar is the catalog's spine. It makes a long record scannable on a phone.
+#+end_decision
+
+#+begin_decision :id night :title "A black archive at night" :status proposed
+- [x] Invert to black, keep the thin rules and the green action.
+- [ ] Keep a white page at night.
+Why: the archive is a reading surface; at night the records should still read as sheets, not glowing panels.
+#+end_decision
+
+* Sources
+- [[https://cari.institute/][CARI — the Consumer Aesthetics Research Institute]]
+- [[https://cari.institute/css/styles.css][cari.institute/css/styles.css]] — the values in this note
+- [[https://cari.institute/aesthetics/utopian-scholastic][Utopian Scholastic]] — the record layout: icon, title, namesake, metadata sidebar, gallery
+- [[https://cari.institute/images/cari_logo.png][the CARI mark]] — a black disc and a lowercase word, studied but not reproduced
+
+* What this means for Understory
+The codebase is an archive. A function is a record. Callers, source, runs,
+sightings and checks are its gallery. A named query is a view. The interface
+is an index you can scan, a record you can open, and a gallery you can inspect
+— in that order, with one action at a time.

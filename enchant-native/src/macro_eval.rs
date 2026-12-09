@@ -558,7 +558,7 @@ impl EvalRuntime {
 
     #[inline]
     pub fn get_bc_fn_cached(&mut self, idx: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
-        if cfg!(target_os = "android") { return None; }
+        if cfg!(target_os = "android") || self.fuel_limit.is_some() { return None; }
         self.sync_cache();
         self.bc_cache.get(idx).and_then(|o| o.clone())
     }
@@ -566,7 +566,7 @@ impl EvalRuntime {
     /// Lazy Tier-0 promotion: compile hot user fns to register bytecode on call #4,
     /// which then auto-tiers to Option C x86_64 machine code on call #64!
     pub fn maybe_promote_bc_fn(&mut self, fid: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
-        if cfg!(target_os = "android") { return None; }
+        if cfg!(target_os = "android") || self.fuel_limit.is_some() { return None; }
         if fid >= self.fn_hot_calls.len() {
             self.fn_hot_calls.resize(fid + 1, 0);
         }
@@ -1195,9 +1195,8 @@ impl EvalRuntime {
                     let (cs, cl) = arena.push_children(&fids);
                     return arena.push_form(FormKind::Vector { start: cs, len: cl }, span);
                 }
-                HeapPayload::ChampMap(node) => {
-                    let mut pairs = Vec::new();
-                    node.collect_entries(&mut pairs);
+                HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                    let pairs = val.map_entries();
                     let mut fids = Vec::with_capacity(pairs.len() * 2);
                     for (k, v) in pairs {
                         fids.push(Self::value_to_form(&k, arena, span));
@@ -1341,6 +1340,27 @@ impl EvalRuntime {
         }
     }
 
+    pub fn is_forced_empty(val: &Value) -> bool {
+        if val.is_nil() || val.is_empty_list() {
+            return true;
+        }
+        if let Some(s) = val.as_str_owned() {
+            return s.is_empty();
+        }
+        if let Some(h) = val.as_heap() {
+            match &h.payload {
+                HeapPayload::Vec(xs) => return xs.is_empty(),
+                HeapPayload::Tuple(xs) => return xs.is_empty(),
+                HeapPayload::Set(n) => return n.count == 0,
+                HeapPayload::ChampMap(m) => return m.count == 0,
+                HeapPayload::ShapeMap { values, .. } => return values.is_empty(),
+                HeapPayload::Bytes { len, .. } | HeapPayload::Str { len, .. } => return *len == 0,
+                _ => {}
+            }
+        }
+        false
+    }
+
     pub fn seq_first(&mut self, val: &Value) -> Result<Value, String> {
         let forced = self.force_lazy(val)?;
         if forced.is_nil() || forced.is_empty_list() {
@@ -1442,10 +1462,8 @@ impl EvalRuntime {
                         out.extend_from_slice(xs);
                         break;
                     }
-                    HeapPayload::ChampMap(m) => {
-                        let mut ps = Vec::new();
-                        m.collect_entries(&mut ps);
-                        for (k, v) in ps {
+                    HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                        for (k, v) in forced.map_entries() {
                             out.push(Value::vec(vec![k, v]));
                         }
                         break;
@@ -1538,9 +1556,8 @@ impl EvalRuntime {
                     }
                     return Ok(EvalFlow::Val(Value::set(out)));
                 }
-                HeapPayload::ChampMap(node) => {
-                    let mut pairs = Vec::new();
-                    node.collect_entries(&mut pairs);
+                HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                    let pairs = form.map_entries();
                     let mut m = Value::empty_map();
                     for (k, v) in pairs {
                         let ek = match self.eval_flow(&k, env)? {
@@ -3086,6 +3103,9 @@ impl EvalRuntime {
                 }
             }
             "-" | "erlang/-" => {
+                if args.is_empty() {
+                    return Err("- requires at least 1 arg".into());
+                }
                 if args.iter().any(|a| a.as_float().is_some()) {
                     let to_f = |v: &Value| v.as_float().or_else(|| v.as_int().map(|i| i as f64)).unwrap_or(0.0);
                     if args.len() == 1 {
@@ -3181,40 +3201,87 @@ impl EvalRuntime {
                 Ok(Value::float(acc))
             }
             "quot" | "erlang/div" => {
+                if args.len() < 2 { return Err("quot requires 2 args".into()); }
                 let a = val_to_i128(&args[0]);
                 let b = val_to_i128(&args[1]);
                 Ok(i128_to_val(if b != 0 { a / b } else { 0 }))
             }
             "rem" | "erlang/rem" => {
+                if args.len() < 2 { return Err("rem requires 2 args".into()); }
                 let a = val_to_i128(&args[0]);
                 let b = val_to_i128(&args[1]);
                 Ok(i128_to_val(if b != 0 { a % b } else { 0 }))
             }
-            "erlang/bxor" | "bit-xor" => Ok(i128_to_val(val_to_i128(&args[0]) ^ val_to_i128(&args[1]))),
-            "erlang/bnot" | "bit-not" => Ok(i128_to_val(!val_to_i128(&args[0]))),
-            "bit-and" => Ok(i128_to_val(val_to_i128(&args[0]) & val_to_i128(&args[1]))),
-            "bit-or" => Ok(i128_to_val(val_to_i128(&args[0]) | val_to_i128(&args[1]))),
+            "erlang/bxor" | "bit-xor" => {
+                if args.len() < 2 { return Err("bit-xor requires 2 args".into()); }
+                Ok(i128_to_val(val_to_i128(&args[0]) ^ val_to_i128(&args[1])))
+            }
+            "erlang/bnot" | "bit-not" => {
+                if args.is_empty() { return Err("bit-not requires 1 arg".into()); }
+                Ok(i128_to_val(!val_to_i128(&args[0])))
+            }
+            "bit-and" => {
+                if args.len() < 2 { return Err("bit-and requires 2 args".into()); }
+                Ok(i128_to_val(val_to_i128(&args[0]) & val_to_i128(&args[1])))
+            }
+            "bit-or" => {
+                if args.len() < 2 { return Err("bit-or requires 2 args".into()); }
+                Ok(i128_to_val(val_to_i128(&args[0]) | val_to_i128(&args[1])))
+            }
             "bit-shift-left" => {
+                if args.len() < 2 { return Err("bit-shift-left requires 2 args".into()); }
                 let a = val_to_i128(&args[0]);
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a.wrapping_shl(sh as u32) } else { a >> ((-sh) as u32) }))
             }
             "bit-shift-right" => {
+                if args.len() < 2 { return Err("bit-shift-right requires 2 args".into()); }
                 let a = val_to_i128(&args[0]);
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a >> (sh as u32) } else { a.wrapping_shl((-sh) as u32) }))
             }
-            "inc" => Ok(Value::int(args[0].as_int().unwrap_or(0) + 1)),
-            "dec" => Ok(Value::int(args[0].as_int().unwrap_or(0) - 1)),
-            "<" | "erlang/<" => Ok(Value::bool(cmp_vals(&args[0], &args[1]) == std::cmp::Ordering::Less)),
-            "<=" | "erlang/=<" => Ok(Value::bool(cmp_vals(&args[0], &args[1]) != std::cmp::Ordering::Greater)),
-            ">" | "erlang/>" => Ok(Value::bool(cmp_vals(&args[0], &args[1]) == std::cmp::Ordering::Greater)),
-            ">=" | "erlang/>=" => Ok(Value::bool(cmp_vals(&args[0], &args[1]) != std::cmp::Ordering::Less)),
-            "=" | "erlang/==" | "erlang/=:=" => Ok(Value::bool(args[0] == args[1])),
-            "identical?" => Ok(Value::bool(args[0].raw_bits() == args[1].raw_bits())),
-            "not=" | "erlang/=/=" | "erlang//=" => Ok(Value::bool(args[0] != args[1])),
-            "not" | "erlang/not" => Ok(Value::bool(!args[0].is_truthy())),
+            "inc" => {
+                if args.is_empty() { return Err("inc requires 1 arg".into()); }
+                Ok(Value::int(args[0].as_int().unwrap_or(0) + 1))
+            }
+            "dec" => {
+                if args.is_empty() { return Err("dec requires 1 arg".into()); }
+                Ok(Value::int(args[0].as_int().unwrap_or(0) - 1))
+            }
+            "<" | "erlang/<" => {
+                if args.len() < 2 { return Err("< requires at least 2 args".into()); }
+                Ok(Value::bool(args.windows(2).all(|w| cmp_vals(&w[0], &w[1]) == std::cmp::Ordering::Less)))
+            }
+            "<=" | "erlang/=<" => {
+                if args.len() < 2 { return Err("<= requires at least 2 args".into()); }
+                Ok(Value::bool(args.windows(2).all(|w| cmp_vals(&w[0], &w[1]) != std::cmp::Ordering::Greater)))
+            }
+            ">" | "erlang/>" => {
+                if args.len() < 2 { return Err("> requires at least 2 args".into()); }
+                Ok(Value::bool(args.windows(2).all(|w| cmp_vals(&w[0], &w[1]) == std::cmp::Ordering::Greater)))
+            }
+            ">=" | "erlang/>=" => {
+                if args.len() < 2 { return Err(">= requires at least 2 args".into()); }
+                Ok(Value::bool(args.windows(2).all(|w| cmp_vals(&w[0], &w[1]) != std::cmp::Ordering::Less)))
+            }
+            "=" | "erlang/==" | "erlang/=:=" => {
+                if args.len() < 2 { return Err("= requires at least 2 args".into()); }
+                Ok(Value::bool(args.windows(2).all(|w| w[0] == w[1])))
+            }
+            "identical?" => {
+                if args.len() < 2 { return Err("identical? requires 2 args".into()); }
+                Ok(Value::bool(args[0].raw_bits() == args[1].raw_bits()))
+            }
+            "not=" | "erlang/=/=" | "erlang//=" => {
+                if args.len() < 2 { return Err("not= requires at least 2 args".into()); }
+                Ok(Value::bool(!args.windows(2).all(|w| w[0] == w[1])))
+            }
+            "not" | "erlang/not" => {
+                if args.is_empty() { return Err("not requires 1 arg".into()); }
+                Ok(Value::bool(!args[0].is_truthy()))
+            }
             "satisfies?" => {
+                if args.len() < 2 { return Err("satisfies? requires 2 args".into()); }
                 let pname = crate::host_ec::value_to_string_loose(&args[0]);
                 let clean = pname.trim_start_matches(':');
                 let ttag = Self::value_type_tag(&args[1]);
@@ -3230,44 +3297,45 @@ impl EvalRuntime {
                 };
                 Ok(Value::bool(ok))
             }
-            "nil?" => Ok(Value::bool(args[0].is_nil())),
-            "some?" => Ok(Value::bool(!args[0].is_nil())),
-            "boolean?" | "erlang/is_boolean" => Ok(Value::bool(args[0].as_bool().is_some())),
-            "seq?" => Ok(Value::bool(
-                args[0].is_empty_list()
-                    || matches!(args[0].as_heap().map(|h| &h.payload), Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_))),
-            )),
-            "list?" | "erlang/is_list" => Ok(Value::bool(
-                args[0].is_empty_list()
-                    || matches!(args[0].as_heap().map(|h| &h.payload), Some(HeapPayload::Cons(_, _))),
-            )),
-            "vector?" => Ok(Value::bool(matches!(
-                args[0].as_heap().map(|h| &h.payload),
+            "nil?" => Ok(Value::bool(args.first().map(|v| v.is_nil()).unwrap_or(true))),
+            "some?" => Ok(Value::bool(args.first().map(|v| !v.is_nil()).unwrap_or(false))),
+            "boolean?" | "erlang/is_boolean" => Ok(Value::bool(args.first().and_then(|v| v.as_bool()).is_some())),
+            "seq?" => Ok(Value::bool(args.first().map(|v|
+                v.is_empty_list()
+                    || matches!(v.as_heap().map(|h| &h.payload), Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_)))
+            ).unwrap_or(false))),
+            "list?" | "erlang/is_list" => Ok(Value::bool(args.first().map(|v|
+                v.is_empty_list()
+                    || matches!(v.as_heap().map(|h| &h.payload), Some(HeapPayload::Cons(_, _)))
+            ).unwrap_or(false))),
+            "vector?" => Ok(Value::bool(args.first().map(|v| matches!(
+                v.as_heap().map(|h| &h.payload),
                 Some(HeapPayload::Vec(_))
-            ))),
-            "map?" | "erlang/is_map" => Ok(Value::bool(matches!(
-                args[0].as_heap().map(|h| &h.payload),
+            )).unwrap_or(false))),
+            "map?" | "erlang/is_map" => Ok(Value::bool(args.first().map(|v| matches!(
+                v.as_heap().map(|h| &h.payload),
                 Some(HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. })
-            ))),
-            "tuple?" | "erlang/is_tuple" => Ok(Value::bool(matches!(
-                args[0].as_heap().map(|h| &h.payload),
+            )).unwrap_or(false))),
+            "tuple?" | "erlang/is_tuple" => Ok(Value::bool(args.first().map(|v| matches!(
+                v.as_heap().map(|h| &h.payload),
                 Some(HeapPayload::Tuple(_))
-            ))),
-            "keyword?" | "erlang/is_atom" => Ok(Value::bool(
-                args[0].as_atom().is_some() || args[0].as_bool().is_some() || args[0].is_nil(),
-            )),
-            "symbol?" => Ok(Value::bool(args[0].as_symbol().is_some())),
-            "string?" | "erlang/is_binary" | "erlang/is_bitstring" => Ok(Value::bool(
-                args[0].is_short_str()
+            )).unwrap_or(false))),
+            "keyword?" | "erlang/is_atom" => Ok(Value::bool(args.first().map(|v|
+                v.as_atom().is_some() || v.as_bool().is_some() || v.is_nil()
+            ).unwrap_or(false))),
+            "symbol?" => Ok(Value::bool(args.first().and_then(|v| v.as_symbol()).is_some())),
+            "string?" | "erlang/is_binary" | "erlang/is_bitstring" => Ok(Value::bool(args.first().map(|v|
+                v.is_short_str()
                     || matches!(
-                        args[0].as_heap().map(|h| &h.payload),
+                        v.as_heap().map(|h| &h.payload),
                         Some(HeapPayload::Str { .. } | HeapPayload::Bytes { .. })
-                    ),
-            )),
-            "erlang/is_reference" => Ok(Value::bool(args[0].as_ref_id().is_some())),
-            "erlang/is_pid" => Ok(Value::bool(args[0].as_pid().is_some())),
-            "erlang/is_port" => Ok(Value::bool(args[0].as_port().is_some())),
+                    )
+            ).unwrap_or(false))),
+            "erlang/is_reference" => Ok(Value::bool(args.first().and_then(|v| v.as_ref_id()).is_some())),
+            "erlang/is_pid" => Ok(Value::bool(args.first().and_then(|v| v.as_pid()).is_some())),
+            "erlang/is_port" => Ok(Value::bool(args.first().and_then(|v| v.as_port()).is_some())),
             "erlang/float" => {
+                if args.is_empty() { return Err("erlang/float requires 1 arg".into()); }
                 let f = args[0].as_float().or_else(|| args[0].as_int().map(|i| i as f64)).unwrap_or(0.0);
                 Ok(Value::float(f))
             }
@@ -3555,23 +3623,7 @@ impl EvalRuntime {
             }
             "empty?" => {
                 let f = self.force_lazy(&args[0])?;
-                if f.is_nil() || f.is_empty_list() {
-                    return Ok(Value::bool(true));
-                }
-                if let Some(s) = f.as_str_owned() {
-                    return Ok(Value::bool(s.is_empty()));
-                }
-                if let Some(h) = f.as_heap() {
-                    match &h.payload {
-                        HeapPayload::Vec(xs) => return Ok(Value::bool(xs.is_empty())),
-                        HeapPayload::Set(n) => return Ok(Value::bool(n.count == 0)),
-                        HeapPayload::ChampMap(m) => return Ok(Value::bool(m.count == 0)),
-                        HeapPayload::ShapeMap { values, .. } => return Ok(Value::bool(values.is_empty())),
-                        HeapPayload::Bytes { len, .. } | HeapPayload::Str { len, .. } => return Ok(Value::bool(*len == 0)),
-                        _ => {}
-                    }
-                }
-                Ok(Value::bool(false))
+                Ok(Value::bool(Self::is_forced_empty(&f)))
             }
             "ec.vec/subvec" | "subvec" => {
                 if let Some(h) = args[0].as_heap() {
@@ -3614,7 +3666,7 @@ impl EvalRuntime {
                 let mut cur = args[1].clone();
                 for _ in 0..n {
                     let f = self.force_lazy(&cur)?;
-                    if f.is_nil() || f.is_empty_list() {
+                    if Self::is_forced_empty(&f) {
                         break;
                     }
                     let hd = self.seq_first(&f)?;
@@ -3628,7 +3680,7 @@ impl EvalRuntime {
                 let mut cur = args[1].clone();
                 for _ in 0..n {
                     let f = self.force_lazy(&cur)?;
-                    if f.is_nil() || f.is_empty_list() {
+                    if Self::is_forced_empty(&f) {
                         return Ok(Value::empty_list());
                     }
                     cur = self.seq_rest(&f)?;
@@ -3839,8 +3891,10 @@ impl EvalRuntime {
                             return Ok(m.get(&args[1].canonical_key()).cloned().unwrap_or(not_found));
                         }
                         HeapPayload::ShapeMap { .. } => {
-                            let v = args[0].map_get(&args[1]);
-                            return Ok(if v.is_nil() { not_found } else { v });
+                            if args[0].map_contains_key(&args[1]) {
+                                return Ok(args[0].map_get(&args[1]));
+                            }
+                            return Ok(not_found);
                         }
                         _ => {}
                     }
@@ -3848,11 +3902,12 @@ impl EvalRuntime {
                 Ok(not_found)
             }
             "maps/get" => {
-                let v = args[1].map_get(&args[0]);
-                if v.is_nil() && args.len() >= 3 {
+                if args[1].map_contains_key(&args[0]) {
+                    Ok(args[1].map_get(&args[0]))
+                } else if args.len() >= 3 {
                     Ok(args[2].clone())
                 } else {
-                    Ok(v)
+                    Ok(Value::nil())
                 }
             }
             "contains?" => {
@@ -3860,6 +3915,9 @@ impl EvalRuntime {
                     match &h.payload {
                         HeapPayload::ChampMap(m) => {
                             return Ok(Value::bool(m.get(&args[1].canonical_key()).is_some()));
+                        }
+                        HeapPayload::ShapeMap { .. } => {
+                            return Ok(Value::bool(args[0].map_contains_key(&args[1])));
                         }
                         HeapPayload::Set(_) => return Ok(Value::bool(args[0].set_contains(&args[1]))),
                         _ => {}
@@ -3869,10 +3927,8 @@ impl EvalRuntime {
             }
             "keys" => {
                 if let Some(h) = args[0].as_heap() {
-                    if let HeapPayload::ChampMap(m) = &h.payload {
-                        let mut ps = Vec::new();
-                        m.collect_entries(&mut ps);
-                        let ks: Vec<Value> = ps.into_iter().map(|(k, _)| k).collect();
+                    if matches!(h.payload, HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. }) {
+                        let ks: Vec<Value> = args[0].map_entries().into_iter().map(|(k, _)| k).collect();
                         return Ok(Value::list_from_slice(&ks));
                     }
                 }
@@ -3880,10 +3936,8 @@ impl EvalRuntime {
             }
             "vals" => {
                 if let Some(h) = args[0].as_heap() {
-                    if let HeapPayload::ChampMap(m) = &h.payload {
-                        let mut ps = Vec::new();
-                        m.collect_entries(&mut ps);
-                        let vs: Vec<Value> = ps.into_iter().map(|(_, v)| v).collect();
+                    if matches!(h.payload, HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. }) {
+                        let vs: Vec<Value> = args[0].map_entries().into_iter().map(|(_, v)| v).collect();
                         return Ok(Value::list_from_slice(&vs));
                     }
                 }
@@ -4038,25 +4092,7 @@ impl EvalRuntime {
                         let mut done = false;
                         for cur in cursors.iter_mut() {
                             let forced = self.force_lazy(cur)?;
-                            let empty = forced.is_nil()
-                                || forced.is_empty_list()
-                                || forced.as_str_owned().map(|s| s.is_empty()).unwrap_or(false)
-                                || matches!(
-                                    forced.as_heap().map(|h| &h.payload),
-                                    Some(HeapPayload::Vec(xs)) if xs.is_empty()
-                                ) || matches!(
-                                    forced.as_heap().map(|h| &h.payload),
-                                    Some(HeapPayload::Set(n)) if n.count == 0
-                                )
-                                || matches!(
-                                    forced.as_heap().map(|h| &h.payload),
-                                    Some(HeapPayload::ChampMap(m)) if m.count == 0
-                                )
-                                || matches!(
-                                    forced.as_heap().map(|h| &h.payload),
-                                    Some(HeapPayload::ShapeMap { values, .. }) if values.is_empty()
-                                );
-                            if empty {
+                            if Self::is_forced_empty(&forced) {
                                 done = true;
                                 break;
                             }
@@ -4137,7 +4173,7 @@ impl EvalRuntime {
                 let mut cur = coll.clone();
                 loop {
                     let forced = self.force_lazy(&cur)?;
-                    if forced.is_nil() || forced.is_empty_list() {
+                    if Self::is_forced_empty(&forced) {
                         return Ok(Value::bool(true));
                     }
                     let (hd, tl) = if let Some(h) = forced.as_heap() {
@@ -4214,7 +4250,7 @@ impl EvalRuntime {
                     let first = self.seq_first(&args[1])?;
                     if first.is_nil() {
                         let forced = self.force_lazy(&args[1])?;
-                        if forced.is_nil() || forced.is_empty_list() {
+                        if Self::is_forced_empty(&forced) {
                             return self.apply_value(f, &[]);
                         }
                     }
@@ -4279,7 +4315,7 @@ impl EvalRuntime {
                 let mut cur = coll;
                 loop {
                     let forced = self.force_lazy(&cur)?;
-                    if forced.is_nil() || forced.is_empty_list() {
+                    if Self::is_forced_empty(&forced) {
                         break;
                     }
                     let (hd, tl) = if let Some(h) = forced.as_heap() {
@@ -4465,6 +4501,12 @@ impl EvalRuntime {
                     child_pid,
                     self.silent,
                 );
+                let fuel_opt = opts
+                    .map_get(&Value::keyword("fuel-limit"))
+                    .as_int()
+                    .or_else(|| opts.map_get(&Value::keyword("max-steps")).as_int())
+                    .and_then(|n| if n > 0 { Some(n as u64) } else { None });
+                child_rt.fuel_limit = fuel_opt.or(self.fuel_limit);
                 let want_mpk = opts.map_get(&Value::keyword("mpk?")).is_truthy();
                 let max_heap_bytes = opts
                     .map_get(&Value::keyword("max-heap-bytes"))
@@ -4566,19 +4608,21 @@ impl EvalRuntime {
                 }
                 let mut child_rt = self.spawn_child(child_pid);
                 #[cfg(not(target_arch = "wasm32"))]
-                #[cfg(target_os = "android")]
-                let stack_sz = 2 * 1024 * 1024;
-                #[cfg(not(target_os = "android"))]
-                let stack_sz = 8 * 1024 * 1024;
-                let _ = std::thread::Builder::new().stack_size(stack_sz).spawn(move || {
-                    let res = child_rt.apply_value(&f, &[]);
-                    let reason = match res {
-                        Ok(_) => Value::keyword("normal"),
-                        Err(e) if e == "killed" => Value::keyword("killed"),
-                        Err(e) => Value::string(&e),
-                    };
-                    crate::host_ec::procs().finish_pid(child_pid, reason);
-                });
+                {
+                    #[cfg(target_os = "android")]
+                    let stack_sz = 2 * 1024 * 1024;
+                    #[cfg(not(target_os = "android"))]
+                    let stack_sz = 8 * 1024 * 1024;
+                    let _ = std::thread::Builder::new().stack_size(stack_sz).spawn(move || {
+                        let res = child_rt.apply_value(&f, &[]);
+                        let reason = match res {
+                            Ok(_) => Value::keyword("normal"),
+                            Err(e) if e == "killed" => Value::keyword("killed"),
+                            Err(e) => Value::string(&e),
+                        };
+                        crate::host_ec::procs().finish_pid(child_pid, reason);
+                    });
+                }
                 #[cfg(target_arch = "wasm32")]
                 {
                     let res = child_rt.apply_value(&f, &[]);
@@ -5056,9 +5100,8 @@ impl EvalRuntime {
             return Ok(());
         }
         if let Some(h) = pat.as_heap() {
-            if let HeapPayload::ChampMap(m) = &h.payload {
-                let mut pairs = Vec::new();
-                m.collect_entries(&mut pairs);
+            if matches!(h.payload, HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. }) {
+                let pairs = pat.map_entries();
                 let defaults = pat.map_get(&Value::keyword("or"));
                 for (k, v) in pairs {
                     if let Some(ka) = k.as_atom() {

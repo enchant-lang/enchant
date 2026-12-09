@@ -490,10 +490,12 @@
 
 (defn- decode-png-data-url [data-url]
   (when (and (string? data-url) (seq data-url))
-    (let [prefix "data:image/png;base64,"
-          b64 (if (String/starts_with? data-url prefix)
-                (subs data-url (count prefix))
-                data-url)
+    (let [trimmed (String/trim data-url)
+          prefix "data:image/png;base64,"
+          b64 (String/trim
+                (if (String/starts_with? trimmed prefix)
+                  (subs trimmed (count prefix))
+                  trimmed))
           raw (Base/decode64! b64)]
       (when (> (erlang/byte_size raw) MAX-PNG-BYTES)
         (throw (ex-info "Screenshot exceeds 4 MiB limit" {})))
@@ -513,7 +515,11 @@
         src-hint (get raw-pin "source_hint" {})
         src-raw (or (get raw-pin "src") (get src-hint "src"))
         resolved (resolve-source project-root (assoc (if (map? src-hint) src-hint {}) "src" src-raw))
-        png (try (decode-png-data-url (get raw-pin "screenshot")) (catch _ nil))
+        raw-shot (get raw-pin "screenshot")
+        [png png-err] (if (and (string? raw-shot) (seq (String/trim raw-shot)))
+                        (try [(decode-png-data-url raw-shot) nil]
+                             (catch e [nil (or (ex-message e) "Invalid PNG screenshot")]))
+                        [nil nil])
         fname (when png (str "pin-" (inc idx) "-" tag ".png"))]
     {:index (inc idx)
      :tag tag
@@ -530,6 +536,7 @@
                 :snippet (mapv (fn [row] (select-keys row [:line :text :focus]))
                                (:snippet resolved))})
      :screenshot fname
+     :screenshot-error png-err
      :png png}))
 
 (defn- save-screenshots-local! [project-root batch-id pins]
@@ -565,7 +572,7 @@
                 "\n```"))]))))
 
 (defn- build-message-body [cfg viewer pins]
-  (let [meta-pins (mapv (fn [p] (dissoc p :png)) pins)
+  (let [meta-pins (mapv (fn [p] (dissoc p :png :screenshot-error)) pins)
         reporter? (= "reporter" (:role viewer))
         metadata {:version 1
                   :project (:project-name cfg)
@@ -894,7 +901,7 @@
                 launch-res (when launch?
                              (try
                                (let [prompt (build-session-prompt cfg pins saved-paths thread-id)
-                                     meta-pins (mapv #(dissoc % :png) pins)]
+                                     meta-pins (mapv #(dissoc % :png :screenshot-error) pins)]
                                  (loom-control! (:loom-socket cfg)
                                    {:kind "control"
                                     :op "launch_pin_session"
@@ -912,21 +919,27 @@
                       send-inbox? (boolean (:ok inbox-res))
                       launch? (= true (get launch-res "ok"))
                       :else true)
+                shot-warnings (vec (keep (fn [p]
+                                           (when-let [err (:screenshot-error p)]
+                                             (str "Pin #" (:index p) ": " err)))
+                                         pins))
                 out-pins (mapv (fn [p]
-                                 (let [base (select-keys (dissoc p :png) [:index :tag :element :screenshot])]
+                                 (let [base (cond-> (select-keys (dissoc p :png) [:index :tag :element :screenshot])
+                                              (:screenshot-error p) (assoc :screenshot_error (:screenshot-error p)))]
                                    (if (:can-view-source? viewer)
                                      (assoc base :source (:source p))
                                      base)))
                                pins)]
             (json-resp conn (if ok? 200 502)
-              {:ok ok?
-               :thread_id thread-id
-               :topics topics
-               :reporter (:viewer viewer)
-               :saved_screenshots (when (:can-view-source? viewer) saved-paths)
-               :inbox inbox-res
-               :launch launch-res
-               :pins out-pins})))))))
+              (cond-> {:ok ok?
+                       :thread_id thread-id
+                       :topics topics
+                       :reporter (:viewer viewer)
+                       :saved_screenshots (when (:can-view-source? viewer) saved-paths)
+                       :inbox inbox-res
+                       :launch launch-res
+                       :pins out-pins}
+                (seq shot-warnings) (assoc :screenshot_warnings shot-warnings)))))))))
 
 (defn- handle-pin-request [conn path cfg viewer]
   (let [method (web/method conn)]

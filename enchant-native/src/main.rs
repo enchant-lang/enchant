@@ -33,6 +33,7 @@ mod ed25519_ec;
 mod zlib_ec;
 mod html_ec;
 mod phash2_ec;
+mod pty_vt;
 mod tls_ec;
 mod host_ec;
 mod store_ec;

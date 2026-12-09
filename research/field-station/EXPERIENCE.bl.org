@@ -1,0 +1,230 @@
+#+title: Understory
+#+subtitle: An archive of living code. One question, one record, one green action.
+#+kicker: UNDERSTORY · A CARI-STYLE ARCHIVE FOR BEAM LISP · A PROPOSAL
+#+date: 2026-11-14
+#+status: Proposal · the archive is drawn · the five screens are rehearsals · the queries exist in this checkout
+#+author: Claude for Othman
+#+design: cari
+
+* The archive
+#+begin_lede
+A codebase is an archive of decisions. Understory is an index you can scan, a
+record you can open, and a gallery you can inspect — one question and one green
+action at a time.
+#+end_lede
+
+#+begin_stats
+6 | questions | what is this · where am I · what reaches it · what is live · does it hold · what did I learn
+5 | records | function · map · live · check · notes
+1 | green action per screen | the one thing that screen is for
+0 | silent gaps | unresolved, stale and open stay visible
+#+end_stats
+
+#+begin_honest :title "What is real"
+The index, the impact path, the live observation, the checks and the file
+write-back all exist in this checkout. The screens are rehearsals with real
+names; the interface is not built. The research behind the look is in
+[[https://work.tailcb5318.ts.net:18139/][What CARI gave us]].
+#+end_honest
+
+* Words
+#+begin_terms
+Function | one named definition in the source.
+Record | one page holding a function's source, promise, callers and evidence.
+Map | the areas in a checkout, with the age of the index that found them.
+Live | the running system: processes, mailboxes, events, with a time and a scope.
+Check | one claim, and a verdict of holds, violated or open.
+Notes | the page where a finding is pinned with the evidence that earned it.
+#+end_terms
+
+* 1 · The function card
+When a name appears in a stack trace, I want its source, promise, callers and evidence on one page, so I can decide whether it matters.
+
+#+begin_screen :id m1-function :title "Function" :job "What is this name?" :caption "A rehearsal. Source, promise, callers and their lines from priv/std/codebase.bl in this checkout."
+bar < index | @more
+sub codebase/index-source · priv/std/codebase.bl:530 · file has 61 definitions
+section source | 3
+row kind | fn · 3 or 4 arguments
+row promise | source text → indexed facts
+row returns | :fn · :calls · :instr · :requires
+section callers | 3
+card run | index-source · arity 3 | line 538 · same file | The three-argument clause calls the four-argument one. | @eye?
+row direct | transact-source! · line 567
+row reaching | analyze-cached · line 850
+actions Open the source! | Add a note
+#+end_screen
+
+#+begin_screen :id m1-unindexed :title "Not indexed" :job "What if the name is missing?" :caption "A rehearsal of the empty state: the name is real, the file is not in this view."
+bar < function | @more
+sub system.core/verify-process · priv/lib/system/core.bl:1633
+section source | 1
+row in this index | no
+banner warn | No source, promise or callers were found
+section next | 1
+card idle | index priv/lib/system/core.bl | the file is not in the view | The record will show source, promise, callers and evidence.
+actions Index this file! | Search another name
+#+end_screen
+
+* 2 · The map and the path
+When I open an unfamiliar codebase, I want its areas and what reaches a function, so I know where to stand and what a change risks.
+
+#+begin_screen :id m2-map :title "The map" :job "Where do I stand?" :caption "Areas as records; the index age and the open gap in one line."
+bar understory | @more
+sub map · priv/std/codebase.bl · 61 definitions
+chips map* | path | gaps
+section areas | 4
+card run | index | priv/std/codebase.bl · 61 definitions | Names are matched when the index is built; it is current at 09:41. | @eye?
+card done | calls | priv/lib/code/index · the tree index | ensure-tree reads each file; one it cannot read is named, not dropped. | @eye?
+banner ok | index current · 2 direct callers reach index-source
+actions Open the first area!
+#+end_screen
+
+#+begin_screen :id m2-path :title "The impact path" :job "What does a change risk?" :caption "The reaching set for one function, with the gap left in place."
+bar < index-source | @more
+sub impact path · priv/std/codebase.bl:530
+chips path* | callers | gaps
+section reaching it | 3
+card done | transact-source! | codebase.bl:567 · direct | Indexes one source, then writes its facts. | @eye?
+card done | analyze-cached | codebase.bl:810 · transitive | Reaches the target through transact-source!. | @eye?
+row direct | 2 · transact-source! · index-source itself
+actions Trace impact!
+#+end_screen
+
+* 3 · Live
+When the running system behaves differently from what I expected, I want the actual processes, mailboxes and events, so I can see instead of guess.
+
+#+begin_screen :id m3-live :title "Live" :job "What is actually happening?" :caption "Time on the left, scope on the right; one gray index bar per group. The events are a rehearsal."
+bar live | @bell
+sub this vm · live · captured 14:19:05
+chips all* | calls | processes | refusals
+section calls | 2
+card run | 14:19:02 · call | index-source · scope this vm | 61 facts · 42 ms · not truncated | @eye?
+section processes | 3
+card turn | 14:19:04 · mailbox | session/worker · scope this vm | 3 waiting · length only
+actions Subscribe!
+#+end_screen
+
+* 4 · Checks
+When code claims a promise, I want a verdict with a witness or a suggested repair, so I can trust it or fix it.
+
+#+begin_screen :id m4-violated :title "Check" :job "Does the claim hold?" :caption "A violated claim, its witness and the suggested repair. The witness is a rehearsal, not a recorded run."
+bar < index-source | @more
+sub claim · z3 · verify-process
+section claim | 1
+card fail | every call edge resolves | claim · 5 steps | one step names a callee with no definition | @alert
+section verdict | 2
+row verdict | violated · 1 witness
+row witness | analyze-cached · line 810 · rehearsal
+row repair | reject an unresolved name · suggested
+actions Run the check! | Open the witness
+#+end_screen
+
+* 5 · Notes
+When I learn something, I want to pin it with its evidence into a page I can share, so the next person starts where I stopped.
+
+#+begin_screen :id m5-note :title "The note" :job "What did I learn, and can I share it?" :caption "Rehearsal · names, paths and hashes are illustrative."
+bar finding · f-014 | @file
+sub rehearsal · note · 14 nov 2026
+card done | index-source has two direct callers | pinned · sha 9f2c… | evidence: codebase.bl:530 | @check?
+row evidence | priv/std/codebase.bl:530 · sha 9f2c…
+row open | does the wider policy admit arrays? · no answer yet
+actions Share this page! | Add a note
+#+end_screen
+
+* The station
+The same archive as a small app. Follow the controls: a record opens its
+function, an area opens the path, a live event opens the check, a note keeps the
+finding. It is a rehearsal with real names.
+
+#+begin_screen_graph :id archive :title "Walk the archive" :start index :caption "One loop: index, function, impact, live, check, notes. Every view keeps the same record."
+brand ● understory | an archive of living code
+identity othman
+nav [[view:index][@grid index]]* | [[view:notes][@file notes]]
+view index | Index | Areas, index age and open gaps
+head understory | run · index current | [[view:impact][@search trace impact]]!
+chips [[view:index][index]]* | [[view:live][live]] | [[view:notes][notes]]
+sub priv/std/codebase.bl · 61 definitions · 09:41
+section areas | 2
+card run | [[view:function][codebase · index-source]] | 187 lines · 2 direct callers | Names resolve at index time. | @eye?
+card done | datom · watch | live · 4 patterns | A new caller at 14:19. |
+section open | 1
+card turn | [[view:check][check open]] | invariant · impact | Every caller is defined? |
+strip turn | next · trace what reaches index-source | [[view:impact][open]]
+view function | Function | One record
+head codebase/index-source | run · 09:41 | [[view:impact][Trace impact]]!
+chips [[view:function][plate]]* | [[view:impact][path]] | [[view:live][live]]
+sub priv/std/codebase.bl:530 · fn · arity 3 and 4
+section source | 2
+row promise | source text → indexed facts
+row returns | :fn · :calls · :instr · :requires
+section callers | 2
+card run | [[view:function][index-source · arity 3]] | line 538 | the three-argument clause calls the four-argument one | @eye?
+row direct | transact-source! · line 567
+actions [[view:impact][Trace impact!]] | [[view:notes][Add to notes]]
+view impact | Impact | What reaches it
+head Impact | turn · 3 reaching | [[view:notes][Save finding]]!
+chips path* | callers | gaps
+sub index-source → every caller · 0 gaps
+section reaching it | 2
+card done | [[view:function][transact-source!]] | line 567 · direct | Indexes one source, then writes its facts. |
+card done | [[view:function][analyze-cached]] | line 810 · transitive | Reaches the target through transact-source!. |
+row direct | 2 · transact-source! · index-source itself
+strip run | 2 direct · 3 reaching · 0 hidden | [[view:notes][keep]]
+view live | Live | Events with a time and a scope
+head Live | run · this vm | [[view:check][Open check]]!
+chips all* | calls | processes
+sub captured 14:19:05 · 128 resources · not truncated
+section calls | 1
+card run | 14:19:02 · call | [[view:function][index-source]] | 61 facts · 42 ms · not truncated |
+section processes | 2
+card turn | 14:19:04 · mailbox | session/worker | 3 waiting · length only |
+banner ok | 3 of 3 processes · not truncated
+view check | Check | A verdict and a witness
+head Check | turn · violated | [[view:notes][Pin the witness]]!
+chips claim* | witness | repair
+sub claim · z3 · verify-process
+section claim | 1
+card fail | every call edge resolves | invariant · 5 transitions | one transition names a callee with no definition |
+section verdict | 2
+row verdict | violated · 1 witness
+row witness | analyze-cached · codebase.bl:810 · rehearsal
+banner warn | repair · guard unresolved = false, or admit the callee
+actions Run the check! | [[view:notes][Keep the finding]]
+view notes | Notes | A finding with its evidence
+head Notes | done · f-014 | [[view:index][Back to index]]!
+chips note* | evidence | open
+sub 14 nov 2026 · answers live in the file
+card done | index-source has two direct callers | pinned · sha 9f2c… | both callers are defined; the index is current. |
+row evidence | priv/std/codebase.bl:530
+row evidence | sha 9f2c… · indexed 09:41
+section open | 1
+card turn | does the wider policy admit arrays? | answer · open | no answer yet. |
+#+end_screen_graph
+
+* Components
+The archive's parts, as real specimens. Open a view, or filter by family and state.
+
+#+begin_explorer :id components :title "Component explorer" :src "/explorer" :height 1500
+view records | records | family:Record
+view empty | empty | state:Empty
+view errors | errors | state:Error
+view actions | actions | family:Action
+view live | live | state:Live
+#+end_explorer
+
+* What I need from you
+#+begin_ask :id first :title "Which record should exist first?" :options "Function|Map|Live|Check|Notes"
+The function card is the smallest complete loop. The map is the strongest first impression. Live and Check are heavier to wire but already exist as primitives.
+#+end_ask
+
+#+begin_ask :id name :title "Is Understory the right name?" :options "Understory|Archive|Another name"
+Understory names the layer beneath the canopy: the runtime under the application, the record under the claim. It is a proposal.
+#+end_ask
+
+#+begin_ask :id look :title "Does the archive style carry it?" :options "Keep it|Simpler|Warmer"
+White paper, a black disc, thin gray rules, a gray index bar, Epilogue, and one green action. The language is a kit module; it can be tuned without touching the argument.
+#+end_ask
+
+* The implementation
+The same archive drawn from the primitives that already exist:
+[[https://work.tailcb5318.ts.net:18137/][Understory, wired]].

@@ -483,10 +483,18 @@ not an app that silently lacks its bridge.
     (edit! activity
            "        nativeSetActivity(this)\n"
            "        nativeSetActivity(this)\n        io.beamlisp.android.BlBridge.attach(this)\n")
+    (when (and (includes? (File/read! activity) "import androidx.compose.ui.graphics.Color\n")
+               (not (includes? (File/read! activity) "isAppearanceLightStatusBars")))
+      (edit! activity
+             "import androidx.compose.ui.graphics.Color\n"
+             "import androidx.compose.ui.graphics.Color\nimport androidx.compose.ui.graphics.toArgb\nimport androidx.core.view.WindowCompat\n"))
     (when (includes? (File/read! activity) "MobNavHost(state)")
       (edit! activity
              "MobNavHost(state)"
-             "if (state.node != null) { MobNavHost(state) } else { io.beamlisp.android.BlBootStatus.Overlay { finish() } }"))
+             (str "val blBg = MaterialTheme.colorScheme.background\n"
+                  "                    val blLight = (blBg.red * 0.299f + blBg.green * 0.587f + blBg.blue * 0.114f) > 0.5f\n"
+                  "                    LaunchedEffect(blBg) { try { val a = blBg.toArgb(); WindowCompat.setDecorFitsSystemWindows(window, false); window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS); window.decorView.setBackgroundColor(a); @Suppress(\"DEPRECATION\") window.statusBarColor = a; @Suppress(\"DEPRECATION\") window.navigationBarColor = a; if (android.os.Build.VERSION.SDK_INT >= 29) { window.isNavigationBarContrastEnforced = false; window.isStatusBarContrastEnforced = false }; val c = WindowCompat.getInsetsController(window, window.decorView); c.isAppearanceLightStatusBars = blLight; c.isAppearanceLightNavigationBars = blLight } catch (_: Throwable) {} }\n"
+                  "                    Box(Modifier.fillMaxSize().background(blBg)) { if (state.node != null) { MobNavHost(state) } else { io.beamlisp.android.BlBootStatus.Overlay { finish() } } }")))
     ; One ABI: the native lib is built for exactly one, and a filter naming
     ; others sends gradle's CMake step after libs that do not exist.
     (edit! gradle-file

@@ -72,6 +72,9 @@ const QNAN_MASK: u64 = 0x7FF8_0000_0000_0000;
 const TAG_MASK: u64 = 0xFFFF_0000_0000_0000;
 const PAYLOAD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+static ANDROID_HEAP_TOP_MASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 const TAG_SPECIAL: u64 = 0x7FF8_0000_0000_0000;
 const TAG_INT: u64 = 0x7FF9_0000_0000_0000;
 const TAG_ATOM: u64 = 0x7FFA_0000_0000_0000;
@@ -1181,14 +1184,32 @@ impl Value {
         None
     }
 
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    #[inline]
+    fn pack_heap_ptr(raw: u64) -> u64 {
+        // Android ARM64 Scudo uses TBI pointer tagging (top byte e.g. 0xb4 in bits [63:56]).
+        // Preserve the top byte so `ptr()` restores it before `Box::from_raw` / `free()`.
+        let top = raw & !PAYLOAD_MASK;
+        if top != 0 {
+            ANDROID_HEAP_TOP_MASK.store(top, Ordering::Relaxed);
+        }
+        raw & PAYLOAD_MASK
+    }
+
+    #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
+    #[inline]
+    fn pack_heap_ptr(raw: u64) -> u64 {
+        debug_assert!((raw & !PAYLOAD_MASK) == 0, "48-bit virtual address assumed");
+        raw
+    }
+
     #[inline]
     fn alloc(payload: HeapPayload) -> Self {
         let boxed = Box::new(HeapObj {
             rc: RcCount::new(1),
             payload,
         });
-        let ptr = Box::into_raw(boxed) as usize as u64;
-        debug_assert!((ptr & !PAYLOAD_MASK) == 0, "48-bit virtual address assumed");
+        let ptr = Self::pack_heap_ptr(Box::into_raw(boxed) as usize as u64);
         Self(TAG_PTR | ptr)
     }
 
@@ -1209,7 +1230,14 @@ impl Value {
 
     #[inline]
     fn ptr(&self) -> *mut HeapObj {
-        (self.0 & PAYLOAD_MASK) as usize as *mut HeapObj
+        #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+        {
+            ((self.0 & PAYLOAD_MASK) | ANDROID_HEAP_TOP_MASK.load(Ordering::Relaxed)) as usize as *mut HeapObj
+        }
+        #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
+        {
+            (self.0 & PAYLOAD_MASK) as usize as *mut HeapObj
+        }
     }
 
     #[inline]
@@ -1228,8 +1256,7 @@ impl Value {
             rc: RcCount::new(u32::MAX / 2),
             payload,
         });
-        let ptr = Box::into_raw(boxed) as usize as u64;
-        debug_assert!((ptr & !PAYLOAD_MASK) == 0, "48-bit virtual address assumed");
+        let ptr = Self::pack_heap_ptr(Box::into_raw(boxed) as usize as u64);
         IMMORTAL_OBJECTS.fetch_add(1, Ordering::Relaxed);
         Self(TAG_IMMORTAL | ptr)
     }

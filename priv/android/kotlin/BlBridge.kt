@@ -138,6 +138,7 @@ object BlBridge {
             "proxy" -> proxy(req)
             "describe" -> describe(target(req))
             "ping" -> "pong"
+            "http" -> EnchantHost.httpRequest(req)
             else -> throw IllegalArgumentException("unknown op: $op")
         }
         ok(v)

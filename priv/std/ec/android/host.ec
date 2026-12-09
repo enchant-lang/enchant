@@ -1,0 +1,441 @@
+;; priv/std/ec/android_host.ec — Pure Enchant-Native Android Host Runtime
+;;
+;; Replaces ALL of Mob's Elixir runtime (`Mob.App`, `Mob.Screen`, `Mob.Socket`,
+;; `Mob.Nav.Registry`, `Mob.Sender`, `Mob.Listener`, `Mob.Theme`, `Mob.Permissions`,
+;; `Mob.Audio`, `Mob.Clipboard`, `Mob.Dist`) and `bl_android_nif` / `mob_nif`
+;; with ~250 lines of pure Enchant over `ec.android/*` (backed by `libenchant_android.so`).
+;;
+;; Also provides `android.debug` (a tiny loopback TCP eval/reload server for
+;; `adb forward`, replacing EPMD / Erlang Distribution in debug builds).
+
+(ns ec.android.host)
+
+;; ── Tree-to-Compose-JSON serializer with callback handle registry ───────────
+
+(def ^:private handler-prop-names
+  #{"on_tap" "on_long_press" "on_double_tap" "on_dismiss" "on_change"
+    "on_focus" "on_blur" "on_submit" "on_swipe" "on_swipe_left"
+    "on_swipe_right" "on_swipe_up" "on_swipe_down" "on_scroll"})
+
+(defn- key-str [k]
+  (cond
+    (keyword? k) (name k)
+    (symbol? k) (name k)
+    :else (str k)))
+
+(defn- norm-json-val [v]
+  (cond
+    (nil? v) nil
+    (boolean? v) v
+    (number? v) v
+    (string? v) v
+    (keyword? v) (name v)
+    (symbol? v) (name v)
+    (map? v) (reduce (fn [acc [mk mv]] (assoc acc (key-str mk) (norm-json-val mv))) {} (seq v))
+    (or (vector? v) (list? v) (seq? v)) (mapv norm-json-val v)
+    (tuple? v) (mapv norm-json-val (erlang/tuple_to_list v))
+    :else (str v)))
+
+(defn- register-handle! [reg-atom h]
+  (let [id (:next @reg-atom)
+        entry (cond
+                (and (tuple? h) (>= (erlang/tuple_size h) 2)) [(elem h 0) (elem h 1)]
+                (and (vector? h) (>= (count h) 2)) [(nth h 0) (nth h 1)]
+                (ec.proc/pid? h) [h nil]
+                :else nil)]
+    (if entry
+      (do
+        (swap! reg-atom (fn [r] (-> r (assoc :next (+ id 1)) (assoc-in [:map id] entry))))
+        id)
+      nil)))
+
+(defn serialize-tree
+  "Walk a `{:type :props :children}` tree from `android.ui`, register every
+   handler prop into a fresh `{handle-id -> [pid tag]}` map, and return
+   `{:json-map map-for-compose :handles handle-map}`."
+  [node]
+  (let [reg (atom {:next 1 :map {}})
+        walk (fn walk [n]
+               (when (map? n)
+                 (let [t (key-str (or (:type n) :column))
+                       raw-props (or (:props n) {})
+                       props (reduce
+                               (fn [acc [k v]]
+                                 (let [ks (key-str k)]
+                                   (if (contains? handler-prop-names ks)
+                                     (if-let [hid (register-handle! reg v)]
+                                       (assoc acc ks hid)
+                                       acc)
+                                     (assoc acc ks (norm-json-val v)))))
+                               {}
+                               (seq raw-props))
+                       kids (vec (keep walk (or (:children n) (list))))]
+                   {"type" t "props" props "children" kids})))]
+    (let [jm (walk node)]
+      {:json-map jm
+       :handles (:map @reg)})))
+
+;; ── Screen Stack & Actor Runtime (`:android_ui`) ────────────────────────────
+
+(def ^:private host-state (atom {:stack [] :ui-pid nil :app-ns nil}))
+
+(defn- ns-sym-str [m]
+  (cond
+    (string? m) m
+    (keyword? m) (name m)
+    (symbol? m) (name m)
+    :else (str m)))
+
+(defn- call-screen [ns-str fn-kw args]
+  (if (erlang/function_exported (keyword ns-str) fn-kw (count args))
+    (erlang/apply (keyword ns-str) fn-kw args)
+    nil))
+
+(defn- render-and-push! [entry transition]
+  (let [ns-str (:ns entry)
+        assigns (or (:assigns (:socket entry)) {})
+        tree (or (call-screen ns-str :render (list assigns))
+                 {:type :column :props {} :children (list)})
+        {:keys [json-map handles]} (serialize-tree tree)
+        json (ec.json/encode json-map)]
+    (ec.android/set-root! json (or transition "none"))
+    (assoc entry :handles handles :last-tree tree :last-json json)))
+
+(defn- mount-entry! [ns-str params]
+  (let [me (ec.proc/self)
+        init-sock {:assigns {} :screen-pid me :__nav_ops__ []}
+        res (call-screen ns-str :mount (list (or params {}) {} init-sock))
+        sock (if (and (tuple? res) (= :ok (elem res 0))) (elem res 1) init-sock)]
+    {:ns ns-str :socket sock :handles {}}))
+
+(defn- apply-nav-ops [stack top-entry]
+  (let [ops (or (:__nav_ops__ (:socket top-entry)) [])
+        clean-top (assoc-in top-entry [:socket :__nav_ops__] [])
+        base-stack (conj (vec (butlast stack)) clean-top)]
+    (reduce
+      (fn [[st tr] op]
+        (let [kind (first op)]
+          (cond
+            (= kind :push)
+            (let [[_ target-ns params] op
+                  new-entry (mount-entry! (ns-sym-str target-ns) params)]
+              [(conj st new-entry) "push"])
+
+            (= kind :pop)
+            (if (> (count st) 1)
+              [(vec (butlast st)) "pop"]
+              [st tr])
+
+            :else [st tr])))
+      [base-stack "none"]
+      ops)))
+
+(defn- handle-screen-msg [stack msg]
+  (if (empty? stack)
+    stack
+    (try
+      (let [top (last stack)
+            res (call-screen (:ns top) :handle_info (list msg (:socket top)))
+            new-sock (if (and (tuple? res) (>= (erlang/tuple_size res) 2))
+                       (elem res 1)
+                       (:socket top))
+            updated-top (assoc top :socket new-sock)
+            [next-stack tr] (apply-nav-ops stack updated-top)
+            rendered-top (render-and-push! (last next-stack) tr)
+            final-stack (conj (vec (butlast next-stack)) rendered-top)]
+        (swap! host-state assoc :stack final-stack)
+        final-stack)
+      (catch e
+        (println "[android.host] screen error:" (str e))
+        stack))))
+
+(defn- dispatch-handle [stack handle mk-msg]
+  (if (empty? stack)
+    stack
+    (let [top (last stack)
+          entry (get (:handles top) handle)]
+      (if-let [[pid tag] entry]
+        (let [msg (mk-msg tag)]
+          (if (or (nil? pid) (= pid (ec.proc/self)))
+            (handle-screen-msg stack msg)
+            (do (ec.proc/send pid msg) stack)))
+        stack))))
+
+(defn- ui-loop [stack]
+  (let [next-stack
+        (receive
+          [:host-start-root ns-str params from tag]
+          (let [e (render-and-push! (mount-entry! ns-str params) "none")
+                st [e]]
+            (swap! host-state assoc :stack st)
+            (ec.proc/send from (tuple :host-reply tag :ok))
+            st)
+
+          [:ui_tap handle]
+          (dispatch-handle stack handle (fn [tag] (tuple :tap tag)))
+
+          [:ui_long_press handle]
+          (dispatch-handle stack handle (fn [tag] (tuple :long_press tag)))
+
+          [:ui_double_tap handle]
+          (dispatch-handle stack handle (fn [tag] (tuple :double_tap tag)))
+
+          [:ui_dismiss handle]
+          (dispatch-handle stack handle (fn [tag] (tuple :dismiss tag)))
+
+          [:ui_change handle val]
+          (dispatch-handle stack handle (fn [tag] (tuple :change tag val)))
+
+          [:ui_submit handle]
+          (dispatch-handle stack handle (fn [tag] (tuple :submit tag)))
+
+          [:ui_focus handle]
+          (dispatch-handle stack handle (fn [tag] (tuple :focus tag)))
+
+          [:ui_blur handle]
+          (dispatch-handle stack handle (fn [tag] (tuple :blur tag)))
+
+          :ui_back
+          (if (> (count stack) 1)
+            (let [st (vec (butlast stack))
+                  top (render-and-push! (last st) "pop")
+                  final (conj (vec (butlast st)) top)]
+              (swap! host-state assoc :stack final)
+              final)
+            stack)
+
+          [:host-state from tag]
+          (do
+            (ec.proc/send from (tuple :host-reply tag {:stack-depth (count stack)
+                                                       :top-ns (when (seq stack) (:ns (last stack)))
+                                                       :handles (when (seq stack) (:handles (last stack)))
+                                                       :last-json (when (seq stack) (:last-json (last stack)))}))
+            stack)
+
+          [:ui_device_event kind json]
+          (let [p (try (ec.json/decode json) (catch _ {}))]
+            (cond
+              (= kind :atom2)
+              (handle-screen-msg stack (tuple (keyword (get p "a1")) (keyword (get p "a2"))))
+              (= kind :atom3)
+              (handle-screen-msg stack (tuple (keyword (get p "a1")) (keyword (get p "a2")) (keyword (get p "a3"))))
+              (= kind :file_result)
+              (let [ev (keyword (get p "event"))
+                    sub (keyword (get p "sub"))
+                    raw (get p "json")
+                    payload (if (and (string? raw) (not= raw ""))
+                              (try (into {} (map (fn [[k v]] [(keyword k) v]) (seq (ec.json/decode raw)))) (catch _ {}))
+                              {})]
+                (handle-screen-msg stack (tuple ev sub payload)))
+              :else stack))
+
+          [:host-stop] nil
+
+          other
+          (handle-screen-msg stack other))]
+    (when (some? next-stack)
+      (recur next-stack))))
+
+(defn ensure-ui-actor! []
+  (let [existing (ec.proc/whereis :android_ui)]
+    (if (ec.proc/pid? existing)
+      existing
+      (let [p (spawn (fn [] (ui-loop [])))]
+        (try (ec.proc/register :android_ui p) (catch _ nil))
+        (swap! host-state assoc :ui-pid p)
+        p))))
+
+(defn start-root! [ns-str params]
+  (let [p (ensure-ui-actor!)
+        tag (ec.proc/make-ref)]
+    (ec.proc/send p (tuple :host-start-root (ns-sym-str ns-str) (or params {}) (ec.proc/self) tag))
+    (receive
+      [:host-reply t v] (if (= t tag) v :ok)
+      (after 5000 :timeout))))
+
+(defn inspect-ui []
+  (let [p (ensure-ui-actor!)
+        tag (ec.proc/make-ref)]
+    (ec.proc/send p (tuple :host-state (ec.proc/self) tag))
+    (receive
+      [:host-reply t v] (if (= t tag) v nil)
+      (after 2000 nil))))
+
+(defn find-handle-by-tag
+  "Find the current numeric Compose handle for a given handler tag keyword."
+  [target-tag]
+  (let [hs (:handles (inspect-ui))]
+    (some (fn [[hid [_pid tag]]] (when (= tag target-tag) hid)) (seq hs))))
+
+(defn simulate-tap! [tag-or-handle]
+  (let [hid (if (integer? tag-or-handle) tag-or-handle (find-handle-by-tag tag-or-handle))]
+    (when hid
+      (ec.proc/send :android_ui (tuple :ui_tap hid))
+      hid)))
+
+(defn simulate-change! [tag-or-handle val]
+  (let [hid (if (integer? tag-or-handle) tag-or-handle (find-handle-by-tag tag-or-handle))]
+    (when hid
+      (ec.proc/send :android_ui (tuple :ui_change hid val))
+      hid)))
+
+(defn simulate-back! []
+  (ec.proc/send :android_ui :ui_back)
+  :ok)
+
+;; ── Debug Eval / Live-Reload Loop over `adb forward` (replaces EPMD) ────────
+
+(ns android.debug)
+
+(defn start!
+  "Start a loopback TCP eval server on `127.0.0.1:port` (0 = ephemeral).
+   Forward with `adb forward tcp:PORT tcp:PORT` for sub-5ms `ec android eval`
+   and live namespace hot-reload without EPMD or Erlang Distribution."
+  ([] (start! 0))
+  ([port]
+   (let [lr (ec.net/listen-tcp "127.0.0.1" port :line)]
+     (if (not= :ok (elem lr 0))
+       lr
+       (let [lsock (elem lr 1)
+             pr (ec.net/port lsock)
+             bound (if (= :ok (elem pr 0)) (elem pr 1) port)]
+         (spawn
+           (fn []
+             (loop []
+               (let [ar (ec.net/accept lsock)]
+                 (when (= :ok (elem ar 0))
+                   (let [csock (elem ar 1)]
+                     (spawn
+                       (fn []
+                         (try
+                           (loop []
+                             (let [rr (ec.net/recv csock 0 nil)]
+                               (when (= :ok (elem rr 0))
+                                 (let [expr (ec.str/trim (str (elem rr 1)))]
+                                   (when (not= expr "")
+                                     (let [ans (try
+                                                 (pr-str {:ok (ec.sys/eval-string expr)})
+                                                 (catch e (pr-str {:error (ex-message e)})))]
+                                       (ec.net/send csock (str ans "\n")))))
+                                 (recur))))
+                           (finally
+                             (try (ec.net/close csock) (catch _ nil)))))))
+                   (recur))))))
+         (tuple :ok bound))))))
+
+;; ── Drop-in Native Replacements for `bl_android_nif`, `mob_nif`, & `Mob.*` ──
+
+(ns bl_android_nif)
+(defn attached [] (ec.android/attached?))
+(defn call [json] (ec.android/bridge-call json))
+
+(ns mob_nif)
+(defn platform [] (if (ec.android/attached?) :android :host))
+
+(ns BeamLisp.Emit)
+(defn module_for [ns-str] (keyword (str ns-str)))
+
+(ns Mob.App)
+(defn configure_ios_inet_db [] :ok)
+
+(ns Mob.NativeLogger)
+(defn install [] :ok)
+
+(ns Mob.Nav.Registry)
+(defn start_link [_m] (ec.android.host/ensure-ui-actor!) (tuple :ok (ec.proc/whereis :android_ui)))
+
+(ns Mob.Plugins)
+(defn boot [_otp-app] :ok)
+(defn start [] :ok)
+(defn start_lifecycle [] :ok)
+
+(ns Mob.Dist)
+(defn ensure_started [_opts] :ok)
+
+(ns Mob.State)
+(defn start_link [] :ok)
+(ns Mob.ComponentRegistry)
+(defn start_link [] :ok)
+(ns Mob.Sender)
+(defn start_link [] :ok)
+(ns Mob.Listener)
+(defn start_link [] :ok)
+(ns Mob.Device.IOS)
+(defn start_link [] :ok)
+(ns Mob.Device.Android)
+(defn start_link [] :ok)
+(ns Mob.Device)
+(defn start_link [] :ok)
+(ns Mob.Theme.AdaptiveWatcher)
+(defn start_link [] :ok)
+
+(ns Mob.Theme)
+(defn set [overrides]
+  (let [m (reduce
+            (fn [acc pair]
+              (cond
+                (and (tuple? pair) (>= (erlang/tuple_size pair) 2))
+                (assoc acc (name (elem pair 0)) (elem pair 1))
+                (and (vector? pair) (>= (count pair) 2))
+                (assoc acc (name (nth pair 0)) (nth pair 1))
+                :else acc))
+            {}
+            (or overrides (list)))]
+    (ec.android/set-theme! (ec.json/encode m))
+    :ok))
+(defn color_scheme [] :dark)
+
+(ns Mob.Screen)
+(defn start_root
+  ([mod] (start_root mod {}))
+  ([mod params] (ec.android.host/start-root! mod params)))
+
+(ns Mob.Socket)
+(defn assign
+  ([socket m] (update socket :assigns merge (or m {})))
+  ([socket k v] (assoc-in socket [:assigns k] v)))
+(defn push_screen
+  ([socket mod] (push_screen socket mod {}))
+  ([socket mod params] (update socket :__nav_ops__ (fn [ops] (conj (or ops []) [:push mod params])))))
+(defn pop_screen [socket]
+  (update socket :__nav_ops__ (fn [ops] (conj (or ops []) [:pop]))))
+
+(ns Mob.Permissions)
+(defn request [_socket cap]
+  (ec.android/ui-call "request_permission" (ec.json/encode {"cap" (name cap)}))
+  :ok)
+
+(ns Mob.Audio)
+(defn start_recording [_socket opts]
+  (ec.android/ui-call "audio_start_recording" (ec.json/encode {"opts" (pr-str opts)}))
+  :ok)
+(defn stop_recording [_socket]
+  (ec.android/ui-call "audio_stop_recording" "{}")
+  :ok)
+
+(ns Mob.Clipboard)
+(defn put [_socket text]
+  (ec.android/ui-call "clipboard_put" (ec.json/encode {"text" (str text)}))
+  :ok)
+(defn get [_socket]
+  (let [r (ec.android/ui-call "clipboard_get" "{}")]
+    (if (= :ok (elem r 0))
+      (let [m (try (ec.json/decode (str (elem r 1))) (catch _ {}))
+            t (get m "text")]
+        (if (string? t) (tuple :ok :clipboard t) (tuple :error :empty)))
+      (tuple :error :unavailable))))
+
+(ns Code)
+(defn ensure_loaded? [m]
+  (let [nm (if (or (keyword? m) (symbol? m)) (name m) (str m))]
+    (or (ec.sys/loaded-ns? nm)
+        (try (ec.sys/ensure-loaded nm) true (catch _ false)))))
+
+(ns crypto)
+(defn exor [a b]
+  (let [n (min (ec.str/byte-size a) (ec.str/byte-size b))]
+    (ec.bytes/from-iolist
+      (loop [i 0 acc (list)]
+        (if (>= i n)
+          (reverse acc)
+          (recur (+ i 1) (conj acc (erlang/bxor (ec.bytes/at a i) (ec.bytes/at b i)))))))))

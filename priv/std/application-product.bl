@@ -183,11 +183,13 @@
           (let [previous (File/read_link (Path/join out ".nix-product"))
                 base (when (and (not (:force? options)) (not (:world options)) (= :ok (elem previous 0)))
                        (let [product (elem previous 1)
-                             descriptor (Jason/decode! (File/read! (Path/join product "artifact.json")))]
-                         (when (and (= (get descriptor "sdk") (:sdk (artifact/framework-context)))
-                                    (not (get (Jason/decode! (File/read! (Path/join product "result.json"))) "world-unit")))
-                           (artifact/verify-application! product (:sdk (artifact/framework-context)) (get descriptor "source"))
-                           product)))
+                             artifact-file (Path/join product "artifact.json")]
+                         (when (File/regular? artifact-file)
+                           (let [descriptor (Jason/decode! (File/read! artifact-file))]
+                             (when (and (= (get descriptor "sdk") (:sdk (artifact/framework-context)))
+                                        (not (get (Jason/decode! (File/read! (Path/join product "result.json"))) "world-unit")))
+                               (artifact/verify-application! product (:sdk (artifact/framework-context)) (get descriptor "source"))
+                               product)))))
                 receipt (prepare! (assoc options :root root :out out :base base))
                 product (:output receipt)
                 projection (erlang/binary_to_term (File/read! (Path/join product "producer-projection.term")))

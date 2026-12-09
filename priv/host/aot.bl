@@ -232,7 +232,7 @@
     (Process/put (tuple :bl_artifact_workspace handle)
      {:inputs inputs :compiler-key key :phase-aware (= 2 (:version manifest)) :phase-imports phase-imports
       :roots (Enum/map roots (fn [root] (Path/expand root)))
-      :macro-limit macro-limit :macro-steps macro-limit :expanded 0 :budget (artifact_budget (constructor_counters))
+      :macro-limit macro-limit :macro-steps macro-limit :expanded 0 :budget (maps/put :walk-steps (* 4000000 (max 4 (erlang/length (:sources manifest)))) (artifact_budget (constructor_counters)))
       :units {} :maximum maximum :source-limit source-limit :total-limit total-limit})
     handle))))
 

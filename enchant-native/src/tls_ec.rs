@@ -390,6 +390,10 @@ pub fn http_request(
     verify_peer: bool,
 ) -> Result<HttpResponse, String> {
     let parsed = parse_url(url)?;
+    #[cfg(target_os = "android")]
+    if parsed.https {
+        return crate::android_jni::android_https_request(method, url, headers, body, timeout_ms);
+    }
     let addr_str = format!("{}:{}", parsed.host, parsed.port);
     let mut addrs = addr_str
         .to_socket_addrs()
