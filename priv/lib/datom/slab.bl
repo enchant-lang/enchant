@@ -5,7 +5,9 @@
    deterministic 64-bit FNV-1a keyword/atom hashes) and attaches it in another
    OS process via `mmap(PROT_READ, MAP_SHARED)` with 0 bytes copied and 0 us
    JSON/EDN parsing. Degrades cleanly with `available?` on non-native targets."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [datom.conn :as conn]
+            [datom.dbsp :as dbsp]))
 
 (defn available?
   "True iff native zero-copy `ec.slab/*` primitives are present in this runtime."
@@ -71,3 +73,39 @@
   "Poll new deltas from shared memory since `cursor` with Acquire ordering."
   [ring cursor]
   (ec.slab/ring-poll! (if (map? ring) (:ring/id ring) ring) cursor))
+
+(defn attach-conn-ring!
+  "Frontier 4.5 + Ecosystem Bridge: Subscribe to a live `datom.conn` via an
+   actor calling `datom.conn/listen!` and publish every committed transaction's
+   deltas directly into a lock-free `/dev/shm` `ECDRNG01` Δ-ring (zero sockets,
+   zero JSON). Optional `:attrs` filters at the conn layer."
+  ([datom-conn ring-path] (attach-conn-ring! datom-conn ring-path {}))
+  ([datom-conn ring-path opts]
+   (let [capacity (or (:capacity opts) 4096)
+         ring (ring-create ring-path capacity)
+         listen-opts (if (:attrs opts) {:attrs (:attrs opts)} {})
+         pid (spawn
+               (fn []
+                 (conn/listen! datom-conn listen-opts)
+                 (loop []
+                   (let [msg (receive)]
+                     (when-not (= msg :stop)
+                       (when (and (vector? msg) (= (first msg) :datom/tx))
+                         (let [deltas (dbsp/tx-datoms->deltas (nth msg 2))]
+                           (when (seq deltas)
+                             (ring-publish! ring deltas))))
+                       (recur))))))]
+     (assoc ring :ring/pid pid :stop (fn [] (erlang/send pid :stop))))))
+
+(defn publish-tx-report!
+  "Publish a `datom.conn/transact!` report (`{:tx-datoms [...]}`) directly into
+   a lock-free `/dev/shm` `ECDRNG01` Δ-ring, optionally filtering by `:attrs`."
+  ([ring tx-report] (publish-tx-report! ring tx-report nil))
+  ([ring tx-report attrs]
+   (let [raw (dbsp/tx-datoms->deltas (or (:tx-datoms tx-report) (:tx-data tx-report) []))
+         deltas (if (seq attrs)
+                  (filterv (fn [d] (contains? attrs (nth d 1))) raw)
+                  raw)]
+     (if (seq deltas)
+       (ring-publish! ring deltas)
+       0))))

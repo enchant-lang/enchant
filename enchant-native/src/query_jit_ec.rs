@@ -627,23 +627,74 @@ pub fn run_compiled_query(q: &CompiledColQuery) -> Result<i64, String> {
             },
             None => std::ptr::null(),
         };
-        let mut col_ptrs: Vec<*const u8> = Vec::with_capacity(q.preds.len());
+        let mut col_ptrs: Vec<(usize, usize)> = Vec::with_capacity(q.preds.len()); // (base_addr, elem_stride)
         for p in &q.preds {
-            let ptr = match store.cols.get(&p.col) {
-                Some(ColVec::Int64(xs)) => xs.as_ptr() as *const u8,
-                Some(ColVec::Atom32(xs)) => xs.as_ptr() as *const u8,
-                Some(ColVec::Bool8(xs)) => xs.as_ptr(),
+            let (addr, stride) = match store.cols.get(&p.col) {
+                Some(ColVec::Int64(xs)) => (xs.as_ptr() as usize, 8usize),
+                Some(ColVec::Atom32(xs)) => (xs.as_ptr() as usize, 4usize),
+                Some(ColVec::Bool8(xs)) => (xs.as_ptr() as usize, 1usize),
                 None => return Ok(0),
             };
-            col_ptrs.push(ptr);
+            col_ptrs.push((addr, stride));
         }
-        let func: QueryKernelFn = unsafe { std::mem::transmute(exec.as_ptr()) };
-        return Ok(func(
-            store.len as u64,
-            store.alive.as_ptr(),
-            sum_ptr,
-            col_ptrs.as_ptr(),
-        ));
+        let func_addr = exec.as_ptr() as usize;
+        let total_len = store.len;
+        let alive_addr = store.alive.as_ptr() as usize;
+        let sum_addr = sum_ptr as usize;
+
+        // Multi-threaded AVX2 parallel partition for large tables (>= 131,072 rows)
+        let n_threads = if total_len >= 131_072 {
+            std::thread::available_parallelism()
+                .map(|n| n.get().min(8))
+                .unwrap_or(1)
+        } else {
+            1
+        };
+
+        if n_threads <= 1 {
+            let raw_ptrs: Vec<*const u8> = col_ptrs.iter().map(|(a, _)| *a as *const u8).collect();
+            let func: QueryKernelFn = unsafe { std::mem::transmute(func_addr) };
+            return Ok(func(
+                total_len as u64,
+                alive_addr as *const u8,
+                sum_addr as *const i64,
+                raw_ptrs.as_ptr(),
+            ));
+        }
+
+        // Align chunk sizes to 4-row AVX2 boundaries
+        let chunk = (((total_len + n_threads - 1) / n_threads) + 3) & !3;
+        let col_ptrs_ref = &col_ptrs;
+        let total: i64 = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(n_threads);
+            let mut start = 0usize;
+            while start < total_len {
+                let end = (start + chunk).min(total_len);
+                let clen = (end - start) as u64;
+                let st = start;
+                handles.push(s.spawn(move || {
+                    let mut local_ptrs: Vec<*const u8> = Vec::with_capacity(col_ptrs_ref.len());
+                    for &(base, stride) in col_ptrs_ref {
+                        local_ptrs.push((base + st * stride) as *const u8);
+                    }
+                    let c_alive = (alive_addr + st) as *const u8;
+                    let c_sum = if sum_addr == 0 {
+                        std::ptr::null()
+                    } else {
+                        (sum_addr + st * 8) as *const i64
+                    };
+                    let func: QueryKernelFn = unsafe { std::mem::transmute(func_addr) };
+                    func(clen, c_alive, c_sum, local_ptrs.as_ptr())
+                }));
+                start = end;
+            }
+            let mut acc = 0i64;
+            for h in handles {
+                acc = acc.wrapping_add(h.join().unwrap_or(0));
+            }
+            acc
+        });
+        return Ok(total);
     }
 
     Ok(eval_fallback(&store, q.sum_col, &q.preds))
