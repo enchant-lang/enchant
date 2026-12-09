@@ -127,12 +127,16 @@
         idx (BeamLisp.Ns.Rt/k-reduce
               (fn [acc d]
                 (if (<= (get d 3) bt)
-                  (let [v (datom.index/value-key (get d 2)) tx (get d 3)]
+                  (let [e (get d 0) a (get d 1) raw-v (get d 2) tx (get d 3)
+                        ea (erlang/list_to_tuple (list :ea e a))
+                        prev-ea (maps/get ea acc nil)
+                        acc (if (and (erlang/=/= prev-ea nil) (>= prev-ea tx)) acc (maps/put ea tx acc))
+                        v (if (simple? raw-v) raw-v (datom.index/value-key raw-v))]
                     (if (simple? v)
-                      (let [k (erlang/list_to_tuple (list (get d 0) (get d 1) v))
+                      (let [k (erlang/list_to_tuple (list e a v))
                             known (maps/get k acc nil)]
                         (if (and (erlang/=/= known nil) (>= known tx)) acc (maps/put k tx acc)))
-                      (let [k [(get d 0) (get d 1) v]
+                      (let [k [e a v]
                             cm (maps/get :composite acc {})
                             known (get cm k)]
                         (if (and (erlang/=/= known nil) (>= known tx))
@@ -141,13 +145,24 @@
                   acc))
               (maps/new)
               retracts)
-        composite (maps/get :composite idx {})]
+        composite (maps/get :composite idx {})
+        has-comp? (not (empty? composite))]
     (fn [d tx]
-      (let [v (datom.index/value-key (get d 2))
-            r (if (simple? v)
-                (maps/get (erlang/list_to_tuple (list (get d 0) (get d 1) v)) idx nil)
-                (get composite [(get d 0) (get d 1) v]))]
-        (or (erlang/=:= r nil) (< r tx))))))
+      (let [e (get d 0) a (get d 1)
+            max-r (maps/get (erlang/list_to_tuple (list :ea e a)) idx nil)]
+        (if (or (erlang/=:= max-r nil) (< max-r tx))
+          true
+          (let [raw-v (get d 2)]
+            (if (simple? raw-v)
+              (let [r (maps/get (erlang/list_to_tuple (list e a raw-v)) idx nil)]
+                (or (erlang/=:= r nil) (< r tx)))
+              (if (not has-comp?)
+                true
+                (let [v (datom.index/value-key raw-v)
+                      r (if (simple? v)
+                          (maps/get (erlang/list_to_tuple (list e a v)) idx nil)
+                          (get composite [e a v]))]
+                  (or (erlang/=:= r nil) (< r tx)))))))))))
 
 (defn- no-retraction?
   "Whether `ds` holds nothing but assertions — one kernel fold, short of

@@ -6,11 +6,154 @@
   "use strict";
   const SVG_NS = "http://www.w3.org/2000/svg";
   const dec = new TextDecoder(), enc = new TextEncoder();
-  let mem, ex, ws = null, manualOffline = false;
-  const root = document.getElementById("ec-live-root") || document.getElementById("live-root") || document.body;
+  let mem, ex, ws = null, manualOffline = false, wasmReady = false;
+  let reconnectMs = 500, reconnectTimer = null;
+  let root = document.getElementById("ec-live-root") || document.getElementById("live-root") || document.body;
+  const queuedFires = [];
 
-  // Compatibility no-op for legacy Loom shells calling `Live.connect(...)`
-  window.Live = window.Live || { connect() {} };
+  // ── Live Region Lifecycle & Legacy `window.Live` Compatibility Bridge ────
+  // Preserves `Live.connect`, `Live.registerRegion`, `Live.syncRegions`,
+  // `Live.root`, `Live.ws`, and `Live.render` synchronously before any `await`
+  // so Loom shells, Omega editors (`live.edit.editor`), and app region drivers
+  // (`machine.live-doc`, etc.) mount with 0 JS errors over the WASM transport.
+  const regionFactories = new Map(), regionInstances = new Map();
+
+  const renderHiccup = (node) => {
+    if (node == null || node === false) return document.createTextNode("");
+    if (typeof node === "string" || typeof node === "number" || typeof node === "boolean") {
+      return document.createTextNode(String(node));
+    }
+    if (!Array.isArray(node) || node.length === 0) return document.createTextNode("");
+    const el = document.createElement(String(node[0]));
+    let start = 1;
+    if (node.length > 1 && node[1] && typeof node[1] === "object" && !Array.isArray(node[1])) {
+      start = 2;
+      for (const [k, v] of Object.entries(node[1])) {
+        if (v == null || v === false) continue;
+        if (k === "live/region") el.setAttribute("data-live-region", typeof v === "string" ? v : JSON.stringify(v));
+        else if (k === "key") el.setAttribute("data-key", String(v));
+        else if (k.startsWith("on-")) el.setAttribute("data-ev-" + k.slice(3), typeof v === "string" ? v : JSON.stringify(v));
+        else if (v === true) el.setAttribute(k, "");
+        else el.setAttribute(k, String(v));
+      }
+    }
+    for (let i = start; i < node.length; i++) {
+      const c = node[i];
+      if (Array.isArray(c) && c.length > 0 && typeof c[0] !== "string") {
+        for (const sub of c) el.appendChild(renderHiccup(sub));
+      } else {
+        el.appendChild(renderHiccup(c));
+      }
+    }
+    return el;
+  };
+
+  const regionSpec = (el) => {
+    try { return JSON.parse(el.getAttribute("data-live-region")); }
+    catch (_) { return null; }
+  };
+  const regionNodes = (target) => {
+    if (!target || !target.querySelectorAll) return [];
+    const list = [];
+    if (target.matches && target.matches("[data-live-region]")) list.push(target);
+    for (const el of target.querySelectorAll("[data-live-region]")) list.push(el);
+    return list;
+  };
+  const disposeRegion = (el) => {
+    const inst = regionInstances.get(el);
+    if (inst) {
+      regionInstances.delete(el);
+      try { inst.driver && inst.driver.dispose && inst.driver.dispose(); } catch (_) {}
+    }
+  };
+  const dispatchEvent = (kind, term, val) => {
+    const t = typeof term === "string" ? term : JSON.stringify(term);
+    const v = val == null ? "" : (typeof val === "string" ? val : JSON.stringify(val));
+    if (wasmReady && ex) {
+      fire(kind, t, v);
+    } else {
+      queuedFires.push([kind, t, v]);
+    }
+  };
+  const syncRegions = (targetRoot) => {
+    const scope = targetRoot || root;
+    for (const [el, inst] of [...regionInstances.entries()]) {
+      if (!el.isConnected || !regionFactories.has(inst.kind)) disposeRegion(el);
+    }
+    for (const el of regionNodes(scope)) {
+      const raw = el.getAttribute("data-live-region");
+      const spec = regionSpec(el);
+      const factory = spec && regionFactories.get(spec.kind);
+      if (!factory) continue;
+      const existing = regionInstances.get(el);
+      if (existing) {
+        if (existing.kind === spec.kind && existing.id === spec.id) {
+          if (existing.raw !== raw) {
+            existing.raw = raw;
+            try { existing.driver && existing.driver.update && existing.driver.update(spec.model); } catch (_) {}
+          }
+          continue;
+        }
+        disposeRegion(el);
+      }
+      const inst = { kind: spec.kind, id: spec.id, factory, raw };
+      regionInstances.set(el, inst);
+      try {
+        inst.driver = factory(el, spec.model, {
+          dispatch(term, data) { dispatchEvent("event", term, data); },
+          settle() {
+            if (ws && ws.readyState === 1) return Promise.resolve();
+            return Promise.reject(Error("Reconnect with current Live tools before sharing."));
+          },
+          render: renderHiccup,
+        });
+      } catch (err) {
+        regionInstances.delete(el);
+        console.error("Live region mount failed:", spec.kind, err);
+      }
+    }
+  };
+  const registerRegion = (kind, factory) => {
+    if (typeof kind !== "string" || typeof factory !== "function") {
+      throw Error("Invalid Live region driver");
+    }
+    if (regionFactories.has(kind)) {
+      // Allow safe idempotent re-registration if hot-reloading, or dispose previous
+      for (const [el, inst] of [...regionInstances.entries()]) {
+        if (inst.kind === kind) disposeRegion(el);
+      }
+    }
+    regionFactories.set(kind, factory);
+    if (Live.root) syncRegions(Live.root);
+    let active = true;
+    return function () {
+      if (!active) return;
+      active = false;
+      if (regionFactories.get(kind) === factory) regionFactories.delete(kind);
+      for (const [el, inst] of [...regionInstances.entries()]) {
+        if (inst.factory === factory) disposeRegion(el);
+      }
+    };
+  };
+
+  const Live = window.Live || {};
+  Live.root = root;
+  Live.ws = ws;
+  Live.render = renderHiccup;
+  Live.registerRegion = registerRegion;
+  Live.syncRegions = syncRegions;
+  Live.connect = function (opts) {
+    if (opts && opts.root) {
+      root = opts.root;
+      Live.root = root;
+    }
+    if (root && root.childNodes && root.childNodes.length > 0) {
+      document.documentElement.setAttribute("data-mounted", "1");
+    }
+    syncRegions(Live.root);
+    return Live;
+  };
+  window.Live = Live;
 
   const str = (p, l) => dec.decode(new Uint8Array(mem.buffer, p, l));
   const bytes = (p, l) => new Uint8Array(mem.buffer, p, l).slice();
@@ -51,7 +194,12 @@
     env: {
       ec_dom_op(op, idx, pp, pl, ap, al, bp, bl) {
         const path = str(pp, pl), a = str(ap, al), b = str(bp, bl);
-        if (op === 8) { root.innerHTML = a; document.documentElement.setAttribute("data-mounted", "1"); return; }
+        if (op === 8) {
+          root.innerHTML = a;
+          document.documentElement.setAttribute("data-mounted", "1");
+          syncRegions(root);
+          return;
+        }
         if (op === 9) {
           let st = document.getElementById("ec-live-style") || document.getElementById("live-style");
           if (!st) { st = document.createElement("style"); st.id = "ec-live-style"; document.head.appendChild(st); }
@@ -63,7 +211,21 @@
           return;
         }
         if (op === 12) {
-          if (a === "live:state") document.documentElement.setAttribute("data-live", b === "true" || b === "1" ? "1" : "0");
+          if (a === "live:state") {
+            const up = b === "true" || b === "1";
+            document.documentElement.setAttribute("data-live", up ? "1" : "0");
+            document.dispatchEvent(new CustomEvent(a, { detail: { up } }));
+            return;
+          }
+          if (a === "live:mount" || a === "live:patch") {
+            syncRegions(root);
+            document.dispatchEvent(new CustomEvent(a, { detail: { root, count: Number(b) || 0 } }));
+            return;
+          }
+          if (a === "live:denied") {
+            document.dispatchEvent(new CustomEvent(a, { detail: { why: b } }));
+            return;
+          }
           document.dispatchEvent(new CustomEvent(a, { detail: b }));
           return;
         }
@@ -107,14 +269,31 @@
   const bootUrl = root.dataset.ecBoot || (legacyLiveRoot ? "/__ec/live-boot.ec" : "/__ec/app.ec");
   const wsPath  = root.dataset.ecWs   || "/__ec/ws";
 
-  const { instance } = await WebAssembly.instantiateStreaming(fetch(wasmUrl), imports);
+  let instance;
+  try {
+    const wasmRes = await fetch(wasmUrl);
+    if (!wasmRes.ok) return;
+    try {
+      const res = await WebAssembly.instantiateStreaming(wasmRes.clone(), imports);
+      instance = res.instance;
+    } catch (_) {
+      const wasmBytes = await wasmRes.arrayBuffer();
+      const res = await WebAssembly.instantiate(wasmBytes, imports);
+      instance = res.instance;
+    }
+  } catch (err) {
+    console.error("enchant-wasm fetch/instantiate failed:", err);
+    return;
+  }
   ex = instance.exports; mem = ex.memory;
   const bootRes = await fetch(bootUrl);
+  if (!bootRes.ok) return;
   const bootBytes = new Uint8Array(await bootRes.arrayBuffer());
   const rc = bootUrl.endsWith(".ecimg")
     ? withBuf(bootBytes, (p, l) => ex.ec_boot_ecimg(p, l))
     : withBuf(bootBytes, (p, l) => ex.ec_boot_source(p, l));
   if (rc !== 0) { console.error("enchant-wasm boot failed:", str(ex.ec_res_ptr(), ex.ec_res_len())); return; }
+  wasmReady = true;
 
   const fire = (kind, term, val) =>
     withBuf(enc.encode(kind), (kp, kl) =>
@@ -200,17 +379,50 @@
     return proto + "//" + location.host + wsPath + (qstr ? sep + qstr : "");
   }
 
+  function scheduleReconnect() {
+    if (manualOffline || reconnectTimer) return;
+    const delay = reconnectMs;
+    reconnectMs = Math.min(reconnectMs * 2, 5000);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectWs();
+    }, delay);
+  }
+
   function connectWs() {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
     ws = new WebSocket(buildWsUrl());
     ws.binaryType = "arraybuffer";
-    ws.onopen = () => ex.ec_on_ws_state(1);
-    ws.onclose = () => { ex.ec_on_ws_state(0); if (!manualOffline) setTimeout(connectWs, 500); };
+    Live.ws = ws;
+    ws.onopen = () => {
+      reconnectMs = 500;
+      if (root && root.childNodes && root.childNodes.length > 0) {
+        document.documentElement.setAttribute("data-mounted", "1");
+      }
+      ex.ec_on_ws_state(1);
+      while (queuedFires.length > 0) {
+        const [k, t, v] = queuedFires.shift();
+        fire(k, t, v);
+      }
+    };
+    ws.onclose = () => {
+      if (Live.ws === ws) Live.ws = null;
+      ex.ec_on_ws_state(0);
+      scheduleReconnect();
+    };
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
         withBuf(new Uint8Array(ev.data), (p, l) => ex.ec_on_ws_bin(p, l));
       }
     };
   }
-  window.__EC_WASM__ = { ex, evalEc: (s) => withBuf(enc.encode(s), (p, l) => { ex.ec_eval(p, l); return str(ex.ec_res_ptr(), ex.ec_res_len()); }), fire, setOffline: (off) => { manualOffline = !!off; if (off && ws) ws.close(); else if (!off) connectWs(); } };
+  window.__EC_WASM__ = {
+    ex,
+    evalEc: (s) => withBuf(enc.encode(s), (p, l) => { ex.ec_eval(p, l); return str(ex.ec_res_ptr(), ex.ec_res_len()); }),
+    fire,
+    setOffline: (off) => { manualOffline = !!off; if (off && ws) ws.close(); else if (!off) connectWs(); }
+  };
+  syncRegions(root);
   connectWs();
 })();
