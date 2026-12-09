@@ -1,17 +1,14 @@
-//! Frontier 3: DBSP-to-JIT Fused Columnar Query Compiler (`ec.col/compile-query`).
+//! Frontier 3 & 3.5: DBSP-to-JIT Fused Columnar Query Compiler (`ec.col/compile-query`).
 //!
 //! Compiles declarative columnar queries (`[:where [[col op val] ...]]` + `:sum` / `:count`)
-//! at runtime directly into a single fused x86_64 machine-code kernel via Copy-and-Patch
-//! (`mem::ExecBuffer` strict W^X).
-//!
-//! Why this beats ahead-of-time `rustc -O` on dynamic queries and rivals/beats AOT structs:
-//!   - **Zero intermediate `mask: Vec<u8>` allocation** (fused filter + aggregate in one pass).
-//!   - **Zero NaN-boxing / zero dynamic dispatch** inside the inner loop.
-//!   - **Baked immediate constants** directly in the instruction stream.
-//!   - **LICM pointer hoisting** (up to 4 predicate column base pointers pinned in registers).
-//!   - **Live across `O(Δ)` updates**: `run_compiled_query` passes current `ColumnarStore`
-//!     buffer pointers & `len` on each call, so compiled kernels stay valid after
-//!     `ec.col/apply-deltas!` without recompilation.
+//! at runtime directly into a single fused native machine-code kernel via Copy-and-Patch
+//! (`mem::ExecBuffer` strict W^X):
+//!   - **x86_64 AVX2 4-Wide Branchless SIMD (Frontier 3.5):** When CPUID reports AVX2 and
+//!     `preds.len() <= 4`, emits a 256-bit 4-lane branchless SIMD loop (`vmovdqu`, `vpcmpeqq`,
+//!     `vpcmpgtq`, `vpand`, `vpaddq`, `vzeroupper`) + exact scalar tail loop for `len % 4`.
+//!   - **x86_64 Scalar LICM Fallback:** Handles arbitrary predicate counts & non-AVX2 CPUs.
+//!   - **ARM64 (AArch64) Parity:** Emits real A64 `LDR`/`CMP`/`B.cond`/`ADD`/`RET` words
+//!     for Apple Silicon & Android targets (and exposes word inspection for cross-arch tests).
 
 use crate::columnar_ec::{get_store, ColVec, ColumnarStore};
 use crate::mem::ExecBuffer;
@@ -62,7 +59,8 @@ pub struct CompiledColQuery {
     pub sum_col: Option<AtomId>,
     pub preds: Vec<CompiledPred>,
     pub code_bytes: usize,
-    #[cfg(target_arch = "x86_64")]
+    pub avx2_enabled: bool,
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub exec: Option<ExecBuffer>,
 }
 
@@ -72,8 +70,9 @@ type QueryKernelFn = extern "C" fn(u64, *const u8, *const i64, *const *const u8)
 fn emit_x86_64_fused_kernel(
     is_sum: bool,
     preds: &[CompiledPred],
-) -> Result<ExecBuffer, String> {
-    let mut c: Vec<u8> = Vec::with_capacity(256);
+) -> Result<(ExecBuffer, bool), String> {
+    let use_avx2 = std::is_x86_feature_detected!("avx2") && preds.len() <= 4;
+    let mut c: Vec<u8> = Vec::with_capacity(512);
 
     // Prologue: save rbx, r12, r13
     c.push(0x53); // push rbx
@@ -89,7 +88,6 @@ fn emit_x86_64_fused_kernel(
     let jz_done_patch = c.len() - 4;
 
     // LICM: hoist up to 4 predicate column pointers into r10, r11, r12, rbx
-    // rcx = *const *const u8 (col_ptrs)
     let hoisted = preds.len().min(4);
     for k in 0..hoisted {
         let disp = (k * 8) as u8;
@@ -105,7 +103,144 @@ fn emit_x86_64_fused_kernel(
     // xor r8d, r8d (i = 0)
     c.extend_from_slice(&[0x45, 0x31, 0xC0]);
 
-    // .loop:
+    // ------------------------------------------------------------------------
+    // Frontier 3.5: AVX2 4-Wide Branchless SIMD Main Loop (4 rows/iteration)
+    // ------------------------------------------------------------------------
+    if use_avx2 {
+        // r13 = rdi & !3 (vectorized loop limit)
+        c.extend_from_slice(&[0x49, 0x89, 0xFD]); // mov r13, rdi
+        c.extend_from_slice(&[0x49, 0x83, 0xE5, 0xFC]); // and r13, -4
+
+        // test r13, r13; jz .scalar_entry
+        c.extend_from_slice(&[0x4D, 0x85, 0xED]);
+        c.extend_from_slice(&[0x0F, 0x84, 0, 0, 0, 0]);
+        let jz_scalar_patch = c.len() - 4;
+
+        // ymm0 = 0 (4-lane i64 accumulator)
+        c.extend_from_slice(&[0xC5, 0xFD, 0xEF, 0xC0]); // vpxor ymm0, ymm0, ymm0
+        // ymm4 = all-ones (0xFFFF_FFFF_FFFF_FFFF in all 4 lanes)
+        c.extend_from_slice(&[0xC4, 0xE2, 0x5D, 0x29, 0xE4]); // vpcmpeqq ymm4, ymm4, ymm4
+        // ymm5 = 0 (constant zero for alive > 0 compare)
+        c.extend_from_slice(&[0xC5, 0xD5, 0xEF, 0xED]); // vpxor ymm5, ymm5, ymm5
+
+        // .avx2_loop:
+        let avx2_loop = c.len();
+
+        // Load 4 alive bytes [rsi + r8] -> ymm1 (4 x i64 mask: -1 if alive != 0 else 0)
+        c.extend_from_slice(&[0xC4, 0xA2, 0x79, 0x31, 0x0C, 0x06]); // vpmovzxbd xmm1, [rsi + r8]
+        c.extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x35, 0xC9]); // vpmovzxdq ymm1, xmm1
+        c.extend_from_slice(&[0xC4, 0xE2, 0x75, 0x37, 0xCD]); // vpcmpgtq ymm1, ymm1, ymm5
+
+        for (k, pred) in preds.iter().enumerate() {
+            let (base_lo, base_hi) = match k {
+                0 => (2u8, 1u8), // r10
+                1 => (3u8, 1u8), // r11
+                2 => (4u8, 1u8), // r12
+                3 => (3u8, 0u8), // rbx
+                _ => unreachable!(),
+            };
+            let vex_b = 1u8 - base_hi; // VEX.B is inverted!
+
+            // Load 4 column values into ymm2 (4 x i64)
+            match pred.kind {
+                ColKind::Int64 => {
+                    // vmovdqu ymm2, ymmword ptr [base + r8*8]
+                    let b1 = 0x80 | (vex_b << 5) | 0x01; // R=1, X=0(r8), B=vex_b, m=0F
+                    let sib = (3 << 6) | base_lo;
+                    c.extend_from_slice(&[0xC4, b1, 0x7E, 0x6F, 0x14, sib]);
+                }
+                ColKind::Atom32 => {
+                    // vpmovzxdq ymm2, xmmword ptr [base + r8*4]
+                    let b1 = 0x80 | (vex_b << 5) | 0x02; // R=1, X=0(r8), B=vex_b, m=0F38
+                    let sib = (2 << 6) | base_lo;
+                    c.extend_from_slice(&[0xC4, b1, 0x7D, 0x35, 0x14, sib]);
+                }
+                ColKind::Bool8 => {
+                    // vpmovzxbd xmm2, dword ptr [base + r8*1]; vpmovzxdq ymm2, xmm2
+                    let b1 = 0x80 | (vex_b << 5) | 0x02;
+                    let sib = (0 << 6) | base_lo;
+                    c.extend_from_slice(&[0xC4, b1, 0x79, 0x31, 0x14, sib]);
+                    c.extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x35, 0xD2]);
+                }
+            }
+
+            // Broadcast baked constant pred.want -> ymm3
+            c.extend_from_slice(&[0x49, 0xB9]); // mov r9, imm64
+            c.extend_from_slice(&pred.want.to_le_bytes());
+            c.extend_from_slice(&[0xC4, 0xC1, 0xF9, 0x6E, 0xD9]); // vmovq xmm3, r9
+            c.extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x59, 0xDB]); // vpbroadcastq ymm3, xmm3
+
+            // Compare ymm2 vs ymm3 -> ymm2 mask
+            match pred.op {
+                PredOp::Eq => {
+                    c.extend_from_slice(&[0xC4, 0xE2, 0x6D, 0x29, 0xD3]); // vpcmpeqq ymm2, ymm2, ymm3
+                }
+                PredOp::Ne => {
+                    c.extend_from_slice(&[0xC4, 0xE2, 0x6D, 0x29, 0xD3]); // vpcmpeqq ymm2, ymm2, ymm3
+                    c.extend_from_slice(&[0xC5, 0xED, 0xEF, 0xD4]); // vpxor ymm2, ymm2, ymm4
+                }
+                PredOp::Gt => {
+                    c.extend_from_slice(&[0xC4, 0xE2, 0x6D, 0x37, 0xD3]); // vpcmpgtq ymm2, ymm2, ymm3
+                }
+                PredOp::Le => {
+                    c.extend_from_slice(&[0xC4, 0xE2, 0x6D, 0x37, 0xD3]); // vpcmpgtq ymm2, ymm2, ymm3
+                    c.extend_from_slice(&[0xC5, 0xED, 0xEF, 0xD4]); // vpxor ymm2, ymm2, ymm4
+                }
+                PredOp::Lt => {
+                    c.extend_from_slice(&[0xC4, 0xE2, 0x65, 0x37, 0xD2]); // vpcmpgtq ymm2, ymm3, ymm2
+                }
+                PredOp::Ge => {
+                    c.extend_from_slice(&[0xC4, 0xE2, 0x65, 0x37, 0xD2]); // vpcmpgtq ymm2, ymm3, ymm2
+                    c.extend_from_slice(&[0xC5, 0xED, 0xEF, 0xD4]); // vpxor ymm2, ymm2, ymm4
+                }
+            }
+
+            // ymm1 &= ymm2
+            c.extend_from_slice(&[0xC5, 0xF5, 0xDB, 0xCA]); // vpand ymm1, ymm1, ymm2
+        }
+
+        // Branchless 4-lane accumulate into ymm0
+        if is_sum {
+            // vmovdqu ymm2, ymmword ptr [rdx + r8*8]
+            c.extend_from_slice(&[0xC4, 0xA1, 0x7E, 0x6F, 0x14, 0xC2]);
+            // vpand ymm2, ymm2, ymm1
+            c.extend_from_slice(&[0xC5, 0xED, 0xDB, 0xD1]);
+            // vpaddq ymm0, ymm0, ymm2
+            c.extend_from_slice(&[0xC5, 0xFD, 0xD4, 0xC2]);
+        } else {
+            // vpsubq ymm0, ymm0, ymm1 (subtract -1 -> add +1 per matching lane)
+            c.extend_from_slice(&[0xC5, 0xFD, 0xFB, 0xC1]);
+        }
+
+        // add r8, 4; cmp r8, r13; jb .avx2_loop
+        c.extend_from_slice(&[0x49, 0x83, 0xC0, 0x04]);
+        c.extend_from_slice(&[0x4D, 0x39, 0xE8]); // cmp r8, r13
+        let jb_avx_rel = (avx2_loop as isize - (c.len() as isize + 6)) as i32;
+        c.extend_from_slice(&[0x0F, 0x82]);
+        c.extend_from_slice(&jb_avx_rel.to_le_bytes());
+
+        // Horizontal sum of ymm0 (4 x i64) -> rax
+        c.extend_from_slice(&[0xC4, 0xE3, 0x7D, 0x39, 0xC2, 0x01]); // vextracti128 xmm2, ymm0, 1
+        c.extend_from_slice(&[0xC5, 0xF9, 0xD4, 0xC2]); // vpaddq xmm0, xmm0, xmm2
+        c.extend_from_slice(&[0xC5, 0xE9, 0x73, 0xD8, 0x08]); // vpsrldq xmm2, xmm0, 8
+        c.extend_from_slice(&[0xC5, 0xF9, 0xD4, 0xC2]); // vpaddq xmm0, xmm0, xmm2
+        c.extend_from_slice(&[0xC4, 0xE1, 0xF9, 0x7E, 0xC0]); // vmovq rax, xmm0
+        c.extend_from_slice(&[0xC5, 0xF8, 0x77]); // vzeroupper
+
+        // .scalar_entry:
+        let scalar_entry = c.len();
+        let sc_rel = (scalar_entry as isize - (jz_scalar_patch as isize + 4)) as i32;
+        c[jz_scalar_patch..jz_scalar_patch + 4].copy_from_slice(&sc_rel.to_le_bytes());
+    }
+
+    // Check if r8 >= rdi (skip scalar tail when len % 4 == 0)
+    c.extend_from_slice(&[0x49, 0x39, 0xF8]); // cmp r8, rdi
+    c.extend_from_slice(&[0x0F, 0x83, 0, 0, 0, 0]); // jae .done
+    let jae_done_patch = c.len() - 4;
+
+    // ------------------------------------------------------------------------
+    // Scalar LICM Loop (tail for len % 4, or full loop if !use_avx2)
+    // ------------------------------------------------------------------------
     let loop_start = c.len();
     let mut skip_patches: Vec<usize> = Vec::with_capacity(preds.len() + 1);
 
@@ -114,21 +249,13 @@ fn emit_x86_64_fused_kernel(
     c.extend_from_slice(&[0x0F, 0x84, 0, 0, 0, 0]);
     skip_patches.push(c.len() - 4);
 
-    // Emit each predicate fused in-loop
     for (k, pred) in preds.iter().enumerate() {
-        // Base register selection:
-        // k=0 -> r10 (base=2, hi=1)
-        // k=1 -> r11 (base=3, hi=1)
-        // k=2 -> r12 (base=4, hi=1)
-        // k=3 -> rbx (base=3, hi=0)
-        // k>=4 -> load [rcx + k*8] into r13 (base=5, hi=1, mod=01 disp8=0)
         let (base_lo, base_hi, need_disp0) = match k {
             0 => (2u8, 1u8, false),
             1 => (3u8, 1u8, false),
             2 => (4u8, 1u8, false),
             3 => (3u8, 0u8, false),
             _ => {
-                // mov r13, [rcx + k*8]
                 let off = (k * 8) as i32;
                 c.extend_from_slice(&[0x4C, 0x8B, 0xA9]);
                 c.extend_from_slice(&off.to_le_bytes());
@@ -137,12 +264,11 @@ fn emit_x86_64_fused_kernel(
         };
 
         let mod_bits = if need_disp0 { 0x40u8 } else { 0x00u8 };
-        let modrm = mod_bits | (1 << 3) | 4; // reg=1 (r9), rm=4 (SIB)
+        let modrm = mod_bits | (1 << 3) | 4;
 
         match pred.kind {
             ColKind::Bool8 => {
-                // movzx r9d, byte ptr [base + r8*1]
-                let rex = 0x40 | 0x04 | 0x02 | base_hi; // R=1, X=1, B=base_hi
+                let rex = 0x40 | 0x04 | 0x02 | base_hi;
                 let sib = (0 << 6) | (0 << 3) | base_lo;
                 c.extend_from_slice(&[rex, 0x0F, 0xB6, modrm, sib]);
                 if need_disp0 {
@@ -150,7 +276,6 @@ fn emit_x86_64_fused_kernel(
                 }
             }
             ColKind::Atom32 => {
-                // mov r9d, dword ptr [base + r8*4]
                 let rex = 0x40 | 0x04 | 0x02 | base_hi;
                 let sib = (2 << 6) | (0 << 3) | base_lo;
                 c.extend_from_slice(&[rex, 0x8B, modrm, sib]);
@@ -159,8 +284,7 @@ fn emit_x86_64_fused_kernel(
                 }
             }
             ColKind::Int64 => {
-                // mov r9, qword ptr [base + r8*8]
-                let rex = 0x48 | 0x04 | 0x02 | base_hi; // W=1, R=1, X=1, B=base_hi
+                let rex = 0x48 | 0x04 | 0x02 | base_hi;
                 let sib = (3 << 6) | (0 << 3) | base_lo;
                 c.extend_from_slice(&[rex, 0x8B, modrm, sib]);
                 if need_disp0 {
@@ -169,66 +293,208 @@ fn emit_x86_64_fused_kernel(
             }
         }
 
-        // Compare r9 against baked immediate `pred.want`
         if pred.want >= i32::MIN as i64 && pred.want <= i32::MAX as i64 {
-            // cmp r9, imm32 (sign-extended)
             c.extend_from_slice(&[0x49, 0x81, 0xF9]);
             c.extend_from_slice(&(pred.want as i32).to_le_bytes());
         } else {
-            // mov r13, imm64; cmp r9, r13
             c.extend_from_slice(&[0x49, 0xBD]);
             c.extend_from_slice(&pred.want.to_le_bytes());
             c.extend_from_slice(&[0x4D, 0x39, 0xE9]);
         }
 
-        // Branch to .skip if predicate FAILS (inverted jump)
         let jcc = match pred.op {
-            PredOp::Eq => 0x85u8, // jne
-            PredOp::Ne => 0x84u8, // je
-            PredOp::Gt => 0x8Eu8, // jle
-            PredOp::Ge => 0x8Cu8, // jl
-            PredOp::Lt => 0x8Du8, // jge
-            PredOp::Le => 0x8Fu8, // jg
+            PredOp::Eq => 0x85u8,
+            PredOp::Ne => 0x84u8,
+            PredOp::Gt => 0x8Eu8,
+            PredOp::Ge => 0x8Cu8,
+            PredOp::Lt => 0x8Du8,
+            PredOp::Le => 0x8Fu8,
         };
         c.extend_from_slice(&[0x0F, jcc, 0, 0, 0, 0]);
         skip_patches.push(c.len() - 4);
     }
 
-    // All predicates matched: accumulate!
     if is_sum {
-        // add rax, qword ptr [rdx + r8*8]
-        c.extend_from_slice(&[0x4A, 0x03, 0x04, 0xC2]);
+        c.extend_from_slice(&[0x4A, 0x03, 0x04, 0xC2]); // add rax, [rdx + r8*8]
     } else {
-        // inc rax
-        c.extend_from_slice(&[0x48, 0xFF, 0xC0]);
+        c.extend_from_slice(&[0x48, 0xFF, 0xC0]); // inc rax
     }
 
-    // .skip:
     let skip_pos = c.len();
     for patch in skip_patches {
         let rel = (skip_pos as isize - (patch as isize + 4)) as i32;
         c[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
     }
 
-    // inc r8; cmp r8, rdi; jb .loop
-    c.extend_from_slice(&[0x49, 0xFF, 0xC0]);
-    c.extend_from_slice(&[0x49, 0x39, 0xF8]);
+    c.extend_from_slice(&[0x49, 0xFF, 0xC0]); // inc r8
+    c.extend_from_slice(&[0x49, 0x39, 0xF8]); // cmp r8, rdi
     let jb_rel = (loop_start as isize - (c.len() as isize + 6)) as i32;
     c.extend_from_slice(&[0x0F, 0x82]);
     c.extend_from_slice(&jb_rel.to_le_bytes());
 
-    // .done:
     let done_pos = c.len();
-    let done_rel = (done_pos as isize - (jz_done_patch as isize + 4)) as i32;
-    c[jz_done_patch..jz_done_patch + 4].copy_from_slice(&done_rel.to_le_bytes());
+    for patch in [jz_done_patch, jae_done_patch] {
+        let rel = (done_pos as isize - (patch as isize + 4)) as i32;
+        c[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
+    }
 
-    // Epilogue: restore r13, r12, rbx; ret
     c.extend_from_slice(&[0x41, 0x5D]); // pop r13
     c.extend_from_slice(&[0x41, 0x5C]); // pop r12
     c.push(0x5B); // pop rbx
     c.push(0xC3); // ret
 
-    ExecBuffer::from_code(&c)
+    Ok((ExecBuffer::from_code(&c)?, use_avx2))
+}
+
+// ============================================================================
+// ARM64 (AArch64) Parity Emitter — Real A64 Machine-Code Words
+// ============================================================================
+// AAPCS64 ABI:
+//   x0 = len, x1 = alive_ptr, x2 = sum_ptr, x3 = col_ptrs
+//   x9 = acc (moved to x0 before RET), x10 = i (0..len), x11 = scratch loaded val,
+//   x12 = scratch imm64, x13..x16 = hoisted predicate base pointers (LICM).
+
+#[inline]
+fn a64_movz(rd: u32, imm16: u16, hw: u32) -> u32 {
+    0xD280_0000 | (hw << 21) | ((imm16 as u32) << 5) | (rd & 31)
+}
+
+#[inline]
+fn a64_movk(rd: u32, imm16: u16, hw: u32) -> u32 {
+    0xF280_0000 | (hw << 21) | ((imm16 as u32) << 5) | (rd & 31)
+}
+
+fn emit_a64_imm64(w: &mut Vec<u32>, rd: u32, val: u64) {
+    w.push(a64_movz(rd, (val & 0xFFFF) as u16, 0));
+    if (val >> 16) != 0 {
+        w.push(a64_movk(rd, ((val >> 16) & 0xFFFF) as u16, 1));
+    }
+    if (val >> 32) != 0 {
+        w.push(a64_movk(rd, ((val >> 32) & 0xFFFF) as u16, 2));
+    }
+    if (val >> 48) != 0 {
+        w.push(a64_movk(rd, ((val >> 48) & 0xFFFF) as u16, 3));
+    }
+}
+
+/// Emit real AArch64 (ARM64) fused columnar query machine-code words.
+/// Executable directly on Apple Silicon / Android ARM64 via `ExecBuffer`.
+pub fn emit_arm64_fused_kernel_words(is_sum: bool, preds: &[CompiledPred]) -> Vec<u32> {
+    let mut w: Vec<u32> = Vec::with_capacity(64);
+
+    // mov x9, #0 (acc = 0); mov x10, #0 (i = 0)
+    w.push(a64_movz(9, 0, 0));
+    w.push(a64_movz(10, 0, 0));
+
+    // cbz x0, .done (placeholder)
+    let cbz_done_idx = w.len();
+    w.push(0xB400_0000); // CBZ X0, #0
+
+    // Hoist up to 4 predicate column base pointers into x13..x16
+    for k in 0..preds.len().min(4) {
+        let dst = 13 + k as u32;
+        // LDR Xdst, [X3, #(k*8)] -> imm12 = k (scaled by 8)
+        w.push(0xF940_0000 | ((k as u32) << 10) | (3 << 5) | dst);
+    }
+
+    let loop_idx = w.len();
+    let mut skip_patches: Vec<(usize, u32)> = Vec::new(); // (idx, cond_code)
+
+    // LDRB W11, [X1, X10]  (alive[i]) -> 0x386A_682B
+    w.push(0x3860_6800 | (10 << 16) | (1 << 5) | 11);
+    // CBZ X11, .skip
+    skip_patches.push((w.len(), 0xFFFF)); // sentinel for CBZ X11
+    w.push(0xB400_000B);
+
+    for (k, pred) in preds.iter().enumerate() {
+        let base_reg = if k < 4 {
+            13 + k as u32
+        } else {
+            // LDR X17, [X3, #(k*8)]
+            w.push(0xF940_0000 | ((k as u32) << 10) | (3 << 5) | 17);
+            17
+        };
+
+        match pred.kind {
+            ColKind::Bool8 => {
+                // LDRB W11, [Xbase, X10]
+                w.push(0x3860_6800 | (10 << 16) | (base_reg << 5) | 11);
+            }
+            ColKind::Atom32 => {
+                // LDR W11, [Xbase, X10, LSL #2]
+                w.push(0xB860_7800 | (10 << 16) | (base_reg << 5) | 11);
+            }
+            ColKind::Int64 => {
+                // LDR X11, [Xbase, X10, LSL #3]
+                w.push(0xF860_7800 | (10 << 16) | (base_reg << 5) | 11);
+            }
+        }
+
+        // Load baked constant into X12 and CMP X11, X12
+        emit_a64_imm64(&mut w, 12, pred.want as u64);
+        // SUBS XZR, X11, X12
+        w.push(0xEB0C_017F);
+
+        // Inverted condition code for B.cond .skip
+        let cond = match pred.op {
+            PredOp::Eq => 0x1u32, // NE
+            PredOp::Ne => 0x0u32, // EQ
+            PredOp::Gt => 0xDu32, // LE
+            PredOp::Ge => 0xBu32, // LT
+            PredOp::Lt => 0xAu32, // GE
+            PredOp::Le => 0xCu32, // GT
+        };
+        skip_patches.push((w.len(), cond));
+        w.push(0x5400_0000 | cond);
+    }
+
+    // Accumulate
+    if is_sum {
+        // LDR X11, [X2, X10, LSL #3]
+        w.push(0xF860_7800 | (10 << 16) | (2 << 5) | 11);
+        // ADD X9, X9, X11
+        w.push(0x8B0B_0129);
+    } else {
+        // ADD X9, X9, #1
+        w.push(0x9100_0529);
+    }
+
+    // .skip:
+    let skip_idx = w.len();
+    for (idx, cond) in skip_patches {
+        let imm19 = ((skip_idx as i32 - idx as i32) as u32) & 0x7FFFF;
+        if cond == 0xFFFF {
+            w[idx] = 0xB400_000B | (imm19 << 5); // CBZ X11, .skip
+        } else {
+            w[idx] = 0x5400_0000 | (imm19 << 5) | cond; // B.cond .skip
+        }
+    }
+
+    // ADD X10, X10, #1; CMP X10, X0 (SUBS XZR, X10, X0); B.LO .loop
+    w.push(0x9100_054A);
+    w.push(0xEB00_015F);
+    let back_imm19 = ((loop_idx as i32 - w.len() as i32) as u32) & 0x7FFFF;
+    w.push(0x5400_0003 | (back_imm19 << 5)); // B.LO (cond=3)
+
+    // .done:
+    let done_idx = w.len();
+    let done_imm19 = ((done_idx as i32 - cbz_done_idx as i32) as u32) & 0x7FFFF;
+    w[cbz_done_idx] = 0xB400_0000 | (done_imm19 << 5);
+
+    // MOV X0, X9 (ORR X0, XZR, X9); RET
+    w.push(0xAA09_03E0);
+    w.push(0xD65F_03C0);
+    w
+}
+
+#[cfg(target_arch = "aarch64")]
+fn emit_arm64_fused_kernel(is_sum: bool, preds: &[CompiledPred]) -> Result<ExecBuffer, String> {
+    let words = emit_arm64_fused_kernel_words(is_sum, preds);
+    let mut bytes = Vec::with_capacity(words.len() * 4);
+    for word in words {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    ExecBuffer::from_code(&bytes)
 }
 
 fn eval_fallback(store: &ColumnarStore, sum_col: Option<AtomId>, preds: &[CompiledPred]) -> i64 {
@@ -305,20 +571,27 @@ pub fn compile_query(
     }
 
     #[cfg(target_arch = "x86_64")]
-    let (exec, code_bytes) = {
-        let buf = emit_x86_64_fused_kernel(sum_col.is_some(), &preds)?;
+    let (exec, code_bytes, avx2_enabled) = {
+        let (buf, avx2) = emit_x86_64_fused_kernel(sum_col.is_some(), &preds)?;
         let sz = buf.len();
-        (Some(buf), sz)
+        (Some(buf), sz, avx2)
     };
-    #[cfg(not(target_arch = "x86_64"))]
-    let code_bytes = 0usize;
+    #[cfg(target_arch = "aarch64")]
+    let (exec, code_bytes, avx2_enabled) = {
+        let buf = emit_arm64_fused_kernel(sum_col.is_some(), &preds)?;
+        let sz = buf.len();
+        (Some(buf), sz, false)
+    };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let (code_bytes, avx2_enabled) = (0usize, false);
 
     Ok(CompiledColQuery {
         store_id,
         sum_col,
         preds,
         code_bytes,
-        #[cfg(target_arch = "x86_64")]
+        avx2_enabled,
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         exec,
     })
 }
@@ -327,7 +600,7 @@ pub fn run_compiled_query(q: &CompiledColQuery) -> Result<i64, String> {
     let store_arc = get_store(q.store_id).ok_or("ec.col/run-compiled-query: unknown store id")?;
     let store = store_arc.lock().unwrap();
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if let Some(exec) = &q.exec {
         let sum_ptr = match q.sum_col {
             Some(sc) => match store.cols.get(&sc) {

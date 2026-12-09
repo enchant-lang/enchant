@@ -4142,6 +4142,74 @@ impl EvalRuntime {
                 let ans = crate::query_jit_ec::run_compiled_query(&q)?;
                 Ok(Value::int(ans))
             }
+            "ec.col/query-info" => {
+                let qid = args[0].as_int().ok_or("ec.col/query-info: expected query id")? as u64;
+                let q = crate::query_jit_ec::get_query(qid).ok_or("ec.col/query-info: unknown query id")?;
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("avx2?"), Value::bool(q.avx2_enabled));
+                m = m.map_assoc(Value::keyword("code-bytes"), Value::int(q.code_bytes as i64));
+                m = m.map_assoc(Value::keyword("preds"), Value::int(q.preds.len() as i64));
+                Ok(m)
+            }
+            "ec.col/arm64-kernel-words" => {
+                let qid = args[0].as_int().ok_or("ec.col/arm64-kernel-words: expected query id")? as u64;
+                let q = crate::query_jit_ec::get_query(qid).ok_or("ec.col/arm64-kernel-words: unknown query id")?;
+                let words = crate::query_jit_ec::emit_arm64_fused_kernel_words(q.sum_col.is_some(), &q.preds);
+                Ok(Value::vec(words.into_iter().map(|w| Value::int(w as i64)).collect()))
+            }
+            "ec.slab/ring-create" => {
+                let path = args[0].as_str_owned().ok_or("ec.slab/ring-create: expected path")?;
+                let cap = args[1].as_int().unwrap_or(1024) as usize;
+                let r = crate::slab_ec::ring_create(&path, cap)?;
+                Ok(Value::int(crate::slab_ec::register_ring(r) as i64))
+            }
+            "ec.slab/ring-attach" => {
+                let path = args[0].as_str_owned().ok_or("ec.slab/ring-attach: expected path")?;
+                let r = crate::slab_ec::ring_attach(&path)?;
+                Ok(Value::int(crate::slab_ec::register_ring(r) as i64))
+            }
+            "ec.slab/ring-publish!" => {
+                let rid = args[0].as_int().ok_or("ec.slab/ring-publish!: expected ring id")? as u64;
+                let mut deltas: Vec<(i64, AtomId, Value, bool)> = Vec::new();
+                if let Some(h) = args[1].as_heap() {
+                    if let HeapPayload::Vec(rows) = &h.payload {
+                        for row in rows {
+                            if let Some(rh) = row.as_heap() {
+                                if let HeapPayload::Vec(xs) = &rh.payload {
+                                    if xs.len() >= 4 {
+                                        if let (Some(eid), Some(attr)) = (xs[0].as_int(), xs[1].as_atom()) {
+                                            deltas.push((eid, attr, xs[2].clone(), xs[3].is_truthy()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let ring = crate::slab_ec::get_ring(rid).ok_or("ec.slab/ring-publish!: unknown ring id")?;
+                let seq = ring.publish(&deltas)?;
+                Ok(Value::int(seq as i64))
+            }
+            "ec.slab/ring-poll!" => {
+                let rid = args[0].as_int().ok_or("ec.slab/ring-poll!: expected ring id")? as u64;
+                let cursor = args[1].as_int().unwrap_or(0).max(0) as u64;
+                let ring = crate::slab_ec::get_ring(rid).ok_or("ec.slab/ring-poll!: unknown ring id")?;
+                let (new_seq, slots) = ring.poll(cursor);
+                let mut out_deltas: Vec<Value> = Vec::with_capacity(slots.len());
+                for sl in slots {
+                    out_deltas.push(Value::vec(vec![
+                        Value::int(sl.eid),
+                        Value::int(sl.attr_hash as i64),
+                        Value::int(sl.val_i64),
+                        Value::bool((sl.flags & 1) != 0),
+                    ]));
+                }
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("cursor"), Value::int(new_seq as i64));
+                m = m.map_assoc(Value::keyword("count"), Value::int(out_deltas.len() as i64));
+                m = m.map_assoc(Value::keyword("deltas"), Value::vec(out_deltas));
+                Ok(m)
+            }
             "ec.slab/export-columnar" => {
                 let store_id = args[0].as_int().ok_or("ec.slab/export-columnar: expected store id")? as u64;
                 let path = args[1].as_str_owned().ok_or("ec.slab/export-columnar: expected path string")?;

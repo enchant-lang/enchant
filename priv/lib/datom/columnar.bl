@@ -66,3 +66,13 @@
 (defn clear-cache!
   []
   (reset! !cache {}))
+
+(defn query-info
+  "Inspect compiled query kernel metadata `{:avx2? bool :code-bytes n :preds k}`."
+  [compiled-q]
+  (ec.col/query-info (if (map? compiled-q) (:col/query-id compiled-q) compiled-q)))
+
+(defn arm64-kernel-words
+  "Return the emitted AArch64 (ARM64) machine-code instruction words for `compiled-q`."
+  [compiled-q]
+  (ec.col/arm64-kernel-words (if (map? compiled-q) (:col/query-id compiled-q) compiled-q)))

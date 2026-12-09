@@ -400,3 +400,209 @@ pub fn get_slab(id: u64) -> Option<Arc<AttachedSlab>> {
     let reg = SLABS.get_or_init(|| Mutex::new(Vec::new()));
     reg.lock().unwrap().get(id as usize).cloned()
 }
+
+// ============================================================================
+// Frontier 4.5: Live-Writable `/dev/shm` Lock-Free Shared-Memory Δ-Ring (`ECDRNG01`)
+// ============================================================================
+// Header (64 bytes, cache-line aligned):
+//   [0..8]   magic = b"ECDRNG01"
+//   [8..12]  version = 1 (u32)
+//   [12..16] capacity (u32, power of 2)
+//   [16..24] write_seq (AtomicU64: Release on publish, Acquire on poll)
+// Slots (capacity * 32 bytes starting at offset 64):
+//   [0..8]   eid: i64
+//   [8..16]  attr_hash: u64 (FNV-1a 64-bit)
+//   [16..24] val_i64: i64 (raw i64 or FNV-1a 64-bit atom hash)
+//   [24..32] flags: u64 (bit 0 = added?, bit 1 = val_is_atom_hash?)
+
+use crate::mem::PROT_WRITE;
+use std::fs::OpenOptions;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const RING_MAGIC: &[u8; 8] = b"ECDRNG01";
+const RING_HEADER_LEN: usize = 64;
+const RING_SLOT_LEN: usize = 32;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct RingSlot {
+    pub eid: i64,
+    pub attr_hash: u64,
+    pub val_i64: i64,
+    pub flags: u64,
+}
+
+pub struct SharedDeltaRing {
+    ptr: *mut u8,
+    len: usize,
+    pub capacity: usize,
+    pub writable: bool,
+}
+
+unsafe impl Send for SharedDeltaRing {}
+unsafe impl Sync for SharedDeltaRing {}
+
+impl Drop for SharedDeltaRing {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() && self.len > 0 {
+            unsafe {
+                munmap(self.ptr as *mut c_void, self.len);
+            }
+        }
+    }
+}
+
+impl SharedDeltaRing {
+    #[inline]
+    fn seq_atomic(&self) -> &AtomicU64 {
+        unsafe { &*(self.ptr.add(16) as *const AtomicU64) }
+    }
+
+    #[inline]
+    fn slot_ptr(&self, idx: usize) -> *mut RingSlot {
+        let off = RING_HEADER_LEN + (idx & (self.capacity - 1)) * RING_SLOT_LEN;
+        unsafe { self.ptr.add(off) as *mut RingSlot }
+    }
+
+    pub fn publish(&self, deltas: &[(i64, AtomId, Value, bool)]) -> Result<u64, String> {
+        if !self.writable {
+            return Err("ec.slab/ring-publish!: ring is read-only".into());
+        }
+        let mut seq = self.seq_atomic().load(Ordering::Relaxed);
+        for (eid, attr, val, added) in deltas {
+            let attr_hash = atom_hash64(*attr);
+            let (val_i64, is_atom) = if let Some(a) = val.as_atom() {
+                (atom_hash64(a) as i64, true)
+            } else if let Some(b) = val.as_bool() {
+                (if b { 1 } else { 0 }, false)
+            } else {
+                (val.as_int().unwrap_or(0), false)
+            };
+            let flags = (if *added { 1u64 } else { 0u64 }) | (if is_atom { 2u64 } else { 0u64 });
+            let slot = RingSlot {
+                eid: *eid,
+                attr_hash,
+                val_i64,
+                flags,
+            };
+            unsafe {
+                std::ptr::write_volatile(self.slot_ptr(seq as usize), slot);
+            }
+            seq = seq.wrapping_add(1);
+        }
+        self.seq_atomic().store(seq, Ordering::Release);
+        Ok(seq)
+    }
+
+    pub fn poll(&self, cursor: u64) -> (u64, Vec<RingSlot>) {
+        let latest = self.seq_atomic().load(Ordering::Acquire);
+        if latest <= cursor {
+            return (latest, Vec::new());
+        }
+        let count = (latest - cursor).min(self.capacity as u64) as usize;
+        let start = latest - count as u64;
+        let mut out = Vec::with_capacity(count);
+        for s in start..latest {
+            let slot = unsafe { std::ptr::read_volatile(self.slot_ptr(s as usize)) };
+            out.push(slot);
+        }
+        (latest, out)
+    }
+}
+
+pub fn ring_create(path: &str, requested_cap: usize) -> Result<SharedDeltaRing, String> {
+    let cap = requested_cap.max(16).next_power_of_two();
+    let total_len = RING_HEADER_LEN + cap * RING_SLOT_LEN;
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|e| format!("ec.slab/ring-create open: {}", e))?;
+    f.set_len(total_len as u64)
+        .map_err(|e| format!("ec.slab/ring-create set_len: {}", e))?;
+    let ptr = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            total_len,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED,
+            f.as_raw_fd(),
+            0,
+        )
+    };
+    if ptr == MAP_FAILED {
+        return Err("ec.slab/ring-create: mmap failed".into());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, total_len) };
+    bytes[0..8].copy_from_slice(RING_MAGIC);
+    bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
+    bytes[12..16].copy_from_slice(&(cap as u32).to_le_bytes());
+    bytes[16..24].copy_from_slice(&0u64.to_le_bytes());
+    Ok(SharedDeltaRing {
+        ptr: ptr as *mut u8,
+        len: total_len,
+        capacity: cap,
+        writable: true,
+    })
+}
+
+pub fn ring_attach(path: &str) -> Result<SharedDeltaRing, String> {
+    let f = File::open(path).map_err(|e| format!("ec.slab/ring-attach open: {}", e))?;
+    let len = f
+        .metadata()
+        .map_err(|e| format!("ec.slab/ring-attach meta: {}", e))?
+        .len() as usize;
+    if len < RING_HEADER_LEN {
+        return Err("ec.slab/ring-attach: file too small".into());
+    }
+    let ptr = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            len,
+            PROT_READ,
+            MAP_SHARED,
+            f.as_raw_fd(),
+            0,
+        )
+    };
+    if ptr == MAP_FAILED {
+        return Err("ec.slab/ring-attach: mmap failed".into());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+    if &bytes[0..8] != RING_MAGIC {
+        unsafe {
+            munmap(ptr, len);
+        }
+        return Err("ec.slab/ring-attach: invalid magic".into());
+    }
+    let cap = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    if cap == 0 || !cap.is_power_of_two() || RING_HEADER_LEN + cap * RING_SLOT_LEN > len {
+        unsafe {
+            munmap(ptr, len);
+        }
+        return Err("ec.slab/ring-attach: invalid capacity".into());
+    }
+    Ok(SharedDeltaRing {
+        ptr: ptr as *mut u8,
+        len,
+        capacity: cap,
+        writable: false,
+    })
+}
+
+static DELTA_RINGS: OnceLock<Mutex<Vec<Arc<SharedDeltaRing>>>> = OnceLock::new();
+
+pub fn register_ring(r: SharedDeltaRing) -> u64 {
+    let reg = DELTA_RINGS.get_or_init(|| Mutex::new(Vec::new()));
+    let mut g = reg.lock().unwrap();
+    let id = g.len() as u64;
+    g.push(Arc::new(r));
+    id
+}
+
+pub fn get_ring(id: u64) -> Option<Arc<SharedDeltaRing>> {
+    let reg = DELTA_RINGS.get_or_init(|| Mutex::new(Vec::new()));
+    reg.lock().unwrap().get(id as usize).cloned()
+}

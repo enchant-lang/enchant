@@ -46,3 +46,28 @@
   "Zero-allocation, zero-copy count of rows matching flat `preds` (`[:k v ...]`)."
   [slab preds]
   (ec.slab/count-where (if (map? slab) (:slab/id slab) slab) preds))
+
+;; ---------------------------------------------------------------------------
+;; Frontier 4.5: Live-Writable `/dev/shm` Lock-Free Δ-Ring Slabs (`ECDRNG01`)
+;; ---------------------------------------------------------------------------
+
+(defn ring-create
+  "Create a live-writable lock-free shared-memory Δ-ring at `path` (e.g. `/dev/shm/...`)."
+  [path capacity]
+  {:ring/id (ec.slab/ring-create path capacity) :ring/path path})
+
+(defn ring-attach
+  "Attach an existing shared-memory Δ-ring read-only in another OS process."
+  [path]
+  {:ring/id (ec.slab/ring-attach path) :ring/path path})
+
+(defn ring-publish!
+  "Publish `[[eid attr val added?] ...]` deltas directly into shared memory
+   with Release ordering (zero sockets, zero serialization)."
+  [ring deltas]
+  (ec.slab/ring-publish! (if (map? ring) (:ring/id ring) ring) deltas))
+
+(defn ring-poll!
+  "Poll new deltas from shared memory since `cursor` with Acquire ordering."
+  [ring cursor]
+  (ec.slab/ring-poll! (if (map? ring) (:ring/id ring) ring) cursor))
