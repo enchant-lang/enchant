@@ -80,8 +80,26 @@ export function portableLeaves(lateModule) {
   },
   // A page has no atom table to exhaust: an "existing" atom is the keyword.
   "erlang/binary_to_existing_atom/2": (s) => (s === "nil" ? null : s === "true" ? true : s === "false" ? false : kw(s)),
-  "erlang/phash2/1": beamOnly("erlang/phash2/1"),
-  "erlang/phash2/2": beamOnly("erlang/phash2/2"),
+  "erlang/phash2/1": (x) => {
+    const str = typeof x === "string" ? x : (R.prStr ? R.prStr(x) : String(x));
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h & 0x7ffffff;
+  },
+  "erlang/phash2/2": (x, range) => {
+    const r = Number(range);
+    if (!Number.isFinite(r) || r <= 0) badarg("phash2");
+    const str = typeof x === "string" ? x : (R.prStr ? R.prStr(x) : String(x));
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return (h >>> 0) % Math.trunc(r);
+  },
   "math/pow/2": mathFloat("pow", Math.pow),
   "math/sqrt/1": mathFloat("sqrt", Math.sqrt),
   "math/log/1": mathFloat("log", Math.log),

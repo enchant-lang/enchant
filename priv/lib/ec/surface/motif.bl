@@ -1,0 +1,74 @@
+;; Enchant Standard Library — Unified Surface Motif Registry (`ec.surface.motif`).
+;;
+;; Co-locates component structure, `:look` Surface IR, prop defaults,
+;; reactive behaviors, and live catalog examples into one declaration
+;; (`defmotif` macro or `register-motif!`).
+(ns ec.surface.motif
+  (:require [ec.surface :as surface]
+            [ec.surface.targets :as targets]))
+
+(defonce registry (atom {}))
+
+(defn attach-motif-attr [node id]
+  (if (and (vector? node) (keyword? (first node)))
+    (let [tag (first node)
+          has-attrs? (map? (second node))
+          attrs (if has-attrs? (second node) {})
+          children (if has-attrs? (subvec node 2) (subvec node 1))
+          attrs' (if (:data-motif attrs) attrs (assoc attrs :data-motif (name id)))]
+      (into [tag attrs'] children))
+    node))
+
+(defn register-motif! [spec]
+  (when-not (keyword? (:id spec))
+    (throw (ex-info "Motif requires a keyword :id" {:spec spec})))
+  (when-not (fn? (:render spec))
+    (throw (ex-info "Motif requires a :render function" {:id (:id spec)})))
+  (let [id (:id spec)
+        defaults (or (:defaults spec) {})
+        raw-render (:render spec)
+        wrapped (fn [& [props]]
+                  (let [merged (merge defaults (or props {}))]
+                    (attach-motif-attr (raw-render merged) id)))
+        normalized (merge {:category :general :doc "" :defaults defaults
+                           :examples [] :behaviors []}
+                          spec
+                          {:render wrapped})]
+    (swap! registry assoc id normalized)
+    normalized))
+
+(defn get-motif [id] (get @registry id))
+
+(defn list-motifs [& [category]]
+  (let [vals* (vals @registry)
+        filtered (if category (filter #(= category (:category %)) vals*) vals*)]
+    (vec (sort-by #(str (:id %)) filtered))))
+
+(defn render-motif [id & [props]]
+  (let [m (get-motif id)]
+    (when-not m (throw (ex-info (str "Unknown motif: " id) {:id id})))
+    ((:render m) (or props {}))))
+
+(defn catalog-entry [id]
+  (when-let [m (get-motif id)]
+    (let [look-spec (let [l (:look m)] (if (fn? l) (l (:defaults m)) l))
+          emitted (when look-spec (targets/emit-all look-spec {:label (name id)}))]
+      {:id (:id m) :doc (:doc m) :category (:category m)
+       :defaults (:defaults m) :behaviors (:behaviors m)
+       :look look-spec :targets emitted
+       :rendered-examples
+       (mapv (fn [ex] {:label (:label ex) :props (:props ex)
+                       :node (render-motif id (:props ex))})
+             (:examples m))})))
+
+(defmacro defmotif
+  "Define a callable motif function AND register it in `ec.surface.motif/registry`."
+  [sym meta-map params & body]
+  (let [id-expr (or (:id meta-map) (keyword "ec" (name sym)))]
+    `(do
+       (ec.surface.motif/register-motif!
+         (assoc ~meta-map
+                :id ~id-expr
+                :render (fn ~params ~@body)))
+       (defn ~sym [& [props#]]
+         (ec.surface.motif/render-motif ~id-expr props#)))))

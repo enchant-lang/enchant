@@ -1,0 +1,233 @@
+;; Enchant Standard Library — Multi-Target Surface IR Emitters (`ec.surface.targets`).
+;;
+;; Translates pure Surface IR from `ec.surface` into four independent targets:
+;;   - `:css`   -> Scoped CSS rules (Web / HTML)
+;;   - `:typst` -> Typst `#block` / `#stack` / `#grid` / `#text` + `paint-vars-typst`
+;;   - `:tui`   -> Structured terminal box/layout descriptor + Unicode preview
+;;   - `:qml`   -> Qt Quick `Rectangle` + `RowLayout` / `ColumnLayout` / `GridLayout`
+(ns ec.surface.targets
+  (:require [clojure.string :as str]
+            [ec.surface :as surface]))
+
+(defn normalize-ir [spec & [opts]]
+  (let [ir0 (surface/parse-look spec)
+        depth (or (:depth opts) 0)]
+    (if (pos? depth)
+      (surface/step-down-surface ir0 depth)
+      ir0)))
+
+;; ── 1. CSS Target ───────────────────────────────────────────────────────────
+
+(defn emit-css [spec & [opts]]
+  (let [ir (normalize-ir spec opts)
+        res (surface/compile-tree [:div {:look ir}])]
+    {:target :css :ir ir :class (get-in (:tree res) [1 :class]) :css (:css res)}))
+
+;; ── 2. Typst Target (+ Algebraic `:paint` -> Typst Palette) ────────────────
+
+(def ^:private typst-space
+  {:none "0pt" :hair "2pt" :tight "5pt" :related "8pt" :group "12pt" :section "18pt"})
+
+(def ^:private typst-radius
+  {:none "0pt" :control "5pt" :surface "8pt" :editorial "10pt" :pill "99pt" :round "50%"})
+
+(def ^:private typst-type
+  {:display    "size: 20pt, weight: \"bold\""
+   :title      "size: 15pt, weight: \"bold\""
+   :heading    "size: 11.5pt, weight: \"bold\""
+   :body       "size: 10pt"
+   :small      "size: 8.5pt"
+   :mono       "font: \"JetBrains Mono\", size: 8.5pt"
+   :mono-label "font: \"JetBrains Mono\", size: 7.5pt, weight: \"bold\", tracking: 0.05em"})
+
+(defn- typst-space-val [v]
+  (cond
+    (keyword? v) (get typst-space v "8pt")
+    (number? v) (str v "pt")
+    (vector? v) (str "(y: " (get typst-space (first v) "6pt")
+                     ", x: " (get typst-space (second v) "8pt") ")")
+    (string? v) v
+    :else "8pt"))
+
+(defn paint-vars-typst
+  "Derive a Typst `#let pal = (...)` OKLCH palette directly from a `place.ec` `:paint` map."
+  [paint-spec]
+  (when-let [{:keys [accent-hue accent-chroma neutral-hue neutral-chroma radius]}
+             (surface/resolve-paint paint-spec)]
+    (let [soft-c (/ (int (+ 0.5 (* accent-chroma 250.0))) 1000.0)
+          ink-c  (/ (int (+ 0.5 (* accent-chroma 920.0))) 1000.0)
+          line-c (/ (int (+ 0.5 (* accent-chroma 450.0))) 1000.0)
+          nline  (/ (int (+ 0.5 (* neutral-chroma 1300.0))) 1000.0)]
+      (str "#let pal = (\n"
+           "  accent: oklch(54%, " accent-chroma ", " accent-hue "deg),\n"
+           "  accent-bg: oklch(95%, " soft-c ", " accent-hue "deg),\n"
+           "  accent-ink: oklch(32%, " ink-c ", " accent-hue "deg),\n"
+           "  accent-line: oklch(84%, " line-c ", " accent-hue "deg),\n"
+           "  neutral-bg: oklch(97%, " neutral-chroma ", " neutral-hue "deg),\n"
+           "  neutral-line: oklch(89%, " nline ", " neutral-hue "deg),\n"
+           "  success-bg: oklch(95%, 0.04, 142deg),\n"
+           "  success-line: oklch(84%, 0.07, 142deg),\n"
+           "  warning-bg: oklch(96%, 0.06, 88deg),\n"
+           "  warning-line: oklch(86%, 0.09, 84deg),\n"
+           "  danger-bg: oklch(95%, 0.04, 26deg),\n"
+           "  danger-line: oklch(84%, 0.08, 26deg),\n"
+           "  info-bg: oklch(95%, 0.03, 236deg),\n"
+           "  info-line: oklch(84%, 0.06, 236deg),\n"
+           "  radius: " (str/replace (str radius) "px" "pt") ",\n"
+           ")"))))
+
+(defn emit-typst [spec & [opts]]
+  (let [ir (normalize-ir spec opts)
+        body (or (:body opts) "...")
+        block-args (atom [])
+        _ (when-let [p (:pad ir)]
+            (swap! block-args conj (str "inset: " (typst-space-val p))))
+        _ (when-let [r (:radius ir)]
+            (swap! block-args conj (str "radius: " (get typst-radius r "6pt"))))
+        _ (if-let [t (:tone ir)]
+            (swap! block-args conj (str "fill: pal." (name t) "-bg, stroke: 0.6pt + pal." (name t) "-line"))
+            (case (:surface ir)
+              :card   (swap! block-args conj "fill: white, stroke: 0.6pt + luma(220)")
+              :raised (swap! block-args conj "fill: white, stroke: 0.6pt + luma(210)")
+              :subtle (swap! block-args conj "fill: luma(247), stroke: 0.5pt + luma(230)")
+              :plain  (swap! block-args conj "fill: none, stroke: none")
+              nil))
+        inner (if-let [ty (get typst-type (:type ir))]
+                (str "#text(" ty ")[" body "]")
+                body)
+        laid-out (case (:layout ir)
+                   :row   (str "#stack(dir: ltr, spacing: " (typst-space-val (or (:gap ir) :related)) ")[" inner "]")
+                   :stack (str "#stack(dir: ttb, spacing: " (typst-space-val (or (:gap ir) :related)) ")[" inner "]")
+                   :grid  (str "#grid(columns: " (or (:cols ir) 2) ", gutter: " (typst-space-val (or (:gap ir) :group)) ")[" inner "]")
+                   inner)
+        code (if (seq @block-args)
+               (str "#block(" (str/join ", " @block-args) ")[" laid-out "]")
+               laid-out)]
+    {:target :typst :ir ir :code code}))
+
+;; ── 3. TUI Target ───────────────────────────────────────────────────────────
+
+(def ^:private tui-space-cells
+  {:none 0 :hair 0 :tight 1 :related 1 :group 2 :section 3})
+
+(def ^:private tui-tone-palette
+  {:neutral {:fg :default :bg :bright-black}
+   :accent  {:fg :magenta :bg :black}
+   :success {:fg :green   :bg :black}
+   :warning {:fg :yellow  :bg :black}
+   :danger  {:fg :red     :bg :black}
+   :info    {:fg :cyan    :bg :black}})
+
+(defn- tui-pad-cells [p]
+  (cond
+    (nil? p) [0 0]
+    (keyword? p) (let [n (get tui-space-cells p 1)] [n (* 2 n)])
+    (vector? p) [(get tui-space-cells (first p) 0)
+                 (* 2 (get tui-space-cells (second p) 1))]
+    (number? p) [(max 0 (int (/ p 12))) (max 0 (int (/ p 6)))]
+    :else [0 1]))
+
+(defn- tui-border-style [ir]
+  (cond
+    (= :none (:border ir)) :none
+    (= :plain (:surface ir)) :none
+    (contains? #{:pill :editorial :surface} (:radius ir)) :rounded
+    (or (:border ir) (:tone ir) (contains? #{:card :raised :subtle} (:surface ir))) :single
+    :else :none))
+
+(defn- render-tui-preview [box label]
+  (let [txt (if (:uppercase? box) (str/upper-case label) label)
+        px (second (:pad box))
+        pad-s (apply str (repeat (max 1 px) " "))
+        inner (str pad-s txt pad-s)
+        w (count inner)]
+    (case (:border box)
+      :rounded (str "╭" (apply str (repeat w "─")) "╮\n"
+                    "│" inner "│\n"
+                    "╰" (apply str (repeat w "─")) "╯")
+      :single  (str "┌" (apply str (repeat w "─")) "┐\n"
+                    "│" inner "│\n"
+                    "└" (apply str (repeat w "─")) "┘")
+      inner)))
+
+(defn emit-tui [spec & [opts]]
+  (let [ir (normalize-ir spec opts)
+        pal (get tui-tone-palette (or (:tone ir) :neutral))
+        ty (:type ir)
+        box {:axis       (case (:layout ir) :row :horizontal :grid :grid :vertical)
+             :gap        (get tui-space-cells (or (:gap ir) :none) 0)
+             :pad        (tui-pad-cells (:pad ir))
+             :border     (tui-border-style ir)
+             :fg         (if (= :muted (:ink ir)) :bright-black (:fg pal))
+             :bg         (if (or (:tone ir) (= :subtle (:surface ir))) (:bg pal) :transparent)
+             :bold?      (contains? #{:display :title :heading :mono-label} ty)
+             :dim?       (= :muted (:ink ir))
+             :uppercase? (= :mono-label ty)
+             :focusable? (boolean (or (:focus ir) (= :pointer (:cursor ir))))}
+        preview (render-tui-preview box (or (:label opts) "Surface"))]
+    {:target :tui :ir ir :box box :preview preview}))
+
+;; ── 4. QML Target ───────────────────────────────────────────────────────────
+
+(def ^:private qml-space-px
+  {:none 0 :hair 2 :tight 6 :related 10 :group 16 :section 24})
+
+(def ^:private qml-radius-px
+  {:none 0 :control 7 :surface 10 :editorial 14 :pill 999 :round 999})
+
+(def ^:private qml-tone-color
+  {:neutral {:bg "\"#f5f0e8\"" :border "\"#e4dcd0\"" :fg "\"#1e1b18\""}
+   :accent  {:bg "Theme.accentSoft" :border "Theme.accentLine" :fg "Theme.accentInk"}
+   :success {:bg "\"#e7f6ec\"" :border "\"#b7e0c5\"" :fg "\"#1d5e35\""}
+   :warning {:bg "\"#fdf5df\"" :border "\"#ebd292\"" :fg "\"#6b4b12\""}
+   :danger  {:bg "\"#fceae8\"" :border "\"#ebb5af\"" :fg "\"#7a221d\""}
+   :info    {:bg "\"#e8f2fc\"" :border "\"#b6d3f0\"" :fg "\"#1d4d7a\""}})
+
+(defn- qml-px [v]
+  (cond
+    (keyword? v) (get qml-space-px v 10)
+    (number? v) v
+    (vector? v) (get qml-space-px (first v) 8)
+    :else 8))
+
+(defn emit-qml [spec & [opts]]
+  (let [ir (normalize-ir spec opts)
+        tone-m (when-let [t (:tone ir)] (get qml-tone-color t))
+        bg (cond
+             tone-m (:bg tone-m)
+             (= :card (:surface ir)) "Theme.surface"
+             (= :raised (:surface ir)) "Theme.surface"
+             (= :subtle (:surface ir)) "Theme.surfaceSubtle"
+             :else "\"transparent\"")
+        border-c (cond
+                   (= :none (:border ir)) nil
+                   tone-m (:border tone-m)
+                   (= :subtle (:border ir)) "Theme.lineSubtle"
+                   (= :default (:border ir)) "Theme.line"
+                   (= :ink (:border ir)) "Theme.ink"
+                   :else nil)
+        rad (get qml-radius-px (or (:radius ir) :none) 0)
+        pad-px (qml-px (:pad ir))
+        gap-px (qml-px (or (:gap ir) :none))
+        layout-el (case (:layout ir) :row "RowLayout" :grid "GridLayout" "ColumnLayout")
+        lines (atom ["Rectangle {" (str "  color: " bg) (str "  radius: " rad)])
+        _ (when border-c
+            (swap! lines conj "  border.width: 1")
+            (swap! lines conj (str "  border.color: " border-c)))
+        _ (when (:grow ir)
+            (swap! lines conj "  Layout.fillWidth: true"))
+        _ (swap! lines conj (str "  " layout-el " {"))
+        _ (swap! lines conj (str "    anchors.fill: parent; anchors.margins: " pad-px))
+        _ (when (pos? gap-px) (swap! lines conj (str "    spacing: " gap-px)))
+        _ (when (and (= :grid (:layout ir)) (number? (:cols ir)))
+            (swap! lines conj (str "    columns: " (:cols ir))))
+        _ (swap! lines conj "  }")
+        _ (swap! lines conj "}")]
+    {:target :qml :ir ir :code (str/join "\n" @lines)}))
+
+;; ── 5. Unified Multi-Target Dispatch ────────────────────────────────────────
+
+(defn emit-all [spec & [opts]]
+  (let [ir (normalize-ir spec opts)]
+    {:ir ir :css (emit-css ir opts) :typst (emit-typst ir opts)
+     :tui (emit-tui ir opts) :qml (emit-qml ir opts)}))

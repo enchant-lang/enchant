@@ -1,0 +1,59 @@
+;; Upstream Enchant Standard Library Test: `ec.surface`, `ec.surface.targets`, `ec.surface.motif`
+(ns ec-surface-test
+  (:require [clojure.string :as str]
+            [ec.surface :as surface]
+            [ec.surface.targets :as targets]
+            [ec.surface.motif :as m]))
+
+(defn assert-eq [a b label]
+  (when (not= a b)
+    (throw (ex-info (str "ASSERT FAILED [" label "]: expected " (pr-str b) ", got " (pr-str a)) {}))))
+
+(defn assert-true [v label]
+  (when-not v
+    (throw (ex-info (str "ASSERT FAILED [" label "]: expected truthy, got " (pr-str v)) {}))))
+
+;; 1. Surface IR + nesting step-down + memoization cache
+(let [tree [:div {:look [:card :stack :gap :related]}
+            [:div {:look [:card :stack :gap :tight]}
+             [:div {:look [:card]} "deep"]]]
+      res1 (surface/compile-tree tree)
+      res2 (surface/compile-tree tree)]
+  (assert-eq (get-in res1 [:stats :stepdowns]) 2 "2 nested step-downs")
+  (assert-eq (:css res1) (:css res2) "memoized compile produces identical CSS")
+  (assert-true (>= (:cached-rules (surface/cache-stats)) 3) "rule cache populated"))
+
+;; 2. Algebraic `:paint` -> CSS AND Typst palettes from the same spec
+(let [paint {:base :atelier :accent {:hue 28 :chroma 0.13} :backbone :soft :radius :editorial}
+      css-vars (surface/paint-vars-css paint)
+      typ-vars (targets/paint-vars-typst paint)]
+  (assert-true (str/includes? css-vars "--lm-accent:oklch(0.54 0.13 28)") "CSS OKLCH accent")
+  (assert-true (str/includes? typ-vars "#let pal = (") "Typst palette let binding")
+  (assert-true (str/includes? typ-vars "accent: oklch(54%, 0.13, 28deg)") "Typst OKLCH accent"))
+
+;; 3. Multi-target emitters (CSS, Typst, TUI, QML)
+(let [out (targets/emit-all [:card :row :align-center :gap :related :tone :success] {:label "Healthy"})]
+  (assert-true (str/starts-with? (get-in out [:css :class]) "ls-") "css class")
+  (assert-true (str/includes? (get-in out [:typst :code]) "pal.success-bg") "typst success tone")
+  (assert-eq (get-in out [:tui :box :fg]) :green "tui green")
+  (assert-true (str/includes? (get-in out [:qml :code]) "RowLayout {") "qml RowLayout"))
+
+;; 4. Cross-namespace `m/defmotif` macro works natively in enchant-native!
+(m/defmotif demo-pill
+  {:id :ec/demo-pill
+   :category :shell
+   :doc "Test pill defined via cross-namespace defmotif macro."
+   :defaults {:label "OK" :tone :accent}
+   :look [:pill :row :align-center :gap :tight :tone :accent :type :mono-label]
+   :examples [{:label "Default" :props {:label "Live"}}]}
+  [{:keys [label tone]}]
+  [:span {:look [:pill :tone tone :type :mono-label]} (str label)])
+
+(let [node (demo-pill {:label "Upstreamed"})
+      entry (m/catalog-entry :ec/demo-pill)]
+  (assert-eq (first node) :span "defmotif defines callable fn")
+  (assert-eq (get-in node [1 :data-motif]) "demo-pill" "attaches :data-motif")
+  (assert-eq (:id entry) :ec/demo-pill "registered in ec.surface.motif/registry")
+  (assert-true (some? (get-in entry [:targets :tui :preview])) "catalog-entry has 4 targets"))
+
+(println "EC_SURFACE_UPSTREAM_TESTS_PASSED (ec.surface + targets + paint-vars-typst + cross-ns defmotif)")
