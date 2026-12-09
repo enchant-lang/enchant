@@ -19,6 +19,7 @@ mod dispatch;
 mod ecidx;
 mod etf_cerl;
 mod facts;
+mod frontiers;
 mod gpu_ptx;
 mod horizons;
 mod image;

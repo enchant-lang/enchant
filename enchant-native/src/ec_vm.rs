@@ -710,7 +710,7 @@ impl<'a> BcCompiler<'a> {
                         tmps.push(t);
                     }
                     for (t, br) in tmps.into_iter().zip(bind_regs.into_iter()) {
-                        self.code.push(Op::Move(br, t));
+                        self.code.push(Op::MoveConsume(br, t));
                     }
                     self.next_reg = saved;
                     let pc = self.code.len();
@@ -1420,68 +1420,47 @@ fn optimize_fbip_moves(code: &mut [Op]) {
         }
     }
     let len = code.len();
-    for i in 0..len {
-        if i >= loop_start {
-            continue;
+    let is_reg_dead_after = |code: &[Op], i: usize, reg: u16, in_loop: bool| -> bool {
+        for j in (i + 1)..code.len() {
+            let op = &code[j];
+            if op_reads_reg(op, reg) {
+                return false;
+            }
+            // If reg is unconditionally overwritten before any branch, it is provably dead!
+            if matches!(op, Op::Move(d, _) | Op::MoveConsume(d, _) if *d == reg) {
+                return true;
+            }
+            if matches!(op, Op::Return(_)) {
+                return true;
+            }
+            // Inside a loop, conservatively stop if we hit any control-flow transfer
+            // before seeing a kill/return.
+            if in_loop && matches!(op, Op::Jump(_) | Op::JumpIfFalse(_, _) | Op::JumpIfTrue(_, _)) {
+                return false;
+            }
         }
+        !in_loop
+    };
+    for i in 0..len {
+        let in_loop = i >= loop_start;
         match code[i] {
             Op::Assoc(dst, mr, kr, vr) if mr != kr && mr != vr => {
-                let mut read_later = false;
-                for j in (i + 1)..len {
-                    if op_reads_reg(&code[j], mr) {
-                        read_later = true;
-                        break;
-                    }
-                    if matches!(code[j], Op::Return(_)) {
-                        break;
-                    }
-                }
-                if !read_later {
+                if is_reg_dead_after(code, i, mr, in_loop) {
                     code[i] = Op::AssocMove(dst, mr, kr, vr);
                 }
             }
             Op::Conj(dst, cr, ir) if cr != ir => {
-                let mut read_later = false;
-                for j in (i + 1)..len {
-                    if op_reads_reg(&code[j], cr) {
-                        read_later = true;
-                        break;
-                    }
-                    if matches!(code[j], Op::Return(_)) {
-                        break;
-                    }
-                }
-                if !read_later {
+                if is_reg_dead_after(code, i, cr, in_loop) {
                     code[i] = Op::ConjMove(dst, cr, ir);
                 }
             }
             Op::Dissoc(dst, mr, kr) if mr != kr => {
-                let mut read_later = false;
-                for j in (i + 1)..len {
-                    if op_reads_reg(&code[j], mr) {
-                        read_later = true;
-                        break;
-                    }
-                    if matches!(code[j], Op::Return(_)) {
-                        break;
-                    }
-                }
-                if !read_later {
+                if is_reg_dead_after(code, i, mr, in_loop) {
                     code[i] = Op::DissocMove(dst, mr, kr);
                 }
             }
             Op::Move(dst, src) if dst != src => {
-                let mut read_later = false;
-                for j in (i + 1)..len {
-                    if op_reads_reg(&code[j], src) {
-                        read_later = true;
-                        break;
-                    }
-                    if matches!(code[j], Op::Return(_)) {
-                        break;
-                    }
-                }
-                if !read_later {
+                if is_reg_dead_after(code, i, src, in_loop) {
                     code[i] = Op::MoveConsume(dst, src);
                 }
             }

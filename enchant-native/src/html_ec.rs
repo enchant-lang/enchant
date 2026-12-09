@@ -910,3 +910,426 @@ pub fn realize_tree(rt: &mut EvalRuntime, node: &Value) -> Result<Value, String>
         _ => Ok(node.clone()),
     }
 }
+
+// ============================================================================
+// Frontier 3: Static Hiccup Pre-Compilation (`ec.html/compile-template`,
+// `ec.html/render-template`, `ec.html/render-template-list`)
+// ============================================================================
+//
+// Compiles a Hiccup template containing `[:hole i]` (HTML-escaped) and
+// `[:raw-hole i]` (raw pre-rendered HTML) markers into a flat sequence of
+// pre-escaped static UTF-8 slices interleaved with hole indices.
+//
+// At request time, rendering skips Hiccup vector/map allocation, tag parsing,
+// attribute sorting, and static HTML escaping entirely — emitting straight
+// into thread-local `HTML_BUF` via contiguous `memcpy` + hole escaping.
+
+#[derive(Clone)]
+pub enum TemplatePart {
+    Static(Box<str>),
+    HoleEscaped(usize),
+    HoleRaw(usize),
+}
+
+pub struct CompiledTemplate {
+    pub parts: Vec<TemplatePart>,
+    pub min_len: usize,
+}
+
+struct TemplateBuilder {
+    parts: Vec<TemplatePart>,
+    cur: String,
+    min_len: usize,
+}
+
+impl TemplateBuilder {
+    fn new() -> Self {
+        Self {
+            parts: Vec::new(),
+            cur: String::with_capacity(256),
+            min_len: 0,
+        }
+    }
+    #[inline]
+    fn push_str(&mut self, s: &str) {
+        self.cur.push_str(s);
+    }
+    #[inline]
+    fn push_char(&mut self, c: char) {
+        self.cur.push(c);
+    }
+    fn flush_static(&mut self) {
+        if !self.cur.is_empty() {
+            let s = std::mem::take(&mut self.cur);
+            self.min_len += s.len();
+            self.parts.push(TemplatePart::Static(s.into_boxed_str()));
+        }
+    }
+    fn push_hole(&mut self, idx: usize, raw: bool) {
+        self.flush_static();
+        self.parts.push(if raw {
+            TemplatePart::HoleRaw(idx)
+        } else {
+            TemplatePart::HoleEscaped(idx)
+        });
+    }
+    fn finish(mut self) -> CompiledTemplate {
+        self.flush_static();
+        CompiledTemplate {
+            parts: self.parts,
+            min_len: self.min_len,
+        }
+    }
+}
+
+fn as_hole(v: &Value) -> Option<(usize, bool)> {
+    let h = v.as_heap()?;
+    let HeapPayload::Vec(xs) = &h.payload else { return None };
+    if xs.len() != 2 {
+        return None;
+    }
+    let tag_atom = xs[0].as_atom()?;
+    let name = atom_name(tag_atom);
+    let idx = xs[1].as_int()? as usize;
+    match name.as_str() {
+        "hole" => Some((idx, false)),
+        "raw-hole" => Some((idx, true)),
+        _ => None,
+    }
+}
+
+fn compile_attrs_into(
+    parsed: &ParsedTag<'_>,
+    attrs: Option<&Value>,
+    b: &mut TemplateBuilder,
+) -> Result<(), String> {
+    let entries: Vec<(Value, Value)> = match attrs {
+        Some(m) => m.map_entries(),
+        None => Vec::new(),
+    };
+    let mut explicit_id: Option<Value> = None;
+    let mut explicit_class: Option<Value> = None;
+    for (k, v) in &entries {
+        let kn = key_short_name(k);
+        if kn == "id" {
+            explicit_id = Some(v.clone());
+        } else if kn == "class" {
+            explicit_class = Some(v.clone());
+        }
+    }
+
+    // 1. id
+    if let Some(id_val) = explicit_id {
+        if let Some((idx, raw)) = as_hole(&id_val) {
+            b.push_str(" id=\"");
+            b.push_hole(idx, raw);
+            b.push_char('"');
+        } else if !id_val.is_nil() {
+            b.push_str(" id=\"");
+            escape_value_into(&id_val, &mut b.cur);
+            b.push_char('"');
+        }
+    } else if let Some(sh_id) = parsed.id {
+        b.push_str(" id=\"");
+        escape_html_into(sh_id, &mut b.cur);
+        b.push_char('"');
+    }
+
+    // 2. class
+    let has_sh_cls = !parsed.classes.is_empty();
+    let exp_is_hole = explicit_class.as_ref().and_then(as_hole);
+    let has_exp_cls = exp_is_hole.is_some()
+        || explicit_class
+            .as_ref()
+            .map(|v| !v.is_nil() && !value_to_display(v).is_empty())
+            .unwrap_or(false);
+    if has_sh_cls || has_exp_cls {
+        b.push_str(" class=\"");
+        let mut first = true;
+        for c in &parsed.classes {
+            if !first {
+                b.push_char(' ');
+            }
+            first = false;
+            escape_html_into(c, &mut b.cur);
+        }
+        if let Some((idx, raw)) = exp_is_hole {
+            if !first {
+                b.push_char(' ');
+            }
+            b.push_hole(idx, raw);
+        } else if let Some(ref ec) = explicit_class {
+            let s = value_to_display(ec);
+            if !s.is_empty() {
+                if !first {
+                    b.push_char(' ');
+                }
+                escape_html_into(&s, &mut b.cur);
+            }
+        }
+        b.push_char('"');
+    }
+
+    // 3. remaining attributes
+    for (k, v) in &entries {
+        if let Some(a) = k.as_atom() {
+            let full = atom_name(a);
+            if full == "live/region" {
+                let j = json_encode(v)?;
+                b.push_str(" data-live-region='");
+                escape_html_into(&j, &mut b.cur);
+                b.push_char('\'');
+                continue;
+            }
+            if full == "live/memo" {
+                continue;
+            }
+        }
+        let kn = key_short_name(k);
+        if kn == "id" || kn == "class" {
+            continue;
+        }
+        if kn == "key" {
+            b.push_str(" data-key=\"");
+            if let Some((idx, raw)) = as_hole(v) {
+                b.push_hole(idx, raw);
+            } else {
+                escape_value_into(v, &mut b.cur);
+            }
+            b.push_char('"');
+            continue;
+        }
+        if let Some(ev) = kn.strip_prefix("on-") {
+            let j = json_encode(v)?;
+            b.push_str(" data-ev-");
+            b.push_str(ev);
+            b.push_str("='");
+            escape_sq_attr_into(&j, &mut b.cur);
+            b.push_char('\'');
+            continue;
+        }
+        if let Some((idx, raw)) = as_hole(v) {
+            b.push_char(' ');
+            b.push_str(&kn);
+            b.push_str("=\"");
+            b.push_hole(idx, raw);
+            b.push_char('"');
+            continue;
+        }
+        if let Some(bv) = v.as_bool() {
+            if bv {
+                b.push_char(' ');
+                b.push_str(&kn);
+            }
+            continue;
+        }
+        if v.is_nil() {
+            continue;
+        }
+        b.push_char(' ');
+        b.push_str(&kn);
+        b.push_str("=\"");
+        escape_value_into(v, &mut b.cur);
+        b.push_char('"');
+    }
+    Ok(())
+}
+
+fn compile_node_into(rt: &mut EvalRuntime, node: &Value, b: &mut TemplateBuilder) -> Result<(), String> {
+    if node.is_nil() || node.is_empty_list() {
+        return Ok(());
+    }
+    if let Some((idx, raw)) = as_hole(node) {
+        b.push_hole(idx, raw);
+        return Ok(());
+    }
+    let Some(h) = node.as_heap() else {
+        escape_value_into(node, &mut b.cur);
+        return Ok(());
+    };
+    match &h.payload {
+        HeapPayload::Vec(xs) => {
+            if xs.is_empty() {
+                return Ok(());
+            }
+            let first = &xs[0];
+            let Some(tag_atom) = first.as_atom() else {
+                let items = xs.clone();
+                for c in &items {
+                    compile_node_into(rt, c, b)?;
+                }
+                return Ok(());
+            };
+            let (_, short) = kw_full_and_short(tag_atom);
+            if short == "raw" {
+                for c in &xs[1..] {
+                    if let Some((idx, _)) = as_hole(c) {
+                        b.push_hole(idx, true);
+                    } else {
+                        let s = value_to_display(c);
+                        b.push_str(&s);
+                    }
+                }
+                return Ok(());
+            }
+            if short == "<>" {
+                let items = xs[1..].to_vec();
+                for c in &items {
+                    compile_node_into(rt, c, b)?;
+                }
+                return Ok(());
+            }
+            let parsed = parse_tag_str(&short);
+            let (attrs, child_start) = if xs.len() > 1 && matches!(xs[1].as_heap().map(|h| &h.payload), Some(HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. })) {
+                (Some(xs[1].clone()), 2usize)
+            } else {
+                (None, 1usize)
+            };
+            b.push_char('<');
+            b.push_str(parsed.tag);
+            compile_attrs_into(&parsed, attrs.as_ref(), b)?;
+            b.push_char('>');
+            if is_void_tag(parsed.tag) {
+                return Ok(());
+            }
+            let raw_children = xs[child_start..].to_vec();
+            let mut flat = Vec::with_capacity(raw_children.len());
+            splice_children(rt, &raw_children, &mut flat)?;
+            let children = if is_table_section(parsed.tag) {
+                parser_fixup_children(parsed.tag, flat)
+            } else {
+                flat
+            };
+            if is_raw_text_tag(parsed.tag) {
+                for c in &children {
+                    if let Some((idx, _)) = as_hole(c) {
+                        b.push_hole(idx, true);
+                    } else {
+                        let s = value_to_display(c);
+                        b.push_str(&s);
+                    }
+                }
+            } else {
+                for c in &children {
+                    compile_node_into(rt, c, b)?;
+                }
+            }
+            b.push_str("</");
+            b.push_str(parsed.tag);
+            b.push_char('>');
+            Ok(())
+        }
+        HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_) => {
+            let mut flat = Vec::new();
+            splice_one(rt, node, &mut flat)?;
+            for c in &flat {
+                compile_node_into(rt, c, b)?;
+            }
+            Ok(())
+        }
+        _ => {
+            escape_value_into(node, &mut b.cur);
+            Ok(())
+        }
+    }
+}
+
+fn template_registry() -> &'static std::sync::Mutex<Vec<std::sync::Arc<CompiledTemplate>>> {
+    static REG: OnceLock<std::sync::Mutex<Vec<std::sync::Arc<CompiledTemplate>>>> = OnceLock::new();
+    REG.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+pub fn compile_template_value(rt: &mut EvalRuntime, hiccup: &Value) -> Result<Value, String> {
+    let mut b = TemplateBuilder::new();
+    compile_node_into(rt, hiccup, &mut b)?;
+    let tmpl = std::sync::Arc::new(b.finish());
+    let mut reg = template_registry().lock().unwrap();
+    let id = reg.len() as i64;
+    reg.push(tmpl);
+    Ok(Value::int(id))
+}
+
+#[inline]
+fn raw_value_into(v: &Value, out: &mut String) {
+    let mut scratch = [0u8; 5];
+    if let Some(s) = v.as_str(&mut scratch) {
+        out.push_str(s);
+    } else if let Some(n) = v.as_int() {
+        let _ = write!(out, "{}", n);
+    } else if !v.is_nil() {
+        let _ = write!(out, "{}", v);
+    }
+}
+
+#[inline]
+fn render_compiled_into(tmpl: &CompiledTemplate, vals: &[Value], out: &mut String) {
+    for part in &tmpl.parts {
+        match part {
+            TemplatePart::Static(s) => out.push_str(s),
+            TemplatePart::HoleEscaped(i) => {
+                if let Some(v) = vals.get(*i) {
+                    escape_value_into(v, out);
+                }
+            }
+            TemplatePart::HoleRaw(i) => {
+                if let Some(v) = vals.get(*i) {
+                    raw_value_into(v, out);
+                }
+            }
+        }
+    }
+}
+
+pub fn render_template_value(tmpl_id: i64, vals_v: &Value) -> Result<Value, String> {
+    let tmpl = {
+        let reg = template_registry().lock().unwrap();
+        reg.get(tmpl_id as usize)
+            .cloned()
+            .ok_or_else(|| format!("ec.html/render-template: unknown template id {}", tmpl_id))?
+    };
+    let vals_slice: &[Value] = match vals_v.as_heap().map(|h| &h.payload) {
+        Some(HeapPayload::Vec(xs)) => xs.as_slice(),
+        _ => &[],
+    };
+    Ok(HTML_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        let need = tmpl.min_len + 64;
+        let cap = buf.capacity();
+        if cap < need {
+            buf.reserve(need - cap);
+        }
+        render_compiled_into(&tmpl, vals_slice, &mut buf);
+        Value::string(&buf)
+    }))
+}
+
+pub fn render_template_list_value(tmpl_id: i64, rows_v: &Value) -> Result<Value, String> {
+    let tmpl = {
+        let reg = template_registry().lock().unwrap();
+        reg.get(tmpl_id as usize)
+            .cloned()
+            .ok_or_else(|| format!("ec.html/render-template-list: unknown template id {}", tmpl_id))?
+    };
+    let rows: &[Value] = match rows_v.as_heap().map(|h| &h.payload) {
+        Some(HeapPayload::Vec(xs)) => xs.as_slice(),
+        _ => &[],
+    };
+    Ok(HTML_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        let est = rows.len() * (tmpl.min_len + 32);
+        let cap = buf.capacity();
+        if cap < est {
+            buf.reserve(est - cap);
+        }
+        for row in rows {
+            if let Some(h) = row.as_heap() {
+                if let HeapPayload::Vec(vals) = &h.payload {
+                    render_compiled_into(&tmpl, vals, &mut buf);
+                }
+            }
+        }
+        Value::string(&buf)
+    }))
+}

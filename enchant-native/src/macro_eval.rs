@@ -3972,6 +3972,60 @@ impl EvalRuntime {
                 };
                 Ok(Value::string(&crate::html_ec::escape_html(&s)))
             }
+            "ec.html/compile-template" => {
+                crate::html_ec::compile_template_value(self, &args[0])
+            }
+            "ec.html/render-template" => {
+                let id = args[0].as_int().ok_or("ec.html/render-template: expected template id")?;
+                crate::html_ec::render_template_value(id, &args[1])
+            }
+            "ec.html/render-template-list" => {
+                let id = args[0].as_int().ok_or("ec.html/render-template-list: expected template id")?;
+                crate::html_ec::render_template_list_value(id, &args[1])
+            }
+            "ec.frontier/bench-mono-shape-jit" => {
+                let active_kw = args[1].as_atom().ok_or("bench-mono-shape-jit: arg 1 must be keyword")?;
+                let price_kw = args[2].as_atom().ok_or("bench-mono-shape-jit: arg 2 must be keyword")?;
+                let iters = args[3].as_int().ok_or("bench-mono-shape-jit: arg 3 must be int")? as usize;
+                let (sum, ms) = crate::frontiers::bench_monomorphic_shape_jit(&args[0], active_kw, price_kw, iters)?;
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("sum"), Value::int(sum));
+                m = m.map_assoc(Value::keyword("ms"), Value::float(ms));
+                Ok(m)
+            }
+            "ec.frontier/bench-arena" => {
+                let reqs = args[0].as_int().ok_or("bench-arena: arg 0 must be int")? as usize;
+                let nodes = args[1].as_int().ok_or("bench-arena: arg 1 must be int")? as usize;
+                let (heap_ms, arena_ms, checksum) = crate::frontiers::bench_request_arena(reqs, nodes);
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("heap-ms"), Value::float(heap_ms));
+                m = m.map_assoc(Value::keyword("arena-ms"), Value::float(arena_ms));
+                m = m.map_assoc(Value::keyword("checksum"), Value::int(checksum as i64));
+                Ok(m)
+            }
+            "ec.col/from-entities" => {
+                let slice: &[Value] = match args[0].as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(xs)) => xs.as_slice(),
+                    _ => return Err("ec.col/from-entities: expected vector of entity maps".into()),
+                };
+                let tbl = crate::frontiers::ColumnarTable::from_entities(slice);
+                let id = crate::frontiers::col_register(tbl);
+                Ok(Value::int(id as i64))
+            }
+            "ec.col/sum-where" => {
+                let id = args[0].as_int().ok_or("ec.col/sum-where: expected table id")? as u64;
+                let want_type = args[1].as_atom().map(|a| a.0).unwrap_or(0);
+                let want_place = args[2].as_int().unwrap_or(0) as u64;
+                let tbl = crate::frontiers::col_get(id).ok_or("ec.col/sum-where: unknown table id")?;
+                Ok(Value::int(tbl.sum_where(want_type, want_place)))
+            }
+            "ec.col/count-where" => {
+                let id = args[0].as_int().ok_or("ec.col/count-where: expected table id")? as u64;
+                let want_type = args[1].as_atom().map(|a| a.0).unwrap_or(0);
+                let want_place = args[2].as_int().unwrap_or(0) as u64;
+                let tbl = crate::frontiers::col_get(id).ok_or("ec.col/count-where: unknown table id")?;
+                Ok(Value::int(tbl.count_where(want_type, want_place) as i64))
+            }
             "str" => {
                 let has_bytes = args.iter().any(|a| {
                     matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::Bytes { .. }))

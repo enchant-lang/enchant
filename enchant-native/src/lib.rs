@@ -6,11 +6,13 @@
 
 pub mod analysis;
 pub mod android_jni;
+pub mod ios_ffi;
 pub mod anf;
 pub mod ec_vm;
 pub mod ecimg;
 pub mod ed25519_ec;
 pub mod facts;
+pub mod frontiers;
 pub mod host_ec;
 pub mod html_ec;
 pub mod jit_cnp;
