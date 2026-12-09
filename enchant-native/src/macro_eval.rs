@@ -515,7 +515,6 @@ impl EvalRuntime {
                 self.multi_syms.insert(k);
             }
             self.bc_cache = w.bc_fns.clone();
-            self.fn_hot_calls.clear();
             self.cache_ver = ver;
         }
     }
@@ -4067,7 +4066,7 @@ impl EvalRuntime {
                     .collect();
                 Ok(Value::list_from_slice(&vals))
             }
-            "map" | "mapv" | "lists/map" => {
+            "map" | "mapv" | "lists/map" if !(name == "mapv" && args.len() == 2) => {
                 if args.len() == 1 && name == "map" {
                     // 1-arity transducer factory: (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (f x)))))
                     let mut xenv = EnvFrame::default();
@@ -4114,7 +4113,7 @@ impl EvalRuntime {
                     Ok(Value::list_from_slice(&out))
                 }
             }
-            "every?" | "ec.core/every?" => {
+            "every?" | "ec.core/every?" if args.len() != 2 => {
                 let pred = &args[0];
                 let coll = &args[1];
                 if coll.is_nil() || coll.is_empty_list() {
@@ -4322,7 +4321,7 @@ impl EvalRuntime {
                 }
                 Ok(Value::nil())
             }
-            "every?" if args.len() == 2 => {
+            "every?" | "ec.core/every?" if args.len() == 2 => {
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
@@ -5203,8 +5202,11 @@ impl EvalRuntime {
                 if args.is_empty() || args[0].is_nil() {
                     return Ok(Value::nil());
                 }
-                let mut out = Value::empty_map();
                 let drop_keys = &args[1..];
+                if drop_keys.is_empty() || !drop_keys.iter().any(|dk| args[0].map_contains_key(dk)) {
+                    return Ok(args[0].clone());
+                }
+                let mut out = Value::empty_map();
                 for (k, v) in args[0].map_entries() {
                     if !drop_keys.iter().any(|dk| dk == &k) {
                         out = out.map_assoc(k, v);

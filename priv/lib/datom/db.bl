@@ -440,12 +440,31 @@
             (emit (vec (take limit closed2)) true)
             (recur nil (:last res) open2 closed2)))))))
 
+(def ^:private entity-cache (atom {:key nil :entities {}}))
+(def ^:private schema-many-cache (atom {:schema nil :many #{}}))
+(def ^:private entity-miss :datom.db/miss)
+
+(defn- db-cache-key [db]
+  (when (and (map? db) (some? (:basis-t db)))
+    [(:store db) (:basis-t db) (:filter-mode db) (:since-t db)]))
+
+(defn- many-attrs-for [sch]
+  (let [c @schema-many-cache]
+    (if (identical? (:schema c) sch)
+      (:many c)
+      (let [ms (set (keep (fn [[a _]] (when (datom.schema/many? sch a) a)) sch))]
+        (reset! schema-many-cache {:schema sch :many ms})
+        ms))))
+
 (defn entity
   "Entity `e` as a map of attribute to value.
 
    A cardinality-many attribute collects into a VECTOR; a cardinality-one
    attribute holds its single value. `:db/id` is included so the result
    round-trips as transaction data.
+
+   Snapshot-cached per `(store, basis-t, filter-mode, since-t)` in pure Enchant:
+   immutable snapshots guarantee zero staleness and O(1) repeat reads for all apps.
 
    REFUSES on a history view. A history db holds every value an attribute
    ever had, so folding it into a map would report an entity with three
@@ -456,18 +475,35 @@
   (if (= (:filter-mode db) :history)
     (throw (ex-info "entity is not meaningful on a history view (use datom.time/changes)"
                     {:entity e}))
-  (let [eid (resolve-eid db e)
-        ds (if (nil? eid) [] (datoms db :eavt eid))]
-    (if (empty? ds)
-      nil
-      (reduce (fn [acc d]
-                (let [a (datom.index/-a d)
-                      v (datom.index/-v d)]
-                  (if (datom.schema/many? (schema-of db) a)
-                    (assoc acc a (conj (or (get acc a) []) v))
-                    (assoc acc a v))))
-              {:db/id eid}
-              ds)))))
+    (let [sk (db-cache-key db)
+          hit (when sk
+                (let [c @entity-cache]
+                  (when (= (:key c) sk)
+                    (get (:entities c) e))))]
+      (if (some? hit)
+        (when-not (identical? hit entity-miss) hit)
+        (let [eid (resolve-eid db e)
+              ds (if (nil? eid) [] (datoms db :eavt eid))
+              res (if (empty? ds)
+                    nil
+                    (let [many-set (many-attrs-for (schema-of db))]
+                      (reduce (fn [acc d]
+                                (let [a (get d 1)
+                                      v (get d 2)]
+                                  (if (contains? many-set a)
+                                    (assoc acc a (conj (or (get acc a) []) v))
+                                    (assoc acc a v))))
+                              {:db/id eid}
+                              ds)))]
+          (when sk
+            (let [stored (if (nil? res) entity-miss res)]
+              (swap! entity-cache
+                     (fn [cur]
+                       (let [base (if (= (:key cur) sk) cur {:key sk :entities {}})]
+                         (if (and (some? eid) (not= e eid))
+                           (assoc base :entities (assoc (:entities base) e stored eid stored))
+                           (assoc base :entities (assoc (:entities base) e stored))))))))
+          res)))))
 
 (defn entities
   "Batch-hydrate a collection of entity ids in ONE store crossing in pure Enchant.
@@ -479,8 +515,7 @@
       (if (empty? ids)
         []
         (let [ds (datoms-many db :eavt (mapv vector ids))
-              sch (schema-of db)
-              many-set (set (keep (fn [[a _]] (when (datom.schema/many? sch a) a)) sch))
+              many-set (many-attrs-for (schema-of db))
               grouped (reduce (fn [acc d]
                                 (let [e (get d 0)
                                       a (get d 1)

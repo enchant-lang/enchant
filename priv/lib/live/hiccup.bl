@@ -74,6 +74,21 @@
 
 ;; ── tag-keyword shorthand: :div#id.a.b → {:tag :id :classes} ────────
 
+(defn- parse-tag-shorthand [s hash-i dot-i]
+  (let [cut (cond
+              (nil? hash-i) dot-i
+              (nil? dot-i) hash-i
+              :else (min hash-i dot-i))
+        tag (subs s 0 cut)
+        rest-str (subs s cut (count s))
+        segs (filterv (fn [x] (not= x ""))
+                      (split (replace-str rest-str "#" ".#") "."))
+        id (reduce (fn [acc seg]
+                     (if (starts-with? seg "#") (subs seg 1 (count seg)) acc))
+                   nil segs)
+        classes (filterv (fn [seg] (not (starts-with? seg "#"))) segs)]
+    {:tag tag :id id :classes classes}))
+
 (defn parse-tag
   "Split a hiccup tag keyword into {:tag :id :classes}.
 
@@ -86,24 +101,11 @@
    `#` is, and every `.`-segment that is not part of the id is a class."
   [kw]
   (let [s (name kw)
-        ;; the tag is everything up to the first '#' or '.'
         hash-i (index-of s "#")
-        dot-i (index-of s ".")
-        cut (cond
-              (and (nil? hash-i) (nil? dot-i)) (count s)
-              (nil? hash-i) dot-i
-              (nil? dot-i) hash-i
-              :else (min hash-i dot-i))
-        tag (subs s 0 cut)
-        rest-str (subs s cut (count s))
-        ;; walk the remainder: '#seg' sets id, '.seg' adds a class
-        segs (filterv (fn [x] (not= x ""))
-                      (split (replace-str rest-str "#" ".#") "."))
-        id (reduce (fn [acc seg]
-                     (if (starts-with? seg "#") (subs seg 1 (count seg)) acc))
-                   nil segs)
-        classes (filterv (fn [seg] (not (starts-with? seg "#"))) segs)]
-    {:tag tag :id id :classes classes}))
+        dot-i (index-of s ".")]
+    (if (and (nil? hash-i) (nil? dot-i))
+      {:tag s :id nil :classes []}
+      (parse-tag-shorthand s hash-i dot-i))))
 
 ;; ── attribute rendering ─────────────────────────────────────────────
 

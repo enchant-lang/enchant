@@ -85,6 +85,12 @@ pub enum Op {
     IsVec(u16, u16),                    // dst, src
     IsMap(u16, u16),                    // dst, src
     IsInt(u16, u16),                    // dst, src
+    Identical(u16, u16, u16),           // dst, lhs, rhs (O(1) bit/ptr identity)
+    Dissoc(u16, u16, u16),              // dst, map_reg, key_reg
+    DissocMove(u16, u16, u16),          // dst, map_reg(moved FBIP), key_reg
+    Subvec(u16, u16, u16),              // dst, vec_reg, start_reg
+    SubvecEnd(u16, u16, u16, u16),      // dst, vec_reg, start_reg, end_reg
+    StrIndexOf(u16, u16, u16),          // dst, s_reg, needle_reg
     CallUserFn(u32, u16, u16, u8),      // func_id, dst, base, argc
     CallDynamic(u16, u16, u16, u8),     // callee_reg, dst, base, argc
     Return(u16),                        // src
@@ -745,6 +751,37 @@ impl<'a> BcCompiler<'a> {
                 ">=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Ge),
                 "=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Eq),
                 "not=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Neq),
+                "identical?" if args.len() == 2 => return self.emit_binary(args, dst, Op::Identical),
+                "index-of" | "String/index_of" | "clojure.string/index-of" if args.len() == 2 => {
+                    return self.emit_binary(args, dst, Op::StrIndexOf)
+                }
+                "subvec" if args.len() == 2 => return self.emit_binary(args, dst, Op::Subvec),
+                "subvec" if args.len() == 3 => {
+                    let saved = self.next_reg;
+                    let r0 = self.alloc_reg();
+                    let r1 = self.alloc_reg();
+                    let r2 = self.alloc_reg();
+                    self.emit_expr(&args[0], r0)?;
+                    self.emit_expr(&args[1], r1)?;
+                    self.emit_expr(&args[2], r2)?;
+                    self.code.push(Op::SubvecEnd(dst, r0, r1, r2));
+                    self.next_reg = saved;
+                    return Ok(());
+                }
+                "dissoc" if args.len() >= 2 => {
+                    let saved = self.next_reg;
+                    let cur = self.alloc_reg();
+                    let rk = self.alloc_reg();
+                    self.emit_expr(&args[0], cur)?;
+                    let kcount = args.len() - 1;
+                    for ki in 0..kcount {
+                        self.emit_expr(&args[1 + ki], rk)?;
+                        let target = if ki + 1 == kcount { dst } else { cur };
+                        self.code.push(Op::Dissoc(target, cur, rk));
+                    }
+                    self.next_reg = saved;
+                    return Ok(());
+                }
                 "max" if args.len() == 2 => return self.emit_binary(args, dst, Op::Max),
                 "min" if args.len() == 2 => return self.emit_binary(args, dst, Op::Min),
                 "conj" if args.len() == 2 => return self.emit_binary(args, dst, Op::Conj),
@@ -960,12 +997,15 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         Op::Add(_, a, b) | Op::Sub(_, a, b) | Op::Mul(_, a, b) 
         | Op::Max(_, a, b) | Op::Min(_, a, b)
         | Op::Lt(_, a, b) | Op::Le(_, a, b) | Op::Gt(_, a, b) | Op::Ge(_, a, b)
-        | Op::Eq(_, a, b) | Op::Neq(_, a, b) | Op::MapGet(_, a, b)
+        | Op::Eq(_, a, b) | Op::Neq(_, a, b) | Op::Identical(_, a, b) | Op::MapGet(_, a, b)
         | Op::Conj(_, a, b) | Op::ConjMove(_, a, b) | Op::Nth(_, a, b)
+        | Op::Dissoc(_, a, b) | Op::DissocMove(_, a, b)
+        | Op::Subvec(_, a, b) | Op::StrIndexOf(_, a, b)
         | Op::StrStartsWith(_, a, b) | Op::StrSplit(_, a, b) | Op::StrSlice2(_, a, b)
         | Op::GetKwDefault(_, a, _, b) | Op::Contains(_, a, b) => a == reg || b == reg,
         Op::Assoc(_, m, k, v) | Op::AssocMove(_, m, k, v)
-        | Op::MapGetDefault(_, m, k, v) | Op::StrSlice3(_, m, k, v) => {
+        | Op::MapGetDefault(_, m, k, v) | Op::StrSlice3(_, m, k, v)
+        | Op::SubvecEnd(_, m, k, v) => {
             m == reg || k == reg || v == reg
         }
         Op::MakeVec(_, base, n) | Op::MakeShapeMap(_, _, base, n)
@@ -1026,6 +1066,21 @@ fn optimize_fbip_moves(code: &mut [Op]) {
                 }
                 if !read_later {
                     code[i] = Op::ConjMove(dst, cr, ir);
+                }
+            }
+            Op::Dissoc(dst, mr, kr) if mr != kr => {
+                let mut read_later = false;
+                for j in (i + 1)..len {
+                    if op_reads_reg(&code[j], mr) {
+                        read_later = true;
+                        break;
+                    }
+                    if matches!(code[j], Op::Return(_)) {
+                        break;
+                    }
+                }
+                if !read_later {
+                    code[i] = Op::DissocMove(dst, mr, kr);
                 }
             }
             Op::Move(dst, src) if dst != src => {
@@ -1976,6 +2031,73 @@ fn exec_bc_loop(
             Op::Reduced(dst, sr) => {
                 let v = rt.vm_regs[bp + sr as usize].clone();
                 rt.vm_regs[bp + dst as usize] = Value::reduced(v);
+                pc += 1;
+            }
+            Op::Identical(dst, a, b) => {
+                let same = rt.vm_regs[bp + a as usize].identical(&rt.vm_regs[bp + b as usize]);
+                rt.vm_regs[bp + dst as usize] = Value::bool(same);
+                pc += 1;
+            }
+            Op::Dissoc(dst, mr, kr) => {
+                let k = rt.vm_regs[bp + kr as usize].clone();
+                let m = if dst == mr {
+                    std::mem::replace(&mut rt.vm_regs[bp + mr as usize], Value::nil())
+                } else {
+                    rt.vm_regs[bp + mr as usize].clone()
+                };
+                rt.vm_regs[bp + dst as usize] = m.map_dissoc(&k);
+                pc += 1;
+            }
+            Op::DissocMove(dst, mr, kr) => {
+                let k = rt.vm_regs[bp + kr as usize].clone();
+                let m = std::mem::replace(&mut rt.vm_regs[bp + mr as usize], Value::nil());
+                rt.vm_regs[bp + dst as usize] = m.map_dissoc(&k);
+                pc += 1;
+            }
+            Op::Subvec(dst, vr, sr) => {
+                let start = rt.vm_regs[bp + sr as usize].as_int().unwrap_or(0).max(0) as usize;
+                let out = if let Some(HeapPayload::Vec(xs)) = rt.vm_regs[bp + vr as usize].as_heap().map(|h| &h.payload) {
+                    if start >= xs.len() {
+                        Value::vec(Vec::new())
+                    } else {
+                        Value::vec(xs[start..].to_vec())
+                    }
+                } else {
+                    Value::vec(Vec::new())
+                };
+                rt.vm_regs[bp + dst as usize] = out;
+                pc += 1;
+            }
+            Op::SubvecEnd(dst, vr, sr, er) => {
+                let start = rt.vm_regs[bp + sr as usize].as_int().unwrap_or(0).max(0) as usize;
+                let end = rt.vm_regs[bp + er as usize].as_int().unwrap_or(0).max(0) as usize;
+                let out = if let Some(HeapPayload::Vec(xs)) = rt.vm_regs[bp + vr as usize].as_heap().map(|h| &h.payload) {
+                    let e = end.min(xs.len());
+                    if start >= e {
+                        Value::vec(Vec::new())
+                    } else {
+                        Value::vec(xs[start..e].to_vec())
+                    }
+                } else {
+                    Value::vec(Vec::new())
+                };
+                rt.vm_regs[bp + dst as usize] = out;
+                pc += 1;
+            }
+            Op::StrIndexOf(dst, sr, nr) => {
+                let mut sb1 = [0u8; 5];
+                let mut sb2 = [0u8; 5];
+                let res = match (
+                    rt.vm_regs[bp + sr as usize].as_str(&mut sb1),
+                    rt.vm_regs[bp + nr as usize].as_str(&mut sb2),
+                ) {
+                    (Some(hay), Some(needle)) => match hay.find(needle) {
+                        Some(byte_idx) => Value::int(hay[..byte_idx].chars().count() as i64),
+                        None => Value::nil(),
+                    },
+                    _ => Value::nil(),
+                };
+                rt.vm_regs[bp + dst as usize] = res;
                 pc += 1;
             }
             Op::Assoc(dst, mr, kr, vr) => {

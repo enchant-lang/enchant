@@ -1380,6 +1380,10 @@ impl Value {
     }
 
     #[inline]
+    pub fn identical(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
     pub fn is_short_str(&self) -> bool {
         (self.0 & TAG_MASK) == TAG_SHORT_STR
     }
@@ -1407,6 +1411,43 @@ impl Value {
             }
         }
         None
+    }
+
+    #[inline]
+    pub fn as_str_bytes<'a>(&'a self, scratch: &'a mut [u8; 5]) -> Option<&'a [u8]> {
+        if self.is_short_str() {
+            let (buf, len) = self.short_str_bytes();
+            *scratch = buf;
+            return Some(&scratch[..len]);
+        }
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Str { buf, start, len } = &h.payload {
+                return Some(&buf[*start as usize..(*start + *len) as usize]);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    pub fn as_str<'a>(&'a self, scratch: &'a mut [u8; 5]) -> Option<&'a str> {
+        self.as_str_bytes(scratch).and_then(|b| std::str::from_utf8(b).ok())
+    }
+
+    /// Persistent map key removal with O(1) zero-alloc fast-path when key is absent.
+    pub fn map_dissoc(self, key: &Value) -> Value {
+        if self.is_nil() {
+            return Value::nil();
+        }
+        if !self.map_contains_key(key) {
+            return self;
+        }
+        let mut out = Value::empty_map();
+        for (k, v) in self.map_entries() {
+            if &k != key {
+                out = out.map_assoc(k, v);
+            }
+        }
+        out
     }
 
     pub fn as_bytes(&self) -> Option<&[u8]> {
@@ -1704,10 +1745,40 @@ impl Drop for Value {
 }
 
 impl PartialEq for Value {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
         if self.0 == other.0 {
             return true;
         }
+        // Fast-path: two non-heap immediates (keywords, symbols, bools, nil, short strings,
+        // small ints, empty list) with different bit patterns can only be equal if at least
+        // one is a float (e.g. `1 == 1.0`, `-0.0 == 0.0`).
+        let a_heap = self.is_heap_ref();
+        let b_heap = other.is_heap_ref();
+        if !a_heap && !b_heap {
+            let fa = self.as_float();
+            let fb = other.as_float();
+            if fa.is_none() && fb.is_none() {
+                return false;
+            }
+            if let (Some(a), Some(b)) = (fa, fb) {
+                return a == b;
+            }
+            if let (Some(f), Some(i)) = (fa, other.as_int()) {
+                return f.is_finite() && f.fract() == 0.0 && (f as i64) == i && (i as f64) == f;
+            }
+            if let (Some(i), Some(f)) = (self.as_int(), fb) {
+                return f.is_finite() && f.fract() == 0.0 && (f as i64) == i && (i as f64) == f;
+            }
+            return false;
+        }
+        // Zero-copy string comparison (covers short-str vs heap-str and heap-str vs heap-str)
+        let mut sa = [0u8; 5];
+        let mut sb = [0u8; 5];
+        if let (Some(a), Some(b)) = (self.as_str_bytes(&mut sa), other.as_str_bytes(&mut sb)) {
+            return a == b;
+        }
+        // Numeric equality (only touch canonical_key when float or Decimal is involved)
         if let (Some(a), Some(b)) = (self.as_int(), other.as_int()) {
             return a == b;
         }
@@ -1717,14 +1788,17 @@ impl PartialEq for Value {
         if let (Some(a), Some(b)) = (self.as_float(), other.as_float()) {
             return a == b;
         }
-        // Q3 cross-representation numeric equality (`1 == 1.0 == 1.00M`)
-        let ca = self.canonical_key();
-        let cb = other.canonical_key();
-        if ca.0 != self.0 || cb.0 != other.0 {
-            return ca == cb;
-        }
-        if let (Some(a), Some(b)) = (self.as_str_owned(), other.as_str_owned()) {
-            return a == b;
+        let a_needs_canon = self.as_float().is_some()
+            || matches!(self.as_heap().map(|h| &h.payload), Some(HeapPayload::Decimal(_)));
+        let b_needs_canon = other.as_float().is_some()
+            || matches!(other.as_heap().map(|h| &h.payload), Some(HeapPayload::Decimal(_)));
+        if a_needs_canon || b_needs_canon {
+            // Q3 cross-representation numeric equality (`1 == 1.0 == 1.00M`)
+            let ca = self.canonical_key();
+            let cb = other.canonical_key();
+            if ca.0 != self.0 || cb.0 != other.0 {
+                return ca == cb;
+            }
         }
         if self.is_empty_list() {
             if let Some(hb) = other.as_heap() {

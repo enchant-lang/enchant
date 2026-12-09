@@ -47,25 +47,31 @@
 (defn- splice-children
   "Flatten a child list the way `hiccup->html` renders it: a SEQ or a vector
    group in child position splices (so `(for …)` and `(mapv …)` yield adjacent
-   children), and a nil child
-   is dropped. The differ MUST see the same flat list the renderer does, or a
-   `(for …)` child reads as one opaque node and diffs as text."
+   children), and a nil child is dropped. Written with `loop`/`recur` so it
+   compiles cleanly to Tier-0 bytecode with FBIP `ConjMove`."
   [cs]
-  (reduce (fn [acc c]
-            (cond
-              (nil? c) acc
-              ;; a seq or list (lazy, realized, or EMPTY — an empty list is
-              ;; `list?` but not `seq?`) that is NOT a hiccup element splices;
-              ;; the renderer uses the same rule, so both see one flat list
-              (and (or (seq? c) (list? c)) (not (and (vector? c) (keyword? (first c)))))
-                (into acc (splice-children (into [] c)))
-              ;; a VECTOR group (head not a tag keyword) splices too — the
-              ;; eager `(mapv …)` twin of `(for …)`; `hiccup->html` agrees
-              (and (vector? c) (not (keyword? (first c))) (not (map? (first c))))
-                (into acc (splice-children c))
-              :else (conj acc c)))
-          []
-          cs))
+  (let [n (count cs)]
+    (loop [i 0 acc []]
+      (if (< i n)
+        (let [c (nth cs i)]
+          (cond
+            (nil? c) (recur (+ i 1) acc)
+            (vector? c)
+              (if (and (> (count c) 0) (or (keyword? (first c)) (map? (first c))))
+                (recur (+ i 1) (conj acc c))
+                (let [sub (splice-children c)
+                      sn (count sub)]
+                  (recur (+ i 1)
+                         (loop [j 0 a acc]
+                           (if (< j sn) (recur (+ j 1) (conj a (nth sub j))) a)))))
+            (or (seq? c) (list? c))
+              (let [sub (splice-children (vec c))
+                    sn (count sub)]
+                (recur (+ i 1)
+                       (loop [j 0 a acc]
+                         (if (< j sn) (recur (+ j 1) (conj a (nth sub j))) a))))
+            :else (recur (+ i 1) (conj acc c))))
+        acc))))
 
 (defn- children-of
   "A node's children as the DOM holds them: groups spliced, nils dropped, and
@@ -353,6 +359,8 @@
   ([old new] (diff [] old new))
   ([path old new]
    (cond
+     ;; O(1) pointer/bit identity short-circuit (single VM Op::Identical instruction)
+     (identical? old new) []
      ;; Native BEAM/JS exact structural equality: 1 C-level check skips unchanged
      ;; subtrees without allocating children-of/attrs-of/splice-children vectors!
      (erlang/=:= old new) []
@@ -493,8 +501,17 @@
    (see keyed-child-ops) without that counting as a difference."
   [node]
   (if (element? node)
-    (into [(bare-tag (tag-of node)) (dissoc (dom-attrs (tag-of node) (attrs-of node)) :key :live/memo)]
-          (map normalize (children-of node)))
+    (let [t (tag-of node)
+          a (attrs-of node)
+          sh? (shorthand? t)
+          bt (if sh? (keyword (:tag (hiccup/parse-tag t))) t)
+          da (dissoc (if sh? (dom-attrs t a) a) :key :live/memo)
+          cs (children-of node)
+          n (count cs)]
+      (loop [i 0 acc [bt da]]
+        (if (< i n)
+          (recur (+ i 1) (conj acc (normalize (nth cs i))))
+          acc)))
     node))
 
 (defn- dom-form
@@ -503,10 +520,15 @@
    DOM attrs and a keyed op still finds its child."
   [node]
   (if (element? node)
-    (let [k (node-key node)
-          a (dissoc (dom-attrs (tag-of node) (attrs-of node)) :live/memo)]
-      (into [(bare-tag (tag-of node)) (if (nil? k) a (assoc a :key k))]
-            (map dom-form (children-of node))))
+    (let [t (tag-of node)
+          a0 (attrs-of node)
+          sh? (shorthand? t)
+          bt (if sh? (keyword (:tag (hiccup/parse-tag t))) t)
+          k (node-key node)
+          a (dissoc (if sh? (dom-attrs t a0) a0) :live/memo)]
+      (reduce (fn [acc c] (conj acc (dom-form c)))
+              [bt (if (nil? k) a (assoc a :key k))]
+              (children-of node)))
     node))
 
 ;; Structural (child-order) vs deep (in-place) op kinds. Structural ops

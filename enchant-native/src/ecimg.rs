@@ -1071,6 +1071,12 @@ impl Writer {
                 Op::Contains(a, b, c) => { self.u8(63); self.varu16(a); self.varu16(b); self.varu16(c); }
                 Op::Reduced(a, b) => { self.u8(64); self.varu16(a); self.varu16(b); }
                 Op::MoveConsume(a, b) => { self.u8(65); self.varu16(a); self.varu16(b); }
+                Op::Identical(a, b, c) => { self.u8(66); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Dissoc(a, b, c) => { self.u8(67); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::DissocMove(a, b, c) => { self.u8(68); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Subvec(a, b, c) => { self.u8(69); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::SubvecEnd(a, b, c, d) => { self.u8(70); self.varu16(a); self.varu16(b); self.varu16(c); self.varu16(d); }
+                Op::StrIndexOf(a, b, c) => { self.u8(71); self.varu16(a); self.varu16(b); self.varu16(c); }
             }
             }
         }
@@ -2070,6 +2076,12 @@ impl<'a> ImgReader<'a> {
                 63 => Op::Contains(self.varu16()?, self.varu16()?, self.varu16()?),
                 64 => Op::Reduced(self.varu16()?, self.varu16()?),
                 65 => Op::MoveConsume(self.varu16()?, self.varu16()?),
+                66 => Op::Identical(self.varu16()?, self.varu16()?, self.varu16()?),
+                67 => Op::Dissoc(self.varu16()?, self.varu16()?, self.varu16()?),
+                68 => Op::DissocMove(self.varu16()?, self.varu16()?, self.varu16()?),
+                69 => Op::Subvec(self.varu16()?, self.varu16()?, self.varu16()?),
+                70 => Op::SubvecEnd(self.varu16()?, self.varu16()?, self.varu16()?, self.varu16()?),
+                71 => Op::StrIndexOf(self.varu16()?, self.varu16()?, self.varu16()?),
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);
