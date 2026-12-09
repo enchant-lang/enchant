@@ -1,0 +1,131 @@
+(ns live.wire-patch
+  "Frontier 1: Wire-Compiled Reactive Binary/Slot Patching.
+   Bypasses both HTML serialization and Virtual DOM diffing on live updates.
+
+   A compiled view template sends its static skeleton ONCE to the client.
+   Subsequent ΔDB transactions stream compact slot patches `(op, row-id, hole-idx, val)`
+   straight from `datom.dbsp` deltas to a ~35-line browser slot-array updater.")
+
+(defn compile-wire-template
+  "Compile a row view spec `{:id name :tag :tr :holes [{:attr :title :kind :text} ...]}`
+   into a wire-patch descriptor with:
+     - `:template-id` — stable string id
+     - `:skeleton-html` — sent once per client session
+     - `:attr->hole` — O(1) map from Datom attribute kw to integer hole index
+     - `:hole-count` — number of dynamic slots per row."
+  [{:keys [id tag holes] :or {tag :div}}]
+  (let [tag-s (name tag)
+        attr->hole
+        (loop [i 0 hs holes acc {}]
+          (if (empty? hs)
+            acc
+            (let [h (first hs)]
+              (recur (+ i 1) (rest hs) (assoc acc (:attr h) i)))))
+        skeleton-parts
+        (loop [i 0 hs holes acc [(str "<" tag-s " data-ec-row=\"\">")]]
+          (if (empty? hs)
+            (conj acc (str "</" tag-s ">"))
+            (let [h (first hs)
+                  cls (or (:class h) "ec-slot")]
+              (recur (+ i 1)
+                     (rest hs)
+                     (conj acc (str "<span class=\"" cls "\" data-ec-slot=\"" i "\"></span>"))))))]
+    {:wire/template true
+     :template-id (str (or id "tpl") "-v1")
+     :skeleton-html (apply str skeleton-parts)
+     :attr->hole attr->hole
+     :hole-count (count holes)}))
+
+(defn encode-slot-patches
+  "Encode a batch of Datom deltas `[[eid attr val added?] ...]` into compact wire
+   slot-patch frames. Only deltas touching an attribute in `:attr->hole` emit a
+   patch; irrelevant attributes produce 0 bytes.
+
+   Wire format (newline-delimited compact opcodes):
+     `S|<eid>|<hole-idx>|<val>`   — set slot text
+     `R|<eid>`                    — retract/remove row"
+  [wire-tpl deltas]
+  (let [attr->hole (:attr->hole wire-tpl)
+        n (count deltas)
+        buf
+        (loop [i 0 acc []]
+          (if (>= i n)
+            acc
+            (let [d (nth deltas i)
+                  eid (nth d 0)
+                  attr (nth d 1)
+                  val (nth d 2)
+                  added? (nth d 3)]
+              (if (not added?)
+                (if (nil? val)
+                  (recur (+ i 1) (conj acc (str "R|" eid "\n")))
+                  (let [hole (get attr->hole attr)]
+                    (if (nil? hole)
+                      (recur (+ i 1) acc)
+                      (recur (+ i 1) (conj acc (str "S|" eid "|" hole "|\n"))))))
+                (let [hole (get attr->hole attr)]
+                  (if (nil? hole)
+                    (recur (+ i 1) acc)
+                    (recur (+ i 1)
+                           (conj acc (str "S|" eid "|" hole "|"
+                                          (if (keyword? val) (name val) (str val))
+                                          "\n")))))))))]
+    (apply str buf)))
+
+(defn encode-slot-patches-batch
+  "Encode deltas and return `{:frame str :bytes n :ops k}` for telemetry."
+  [wire-tpl deltas]
+  (let [frame (encode-slot-patches wire-tpl deltas)
+        ops (loop [i 0 n (count frame) c 0]
+              (if (>= i n)
+                c
+                (recur (+ i 1) n (if (= (subs frame i (+ i 1)) "\n") (+ c 1) c))))]
+    {:frame frame
+     :bytes (count frame)
+     :ops ops}))
+
+(def browser-runtime-js
+  "Minimal zero-dependency browser slot-array runtime (~35 lines).
+   Hydrates a template skeleton once, then applies incoming wire frames directly
+   to DOM textContent without HTML parsing or VDOM diffing."
+  "(() => {
+  const rows = new Map();
+  let tplEl = null;
+  window.__ecWireMount = (root, skeletonHtml) => {
+    const t = document.createElement('template');
+    t.innerHTML = skeletonHtml;
+    tplEl = t.content.firstElementChild;
+    root.__ecRows = rows;
+  };
+  window.__ecWirePatch = (root, frame) => {
+    const lines = frame.split('\\n');
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line) continue;
+      const p1 = line.indexOf('|');
+      const op = line.slice(0, p1);
+      if (op === 'R') {
+        const eid = line.slice(p1 + 1);
+        const rec = rows.get(eid);
+        if (rec) { rec.el.remove(); rows.delete(eid); }
+      } else if (op === 'S') {
+        const p2 = line.indexOf('|', p1 + 1);
+        const p3 = line.indexOf('|', p2 + 1);
+        const eid = line.slice(p1 + 1, p2);
+        const hole = line.slice(p2 + 1, p3) | 0;
+        const val = line.slice(p3 + 1);
+        let rec = rows.get(eid);
+        if (!rec) {
+          const el = tplEl.cloneNode(true);
+          el.dataset.ecRow = eid;
+          const slots = Array.from(el.querySelectorAll('[data-ec-slot]'));
+          rec = { el, slots };
+          rows.set(eid, rec);
+          root.appendChild(el);
+        }
+        const slot = rec.slots[hole];
+        if (slot && slot.textContent !== val) slot.textContent = val;
+      }
+    }
+  };
+})();")

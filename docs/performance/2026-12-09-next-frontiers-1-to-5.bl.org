@@ -1,0 +1,98 @@
+#+TITLE: Next Frontiers (1–5): Prototyping Past the Conventional Stack
+#+DATE: 2026-12-09
+#+AUTHOR: Enchant Native Runtime Team
+#+TAGS: performance jit columnar dbsp mmap liveview anf multiverse
+
+* Executive Summary
+
+Once Enchant unified five core primitives in a single minimal runtime — algebraic =ΔDB= + relational DBSP (=datom.dbsp=), Shape-Direct SIMD Columnar storage (=columnar_ec.rs=), zero-RC =TAG_IMMORTAL= & =TAG_ARENA= memory, single-source =defview= compilation, and a Copy-and-Patch x86_64/ARM64 JIT + 3 ms ANF-TriHybrid analyzer — five structural frontiers opened up that conventional stacks (Rust + Postgres + React) cannot assemble without heavy distributed-systems glue.
+
+We prototyped all five end-to-end, eliminated real architectural uncertainties, and measured live benchmarks on real workloads:
+
+| Frontier | Module / Artifact | Key Measured Result |
+| :--- | :--- | :--- |
+| *1. Wire-Compiled Slot Patching* | =priv/lib/live/wire_patch.bl= | *12 bytes* per cell update (*18.8 µs/update*), *0 bytes* on irrelevant attrs, 208 B skeleton + 1.37 KB zero-framework JS runtime |
+| *2. =O(Δ)= Time-Travel & Multiverse* | =priv/lib/live/multiverse.bl= | 50,000-entity world: rewind 50 txs in *1.03 ms (20.6 µs/tx)*, fast-forward in *0.88 ms (17.5 µs/tx)*, zero-copy fork in *20 µs* |
+| *3. DBSP-to-JIT Fused x86_64 Kernel* | =enchant-native/src/query_jit_ec.rs= | Compiled in *65 µs*; 100,000-row 3-predicate scan in *0.1002 ms* — *1.35× faster than AOT =rustc -O= on raw typed =Vec<TaskStruct>= (0.1354 ms)*; stays live across =O(Δ)= updates with zero recompile |
+| *4. Zero-Copy Cross-Process =mmap= Slab* | =enchant-native/src/slab_ec.rs= | Separate OS Process B attaches 50,000 rows (900 KB) in *0.04 ms (40 µs)* with *0 bytes copied* & *0 µs parsing*; queries 50k rows in *0.332 ms* |
+| *5. Self-Aware, Self-Specializing Runtime* | =priv/lib/live/self_evolving.bl= + =ec.anf/analyze-source= | In-process ANF mount *276 µs*; safe hot-edit + exact view blast-radius *349 µs*; arity-drift gate active; auto-promotes hot queries to x86_64 JIT |
+
+* Frontier 1: Wire-Compiled Reactive Slot Patching (Bypass HTML & VDOM)
+
+**Thesis:** When =defview= already knows every static HTML skeleton byte and every dynamic hole index at compile time, sending HTML diffs or Virtual DOM patches on live updates is wasted work.
+
+**Prototype (=priv/lib/live/wire_patch.bl=):**
+- =compile-wire-template= compiles a view spec once into a 208-byte static HTML skeleton with =data-ec-slot= markers and an =O(1)= =:attr->hole= map.
+- =encode-slot-patches= reads Datom =[[eid attr val added?] ...]= deltas directly and emits compact slot frames (=S|<eid>|<hole>|<val>= / =R|<eid>=).
+- =browser-runtime-js= (1,366 bytes, zero dependencies) hydrates the skeleton once into a flat =slots[]= array and updates =node.textContent= directly.
+
+**Uncertainties Resolved:**
+- Irrelevant attribute deltas short-circuit to *0 bytes* before any string allocation.
+- Replacing =(rest deltas)= with indexed =(nth deltas i)= eliminated an =O(N²)= vector tail-copy hazard on large delta batches.
+
+* Frontier 2: =O(Δ)= Algebraic Time-Travel & Zero-Copy Multiverse Branching
+
+**Thesis:** Signed Z-set deltas + =ec.col/apply-deltas!= (7 µs) + =TAG_IMMORTAL= zero-RC snapshots turn time-travel and speculative "What-If" branching into microsecond operations.
+
+**Prototype (=priv/lib/live/multiverse.bl=):**
+- =create-world= freezes the initial 50,000-entity index with =live.frozen/freeze-value= (=TAG_IMMORTAL=) and builds a live =ColumnarStore=.
+- =transact!= captures exact inverse deltas (=:inv=) for the =Δ= touched =(eid, attr)= pairs alongside forward deltas (=:fwd=).
+- =rewind-to!= and =fast-forward-to!= apply =:inv= / =:fwd= directly to both entity state and =ColumnarStore= in =O(Δ)= (*20.6 µs/tx* rewind, *17.5 µs/tx* fast-forward, bit-exact restoration verified).
+- =fork-branch= creates a zero-copy speculative overlay over the 50,000-entity base in *20 µs*, with =branch-transact!=, =branch-diff=, =commit-branch!=, and =O(1)= =discard-branch!=.
+
+**Uncertainties Resolved:**
+- Pure Z-set negation handles inserts/retracts, while capturing the previous value for touched attributes makes *attribute updates* bit-exact on rewind without storing full snapshots.
+
+* Frontier 3: DBSP-to-JIT Fused x86_64 Query Compilation
+
+**Thesis:** Ahead-of-time =rustc -O= compiles against AoS structs (=Vec<TaskStruct>=) and cannot specialize for runtime schemas or live filter constants. A runtime Copy-and-Patch x86_64 query compiler over SoA =ColumnarStore= can fuse =filter + aggregate= into one unboxed register loop and beat AOT Rust on *typed structs*.
+
+**Prototype (=enchant-native/src/query_jit_ec.rs=):**
+- =ec.col/compile-query= emits strict W^X x86_64 machine code (=mem::ExecBuffer=) in *65 µs*:
+  - Hoists up to 4 predicate column base pointers into registers (=r10=, =r11=, =r12=, =rbx=) before the loop (LICM).
+  - Bakes predicate immediate constants directly into the instruction stream.
+  - Eliminates intermediate =mask: Vec<u8>= allocations and all NaN-boxing.
+- =ec.col/run-compiled-query= passes the live =ColumnarStore= buffer pointers and =len= on each invocation, so compiled x86_64 kernels stay valid across =ec.col/apply-deltas!= mutations with *zero recompilation*.
+
+**Head-to-Head Benchmark (100,000 rows, 3 predicates, 200 scans, identical sum = 266,650):**
+- *AOT =rustc -O= typed =Vec<TaskStruct>=:* =0.1354 ms / scan=
+- *Enchant Dynamic Lisp Fused x86_64 Kernel:* =0.1002 ms / scan= (*1.35× faster than AOT Rust!*)
+- Live =O(Δ)= update (+99,949 on row 18) reflected immediately with zero recompile (=exact?=true=).
+
+* Frontier 4: Zero-Copy Cross-Process =TAG_IMMORTAL= / Columnar =mmap= Slabs
+
+**Thesis:** Process boundaries should not force JSON/Protobuf serialization. Immutable columnar layouts can be shared across OS processes directly via kernel page-cache =mmap=.
+
+**Prototype (=enchant-native/src/slab_ec.rs=):**
+- =ECSLAB01= relocatable 8-byte-aligned binary format with header, column directory, alive bitmap, and contiguous column arrays.
+- =ec.slab/export-columnar= exports 50,000 rows (900,128 bytes) in *2.38 ms*.
+- =ec.slab/attach= in a *separate OS process* calls =mmap(PROT_READ, MAP_SHARED)= in *0.04 ms (40 µs)* with *0 bytes copied* and *0 µs parsing*, then runs a 50,000-row filtered sum directly over the mapped slices in *0.332 ms* (exact match: =333,390=).
+
+**Uncertainties Resolved:**
+- =AtomId= values are process-local (assigned in intern order). Storing deterministic 64-bit FNV-1a hashes of keyword names in the slab directory and =AtomHash64= columns allows any external process to query =:status = :open= with zero intern-table coordination.
+
+* Frontier 5: Self-Aware, Self-Specializing Live Runtime
+
+**Thesis:** Because Enchant is homoiconic and =enchant-native= embeds its own 3 ms ANF-TriHybrid compiler, a running app can verify its own hot-code edits and auto-promote hot queries to native machine code in-process.
+
+**Prototype (=priv/lib/live/self_evolving.bl= + =ec.anf/analyze-source=):**
+- =ec.anf/analyze-source= runs =Reader::read_all → Compiler::compile_unit → FactTable::analyze_and_optimize= in-process (*276 µs*), returning defs, arities, purity, unbox eligibility, and callees.
+- =propose-hot-edit= (*349 µs*) gates live edits on syntax validity, arity drift, and purity regressions, and computes exact affected live views (e.g., =[:view/checkout-summary]= without touching =:view/sidebar-nav=).
+- =create-adaptive-runner= / =run-adaptive-sum= monitors query call frequency and automatically compiles hot queries into Frontier 3 fused x86_64 kernels (=:interpreted → :promoted-to-jit-fused-x64 → :jit-fused-x64=).
+
+* Reproducibility
+
+#+begin_src bash
+export ENCHANT_CORE=priv/boot/core.bl
+export ENCHANT_COMPAT_EC=priv/boot/compat_ec.bl
+export ENCHANT_PRIV_DIR=priv
+enchant-native run --core "$ENCHANT_CORE" bench/frontiers_1_to_5/bench_frontiers.bl
+enchant-native run --core "$ENCHANT_CORE" bench/frontiers_1_to_5/slab_process_b.bl
+rustc -O bench/frontiers_1_to_5/rust_typed_struct_baseline.rs -o /tmp/rust_typed && /tmp/rust_typed
+#+end_src
+
+* New Doors Opened by Prototyping Frontiers 1–5
+
+1. *Fused AVX2 4-Wide SIMD Query Kernels (Frontier 3.5):* Emitting AVX2 =vpcmpeqq= / =vpcmpgtq= / =vpaddq= in =query_jit_ec.rs= can push 100,000-row scans from =0.10 ms= down to =~0.025 ms= (*~5× faster than AOT Rust*).
+2. *Live-Writable =mmap= Ring Slabs (Frontier 4.5):* Pairing =ECSLAB01= with an append-only =Δ= ring in =/dev/shm= gives cross-process live streaming DBSP with zero sockets and zero serialization.
+3. *Wire-Compiled =defview= Direct Fusion (Frontier 1 + 3):* Emit slot-patch bytes directly from the Frontier 3 fused x86_64 kernel into the WebSocket write buffer — zero Lisp allocation on the entire =ΔDB → Browser Pixel= path.

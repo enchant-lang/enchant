@@ -4105,6 +4105,146 @@ impl EvalRuntime {
                 let ans = store.lock().unwrap().count_where(&preds);
                 Ok(Value::int(ans as i64))
             }
+            "ec.col/compile-query" => {
+                // (ec.col/compile-query store-id sum-col-or-nil [[col op val] ...])
+                let id = args[0].as_int().ok_or("ec.col/compile-query: expected store id")? as u64;
+                let sum_col = if args[1].is_nil() { None } else { args[1].as_atom() };
+                let mut preds: Vec<(AtomId, crate::query_jit_ec::PredOp, Value)> = Vec::new();
+                if let Some(h) = args[2].as_heap() {
+                    if let HeapPayload::Vec(rows) = &h.payload {
+                        for row in rows {
+                            if let Some(rh) = row.as_heap() {
+                                if let HeapPayload::Vec(xs) = &rh.payload {
+                                    if xs.len() == 3 {
+                                        if let (Some(col), Some(op_a)) = (xs[0].as_atom(), xs[1].as_atom()) {
+                                            let op_name = crate::value::atom_name(op_a);
+                                            let op = crate::query_jit_ec::PredOp::from_atom_name(&op_name)
+                                                .ok_or_else(|| format!("ec.col/compile-query: unknown op {}", op_name))?;
+                                            preds.push((col, op, xs[2].clone()));
+                                        }
+                                    } else if xs.len() == 2 {
+                                        if let Some(col) = xs[0].as_atom() {
+                                            preds.push((col, crate::query_jit_ec::PredOp::Eq, xs[1].clone()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let cq = crate::query_jit_ec::compile_query(id, sum_col, &preds)?;
+                let qid = crate::query_jit_ec::register_query(cq);
+                Ok(Value::int(qid as i64))
+            }
+            "ec.col/run-compiled-query" => {
+                let qid = args[0].as_int().ok_or("ec.col/run-compiled-query: expected query id")? as u64;
+                let q = crate::query_jit_ec::get_query(qid).ok_or("ec.col/run-compiled-query: unknown query id")?;
+                let ans = crate::query_jit_ec::run_compiled_query(&q)?;
+                Ok(Value::int(ans))
+            }
+            "ec.slab/export-columnar" => {
+                let store_id = args[0].as_int().ok_or("ec.slab/export-columnar: expected store id")? as u64;
+                let path = args[1].as_str_owned().ok_or("ec.slab/export-columnar: expected path string")?;
+                let st = crate::slab_ec::export_columnar(store_id, &path)?;
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("path"), Value::string(&path));
+                m = m.map_assoc(Value::keyword("bytes"), Value::int(st.bytes as i64));
+                m = m.map_assoc(Value::keyword("rows"), Value::int(st.rows as i64));
+                m = m.map_assoc(Value::keyword("cols"), Value::int(st.cols as i64));
+                Ok(m)
+            }
+            "ec.slab/attach" => {
+                let path = args[0].as_str_owned().ok_or("ec.slab/attach: expected path string")?;
+                let slab = crate::slab_ec::attach_slab(&path)?;
+                let sid = crate::slab_ec::register_slab(slab);
+                Ok(Value::int(sid as i64))
+            }
+            "ec.slab/info" => {
+                let sid = args[0].as_int().ok_or("ec.slab/info: expected slab id")? as u64;
+                let slab = crate::slab_ec::get_slab(sid).ok_or("ec.slab/info: unknown slab id")?;
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("rows"), Value::int(slab.row_count as i64));
+                m = m.map_assoc(Value::keyword("cols"), Value::int(slab.cols.len() as i64));
+                m = m.map_assoc(Value::keyword("bytes"), Value::int(slab.byte_len() as i64));
+                m = m.map_assoc(Value::keyword("zero-copy"), Value::bool(true));
+                Ok(m)
+            }
+            "ec.slab/sum-where" => {
+                let sid = args[0].as_int().ok_or("ec.slab/sum-where: expected slab id")? as u64;
+                let sum_col = args[1].as_atom().ok_or("ec.slab/sum-where: expected sum col kw")?;
+                let mut preds: Vec<(AtomId, Value)> = Vec::new();
+                if let Some(h) = args[2].as_heap() {
+                    if let HeapPayload::Vec(xs) = &h.payload {
+                        for pair in xs.chunks_exact(2) {
+                            if let Some(a) = pair[0].as_atom() {
+                                preds.push((a, pair[1].clone()));
+                            }
+                        }
+                    }
+                }
+                let slab = crate::slab_ec::get_slab(sid).ok_or("ec.slab/sum-where: unknown slab id")?;
+                Ok(Value::int(slab.sum_where(sum_col, &preds)))
+            }
+            "ec.slab/count-where" => {
+                let sid = args[0].as_int().ok_or("ec.slab/count-where: expected slab id")? as u64;
+                let mut preds: Vec<(AtomId, Value)> = Vec::new();
+                if let Some(h) = args[1].as_heap() {
+                    if let HeapPayload::Vec(xs) = &h.payload {
+                        for pair in xs.chunks_exact(2) {
+                            if let Some(a) = pair[0].as_atom() {
+                                preds.push((a, pair[1].clone()));
+                            }
+                        }
+                    }
+                }
+                let slab = crate::slab_ec::get_slab(sid).ok_or("ec.slab/count-where: unknown slab id")?;
+                Ok(Value::int(slab.count_where(&preds) as i64))
+            }
+            "ec.anf/analyze-source" => {
+                let src_str = args[0].as_str_owned().ok_or("ec.anf/analyze-source: expected source string")?;
+                let src = src_str.as_bytes();
+                let mut r_arena = crate::reader::ReaderArena::new();
+                let mut a_arena = crate::anf::AnfArena::new();
+                match crate::reader::Reader::read_all(src, &mut r_arena) {
+                    Err(e) => {
+                        let mut m = Value::empty_map();
+                        m = m.map_assoc(Value::keyword("ok"), Value::bool(false));
+                        m = m.map_assoc(Value::keyword("error"), Value::string(&e.msg));
+                        m = m.map_assoc(Value::keyword("offset"), Value::int(e.offset as i64));
+                        Ok(m)
+                    }
+                    Ok(forms) => {
+                        let unit = crate::anf::Compiler::compile_unit(src, &r_arena, &forms, &mut a_arena);
+                        let facts = crate::facts::FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
+                        // Collect callees across the compiled unit's ANF nodes
+                        let mut all_callees: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+                        for node in &a_arena.nodes {
+                            if let crate::anf::AnfNode::Call { callee, .. } = node {
+                                if let crate::anf::AnfNode::Global { name: sym, .. } | crate::anf::AnfNode::Var { sym, .. } = a_arena.nodes[callee.0 as usize] {
+                                    all_callees.insert(a_arena.sym_str(sym).to_string());
+                                }
+                            }
+                        }
+                        let mut defs_vec: Vec<Value> = Vec::with_capacity(facts.summaries.len());
+                        for sum in &facts.summaries {
+                            let mut dm = Value::empty_map();
+                            dm = dm.map_assoc(Value::keyword("name"), Value::string(&sum.name));
+                            dm = dm.map_assoc(Value::keyword("arity"), Value::int(sum.param_tags.len() as i64));
+                            dm = dm.map_assoc(Value::keyword("pure?"), Value::bool(sum.pure));
+                            dm = dm.map_assoc(Value::keyword("unbox?"), Value::bool(sum.unbox_eligible));
+                            defs_vec.push(dm);
+                        }
+                        let callees_vec: Vec<Value> = all_callees.into_iter().map(|c| Value::string(&c)).collect();
+                        let mut m = Value::empty_map();
+                        m = m.map_assoc(Value::keyword("ok"), Value::bool(true));
+                        m = m.map_assoc(Value::keyword("ns"), Value::string(&unit.ns));
+                        m = m.map_assoc(Value::keyword("nodes"), Value::int(unit.nodes_emitted as i64));
+                        m = m.map_assoc(Value::keyword("defs"), Value::vec(defs_vec));
+                        m = m.map_assoc(Value::keyword("callees"), Value::vec(callees_vec));
+                        Ok(m)
+                    }
+                }
+            }
             "ec.mem/freeze" => {
                 Ok(crate::arena_ec::freeze_immortal(args[0].clone()))
             }
