@@ -4080,6 +4080,18 @@ pub fn dispatch_ec_native(
     if name.starts_with("ec.pty/") || name.starts_with("ec.tty/") || name.starts_with("ec.vt/") || name.starts_with("ec.unix/") || name.starts_with("ec.tcp/") {
         return crate::pty_vt::dispatch(name, args);
     }
+    if name.starts_with("ec.os/") {
+        if rt.world.read().unwrap().caps.is_some() {
+            return Err(format!(":capability-denied {}", name));
+        }
+        return crate::os_ec::dispatch(name, args);
+    }
+    if name.starts_with("ec.wl/") || name.starts_with("ec.gfx/") || name.starts_with("ec.rfb/") || name.starts_with("ec.ws/") {
+        if rt.world.read().unwrap().caps.is_some() {
+            return Err(format!(":capability-denied {}", name));
+        }
+        return crate::wl_ec::dispatch(name, args);
+    }
     let self_pid = rt.self_pid;
     let realm_id = rt.realm_id;
 
