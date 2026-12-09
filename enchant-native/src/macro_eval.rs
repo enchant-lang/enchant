@@ -3442,18 +3442,19 @@ impl EvalRuntime {
             "atom" => Ok(Value::atom_cell_in_realm(args[0].clone(), self.realm_id)),
             "atom?" => Ok(Value::bool(args.first().map(|v| v.is_atom_ref()).unwrap_or(false))),
             "reset!" => {
-                let (old_val, watches) = crate::value::atom_reset(&args[0], args[1].clone())?;
+                let promoted = args[1].clone().promote_if_arena();
+                let (old_val, watches) = crate::value::atom_reset(&args[0], promoted.clone())?;
                 for (wk, wf) in watches {
-                    let _ = self.apply_value(&wf, &[wk, args[0].clone(), old_val.clone(), args[1].clone()]);
+                    let _ = self.apply_value(&wf, &[wk, args[0].clone(), old_val.clone(), promoted.clone()]);
                 }
-                Ok(args[1].clone())
+                Ok(promoted)
             }
             "swap!" => {
                 loop {
                     let (cur, ver) = crate::value::atom_deref_versioned(&args[0])?;
                     let mut call_args = vec![cur];
                     call_args.extend_from_slice(&args[2..]);
-                    let next = self.apply_value(&args[1], &call_args)?;
+                    let next = self.apply_value(&args[1], &call_args)?.promote_if_arena();
                     if let Some((old_val, watches)) =
                         crate::value::atom_cas_versioned(&args[0], ver, next.clone())?
                     {
@@ -4115,13 +4116,31 @@ impl EvalRuntime {
                 Ok(Value::nil())
             }
             "ec.mem/arena-stats" => {
-                let (used, cap, resets, bytes) = crate::arena_ec::arena_stats();
+                let (used, cap, resets, bytes, objs) = crate::arena_ec::arena_stats();
                 let mut m = Value::empty_map();
                 m = m.map_assoc(Value::keyword("used"), Value::int(used as i64));
                 m = m.map_assoc(Value::keyword("cap"), Value::int(cap as i64));
                 m = m.map_assoc(Value::keyword("resets"), Value::int(resets as i64));
                 m = m.map_assoc(Value::keyword("bytes"), Value::int(bytes as i64));
+                m = m.map_assoc(Value::keyword("objs"), Value::int(objs as i64));
                 Ok(m)
+            }
+            "ec.mem/arena-str" => {
+                let s = args[0].as_str_owned().unwrap_or_else(|| format!("{}", args[0]));
+                Ok(crate::arena_ec::arena_alloc_str(&s))
+            }
+            "ec.mem/arena-vec" => {
+                let xs: Vec<Value> = match args[0].as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(v)) => v.clone(),
+                    _ => args.to_vec(),
+                };
+                Ok(crate::arena_ec::arena_alloc_vec(xs))
+            }
+            "ec.mem/arena?" => {
+                Ok(Value::bool(args[0].is_arena()))
+            }
+            "ec.mem/promote" => {
+                Ok(crate::arena_ec::promote_if_arena(args[0].clone()))
             }
             "str" => {
                 let has_bytes = args.iter().any(|a| {

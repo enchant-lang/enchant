@@ -83,6 +83,7 @@ const TAG_SYM: u64 = 0x7FFC_0000_0000_0000;
 const TAG_ATOM_REF: u64 = 0x7FFD_0000_0000_0000; // Phase 1: 48-bit non-owning generational AtomHandle (0 cycles!)
 const TAG_PTR: u64 = 0xFFF8_0000_0000_0000;
 const TAG_IMMORTAL: u64 = 0xFFF9_0000_0000_0000; // Read-only immortal heap obj (0 atomic RC in Clone/Drop!)
+const TAG_ARENA: u64 = 0xFFFA_0000_0000_0000;    // Ephemeral request-arena heap obj (0 atomic RC, bulk reset!)
 
 const SPECIAL_NIL: u64 = TAG_SPECIAL | 0;
 const SPECIAL_FALSE: u64 = TAG_SPECIAL | 1;
@@ -1433,8 +1434,77 @@ impl Value {
     }
 
     #[inline]
+    pub fn is_arena(&self) -> bool {
+        (self.0 & TAG_MASK) == TAG_ARENA
+    }
+
+    #[inline]
     pub fn is_heap_ref(&self) -> bool {
-        self.is_ptr() || self.is_immortal()
+        self.is_ptr() || self.is_immortal() || self.is_arena()
+    }
+
+    /// Construct a `TAG_ARENA` Value pointing into a thread-local `RequestArena`.
+    /// Safety: caller ensures the pointed `HeapObj` outlives all non-promoted uses.
+    #[inline]
+    pub unsafe fn from_arena_ptr(ptr: *const HeapObj) -> Self {
+        Self(TAG_ARENA | ((ptr as u64) & PAYLOAD_MASK))
+    }
+
+    /// Escape promotion: O(1) no-op on non-arena values; recursively promotes
+    /// any `TAG_ARENA` value to a standard RC=1 heap `TAG_PTR` when escaping
+    /// a request boundary (e.g. into an `atom`, `def`, or Datom transaction).
+    #[inline]
+    pub fn promote_if_arena(self) -> Value {
+        if !self.is_arena() {
+            return self;
+        }
+        self.promote_arena_slow()
+    }
+
+    #[cold]
+    fn promote_arena_slow(self) -> Value {
+        let Some(h) = self.as_heap() else {
+            return self;
+        };
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } => {
+                Value::alloc(HeapPayload::Str {
+                    buf: Arc::clone(buf),
+                    start: *start,
+                    len: *len,
+                })
+            }
+            HeapPayload::Bytes { buf, start, len } => {
+                Value::alloc(HeapPayload::Bytes {
+                    buf: Arc::clone(buf),
+                    start: *start,
+                    len: *len,
+                })
+            }
+            HeapPayload::Vec(xs) => {
+                let promoted: Vec<Value> = xs.iter().map(|x| x.clone().promote_if_arena()).collect();
+                Value::vec(promoted)
+            }
+            HeapPayload::Tuple(xs) => {
+                let promoted: Vec<Value> = xs.iter().map(|x| x.clone().promote_if_arena()).collect();
+                Value::tuple(promoted)
+            }
+            HeapPayload::ShapeMap { shape, values } => {
+                let promoted: Vec<Value> = values.iter().map(|x| x.clone().promote_if_arena()).collect();
+                Value::shape_map(*shape, promoted)
+            }
+            HeapPayload::Cons(a, b) => {
+                Value::cons(a.clone().promote_if_arena(), b.clone().promote_if_arena())
+            }
+            HeapPayload::ChampMap(_) => {
+                let mut m = Value::empty_map();
+                for (k, v) in self.map_entries() {
+                    m = m.map_assoc(k.promote_if_arena(), v.promote_if_arena());
+                }
+                m
+            }
+            _ => self,
+        }
     }
 
     #[inline]

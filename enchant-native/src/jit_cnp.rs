@@ -3296,9 +3296,13 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
         code.extend_from_slice(&disp.to_le_bytes());
     };
     let emit_call_abs = |code: &mut Vec<u8>, addr: usize| {
-        code.extend_from_slice(&[0x48, 0xB8]); // movabs rax, addr
+        code.extend_from_slice(&[0x48, 0xB8]);
         code.extend_from_slice(&(addr as u64).to_le_bytes());
-        code.extend_from_slice(&[0xFF, 0xD0]); // call rax
+        code.extend_from_slice(&[0xFF, 0xD0]);
+        code.extend_from_slice(&[0x49, 0xBA]);
+        code.extend_from_slice(&VJIT_PAYLOAD_MASK.to_le_bytes());
+        code.extend_from_slice(&[0x49, 0xBB]);
+        code.extend_from_slice(&VJIT_TAG_INT.to_le_bytes());
     };
     // Guard that `rax` is a NaN-boxed 48-bit int (`(rax >> 48) == 0x7FF9`), sign-extend to i64 in `rax`, else deopt
     let emit_unbox_i48_rax = |code: &mut Vec<u8>, deopts: &mut Vec<usize>| {
@@ -3335,13 +3339,9 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
         code.extend_from_slice(&[0x0F, 0x85]);                         // jne rel32
         deopts.push(code.len());
         code.extend_from_slice(&0i32.to_le_bytes());
-        // and rax, PAYLOAD_MASK; or rax, TAG_INT
-        code.extend_from_slice(&[0x48, 0xBA]);                         // movabs rdx, PAYLOAD_MASK
-        code.extend_from_slice(&VJIT_PAYLOAD_MASK.to_le_bytes());
-        code.extend_from_slice(&[0x48, 0x21, 0xD0]);                   // and rax, rdx
-        code.extend_from_slice(&[0x48, 0xBA]);                         // movabs rdx, TAG_INT
-        code.extend_from_slice(&VJIT_TAG_INT.to_le_bytes());
-        code.extend_from_slice(&[0x48, 0x09, 0xD0]);                   // or rax, rdx
+        // and rax, r10 (PAYLOAD_MASK); or rax, r11 (TAG_INT) — 6 bytes total!
+        code.extend_from_slice(&[0x4C, 0x21, 0xD0]);
+        code.extend_from_slice(&[0x4C, 0x09, 0xD8]);
     };
     // Convert 0/1 in `al` (after setcc) to VJIT_FALSE / VJIT_TRUE in `rax`!
     // Since VJIT_TRUE = VJIT_FALSE + 1, this is just: movzx rax, al; movabs rdx, VJIT_FALSE; add rax, rdx
@@ -3357,6 +3357,11 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     b.code.extend_from_slice(&[0x48, 0x81, 0xEC]);
     b.code.extend_from_slice(&frame_bytes.to_le_bytes());
     b.code.extend_from_slice(&[0x48, 0x89, 0xF3]);
+    // Pin r10 = PAYLOAD_MASK, r11 = VJIT_TAG_INT (zero movabs in hot loops!)
+    b.code.extend_from_slice(&[0x49, 0xBA]);
+    b.code.extend_from_slice(&VJIT_PAYLOAD_MASK.to_le_bytes());
+    b.code.extend_from_slice(&[0x49, 0xBB]);
+    b.code.extend_from_slice(&VJIT_TAG_INT.to_le_bytes());
 
     // Copy args[0..arity] (raw Value bits) from [rdi + i*8] into [rsp + i*8]
     for i in 0..(chunk.arity as u16) {
@@ -3407,10 +3412,8 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                     let j1 = b.code.len();
                     b.code.extend_from_slice(&0i32.to_le_bytes());
                     // Mask 48-bit ptr into rdx
-                    b.code.extend_from_slice(&[0x48, 0xB9]);
-                    b.code.extend_from_slice(&0x0000_FFFF_FFFF_FFFFu64.to_le_bytes());
-                    b.code.extend_from_slice(&[0x48, 0x89, 0xFA]);     // mov rdx, rdi
-                    b.code.extend_from_slice(&[0x48, 0x21, 0xCA]);     // and rdx, rcx
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xFA]);
+                    b.code.extend_from_slice(&[0x4C, 0x21, 0xD2]);
                     // Check HeapPayload::ShapeMap discriminant
                     b.code.extend_from_slice(&[0x80, 0xBA]);
                     b.code.extend_from_slice(&(ly.disc_off as i32).to_le_bytes());
@@ -3467,10 +3470,8 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                     b.code.extend_from_slice(&[0x0F, 0x85]);
                     let j1 = b.code.len();
                     b.code.extend_from_slice(&0i32.to_le_bytes());
-                    b.code.extend_from_slice(&[0x48, 0xB9]);
-                    b.code.extend_from_slice(&0x0000_FFFF_FFFF_FFFFu64.to_le_bytes());
                     b.code.extend_from_slice(&[0x48, 0x89, 0xFA]);
-                    b.code.extend_from_slice(&[0x48, 0x21, 0xCA]);
+                    b.code.extend_from_slice(&[0x4C, 0x21, 0xD2]);
                     b.code.extend_from_slice(&[0x80, 0xBA]);
                     b.code.extend_from_slice(&(ly.disc_off as i32).to_le_bytes());
                     b.code.push(ly.vec_disc);
@@ -3520,10 +3521,8 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                     let j2 = b.code.len();
                     b.code.extend_from_slice(&0i32.to_le_bytes());
                     // Mask 48-bit ptr into rdx
-                    b.code.extend_from_slice(&[0x48, 0xB9]);
-                    b.code.extend_from_slice(&0x0000_FFFF_FFFF_FFFFu64.to_le_bytes());
-                    b.code.extend_from_slice(&[0x48, 0x89, 0xFA]);     // mov rdx, rdi
-                    b.code.extend_from_slice(&[0x48, 0x21, 0xCA]);     // and rdx, rcx
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xFA]);
+                    b.code.extend_from_slice(&[0x4C, 0x21, 0xD2]);
                     // Check HeapPayload::Vec discriminant
                     b.code.extend_from_slice(&[0x80, 0xBA]);
                     b.code.extend_from_slice(&(ly.disc_off as i32).to_le_bytes());
@@ -3661,13 +3660,21 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             }
             Op::Inc(dst, sr) | Op::Dec(dst, sr) => {
                 emit_load(&mut b.code, sr, 0);
-                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
+                b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+                b.code.extend_from_slice(&[0x0F, 0x85]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
                 if matches!(op, Op::Inc(..)) {
                     b.code.extend_from_slice(&[0x48, 0x83, 0xC0, 0x01]);
                 } else {
                     b.code.extend_from_slice(&[0x48, 0x83, 0xE8, 0x01]);
                 }
-                emit_box_i48_rax(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
+                b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+                b.code.extend_from_slice(&[0x0F, 0x85]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Add(dst, a, c) | Op::Sub(dst, a, c) => {
@@ -3686,8 +3693,17 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             Op::Lt(d, a, c) | Op::Le(d, a, c) | Op::Gt(d, a, c) | Op::Ge(d, a, c) => {
                 emit_load(&mut b.code, a, 0);
                 emit_load(&mut b.code, c, 1);
-                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
-                emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
+                b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+                b.code.extend_from_slice(&[0x0F, 0x85]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x89, 0xCA, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
+                b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+                b.code.extend_from_slice(&[0x0F, 0x85]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0xC1, 0xE0, 16, 0x48, 0xC1, 0xE1, 16]);
                 b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);
                 let setcc = match op {
                     Op::Lt(..) => 0x9C,

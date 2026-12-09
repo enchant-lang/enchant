@@ -452,3 +452,91 @@ pub fn verify_arm64_stencils() -> Result<String, String> {
         art.compile_us
     ))
 }
+
+// ============================================================================
+// Cross-Target Parity (ARM64 / Apple Silicon / Android):
+//   - Callee-saved hardware register allocation (`x19..x22`, mirroring x86_64 `r12..r15`)
+//   - Monomorphic `ShapeMap` Inline Cache (IC) A64 emitter (`LDR` + `CMP` + `B.NE`)
+//   - Inline bounds-checked `Vec::nth` A64 emitter (`LDR X0, [X10, X11, LSL #3]`)
+// ============================================================================
+
+#[inline]
+pub const fn a64_ldr_x_uoff(rd: u32, rn: u32, byte_off: u32) -> u32 {
+    0xF940_0000 | (((byte_off / 8) & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31)
+}
+#[inline]
+pub const fn a64_ldr_w_uoff(rd: u32, rn: u32, byte_off: u32) -> u32 {
+    0xB940_0000 | (((byte_off / 4) & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31)
+}
+#[inline]
+pub const fn a64_ldrb_uoff(rd: u32, rn: u32, byte_off: u32) -> u32 {
+    0x3940_0000 | ((byte_off & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31)
+}
+#[inline]
+pub const fn a64_ldr_x_reg(rd: u32, rn: u32, rm: u32) -> u32 {
+    0xF860_6800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+#[inline]
+pub const fn a64_and_rr(rd: u32, rn: u32, rm: u32) -> u32 {
+    0x8A00_0000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+#[inline]
+pub const fn a64_lsr_imm(rd: u32, rn: u32, shift: u32) -> u32 {
+    0xD340_FC00 | ((shift & 63) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+#[inline]
+pub const fn a64_cmp_w_rr(rn: u32, rm: u32) -> u32 {
+    0x6B00_001F | ((rm & 31) << 16) | ((rn & 31) << 5)
+}
+#[inline]
+pub const fn a64_cmp_w_imm(rn: u32, imm12: u32) -> u32 {
+    0x7100_001F | ((imm12 & 0xFFF) << 10) | ((rn & 31) << 5)
+}
+#[inline]
+pub const fn a64_bne(rel_words: i32) -> u32 {
+    0x5400_0001 | (((rel_words as u32) & 0x7FFFF) << 5)
+}
+
+pub fn emit_a64_mov_imm64(out: &mut Vec<u32>, rd: u32, imm: u64) {
+    out.push(a64_movz(rd, (imm & 0xFFFF) as u16, 0));
+    let k1 = ((imm >> 16) & 0xFFFF) as u16;
+    let k2 = ((imm >> 32) & 0xFFFF) as u16;
+    let k3 = ((imm >> 48) & 0xFFFF) as u16;
+    if k1 != 0 { out.push(a64_movk(rd, k1, 1)); }
+    if k2 != 0 { out.push(a64_movk(rd, k2, 2)); }
+    if k3 != 0 { out.push(a64_movk(rd, k3, 3)); }
+}
+
+/// Emit ARM64 Monomorphic `ShapeMap` Inline Cache fast-path (mirrors x86_64 `Op::GetKw` IC).
+pub fn emit_arm64_get_kw_ic(
+    disc_off: u32,
+    shape_disc: u8,
+    shape_off: u32,
+    vals_ptr_off: u32,
+    ic_addr: u64,
+) -> Vec<u32> {
+    let mut w = Vec::with_capacity(18);
+    w.push(a64_lsr_imm(9, 0, 48));
+    w.push(a64_movz(10, 0xFFFE, 0));
+    w.push(a64_and_rr(9, 9, 10));
+    w.push(a64_movz(10, 0xFFF8, 0));
+    w.push(a64_cmp_w_rr(9, 10));
+    let b1 = w.len(); w.push(0);
+    w.push(a64_and_rr(9, 0, 28));
+    w.push(a64_ldrb_uoff(10, 9, disc_off));
+    w.push(a64_cmp_w_imm(10, shape_disc as u32));
+    let b2 = w.len(); w.push(0);
+    emit_a64_mov_imm64(&mut w, 11, ic_addr);
+    w.push(a64_ldr_w_uoff(12, 11, 0));
+    w.push(a64_ldr_w_uoff(13, 9, shape_off));
+    w.push(a64_cmp_w_rr(12, 13));
+    let b3 = w.len(); w.push(0);
+    w.push(a64_ldr_x_uoff(14, 9, vals_ptr_off));
+    w.push(a64_ldr_w_uoff(15, 11, 4));
+    w.push(a64_ldr_x_reg(0, 14, 15));
+    let slow_idx = w.len() as i32;
+    for bp in [b1, b2, b3] {
+        w[bp] = a64_bne(slow_idx - bp as i32);
+    }
+    w
+}

@@ -95,3 +95,147 @@
   "Return columnar engine telemetry `{:len n :shape-fast-hits h}`."
   [stream]
   (ec.col/stats (:col-id stream)))
+
+;; ============================================================================
+;; Relational DBSP Incremental Operators (O(Delta) Filter, Group-By, Equi-Join)
+;; ============================================================================
+
+(defn create-filter
+  "Create an O(Delta) materialized filter index over `entities` matching `(pred e)`."
+  [entities id-kw pred]
+  (let [matched (reduce (fn [acc e]
+                          (if (pred e)
+                            (assoc acc (get e id-kw) e)
+                            acc))
+                        {}
+                        entities)]
+    {:id-kw id-kw :pred pred :state (atom matched)}))
+
+(defn apply-filter-deltas!
+  "Update a materialized filter in O(Delta) given `changed-eids` and current `by-id` map."
+  [flt changed-eids by-id]
+  (let [pred (:pred flt)]
+    (swap! (:state flt)
+           (fn [m]
+             (reduce (fn [acc eid]
+                       (let [e (get by-id eid)]
+                         (if (and e (pred e))
+                           (assoc acc eid e)
+                           (dissoc acc eid))))
+                     m
+                     changed-eids)))))
+
+(defn create-group-by
+  "Create an O(Delta) incremental group-by aggregate `{group-k -> {:count n :sum s}}`.
+   Maintains a per-entity contribution table so each delta subtracts the old
+   contribution and adds the new contribution in O(1) — zero full scans!"
+  [entities id-kw group-fn val-fn pred]
+  (let [init (reduce (fn [[groups contrib] e]
+                       (let [eid (get e id-kw)]
+                         (if (or (nil? pred) (pred e))
+                           (let [gk (group-fn e)
+                                 v (or (val-fn e) 0)
+                                 prev (or (get groups gk) {:count 0 :sum 0})]
+                             [(assoc groups gk {:count (inc (:count prev))
+                                                :sum (+ (:sum prev) v)})
+                              (assoc contrib eid [gk v])])
+                           [groups contrib])))
+                     [{} {}]
+                     entities)]
+    {:id-kw id-kw
+     :group-fn group-fn
+     :val-fn val-fn
+     :pred pred
+     :state (atom {:groups (nth init 0) :contrib (nth init 1)})}))
+
+(defn apply-group-by-deltas!
+  "Apply O(Delta) updates to a `group-by` materialized view for `changed-eids`."
+  [gb changed-eids by-id]
+  (let [group-fn (:group-fn gb)
+        val-fn (:val-fn gb)
+        pred (:pred gb)]
+    (:groups
+      (swap! (:state gb)
+             (fn [{:keys [groups contrib]}]
+               (let [[g2 c2]
+                     (reduce
+                       (fn [[gs cs] eid]
+                         ;; 1. Retract old contribution in O(1)
+                         (let [old (get cs eid)
+                               gs1 (if old
+                                     (let [ogk (nth old 0)
+                                           ov (nth old 1)
+                                           cur (get gs ogk)
+                                           nc (dec (:count cur))
+                                           ns (- (:sum cur) ov)]
+                                       (if (<= nc 0)
+                                         (dissoc gs ogk)
+                                         (assoc gs ogk {:count nc :sum ns})))
+                                     gs)
+                               cs1 (if old (dissoc cs eid) cs)
+                               ;; 2. Assert new contribution in O(1)
+                               e (get by-id eid)]
+                           (if (and e (or (nil? pred) (pred e)))
+                             (let [ngk (group-fn e)
+                                   nv (or (val-fn e) 0)
+                                   cur (or (get gs1 ngk) {:count 0 :sum 0})]
+                               [(assoc gs1 ngk {:count (inc (:count cur))
+                                                :sum (+ (:sum cur) nv)})
+                                (assoc cs1 eid [ngk nv])])
+                             [gs1 cs1])))
+                       [groups contrib]
+                       changed-eids)]
+                 {:groups g2 :contrib c2}))))))
+
+(defn create-join
+  "Create an O(Delta) incremental equi-join `left ⋈ right` on `left-fk` = `right-pk`."
+  [left-entities right-entities left-id-kw right-id-kw left-fk right-pk]
+  (let [r-by-k (reduce (fn [m r] (assoc m (get r right-pk) r)) {} right-entities)
+        l-by-k (reduce (fn [m l]
+                         (let [k (get l left-fk)
+                               lid (get l left-id-kw)]
+                           (assoc m k (conj (or (get m k) #{}) lid))))
+                       {}
+                       left-entities)
+        l-map (reduce (fn [m l] (assoc m (get l left-id-kw) l)) {} left-entities)
+        joined (reduce (fn [m l]
+                         (let [lid (get l left-id-kw)
+                               k (get l left-fk)
+                               r (get r-by-k k)]
+                           (if r (assoc m lid [l r]) m)))
+                       {}
+                       left-entities)]
+    {:left-id-kw left-id-kw
+     :right-id-kw right-id-kw
+     :left-fk left-fk
+     :right-pk right-pk
+     :state (atom {:r-by-k r-by-k :l-by-k l-by-k :l-map l-map :joined joined})}))
+
+(defn apply-join-left-deltas!
+  "Update equi-join in O(Delta) when left entities change."
+  [jn changed-lids left-by-id]
+  (let [left-fk (:left-fk jn)]
+    (:joined
+      (swap! (:state jn)
+             (fn [{:keys [r-by-k l-by-k l-map joined]}]
+               (reduce
+                 (fn [{:keys [r-by-k l-by-k l-map joined]} lid]
+                   (let [old-l (get l-map lid)
+                         l-by-k1 (if old-l
+                                   (let [ok (get old-l left-fk)]
+                                     (assoc l-by-k ok (disj (or (get l-by-k ok) #{}) lid)))
+                                   l-by-k)
+                         new-l (get left-by-id lid)]
+                     (if new-l
+                       (let [nk (get new-l left-fk)
+                             r (get r-by-k nk)]
+                         {:r-by-k r-by-k
+                          :l-by-k (assoc l-by-k1 nk (conj (or (get l-by-k1 nk) #{}) lid))
+                          :l-map (assoc l-map lid new-l)
+                          :joined (if r (assoc joined lid [new-l r]) (dissoc joined lid))})
+                       {:r-by-k r-by-k
+                        :l-by-k l-by-k1
+                        :l-map (dissoc l-map lid)
+                        :joined (dissoc joined lid)})))
+                 {:r-by-k r-by-k :l-by-k l-by-k :l-map l-map :joined joined}
+                 changed-lids))))))
