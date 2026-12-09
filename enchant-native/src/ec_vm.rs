@@ -765,7 +765,8 @@ impl<'a> BcCompiler<'a> {
                     return self.emit_binary(args, dst, Op::Sub);
                 }
                 // Zero-overhead inline register loop fusion for higher-order combinators!
-                comb @ ("mapv" | "filterv" | "keep" | "every?" | "some") if args.len() == 2 => {
+                comb @ ("mapv" | "filterv" | "keep" | "every?" | "some")
+                    if args.len() == 2 && try_parse_inline_lambda(&args[0], 1).is_some() => {
                     if let Some((params, body)) = try_parse_inline_lambda(&args[0], 1) {
                         let saved = self.next_reg;
                         let r_coll = self.alloc_reg();
@@ -865,7 +866,7 @@ impl<'a> BcCompiler<'a> {
                         return Ok(());
                     }
                 }
-                "reduce" if args.len() == 3 => {
+                "reduce" if args.len() == 3 && try_parse_inline_lambda(&args[0], 2).is_some() => {
                     if let Some((params, body)) = try_parse_inline_lambda(&args[0], 2) {
                         let saved = self.next_reg;
                         let r_acc = self.alloc_reg();

@@ -28,8 +28,10 @@
   to stable app principals. Claims never carry roles. A custom verifier can
   replace the header adapter while preserving the normalized return interface.
   peer-uid is injectable by the trusted host for socket integration tests only."
- [{:keys [provider trusted-uids subjects application server-port peer-uid verify machine-addresses]
-   :or {provider :station peer-uid socket-uid trusted-uids #{}}}]
+ [{:keys [provider trusted-uids subjects application server-port peer-uid verify machine-addresses]}]
+ (let [provider (or provider :station)
+       peer-uid (or peer-uid socket-uid)
+       trusted-uids (or trusted-uids #{})]
  (when-not (and (string? application) (map? subjects)
                 (or verify (contains? ADAPTERS provider)))
   (throw (ex-info "Invalid identity adapter configuration" {:kind :auth/invalid-ingress})))
@@ -58,7 +60,7 @@
           facts (when external (claims {:verified-claims external}))
           subject (second (first facts))]
      (when subject {:subject subject :application application :kind :person :provider provider}))
-    (catch _ nil)))))
+    (catch _ nil))))))
 (defn authenticated
  "Install verified context around the existing host request handler. Unknown
   identity is refused; no anonymous or service-identity fallback is performed."
@@ -82,9 +84,12 @@
  "Station host integration. Mesh claims become a canonical station account
   before the app's provider-neutral account-to-principal mapping is consulted.
   Provider selection, mappings and trust data are re-read on every request."
- [{:keys [settings-file application server-port principal trusted-uids peer-uid machine-addresses-fn]
-   :or {settings-file "/etc/workstation-endpoints.json" trusted-uids #{0} peer-uid socket-uid
-        principal (fn [account _] account) machine-addresses-fn machine-addresses}}]
+ [{:keys [settings-file application server-port principal trusted-uids peer-uid machine-addresses-fn]}]
+ (let [settings-file (or settings-file "/etc/workstation-endpoints.json")
+       trusted-uids (or trusted-uids #{0})
+       peer-uid (or peer-uid socket-uid)
+       principal (or principal (fn [account _] account))
+       machine-addresses-fn (or machine-addresses-fn machine-addresses)]
  (fn [request]
   (try
    (when (contains? trusted-uids (peer-uid request server-port))
@@ -105,4 +110,4 @@
                                   :trusted-uids trusted-uids :subjects subjects
                                   :machine-addresses machine :peer-uid peer-uid})]
      (authenticate request)))
-   (catch _ nil))))
+   (catch _ nil)))))
