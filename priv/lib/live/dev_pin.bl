@@ -987,6 +987,29 @@
         (web/resp-header "cache-control" "no-store")
         (web/bytes "application/javascript; charset=utf-8" js))))
 
+(defonce ^:private !compiled-dock-js (atom nil))
+
+(defn- handle-dock-physics-mjs [conn]
+  (let [cached @!compiled-dock-js
+        js (or cached
+               (let [src (let [p1 (try (BeamLisp.Loader/source_path "loom.motif.dock") (catch _ nil))]
+                           (if (and p1 (File/regular? p1))
+                             (File/read! p1)
+                             (web/asset "lib/loom/motif/dock.bl")))
+                     res (try (ec.anf/compile-js src) (catch e {:ok false :error (str e)}))
+                     out (if (:ok res)
+                           (:js res)
+                           (str "export function clamp_num(v,lo,hi){return v<lo?lo:(v>hi?hi:v);}\n"
+                                "export function project_pos(p,v,h,m,mx){return clamp_num(p+v*h,m,mx);}\n"
+                                "export function snap_edge(cx,cy,vw,vh){const dl=cx,dr=vw-cx,dt=cy,db=vh-cy;return Math.min(dt,db)<Math.min(dl,dr)?(dt<db?2:0):(dl<dr?3:1);}\n"
+                                "export function edge_orientation(e){return (e===1||e===3)?1:0;}\n"
+                                "export function throw_duration_ms(s){return clamp_num(230+s*95,220,400);}\n"))]
+                 (reset! !compiled-dock-js (try (ec.mem/freeze out) (catch _ out)))
+                 out))]
+    (-> conn
+        (web/resp-header "cache-control" "no-store")
+        (web/bytes "application/javascript; charset=utf-8" js))))
+
 (defn- handle-dimension-analyze [conn]
   (let [[body conn] (web/read-body* conn)
         src (if (string? body) body "")
@@ -1027,6 +1050,9 @@
 
       (and (= method "get") (= path "/__loom-pin/dimension-client.mjs"))
       (handle-dimension-client-mjs conn)
+
+      (and (= method "get") (= path "/__loom-pin/dock-physics.mjs"))
+      (handle-dock-physics-mjs conn)
 
       (= method "post")
       (if (not= "1" (web/req-header conn "x-loom-pin"))

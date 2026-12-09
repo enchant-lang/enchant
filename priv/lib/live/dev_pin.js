@@ -43,6 +43,12 @@
     dimSource: '(ns live.probe)\n(defn square-sum [a b]\n  (+ (* a a) (* b b)))',
     dimAnalysis: null,
     dimAnalyzing: false,
+    dockPhysicsMod: null,
+    dockEdge: 'bottom', // 'bottom' | 'right' | 'top' | 'left'
+    dockRatio: 0.95,    // normalized position along snapped edge (0..1)
+    dockDragPos: null,  // { left, top } while dragging
+    dockDragging: false,
+    dockSnapMs: 280,
     replyDrafts: {}, // thread_id -> string
     toastTimer: null
   };
@@ -491,6 +497,113 @@
       render();
     }
   };
+
+  const DOCK_STORAGE_KEY = 'loom_pin_dock_v1';
+  const EDGE_NAMES = ['bottom', 'right', 'top', 'left'];
+  const DOCK_MARGIN = 16;
+
+  const loadSavedDock = () => {
+    try {
+      const raw = localStorage.getItem(DOCK_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && EDGE_NAMES.includes(parsed.edge)) {
+        state.dockEdge = parsed.edge;
+        if (typeof parsed.ratio === 'number' && Number.isFinite(parsed.ratio)) {
+          state.dockRatio = Math.max(0.02, Math.min(0.98, parsed.ratio));
+        }
+      }
+    } catch (_) {}
+  };
+  loadSavedDock();
+
+  const saveDock = () => {
+    try {
+      localStorage.setItem(DOCK_STORAGE_KEY, JSON.stringify({
+        edge: state.dockEdge,
+        ratio: state.dockRatio
+      }));
+    } catch (_) {}
+  };
+
+  // Load Enchant-compiled loom.motif.dock physics ES module asynchronously
+  import('/__loom-pin/dock-physics.mjs').then((m) => { state.dockPhysicsMod = m; }).catch(() => {});
+
+  const dockPhysics = () => {
+    const m = state.dockPhysicsMod;
+    if (m && m.snap_edge && m.project_pos) return m;
+    const clamp_num = (v, lo, hi) => (v < lo ? lo : (v > hi ? hi : v));
+    return {
+      clamp_num,
+      project_pos: (pos, vel, h, lo, hi) => clamp_num(pos + vel * h, lo, hi),
+      snap_edge: (cx, cy, vw, vh) => {
+        const dl = cx, dr = vw - cx, dt = cy, db = vh - cy;
+        return Math.min(dt, db) < Math.min(dl, dr) ? (dt < db ? 2 : 0) : (dl < dr ? 3 : 1);
+      },
+      edge_orientation: (e) => (e === 1 || e === 3 ? 1 : 0),
+      throw_duration_ms: (s) => clamp_num(230 + s * 95, 220, 400)
+    };
+  };
+
+  const computeDockStyle = (dockW, dockH) => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (state.dockDragPos) {
+      return { left: state.dockDragPos.left, top: state.dockDragPos.top };
+    }
+    const maxL = Math.max(DOCK_MARGIN, vw - dockW - DOCK_MARGIN);
+    const maxT = Math.max(DOCK_MARGIN, vh - dockH - DOCK_MARGIN);
+    const spanX = Math.max(0, maxL - DOCK_MARGIN);
+    const spanY = Math.max(0, maxT - DOCK_MARGIN);
+    switch (state.dockEdge) {
+      case 'top':    return { left: DOCK_MARGIN + spanX * state.dockRatio, top: DOCK_MARGIN };
+      case 'left':   return { left: DOCK_MARGIN, top: DOCK_MARGIN + spanY * state.dockRatio };
+      case 'right':  return { left: maxL, top: DOCK_MARGIN + spanY * state.dockRatio };
+      default:       return { left: DOCK_MARGIN + spanX * state.dockRatio, top: maxT };
+    }
+  };
+
+  const positionDockAndPanel = () => {
+    const dockEl = root.querySelector('.lp-dock');
+    if (!dockEl) return;
+    const rect = dockEl.getBoundingClientRect();
+    const w = rect.width || 116;
+    const h = rect.height || 40;
+    const pos = computeDockStyle(w, h);
+    dockEl.style.left = `${Math.round(pos.left)}px`;
+    dockEl.style.top = `${Math.round(pos.top)}px`;
+    dockEl.style.setProperty('--lp-snap-ms', `${Math.round(state.dockSnapMs)}ms`);
+
+    const panelEl = root.querySelector('.lp-panel');
+    if (panelEl) {
+      panelEl.style.left = 'auto';
+      panelEl.style.right = 'auto';
+      panelEl.style.top = 'auto';
+      panelEl.style.bottom = 'auto';
+      const gap = 12;
+      if (state.dockEdge === 'top') {
+        panelEl.style.top = `${Math.round(pos.top + h + gap)}px`;
+        panelEl.style.right = state.dockRatio > 0.5 ? '20px' : 'auto';
+        panelEl.style.left = state.dockRatio <= 0.5 ? '20px' : 'auto';
+      } else if (state.dockEdge === 'left') {
+        panelEl.style.left = `${Math.round(pos.left + w + gap)}px`;
+        panelEl.style.bottom = state.dockRatio > 0.5 ? '20px' : 'auto';
+        panelEl.style.top = state.dockRatio <= 0.5 ? '20px' : 'auto';
+      } else if (state.dockEdge === 'right') {
+        panelEl.style.right = `${Math.round(window.innerWidth - pos.left + gap)}px`;
+        panelEl.style.bottom = state.dockRatio > 0.5 ? '20px' : 'auto';
+        panelEl.style.top = state.dockRatio <= 0.5 ? '20px' : 'auto';
+      } else {
+        panelEl.style.bottom = `${Math.round(window.innerHeight - pos.top + gap)}px`;
+        panelEl.style.right = state.dockRatio > 0.5 ? '20px' : 'auto';
+        panelEl.style.left = state.dockRatio <= 0.5 ? '20px' : 'auto';
+      }
+    }
+  };
+
+  window.addEventListener('resize', () => {
+    if (!state.dockDragging) positionDockAndPanel();
+  });
 
   const loadDimension = async () => {
     state.dimensionLoading = true;
@@ -1118,22 +1231,41 @@
 
         root.innerHTML = `
       ${panelHtml}
-      <div class="lp-dock" role="toolbar" aria-label="Loom Pin Toolbar">
-        <button type="button" class="lp-dock-btn ${state.picking ? 'picking' : 'primary'}" data-act="pick">
-          <span>${state.picking ? '◎ Picking…' : '📍 Pin'}</span>
-          <span class="lp-kbd">⌥P</span>
+      <div class="lp-dock ${state.dockDragging ? 'dragging' : 'snapping'}"
+           data-part="floating-dock"
+           data-edge="${state.dockEdge}"
+           data-orientation="${(state.dockEdge === 'left' || state.dockEdge === 'right') ? 'vertical' : 'horizontal'}"
+           role="toolbar"
+           aria-label="Loom Pin Toolbar">
+        <div class="lp-handle" data-part="dock-handle" data-act="drag-handle" title="Drag or flick to throw to any edge" aria-label="Move toolbar">
+          <svg viewBox="0 0 12 16" width="10" height="14" fill="currentColor" aria-hidden="true">
+            <circle cx="3.5" cy="3" r="1.3"/><circle cx="8.5" cy="3" r="1.3"/>
+            <circle cx="3.5" cy="8" r="1.3"/><circle cx="8.5" cy="8" r="1.3"/>
+            <circle cx="3.5" cy="13" r="1.3"/><circle cx="8.5" cy="13" r="1.3"/>
+          </svg>
+        </div>
+        <button type="button" class="lp-dock-btn icon-only ${state.picking ? 'picking' : 'primary'}" data-act="pick" title="${state.picking ? 'Picking element… (Esc to cancel)' : 'Pin element (Alt+P)'}" aria-label="Pin">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>
+          </svg>
         </button>
         ${batchCount > 0 ? `
-          <button type="button" class="lp-dock-btn" data-act="toggle-batch">
-            <span>Batch</span>
-            <span class="lp-count-badge">${batchCount}</span>
+          <button type="button" class="lp-dock-btn icon-only" data-act="toggle-batch" title="Batch queue (${batchCount})" aria-label="Batch">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>
+            </svg>
+            <span class="lp-dot-badge">${batchCount}</span>
           </button>` : ''}
-        <button type="button" class="lp-dock-btn" data-act="toggle-dimension" title="Enchant Dimension: ANF + JS Compiler + Primitives">
-          <span>✦ Dimension</span>
+        <button type="button" class="lp-dock-btn icon-only" data-act="toggle-dimension" title="Enchant Dimension (ANF + JS Compiler)" aria-label="Dimension">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z"/>
+          </svg>
         </button>
-        <button type="button" class="lp-dock-btn" data-act="toggle-history" title="Past requests & live status (Alt+H)">
-          <span>History</span>
-          ${activeHistCount > 0 ? `<span class="lp-count-badge" style="background:rgba(155,193,255,0.28);color:#eaf0f5;">${activeHistCount}</span>` : ''}
+        <button type="button" class="lp-dock-btn icon-only" data-act="toggle-history" title="History & live status (Alt+H)" aria-label="History">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>
+          </svg>
+          ${activeHistCount > 0 ? `<span class="lp-dot-badge" style="background:var(--lp-accent);color:#06231e;">${activeHistCount}</span>` : ''}
         </button>
       </div>
     `;
@@ -1219,6 +1351,99 @@
       }
     });
     onAct('refresh-dimension', () => loadDimension());
+
+    // Apply current edge/position immediately after render
+    positionDockAndPanel();
+
+    // Force-responsive drag & throw via Enchant-compiled loom.motif.dock physics
+    const handleEl = root.querySelector('[data-act="drag-handle"]');
+    const dockEl = root.querySelector('.lp-dock');
+    if (handleEl && dockEl) {
+      handleEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = dockEl.getBoundingClientRect();
+        const offX = e.clientX - rect.left;
+        const offY = e.clientY - rect.top;
+        let lastX = e.clientX, lastY = e.clientY, lastT = performance.now();
+        let vx = 0, vy = 0;
+
+        state.dockDragging = true;
+        state.dockDragPos = { left: rect.left, top: rect.top };
+        dockEl.classList.remove('snapping');
+        dockEl.classList.add('dragging');
+        handleEl.setPointerCapture(e.pointerId);
+
+        const onMove = (ev) => {
+          const now = performance.now();
+          const dt = Math.max(1, now - lastT);
+          const ivx = (ev.clientX - lastX) / dt;
+          const ivy = (ev.clientY - lastY) / dt;
+          // Smooth exponential moving average for responsive throw feel
+          vx = vx * 0.55 + ivx * 0.45;
+          vy = vy * 0.55 + ivy * 0.45;
+          lastX = ev.clientX; lastY = ev.clientY; lastT = now;
+
+          const maxL = Math.max(DOCK_MARGIN, window.innerWidth - rect.width - DOCK_MARGIN);
+          const maxT = Math.max(DOCK_MARGIN, window.innerHeight - rect.height - DOCK_MARGIN);
+          const nl = Math.max(4, Math.min(maxL + DOCK_MARGIN - 4, ev.clientX - offX));
+          const nt = Math.max(4, Math.min(maxT + DOCK_MARGIN - 4, ev.clientY - offY));
+          state.dockDragPos = { left: nl, top: nt };
+          dockEl.style.left = `${Math.round(nl)}px`;
+          dockEl.style.top = `${Math.round(nt)}px`;
+        };
+
+        const onUp = (ev) => {
+          handleEl.removeEventListener('pointermove', onMove);
+          handleEl.removeEventListener('pointerup', onUp);
+          handleEl.removeEventListener('pointercancel', onUp);
+          try { handleEl.releasePointerCapture(ev.pointerId); } catch (_) {}
+
+          const phys = dockPhysics();
+          const vw = window.innerWidth;
+          const vh = window.innerHeight;
+          const cur = state.dockDragPos || { left: rect.left, top: rect.top };
+          const curW = rect.width || 116;
+          const curH = rect.height || 40;
+          // If pointer stopped >90ms before release, zero out throw velocity
+          if (performance.now() - lastT > 90) { vx = 0; vy = 0; }
+          const speed = Math.hypot(vx, vy);
+          const horizon = speed > 0.35 ? 210 : 120;
+          const projL = phys.project_pos(cur.left, vx, horizon, DOCK_MARGIN, Math.max(DOCK_MARGIN, vw - curW - DOCK_MARGIN));
+          const projT = phys.project_pos(cur.top, vy, horizon, DOCK_MARGIN, Math.max(DOCK_MARGIN, vh - curH - DOCK_MARGIN));
+          const cx = projL + curW * 0.5;
+          const cy = projT + curH * 0.5;
+          const edgeIdx = phys.snap_edge(cx, cy, vw, vh);
+          const nextEdge = EDGE_NAMES[edgeIdx] || 'bottom';
+          const isVert = phys.edge_orientation(edgeIdx) === 1;
+
+          state.dockEdge = nextEdge;
+          state.dockSnapMs = phys.throw_duration_ms(speed);
+          // Store normalized ratio along the target edge
+          if (isVert) {
+            const spanY = Math.max(1, vh - curH - DOCK_MARGIN * 2);
+            state.dockRatio = Math.max(0.02, Math.min(0.98, (projT - DOCK_MARGIN) / spanY));
+          } else {
+            const spanX = Math.max(1, vw - curW - DOCK_MARGIN * 2);
+            state.dockRatio = Math.max(0.02, Math.min(0.98, (projL - DOCK_MARGIN) / spanX));
+          }
+
+          state.dockDragging = false;
+          state.dockDragPos = null;
+          saveDock();
+          dockEl.classList.remove('dragging');
+          dockEl.classList.add('snapping');
+          dockEl.setAttribute('data-edge', nextEdge);
+          dockEl.setAttribute('data-orientation', isVert ? 'vertical' : 'horizontal');
+          positionDockAndPanel();
+        };
+
+        handleEl.addEventListener('pointermove', onMove);
+        handleEl.addEventListener('pointerup', onUp);
+        handleEl.addEventListener('pointercancel', onUp);
+      });
+    }
     onAct('run-dim-analyze', () => analyzeDimensionSource());
         onAct('pick', () => {
       state.picking = !state.picking;

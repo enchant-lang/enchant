@@ -694,3 +694,98 @@
   outline: none;
 }
 .lp-reply-input:focus { border-color: var(--lp-accent); }
+
+
+/* ============================================================================
+   loom.motif.dock — Compact Icon-Only Pill + Hover Handle + Magnetic Edges
+   ============================================================================ */
+.lp-dock {
+  gap: 3px;
+  padding: 4px;
+  right: auto;
+  bottom: auto;
+  touch-action: none;
+  will-change: left, top, transform;
+}
+.lp-dock[data-orientation="vertical"] {
+  flex-direction: column;
+}
+.lp-dock.dragging {
+  transition: none !important;
+  transform: scale(1.05);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), 0 0 0 1.5px rgba(110, 225, 204, 0.65);
+  cursor: grabbing;
+}
+.lp-dock.snapping {
+  transition: left var(--lp-snap-ms, 280ms) cubic-bezier(.18, .92, .26, 1.04),
+              top var(--lp-snap-ms, 280ms) cubic-bezier(.18, .92, .26, 1.04),
+              transform 180ms cubic-bezier(.22, 1, .36, 1),
+              border-color 160ms ease;
+}
+.lp-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0;
+  height: 28px;
+  opacity: 0;
+  overflow: hidden;
+  color: var(--lp-muted);
+  cursor: grab;
+  border-radius: 999px;
+  transition: width 160ms cubic-bezier(.22, 1, .36, 1),
+              height 160ms cubic-bezier(.22, 1, .36, 1),
+              opacity 140ms ease,
+              color 120ms ease,
+              background 120ms ease;
+}
+.lp-dock:hover .lp-handle,
+.lp-dock.dragging .lp-handle {
+  width: 20px;
+  opacity: 0.78;
+}
+.lp-dock[data-orientation="vertical"] .lp-handle {
+  width: 28px;
+  height: 0;
+}
+.lp-dock[data-orientation="vertical"]:hover .lp-handle,
+.lp-dock[data-orientation="vertical"].dragging .lp-handle {
+  width: 28px;
+  height: 18px;
+  opacity: 0.78;
+}
+.lp-handle:hover {
+  color: var(--lp-text);
+  background: rgba(255, 255, 255, 0.08);
+}
+.lp-dock.dragging .lp-handle {
+  cursor: grabbing;
+  color: var(--lp-accent);
+}
+.lp-dock-btn.icon-only {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+}
+.lp-dock-btn.icon-only svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+.lp-dock-btn.icon-only .lp-dot-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  font: 700 9.5px/14px var(--lp-mono);
+  text-align: center;
+  background: var(--lp-amber);
+  color: #1a1207;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+}
