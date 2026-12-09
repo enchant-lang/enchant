@@ -487,7 +487,7 @@
       const res = await fetch('/__loom-pin/history', { headers: { 'Accept': 'application/json' } });
       const data = await res.json();
       if (res.ok && data.ok && Array.isArray(data.items)) {
-        state.history = data.items;
+        state.history = (data.items || []).filter(Boolean);
       }
       return data;
     } catch (_) {
@@ -992,7 +992,7 @@
     };
     const ownerMode = cfg.role !== 'reporter';
     const batchCount = state.batch.length;
-    const activeHistCount = state.history.filter((h) => h.status !== 'done').length;
+    const activeHistCount = (state.history || []).filter((h) => h && h.status !== 'done').length;
 
     let panelHtml = '';
     if (state.panel === 'compose') {
@@ -1132,7 +1132,7 @@
           <div class="lp-body">
             ${state.history.length === 0
               ? `<div style="color:var(--lp-muted);font-size:12.5px;padding:12px 0;">${state.historyLoading ? 'Loading request history…' : 'No requests sent on this project yet.'}</div>`
-              : state.history.map((item) => {
+              : (state.history || []).filter(Boolean).map((item) => {
                   const tid = item.thread_id;
                   const draft = state.replyDrafts[tid] || '';
                   return `
@@ -1235,6 +1235,7 @@
            data-part="floating-dock"
            data-edge="${state.dockEdge}"
            data-orientation="${(state.dockEdge === 'left' || state.dockEdge === 'right') ? 'vertical' : 'horizontal'}"
+           data-handle-side="${state.dockRatio >= 0.5 ? 'end' : 'start'}"
            role="toolbar"
            aria-label="Loom Pin Toolbar">
         <div class="lp-handle" data-part="dock-handle" data-act="drag-handle" title="Drag or flick to throw to any edge" aria-label="Move toolbar">
@@ -1436,6 +1437,7 @@
           dockEl.classList.add('snapping');
           dockEl.setAttribute('data-edge', nextEdge);
           dockEl.setAttribute('data-orientation', isVert ? 'vertical' : 'horizontal');
+          dockEl.setAttribute('data-handle-side', state.dockRatio >= 0.5 ? 'end' : 'start');
           positionDockAndPanel();
         };
 
