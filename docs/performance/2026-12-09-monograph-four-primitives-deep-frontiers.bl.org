@@ -1,0 +1,42 @@
+#+TITLE: Monograph: Four Irreducible Primitives & The Deep Frontiers of Enchant (1, 2, 4.5, 5)
+#+DATE: 2026-12-09
+#+AUTHOR: Enchant Native Runtime Team
+#+TAGS: monograph primitives architecture wire-crdt multiverse polyglot-mmap self-evolving dev-pin
+
+* 1. The Four Irreducible Primitives & Narratives
+
+Every performance and architectural leap across Enchant's New Dimension collapses into *four irreducible primitives*, each carrying a distinct engineering narrative:
+
+| Cluster | Core Primitive | Productized Modules | The Narrative |
+| :--- | :--- | :--- | :--- |
+| *I. Zero-Cost Immutability* | =TAG_IMMORTAL= + =TAG_ARENA= + =ShapeMap= | =value.rs=, =arena_ec.rs=, =live.frozen= | /"Stop paying for safety."/ Immutable data shares across threads, requests, and worlds with *0 atomic RC and 0 copies*. |
+| *II. Algebraic Change (=Δ=)* | Signed Z-Sets (=+Δ / -Δ=) + Static =:read-set= | =datom.dbsp=, =datom.multiverse=, =live.multiverse=, =live.dimension= | /"Work proportional to what changed, never how big the world is."/ Queries, views, and time itself become =O(Δ)=. |
+| *III. Runtime-Specialized Silicon* | Shape-Direct SoA + Parallel AVX2/ARM64 + =mmap= Slabs | =columnar_ec.rs=, =query_jit_ec.rs=, =slab_ec.rs=, =datom.columnar=, =datom.slab= | /"High-level code beats ahead-of-time systems code when the runtime sees the live data."/ (*2.08 ms* vs AOT =rustc -O= *7.94 ms* on 1M rows = *3.81× faster*). |
+| *IV. Homoiconic Self-Awareness* | In-Process ANF-TriHybrid + =REDEF_EPOCH= + Wire Views | =ec.anf/analyze-source=, =live.self-evolving=, =live.wire-patch=, =live.dev-pin= | /"The compiler never leaves the building."/ The running app understands its own code, wire protocol, and architectural invariants. |
+
+* 2. Deep Frontier Implementations (Productized Across the Ecosystem)
+
+** 2.1 Frontier 1 Deep: Bi-Directional Offline Slot CRDTs (=live.wire-patch=)
+- *Decoded Reverse Wire Path:* =decode-slot-patches= reverses escaped =S|eid|hole|val= / =R|eid= frames back into canonical Datom deltas =[[eid attr val added?] ...]=, verified bit-exact with pipes, newlines, and backslashes.
+- *Offline Slot CRDT Merge:* =merge-offline-slot-crdt= performs attribute-level LWW merging of offline client slot edits against concurrent server deltas, preserving disjoint =(eid, attr)= edits automatically without a client-side framework.
+
+** 2.2 Frontier 2 Deep: Temporal Diffing & Speculative UI Optimism (=datom.multiverse=)
+- *Visual =git blame= for Live State (=temporal-diff=):* Computes the exact net algebraic diff between any two historical transactions =tx-a= and =tx-b= in =O(|tx-b - tx-a| * Δ)=, emitting ={:eid :attr :before :after :kind}= records so live apps can superimpose past and present states directly on screen.
+- *Speculative Optimism with Instant Rollback (=speculative-commit!=):* Runs any UI action inside a 20 µs zero-copy =fork-branch= overlay, validates it with =(validator-fn branch)=, and either commits atomically or discards in =O(1)= with zero broken intermediate state.
+
+** 2.3 Frontier 4.5 Deep: Polyglot Zero-Copy Readers & Blue/Green Handoff (=datom.slab=)
+- *Polyglot =/dev/shm= Δ-Ring Readers:* Because =ECDRNG01= is a 64-byte header + 32-byte =#[repr(C)]= slots with deterministic 64-bit FNV-1a hashes, external languages attach without HTTP, sockets, or JSON. Verified with a pure stdlib Python 3 reader (=bench/frontiers_1_to_5/polyglot_python_ring_reader.py=): *100 live Enchant deltas read in 113.3 µs with 0 sockets and 0 JSON*.
+- *Live =datom.conn= → =/dev/shm= Bridge:* =datom.slab/attach-conn-ring!= and =publish-tx-report!= stream live Datom commits directly into shared memory.
+- *Zero-Downtime Crash-Proof Handoff:* =checkpoint-columnar!= / =handoff-attach= checkpoint a live =ColumnarStore= to =/dev/shm/ec-handoff-<app>.slab= so an upgraded binary attaches in *~34 µs* without reloading from disk.
+
+** 2.4 Frontier 5 Deep: Executable Architecture, Shadow Canaries & Dev Pin (=live.self-evolving= + =live.dev-pin=)
+- *Executable Architectural Invariants (=add-invariant!=, =check-invariants=):* Continuously enforces structural rules such as =:all-pure= or =:forbid-callees= (e.g., blocking =spit= / =sh= inside =app.views=) in microseconds on every live edit.
+- *Self-Healing Shadow Canaries (=shadow-canary-reload!=):* Combines Frontier 5 + Frontier 2: gates candidate source on invariants + ANF drift, then runs a canary check inside a zero-copy =datom.multiverse= shadow branch — committing only if both pass, leaving live reality untouched on failure.
+- *Ecosystem-Wide Dev Pin Integration (=live.dev-pin=):* Every Enchant Live app automatically exposes =GET /__loom-pin/dimension= (via =register-dimension-graph!=) surfacing live =TAG_IMMORTAL=, in-process ANF, mounted modules, views, and architectural invariant counts.
+
+* 3. Verification Summary
+
+- =enchant-native check=: *6/6 files OK | 133 defs | 8,703 ANF nodes | 0 errors | 2.2 ms | VmHWM=5.77 MB*.
+- =bench/frontiers_1_to_5/test_deep_frontiers.bl=: *12/12 assertions PASS*.
+- =bench/frontiers_1_to_5/polyglot_python_ring_reader.py=: *100 live Enchant deltas read in 113.3 µs (0 sockets, 0 JSON)*.
+- =bench/frontiers_1_to_5/bench_1m_parallel_avx2.bl=: *1,000,000 rows in 2.0825 ms vs AOT =rustc -O= 7.9403 ms (3.81× faster)*.

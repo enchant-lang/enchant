@@ -213,3 +213,66 @@
   [branch]
   (reset! (:branch/state branch) {:overlay {} :deltas [] :active? false})
   true)
+
+;; ---------------------------------------------------------------------------
+;; Frontier 2 Deep: Temporal Diffing, Speculative Optimism & Audit Replay
+;; ---------------------------------------------------------------------------
+
+(defn temporal-diff
+  "Visual `git blame` for live state: compute the exact net algebraic diff
+   between any two historical transactions `tx-a` and `tx-b` in O(|tx-b - tx-a| * Δ).
+   Returns `[{:eid e :attr a :before v0 :after v1 :kind :changed|:added|:retracted} ...]`."
+  [world tx-a tx-b]
+  (let [st @(:world/state world)
+        hist (:history st)
+        max-tx (count hist)
+        lo (max 0 (min tx-a tx-b))
+        hi (min max-tx (max tx-a tx-b))
+        ;; Walk [lo .. hi) recording first `:before` from :inv and last `:after` from :fwd
+        changes
+        (loop [t lo acc {}]
+          (if (>= t hi)
+            acc
+            (let [tx-rec (nth hist t)
+                  fwd (:fwd tx-rec)
+                  inv (:inv tx-rec)
+                  nf (count fwd)
+                  next-acc
+                  (loop [i 0 m acc]
+                    (if (>= i nf)
+                      m
+                      (let [fd (nth fwd i)
+                            id (when (< i (count inv)) (nth inv i))
+                            k [(nth fd 0) (nth fd 1)]
+                            after-v (if (nth fd 3) (nth fd 2) nil)
+                            before-v (if (and id (nth id 3)) (nth id 2) nil)
+                            prev (get m k)]
+                        (if prev
+                          (recur (+ i 1) (assoc m k (assoc prev :after after-v)))
+                          (recur (+ i 1) (assoc m k {:eid (nth fd 0)
+                                                     :attr (nth fd 1)
+                                                     :before before-v
+                                                     :after after-v}))))))]
+              (recur (+ t 1) next-acc))))]
+    (loop [vs (vec (vals changes)) i 0 out []]
+      (if (>= i (count vs))
+        out
+        (let [c (nth vs i)
+              b (:before c)
+              a (:after c)]
+          (if (= b a)
+            (recur vs (+ i 1) out)
+            (let [kind (cond (nil? b) :added (nil? a) :retracted :else :changed)]
+              (recur vs (+ i 1) (conj out (assoc c :kind kind))))))))))
+
+(defn speculative-commit!
+  "Speculative UI Optimism with Instant Rollback: validate `branch` via
+   `(validator-fn branch)` (returning `{:ok? bool :reason ...}`). Commits
+   atomically iff `:ok? true`; otherwise discards in O(1) leaving `world` untouched."
+  [world branch validator-fn]
+  (let [check (validator-fn branch)]
+    (if (:ok? check)
+      (assoc (commit-branch! world branch) :committed? true)
+      (do
+        (discard-branch! branch)
+        {:committed? false :reason (:reason check)}))))

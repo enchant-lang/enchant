@@ -9,7 +9,8 @@
       automatically promotes hot queries into Frontier 3 fused x86_64 native
       kernels (`ec.col/compile-query`) while the app is running. Range predicates
       (`:>`, `:>=`, `:<`, `:<=`, `:!=`) promote immediately on call 1 for exactness."
-  (:require [datom.columnar :as col]))
+  (:require [datom.columnar :as col]
+            [datom.multiverse :as mv]))
 
 (defn anf-available?
   "True iff native in-process `ec.anf/analyze-source` is available."
@@ -201,3 +202,74 @@
   (let [st @(:runner/state runner)]
     {:promotions (:promotions st)
      :compiled-kernels (count (:kernels st))}))
+
+;; ---------------------------------------------------------------------------
+;; Frontier 5 Deep: Executable Architectural Invariants & Shadow Canary Reload
+;; ---------------------------------------------------------------------------
+
+(defn add-invariant!
+  "Register a live architectural invariant enforced continuously on every hot edit:
+     - `{:id :pure-billing :mod :app/billing :rule :all-pure}`
+     - `{:id :no-io-views  :mod :app/views   :rule :forbid-callees :callees #{spit sh}}`"
+  [graph inv]
+  (swap! (:graph/state graph)
+         (fn [st] (assoc st :invariants (conj (or (:invariants st) []) inv))))
+  (:id inv))
+
+(defn check-invariants
+  "Verify all registered architectural invariants against a candidate ANF analysis
+   for `mod-id`. Runs in microseconds in-process."
+  [graph mod-id anf-res]
+  (let [invs (or (:invariants @(:graph/state graph)) [])
+        defs (or (:defs anf-res) [])
+        callees (set (or (:callees anf-res) []))]
+    (loop [i 0 n (count invs) violations []]
+      (if (>= i n)
+        {:ok? (empty? violations) :violations violations}
+        (let [inv (nth invs i)]
+          (if (not= (:mod inv) mod-id)
+            (recur (+ i 1) n violations)
+            (cond
+              (= (:rule inv) :all-pure)
+              (let [bad (filterv (fn [d] (not (:pure? d))) defs)]
+                (if (seq bad)
+                  (recur (+ i 1) n (conj violations {:invariant (:id inv)
+                                                     :rule :all-pure
+                                                     :offenders (mapv :name bad)}))
+                  (recur (+ i 1) n violations)))
+
+              (= (:rule inv) :forbid-callees)
+              (let [forbid (or (:callees inv) #{})
+                    hits (filterv (fn [c] (contains? forbid c)) (vec callees))]
+                (if (seq hits)
+                  (recur (+ i 1) n (conj violations {:invariant (:id inv)
+                                                     :rule :forbid-callees
+                                                     :forbidden-calls hits}))
+                  (recur (+ i 1) n violations)))
+
+              :else
+              (recur (+ i 1) n violations))))))))
+
+(defn shadow-canary-reload!
+  "Self-Healing Shadow Canary (Frontier 5 + Frontier 2):
+     1. Gate `new-source` on ANF syntax, arity/purity drift, AND architectural invariants.
+     2. Fork a zero-copy `datom.multiverse` shadow world and run `(canary-fn shadow-branch)`.
+     3. Commit the live module reload ONLY if BOTH ANF invariants and shadow canary pass!"
+  [graph world mod-id new-source canary-fn]
+  (let [anf-res (ec.anf/analyze-source new-source)
+        prop (propose-hot-edit graph mod-id new-source)
+        inv-res (if (:ok anf-res) (check-invariants graph mod-id anf-res) {:ok? false :violations []})]
+    (cond
+      (not (:ok? inv-res))
+      {:reloaded? false :safe? false :stage :invariant-gate :violations (:violations inv-res)}
+
+      (not (:safe? prop))
+      (assoc prop :reloaded? false :stage :anf-drift-gate)
+
+      :else
+      (let [shadow (mv/fork-branch world (str "canary-" (name mod-id)))
+            canary-res (try (canary-fn shadow) (catch e {:ok? false :error (str e)}))
+            _ (mv/discard-branch! shadow)]
+        (if (:ok? canary-res)
+          (assoc (hot-reload-module! graph mod-id new-source) :canary-ok? true)
+          {:reloaded? false :safe? false :stage :shadow-canary-failed :canary canary-res})))))

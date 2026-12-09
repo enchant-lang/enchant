@@ -5,7 +5,8 @@
    A compiled view template sends its static skeleton ONCE to the client.
    Subsequent ΔDB transactions stream escaped, compact slot patches
    `(op, row-id, hole-idx, val)` straight from `datom.dbsp` deltas to a
-   ~45-line zero-dependency browser slot-array updater.")
+   ~45-line zero-dependency browser slot-array updater."
+  (:require [clojure.string :as str]))
 
 (defn- escape-wire-val
   "Escape wire delimiters (`\\`, `|`, `\\n`) so arbitrary text never corrupts frames."
@@ -207,3 +208,83 @@
          "<script>(function(){var r=document.querySelector('[data-ec-wire-tpl=\"" tid "\"]');"
          "if(r&&window.__ecWireMount){window.__ecWireMount(r," (pr-str (:skeleton-html wire-tpl)) ");"
          "window.__ecWirePatch(r," (pr-str init-frame) ");}})();</script>")))
+
+;; ---------------------------------------------------------------------------
+;; Frontier 1 Deep: Bi-Directional Wire Decoding & Offline Slot CRDTs
+;; ---------------------------------------------------------------------------
+
+(defn- unescape-wire-val
+  "Reverse `escape-wire-val` (`\\` -> `\`, `\p` -> `|`, `\n` -> newline)."
+  [s]
+  (let [n (count s)]
+    (loop [i 0 acc []]
+      (if (>= i n)
+        (apply str acc)
+        (let [ch (subs s i (+ i 1))]
+          (if (and (= ch "\\") (< (+ i 1) n))
+            (let [nxt (subs s (+ i 1) (+ i 2))]
+              (cond
+                (= nxt "p")  (recur (+ i 2) (conj acc "|"))
+                (= nxt "n")  (recur (+ i 2) (conj acc "\n"))
+                (= nxt "\\") (recur (+ i 2) (conj acc "\\"))
+                :else        (recur (+ i 2) (conj acc nxt))))
+            (recur (+ i 1) (conj acc ch))))))))
+
+(defn- parse-int-str [s]
+  (let [n (count s)]
+    (if (= n 0)
+      0
+      (loop [i 0 acc 0]
+        (if (>= i n)
+          acc
+          (let [d (get {"0" 0 "1" 1 "2" 2 "3" 3 "4" 4 "5" 5 "6" 6 "7" 7 "8" 8 "9" 9}
+                       (subs s i (+ i 1)))]
+            (if (nil? d) acc (recur (+ i 1) (+ (* acc 10) d)))))))))
+
+(defn decode-slot-patches
+  "Decode an escaped wire-patch frame back into canonical Datom deltas
+   `[[eid attr val added?] ...]`. Enables bi-directional client -> server
+   slot edits and offline-first sync without JSON or a client framework."
+  [wire-tpl frame]
+  (let [hole->attr (reduce (fn [m [a h]] (assoc m h a)) {} (:attr->hole wire-tpl))
+        lines (str/split frame "\n")
+        nl (count lines)]
+    (loop [i 0 out []]
+      (if (>= i nl)
+        out
+        (let [line (nth lines i)]
+          (if (or (nil? line) (= (count line) 0))
+            (recur (+ i 1) out)
+            (let [parts (str/split line "\\|")
+                  op (nth parts 0)]
+              (cond
+                (and (= op "R") (>= (count parts) 2))
+                (recur (+ i 1) (conj out [(parse-int-str (nth parts 1)) :db/retract nil false]))
+
+                (and (= op "S") (>= (count parts) 4))
+                (let [eid (parse-int-str (nth parts 1))
+                      hole (parse-int-str (nth parts 2))
+                      attr (get hole->attr hole)
+                      val (unescape-wire-val (nth parts 3))]
+                  (if attr
+                    (recur (+ i 1) (conj out [eid attr val true]))
+                    (recur (+ i 1) out)))
+
+                :else
+                (recur (+ i 1) out)))))))))
+
+(defn merge-offline-slot-crdt
+  "Attribute-level LWW CRDT merge of offline client slot deltas against
+   concurrent server deltas. Disjoint `(eid, attr)` edits preserve both;
+   same `(eid, attr)` resolves by `:client-wins` or `:server-wins`."
+  ([server-deltas client-deltas] (merge-offline-slot-crdt server-deltas client-deltas :client-wins))
+  ([server-deltas client-deltas policy]
+   (let [idx (fn [ds]
+               (loop [i 0 n (count ds) m {}]
+                 (if (>= i n) m
+                   (let [d (nth ds i)]
+                     (recur (+ i 1) n (assoc m [(nth d 0) (nth d 1)] d))))))
+         sm (idx server-deltas)
+         cm (idx client-deltas)
+         merged (if (= policy :server-wins) (merge cm sm) (merge sm cm))]
+     (vec (vals merged)))))

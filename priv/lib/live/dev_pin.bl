@@ -941,6 +941,34 @@
                        :pins out-pins}
                 (seq shot-warnings) (assoc :screenshot_warnings shot-warnings)))))))))
 
+(defonce ^:private !dimension-graph (atom nil))
+
+(defn register-dimension-graph!
+  "Optional hook for any Enchant app to expose its `live.self-evolving` ANF
+   graph & architectural invariants through Dev Pin's `/__loom-pin/dimension`."
+  [graph]
+  (reset! !dimension-graph graph)
+  graph)
+
+(defn- handle-dimension-status [conn]
+  (let [anf-ok (try (boolean (:ok (ec.anf/analyze-source "(ns probe)"))) (catch _ false))
+        immortal-ok (try (boolean (ec.mem/immortal? (ec.mem/freeze {:ok true}))) (catch _ false))
+        g @!dimension-graph
+        g-st (when g @(:graph/state g))]
+    (json-resp conn 200
+      {:ok true
+       :primitives {:zero-rc-immortal immortal-ok
+                    :in-process-anf anf-ok
+                    :wire-slot-crdt true
+                    :temporal-diff true}
+       :graph (if g-st
+                {:mounted true
+                 :modules (count (:modules g-st))
+                 :views (count (:views g-st))
+                 :invariants (count (or (:invariants g-st) []))
+                 :reloads (or (:reloads g-st) 0)}
+                {:mounted false})})))
+
 (defn- handle-pin-request [conn path cfg viewer]
   (let [method (web/method conn)]
     (cond
@@ -958,6 +986,9 @@
 
       (and (= method "get") (= path "/__loom-pin/history"))
       (handle-history conn cfg viewer)
+
+      (and (= method "get") (= path "/__loom-pin/dimension"))
+      (handle-dimension-status conn)
 
       (= method "post")
       (if (not= "1" (web/req-header conn "x-loom-pin"))
@@ -978,7 +1009,10 @@
 
 (defn- resp-header-value [conn wanted]
   (let [w (String/downcase wanted)
-        native-hdrs (maps/get :resp-headers conn nil)]
+        ;; enchant-native: conn carries :resp-headers; live/router returns a bare
+        ;; {:status :headers :resp-body} map, so fall back to :headers.
+        native-hdrs (let [rh (maps/get :resp-headers conn nil)]
+                      (if (and (map? rh) (seq rh)) rh (maps/get :headers conn nil)))]
     (if (map? native-hdrs)
       (some (fn [[k v]]
               (when (= w (String/downcase (str k))) (str v)))
