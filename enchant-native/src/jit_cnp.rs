@@ -3028,6 +3028,19 @@ extern "C" fn ec_jit_count_borrowed(coll_bits: u64) -> u64 {
             crate::value::HeapPayload::ChampMap(m) => m.count as i64,
             crate::value::HeapPayload::ShapeMap { values, .. } => values.len() as i64,
             crate::value::HeapPayload::Set(s) => s.count as i64,
+            crate::value::HeapPayload::Cons(_, tl) => {
+                let mut n = 1i64;
+                let mut cur = tl.raw_bits();
+                while let Some(ch) = unsafe { crate::value::Value::from_raw_bits_borrowed(cur) }.as_heap() {
+                    if let crate::value::HeapPayload::Cons(_, next_tl) = &ch.payload {
+                        n += 1;
+                        cur = next_tl.raw_bits();
+                    } else {
+                        break;
+                    }
+                }
+                n
+            }
             crate::value::HeapPayload::Str { buf, start, len } => {
                 std::str::from_utf8(&buf[*start as usize..(*start + *len) as usize])
                     .map(|s| s.chars().count() as i64)
@@ -3052,6 +3065,27 @@ extern "C" fn ec_jit_nth_borrowed(coll_bits: u64, idx_bits: u64) -> u64 {
         match &h.payload {
             crate::value::HeapPayload::Vec(xs) => xs.get(idx).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
             crate::value::HeapPayload::Tuple(xs) => xs.get(idx).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+            crate::value::HeapPayload::Cons(hd, tl) => {
+                if idx == 0 {
+                    hd.raw_bits()
+                } else {
+                    let mut rem = idx - 1;
+                    let mut cur = tl.raw_bits();
+                    loop {
+                        let cv = unsafe { crate::value::Value::from_raw_bits_borrowed(cur) };
+                        match cv.as_heap().map(|ch| &ch.payload) {
+                            Some(crate::value::HeapPayload::Cons(h2, t2)) => {
+                                if rem == 0 {
+                                    break h2.raw_bits();
+                                }
+                                rem -= 1;
+                                cur = t2.raw_bits();
+                            }
+                            _ => break VJIT_NIL,
+                        }
+                    }
+                }
+            }
             _ => VJIT_NIL,
         }
     } else {
@@ -3081,6 +3115,12 @@ extern "C" fn ec_jit_second_borrowed(coll_bits: u64) -> u64 {
         match &h.payload {
             crate::value::HeapPayload::Vec(xs) => xs.get(1).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
             crate::value::HeapPayload::Tuple(xs) => xs.get(1).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+            crate::value::HeapPayload::Cons(_, tl) => {
+                match tl.as_heap().map(|ch| &ch.payload) {
+                    Some(crate::value::HeapPayload::Cons(h2, _)) => h2.raw_bits(),
+                    _ => VJIT_NIL,
+                }
+            }
             _ => VJIT_NIL,
         }
     } else {
