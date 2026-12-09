@@ -110,3 +110,19 @@
                :changed-attrs changed-attrs
                :patches patches
                :skipped skipped})))))))
+
+(defn attach-conn!
+  "Bridge a live `datom.conn` commit stream directly into this `live.dimension`
+   engine, passing `:all-read-attrs` to `datom.conn/listen!` so irrelevant
+   transactions never even wake the engine actor!
+   Optional `on-patch` callback receives `{:tx :patches :skipped ...}`."
+  ([engine conn] (attach-conn! engine conn nil))
+  ([engine conn on-patch]
+   (dbsp/attach-conn!
+     (:stream engine)
+     conn
+     {:attrs (:all-read-attrs engine)
+      :on-delta (fn [_tx-res deltas]
+                  (let [res (transact! engine deltas)]
+                    (when (and on-patch (seq (:patches res)))
+                      (on-patch res))))})))

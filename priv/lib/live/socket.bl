@@ -35,6 +35,7 @@
             [live.measure :as measure]
             [live.projection :as projection]
             [live.diff :as diff]
+            [live.dual-view :as dual]
             [datom]
             [datom.store-ets]
             [data.tap :as tap]
@@ -400,8 +401,19 @@
       [(render state) state]
       (let [before-bases (capture-bases conns)
             tracked (datom.attr-marks/with-tracking (fn [] (render state)))
-            tree (:value tracked)
-            state2 (apply-read-subs state (:reads tracked) before-bases)]
+            raw-val (:value tracked)
+            dual? (dual/dual-view-result? raw-val)
+            dual-res (when dual?
+                       (dual/update-live (:live/dual-view raw-val) (:dual-state state) (:items raw-val)))
+            tree (if dual? (:tree dual-res) raw-val)
+            static-rs (when dual? (:read-set (:live/dual-view raw-val)))
+            reads (if (seq static-rs)
+                    (reduce (fn [m [sid rs]] (assoc m sid (into (or rs #{}) static-rs)))
+                            (:reads tracked)
+                            (:reads tracked))
+                    (:reads tracked))
+            state1 (if dual? (assoc state :dual-state dual-res) state)
+            state2 (apply-read-subs state1 reads before-bases)]
         [tree state2]))))
 
 (defn- mount-frame [tree]

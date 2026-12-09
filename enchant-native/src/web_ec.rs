@@ -1193,7 +1193,9 @@ pub fn start_http_server(
                         web_hub().sse_streams.write().unwrap().insert(conn_id, Arc::clone(&writer_arc));
 
                         let conn_val = build_conn_value(conn_id, &method, &path, &query, &headers, &body, peer_addr);
+                        crate::arena_ec::arena_reset();
                         let res = rt.apply_value(&handler_c, &[conn_val]);
+                        crate::arena_ec::arena_reset();
                         web_hub().sse_streams.write().unwrap().remove(&conn_id);
 
                         let mut ws_detached = false;
@@ -1495,6 +1497,7 @@ fn start_bin_rpc_server(
                                         break;
                                     }
                                     let req_v = Value::bytes(&payload);
+                                    crate::arena_ec::arena_reset();
                                     let resp_bytes = match rt.apply_value(&handler_c, &[req_v]) {
                                         Ok(rv) => extract_bytes_arg(&rv).unwrap_or_default(),
                                         Err(_) => Vec::new(),

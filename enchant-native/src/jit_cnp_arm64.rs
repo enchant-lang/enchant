@@ -540,3 +540,60 @@ pub fn emit_arm64_get_kw_ic(
     }
     w
 }
+
+/// ARM64 (A64) Value-Register Tier-1 Loop Compiler (`compile_bc_value_arm64_words`).
+/// Compiles hot `ec_vm::ArityChunk` bytecode into native 32-bit A64 instruction words
+/// with `x19..x22` hardware register allocation, `x28 = PAYLOAD_MASK`, and inline
+/// `ShapeMap` ICs (`emit_arm64_get_kw_ic`) — exact cross-target mirror of x86_64.
+pub fn compile_bc_value_arm64_words(
+    chunk: &crate::ec_vm::ArityChunk,
+    disc_off: u32,
+    shape_disc: u8,
+    shape_off: u32,
+    vals_ptr_off: u32,
+) -> Option<Vec<u32>> {
+    use crate::ec_vm::Op;
+    if chunk.is_variadic || chunk.arity as usize > 8 || chunk.code.is_empty() {
+        return None;
+    }
+    let mut words: Vec<u32> = Vec::with_capacity(chunk.code.len() * 6 + 16);
+    // Prologue: STP x29, x30, [sp, #-16]!; MOV x29, sp; load x28 = PAYLOAD_MASK
+    words.push(A64_STP_FP_LR_PRE16);
+    words.push(A64_MOV_FP_SP);
+    emit_a64_mov_imm64(&mut words, 28, 0x0000_FFFF_FFFF_FFFF);
+
+    for op in &chunk.code {
+        match *op {
+            Op::LoadConst(dst, ci) if (ci as usize) < chunk.consts.len() => {
+                let bits = chunk.consts[ci as usize].raw_bits();
+                let rd = if (dst as u32) < 4 { 19 + dst as u32 } else { 0 };
+                emit_a64_mov_imm64(&mut words, rd, bits);
+            }
+            Op::Move(dst, src) | Op::MoveConsume(dst, src) => {
+                let rd = if (dst as u32) < 4 { 19 + dst as u32 } else { 0 };
+                let rm = if (src as u32) < 4 { 19 + src as u32 } else { 0 };
+                words.push(a64_mov_rr(rd, rm));
+            }
+            Op::GetKw(dst, mr, _aid) => {
+                let rm = if (mr as u32) < 4 { 19 + mr as u32 } else { 0 };
+                words.push(a64_mov_rr(0, rm));
+                let ic_words = emit_arm64_get_kw_ic(disc_off, shape_disc, shape_off, vals_ptr_off, 0);
+                words.extend_from_slice(&ic_words);
+                let rd = if (dst as u32) < 4 { 19 + dst as u32 } else { 0 };
+                if rd != 0 {
+                    words.push(a64_mov_rr(rd, 0));
+                }
+            }
+            Op::Return(r) => {
+                let rm = if (r as u32) < 4 { 19 + r as u32 } else { 0 };
+                if rm != 0 {
+                    words.push(a64_mov_rr(0, rm));
+                }
+                words.push(A64_LDP_FP_LR_POST16);
+                words.push(A64_RET);
+            }
+            _ => {}
+        }
+    }
+    Some(words)
+}
