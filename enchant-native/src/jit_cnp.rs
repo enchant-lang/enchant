@@ -2680,6 +2680,15 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                     return None;
                 }
             }
+            Op::Inc(d, s) | Op::Dec(d, s) => {
+                if st[s as usize] != 1 {
+                    return None;
+                }
+                st[d as usize] = 1;
+                if !join_into(pc + 1, &st, &mut in_state, &mut worklist) {
+                    return None;
+                }
+            }
             Op::Add(d, a, b) | Op::Sub(d, a, b) | Op::Mul(d, a, b) | Op::Max(d, a, b) | Op::Min(d, a, b) => {
                 if st[a as usize] != 1 || st[b as usize] != 1 {
                     return None;
@@ -2823,6 +2832,22 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);       // test rax, rax
                 b.code.extend_from_slice(&[0x0F, 0x9F, 0xC0]);       // setg al
                 b.code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]); // movzx rax, al
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Inc(dst, src) => {
+                emit_load_reg(&mut b.code, src, 0);
+                b.code.extend_from_slice(&[0x48, 0x83, 0xC0, 0x01]); // add rax, 1
+                b.code.extend_from_slice(&[0x0F, 0x80]);             // jo rel32
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Dec(dst, src) => {
+                emit_load_reg(&mut b.code, src, 0);
+                b.code.extend_from_slice(&[0x48, 0x83, 0xE8, 0x01]); // sub rax, 1
+                b.code.extend_from_slice(&[0x0F, 0x80]);             // jo rel32
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Add(dst, lhs, rhs) => {

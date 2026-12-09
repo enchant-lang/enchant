@@ -92,6 +92,10 @@ pub enum Op {
     SubvecEnd(u16, u16, u16, u16),      // dst, vec_reg, start_reg, end_reg
     StrIndexOf(u16, u16, u16),          // dst, s_reg, needle_reg
     MakeClosure(u16, u32, u16, u16, u8), // dst, func_id, syms_const_idx, base, cap_count
+    IsReduced(u16, u16),                // dst, src
+    UnwrapReduced(u16, u16),            // dst, src
+    Inc(u16, u16),                      // dst, src (+ x 1)
+    Dec(u16, u16),                      // dst, src (- x 1)
     CallUserFn(u32, u16, u16, u8),      // func_id, dst, base, argc
     CallDynamic(u16, u16, u16, u8),     // callee_reg, dst, base, argc
     Return(u16),                        // src
@@ -743,8 +747,180 @@ impl<'a> BcCompiler<'a> {
                 "String/downcase" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrDowncase),
                 "String/upcase" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrUpcase),
 
-                "+" if args.len() == 2 => return self.emit_binary(args, dst, Op::Add),
-                "-" if args.len() == 2 => return self.emit_binary(args, dst, Op::Sub),
+                "inc" if args.len() == 1 => return self.emit_unary(args, dst, Op::Inc),
+                "dec" if args.len() == 1 => return self.emit_unary(args, dst, Op::Dec),
+                "+" if args.len() == 2 => {
+                    if args[1].as_int() == Some(1) {
+                        return self.emit_unary(&args[..1], dst, Op::Inc);
+                    }
+                    if args[0].as_int() == Some(1) {
+                        return self.emit_unary(&args[1..2], dst, Op::Inc);
+                    }
+                    return self.emit_binary(args, dst, Op::Add);
+                }
+                "-" if args.len() == 2 => {
+                    if args[1].as_int() == Some(1) {
+                        return self.emit_unary(&args[..1], dst, Op::Dec);
+                    }
+                    return self.emit_binary(args, dst, Op::Sub);
+                }
+                // Zero-overhead inline register loop fusion for higher-order combinators!
+                comb @ ("mapv" | "filterv" | "keep" | "every?" | "some") if args.len() == 2 => {
+                    if let Some((params, body)) = try_parse_inline_lambda(&args[0], 1) {
+                        let saved = self.next_reg;
+                        let r_coll = self.alloc_reg();
+                        let r_len = self.alloc_reg();
+                        let r_i = self.alloc_reg();
+                        let r_cond = self.alloc_reg();
+                        let r_x = self.alloc_reg();
+                        let r_res = self.alloc_reg();
+                        let r_acc = self.alloc_reg();
+
+                        self.emit_expr(&args[1], r_coll)?;
+                        self.code.push(Op::ToVec(r_coll, r_coll));
+                        self.code.push(Op::Count(r_len, r_coll));
+                        let c0 = self.add_const(Value::int(0));
+                        self.code.push(Op::LoadConst(r_i, c0));
+                        match comb {
+                            "every?" => {
+                                let ct = self.add_const(Value::bool(true));
+                                self.code.push(Op::LoadConst(r_acc, ct));
+                            }
+                            "some" => {
+                                let cn = self.add_const(Value::nil());
+                                self.code.push(Op::LoadConst(r_acc, cn));
+                            }
+                            _ => {
+                                self.code.push(Op::MakeVec(r_acc, r_acc, 0));
+                            }
+                        }
+
+                        let loop_pc = self.code.len();
+                        self.code.push(Op::Lt(r_cond, r_i, r_len));
+                        let exit_jpc = self.code.len();
+                        self.code.push(Op::JumpIfFalse(r_cond, 0));
+
+                        self.code.push(Op::Nth(r_x, r_coll, r_i));
+                        self.locals.push(HashMap::new());
+                        let bind_ok = self.bind_pattern(&params[0], r_x);
+                        let body_ok = if bind_ok.is_ok() { self.emit_do(&body, r_res) } else { Err(()) };
+                        self.locals.pop();
+                        bind_ok?;
+                        body_ok?;
+
+                        let mut early_exits = Vec::new();
+                        match comb {
+                            "mapv" => {
+                                self.code.push(Op::ConjMove(r_acc, r_acc, r_res));
+                            }
+                            "filterv" => {
+                                let skip_jpc = self.code.len();
+                                self.code.push(Op::JumpIfFalse(r_res, 0));
+                                self.code.push(Op::ConjMove(r_acc, r_acc, r_x));
+                                let after = self.code.len();
+                                self.code[skip_jpc] = Op::JumpIfFalse(r_res, (after as i32) - (skip_jpc as i32));
+                            }
+                            "keep" => {
+                                let r_ok = self.alloc_reg();
+                                self.code.push(Op::IsSome(r_ok, r_res));
+                                let skip_jpc = self.code.len();
+                                self.code.push(Op::JumpIfFalse(r_ok, 0));
+                                self.code.push(Op::ConjMove(r_acc, r_acc, r_res));
+                                let after = self.code.len();
+                                self.code[skip_jpc] = Op::JumpIfFalse(r_ok, (after as i32) - (skip_jpc as i32));
+                            }
+                            "every?" => {
+                                let cont_jpc = self.code.len();
+                                self.code.push(Op::JumpIfTrue(r_res, 0));
+                                let cf = self.add_const(Value::bool(false));
+                                self.code.push(Op::LoadConst(r_acc, cf));
+                                early_exits.push(self.code.len());
+                                self.code.push(Op::Jump(0));
+                                let after = self.code.len();
+                                self.code[cont_jpc] = Op::JumpIfTrue(r_res, (after as i32) - (cont_jpc as i32));
+                            }
+                            "some" => {
+                                let cont_jpc = self.code.len();
+                                self.code.push(Op::JumpIfFalse(r_res, 0));
+                                self.code.push(Op::Move(r_acc, r_res));
+                                early_exits.push(self.code.len());
+                                self.code.push(Op::Jump(0));
+                                let after = self.code.len();
+                                self.code[cont_jpc] = Op::JumpIfFalse(r_res, (after as i32) - (cont_jpc as i32));
+                            }
+                            _ => unreachable!(),
+                        }
+
+                        self.code.push(Op::Inc(r_i, r_i));
+                        let back_pc = self.code.len();
+                        self.code.push(Op::Jump((loop_pc as i32) - (back_pc as i32)));
+
+                        let end_pc = self.code.len();
+                        self.code[exit_jpc] = Op::JumpIfFalse(r_cond, (end_pc as i32) - (exit_jpc as i32));
+                        for ej in early_exits {
+                            self.code[ej] = Op::Jump((end_pc as i32) - (ej as i32));
+                        }
+                        self.code.push(Op::Move(dst, r_acc));
+                        self.next_reg = saved;
+                        return Ok(());
+                    }
+                }
+                "reduce" if args.len() == 3 => {
+                    if let Some((params, body)) = try_parse_inline_lambda(&args[0], 2) {
+                        let saved = self.next_reg;
+                        let r_acc = self.alloc_reg();
+                        let r_coll = self.alloc_reg();
+                        let r_len = self.alloc_reg();
+                        let r_i = self.alloc_reg();
+                        let r_cond = self.alloc_reg();
+                        let r_x = self.alloc_reg();
+                        let r_next = self.alloc_reg();
+                        let r_red = self.alloc_reg();
+
+                        self.emit_expr(&args[1], r_acc)?;
+                        self.emit_expr(&args[2], r_coll)?;
+                        self.code.push(Op::ToVec(r_coll, r_coll));
+                        self.code.push(Op::Count(r_len, r_coll));
+                        let c0 = self.add_const(Value::int(0));
+                        self.code.push(Op::LoadConst(r_i, c0));
+
+                        let loop_pc = self.code.len();
+                        self.code.push(Op::Lt(r_cond, r_i, r_len));
+                        let exit_jpc = self.code.len();
+                        self.code.push(Op::JumpIfFalse(r_cond, 0));
+
+                        self.code.push(Op::Nth(r_x, r_coll, r_i));
+                        self.locals.push(HashMap::new());
+                        let b1 = self.bind_pattern(&params[0], r_acc);
+                        let b2 = if b1.is_ok() { self.bind_pattern(&params[1], r_x) } else { Err(()) };
+                        let bok = if b2.is_ok() { self.emit_do(&body, r_next) } else { Err(()) };
+                        self.locals.pop();
+                        b1?;
+                        b2?;
+                        bok?;
+
+                        self.code.push(Op::IsReduced(r_red, r_next));
+                        let not_red_jpc = self.code.len();
+                        self.code.push(Op::JumpIfFalse(r_red, 0));
+                        self.code.push(Op::UnwrapReduced(r_acc, r_next));
+                        let red_exit_jpc = self.code.len();
+                        self.code.push(Op::Jump(0));
+
+                        let cont_pc = self.code.len();
+                        self.code[not_red_jpc] = Op::JumpIfFalse(r_red, (cont_pc as i32) - (not_red_jpc as i32));
+                        self.code.push(Op::Move(r_acc, r_next));
+                        self.code.push(Op::Inc(r_i, r_i));
+                        let back_pc = self.code.len();
+                        self.code.push(Op::Jump((loop_pc as i32) - (back_pc as i32)));
+
+                        let end_pc = self.code.len();
+                        self.code[exit_jpc] = Op::JumpIfFalse(r_cond, (end_pc as i32) - (exit_jpc as i32));
+                        self.code[red_exit_jpc] = Op::Jump((end_pc as i32) - (red_exit_jpc as i32));
+                        self.code.push(Op::Move(dst, r_acc));
+                        self.next_reg = saved;
+                        return Ok(());
+                    }
+                }
                 "*" if args.len() == 2 => return self.emit_binary(args, dst, Op::Mul),
                 "<" if args.len() == 2 => return self.emit_binary(args, dst, Op::Lt),
                 "<=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Le),
@@ -1096,7 +1272,9 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         | Op::StrLen(_, s) | Op::StrDowncase(_, s) | Op::StrUpcase(_, s)
         | Op::Name(_, s) | Op::Keyword(_, s) | Op::IsString(_, s)
         | Op::IsSymbol(_, s) | Op::IsVec(_, s) | Op::IsMap(_, s) | Op::IsInt(_, s)
-        | Op::GetKw(_, s, _) | Op::Reduced(_, s) => s == reg,
+        | Op::GetKw(_, s, _) | Op::Reduced(_, s)
+        | Op::IsReduced(_, s) | Op::UnwrapReduced(_, s)
+        | Op::Inc(_, s) | Op::Dec(_, s) => s == reg,
         Op::Add(_, a, b) | Op::Sub(_, a, b) | Op::Mul(_, a, b) 
         | Op::Max(_, a, b) | Op::Min(_, a, b)
         | Op::Lt(_, a, b) | Op::Le(_, a, b) | Op::Gt(_, a, b) | Op::Ge(_, a, b)
@@ -1121,6 +1299,49 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         Op::LoadConst(..) | Op::LoadVar(..) | Op::DerefConst(..) | Op::Jump(..) => false,
         _ => true,
     }
+}
+
+/// Recognize a single-clause, non-variadic, non-guarded, non-recur `(fn [p...] body...)`
+/// for zero-overhead inline register loop fusion in `mapv`/`filterv`/`keep`/`every?`/`some`/`reduce`.
+fn try_parse_inline_lambda(expr: &Value, expected_arity: usize) -> Option<(Vec<Value>, Vec<Value>)> {
+    let items = list_to_vec(expr)?;
+    if items.len() < 3 {
+        return None;
+    }
+    let head = items[0].as_symbol()?;
+    let hname = atom_name(head);
+    if hname != "fn" && hname != "fn*" {
+        return None;
+    }
+    // Single-clause anonymous fn: second item must be the param vector `[p...]`
+    let params = match items[1].as_heap().map(|h| &h.payload) {
+        Some(HeapPayload::Vec(v)) => v.clone(),
+        _ => return None,
+    };
+    if params.len() != expected_arity {
+        return None;
+    }
+    // Reject variadic `&` or `:when` guard
+    let amp = intern_atom("&");
+    let when_kw = intern_atom("when");
+    for p in &params {
+        if p.as_symbol() == Some(amp) {
+            return None;
+        }
+    }
+    if items.get(2).and_then(|v| v.as_atom()) == Some(when_kw) {
+        return None;
+    }
+    let body = items[2..].to_vec();
+    // Reject if body contains `recur` (would target outer loop)
+    let mut syms = HashSet::new();
+    for b in &body {
+        collect_referenced_syms(b, &mut syms);
+    }
+    if syms.contains(&intern_atom("recur")) {
+        return None;
+    }
+    Some((params, body))
 }
 
 fn collect_referenced_syms(v: &Value, out: &mut HashSet<AtomId>) {
@@ -2174,6 +2395,54 @@ fn exec_bc_loop(
             Op::Reduced(dst, sr) => {
                 let v = rt.vm_regs[bp + sr as usize].clone();
                 rt.vm_regs[bp + dst as usize] = Value::reduced(v);
+                pc += 1;
+            }
+            Op::IsReduced(dst, sr) => {
+                let is_r = matches!(
+                    rt.vm_regs[bp + sr as usize].as_heap().map(|h| &h.payload),
+                    Some(HeapPayload::Reduced(_))
+                );
+                rt.vm_regs[bp + dst as usize] = Value::bool(is_r);
+                pc += 1;
+            }
+            Op::UnwrapReduced(dst, sr) => {
+                let out = match rt.vm_regs[bp + sr as usize].as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Reduced(inner)) => inner.clone(),
+                    _ => rt.vm_regs[bp + sr as usize].clone(),
+                };
+                rt.vm_regs[bp + dst as usize] = out;
+                pc += 1;
+            }
+            Op::Inc(dst, sr) => {
+                let v = &rt.vm_regs[bp + sr as usize];
+                rt.vm_regs[bp + dst as usize] = if let Some(i) = v.as_int() {
+                    match i.checked_add(1) {
+                        Some(n) => Value::int(n),
+                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(i as i128 + 1).to_string()).unwrap()),
+                    }
+                } else if v.as_float().is_none() && v.as_bigint().is_some() {
+                    let ba = v.as_bigint().unwrap();
+                    let one = crate::numeric::BigInt::parse_decimal("1").unwrap();
+                    Value::bigint(ba.add(&one))
+                } else {
+                    Value::float(num_as_f64(v) + 1.0)
+                };
+                pc += 1;
+            }
+            Op::Dec(dst, sr) => {
+                let v = &rt.vm_regs[bp + sr as usize];
+                rt.vm_regs[bp + dst as usize] = if let Some(i) = v.as_int() {
+                    match i.checked_sub(1) {
+                        Some(n) => Value::int(n),
+                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(i as i128 - 1).to_string()).unwrap()),
+                    }
+                } else if v.as_float().is_none() && v.as_bigint().is_some() {
+                    let ba = v.as_bigint().unwrap();
+                    let one = crate::numeric::BigInt::parse_decimal("1").unwrap();
+                    Value::bigint(ba.sub(&one))
+                } else {
+                    Value::float(num_as_f64(v) - 1.0)
+                };
                 pc += 1;
             }
             Op::Identical(dst, a, b) => {

@@ -1078,6 +1078,10 @@ impl Writer {
                 Op::SubvecEnd(a, b, c, d) => { self.u8(70); self.varu16(a); self.varu16(b); self.varu16(c); self.varu16(d); }
                 Op::StrIndexOf(a, b, c) => { self.u8(71); self.varu16(a); self.varu16(b); self.varu16(c); }
                 Op::MakeClosure(dst, fid, syms_ci, base, n) => { self.u8(72); self.varu16(dst); self.varu32(fid); self.varu16(syms_ci); self.varu16(base); self.u8(n); }
+                Op::IsReduced(a, b) => { self.u8(73); self.varu16(a); self.varu16(b); }
+                Op::UnwrapReduced(a, b) => { self.u8(74); self.varu16(a); self.varu16(b); }
+                Op::Inc(a, b) => { self.u8(75); self.varu16(a); self.varu16(b); }
+                Op::Dec(a, b) => { self.u8(76); self.varu16(a); self.varu16(b); }
             }
             }
         }
@@ -2084,6 +2088,10 @@ impl<'a> ImgReader<'a> {
                 70 => Op::SubvecEnd(self.varu16()?, self.varu16()?, self.varu16()?, self.varu16()?),
                 71 => Op::StrIndexOf(self.varu16()?, self.varu16()?, self.varu16()?),
                 72 => Op::MakeClosure(self.varu16()?, self.varu32()?, self.varu16()?, self.varu16()?, self.u8()?),
+                73 => Op::IsReduced(self.varu16()?, self.varu16()?),
+                74 => Op::UnwrapReduced(self.varu16()?, self.varu16()?),
+                75 => Op::Inc(self.varu16()?, self.varu16()?),
+                76 => Op::Dec(self.varu16()?, self.varu16()?),
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);
