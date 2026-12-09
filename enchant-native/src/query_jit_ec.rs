@@ -123,6 +123,23 @@ fn emit_x86_64_fused_kernel(
         // ymm5 = 0 (constant zero for alive > 0 compare)
         c.extend_from_slice(&[0xC5, 0xD5, 0xEF, 0xED]); // vpxor ymm5, ymm5, ymm5
 
+        // LICM: hoist all predicate broadcast constants into ymm6..ymm9 BEFORE the loop!
+        for (k, pred) in preds.iter().enumerate() {
+            let reg = 6u8 + k as u8; // ymm6, ymm7, ymm8, ymm9
+            let lo = reg & 7;
+            let hi = reg >> 3;
+            let vex_r = 1u8 - hi;
+            let vex_b = 1u8 - hi;
+            c.extend_from_slice(&[0x49, 0xB9]); // mov r9, imm64
+            c.extend_from_slice(&pred.want.to_le_bytes());
+            // vmovq xmm(reg), r9 (r9 has B=0)
+            let b1_movq = (vex_r << 7) | 0x40 | 0x01;
+            c.extend_from_slice(&[0xC4, b1_movq, 0xF9, 0x6E, 0xC0 | (lo << 3) | 1]);
+            // vpbroadcastq ymm(reg), xmm(reg)
+            let b1_bcast = (vex_r << 7) | 0x40 | (vex_b << 5) | 0x02;
+            c.extend_from_slice(&[0xC4, b1_bcast, 0x7D, 0x59, 0xC0 | (lo << 3) | lo]);
+        }
+
         // .avx2_loop:
         let avx2_loop = c.len();
 
@@ -164,34 +181,35 @@ fn emit_x86_64_fused_kernel(
                 }
             }
 
-            // Broadcast baked constant pred.want -> ymm3
-            c.extend_from_slice(&[0x49, 0xB9]); // mov r9, imm64
-            c.extend_from_slice(&pred.want.to_le_bytes());
-            c.extend_from_slice(&[0xC4, 0xC1, 0xF9, 0x6E, 0xD9]); // vmovq xmm3, r9
-            c.extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x59, 0xDB]); // vpbroadcastq ymm3, xmm3
-
-            // Compare ymm2 vs ymm3 -> ymm2 mask
+            // Compare ymm2 vs pre-hoisted constant ymm(6+k) -> ymm2 mask (ZERO in-loop broadcast!)
+            let creg = 6u8 + k as u8;
+            let clo = creg & 7;
+            let chi = creg >> 3;
+            let cb = 1u8 - chi;
+            let b1_rm = 0xC0 | (cb << 5) | 0x02; // R=1, X=1, B=cb, m=0F38
+            let vvvv_c = (!creg) & 0x0F;
+            let b2_c = (vvvv_c << 3) | 0x05; // W=0, vvvv=~creg, L=1, pp=01
             match pred.op {
                 PredOp::Eq => {
-                    c.extend_from_slice(&[0xC4, 0xE2, 0x6D, 0x29, 0xD3]); // vpcmpeqq ymm2, ymm2, ymm3
+                    c.extend_from_slice(&[0xC4, b1_rm, 0x6D, 0x29, 0xD0 | clo]); // vpcmpeqq ymm2, ymm2, ymm(creg)
                 }
                 PredOp::Ne => {
-                    c.extend_from_slice(&[0xC4, 0xE2, 0x6D, 0x29, 0xD3]); // vpcmpeqq ymm2, ymm2, ymm3
+                    c.extend_from_slice(&[0xC4, b1_rm, 0x6D, 0x29, 0xD0 | clo]);
                     c.extend_from_slice(&[0xC5, 0xED, 0xEF, 0xD4]); // vpxor ymm2, ymm2, ymm4
                 }
                 PredOp::Gt => {
-                    c.extend_from_slice(&[0xC4, 0xE2, 0x6D, 0x37, 0xD3]); // vpcmpgtq ymm2, ymm2, ymm3
+                    c.extend_from_slice(&[0xC4, b1_rm, 0x6D, 0x37, 0xD0 | clo]); // vpcmpgtq ymm2, ymm2, ymm(creg)
                 }
                 PredOp::Le => {
-                    c.extend_from_slice(&[0xC4, 0xE2, 0x6D, 0x37, 0xD3]); // vpcmpgtq ymm2, ymm2, ymm3
-                    c.extend_from_slice(&[0xC5, 0xED, 0xEF, 0xD4]); // vpxor ymm2, ymm2, ymm4
+                    c.extend_from_slice(&[0xC4, b1_rm, 0x6D, 0x37, 0xD0 | clo]);
+                    c.extend_from_slice(&[0xC5, 0xED, 0xEF, 0xD4]);
                 }
                 PredOp::Lt => {
-                    c.extend_from_slice(&[0xC4, 0xE2, 0x65, 0x37, 0xD2]); // vpcmpgtq ymm2, ymm3, ymm2
+                    c.extend_from_slice(&[0xC4, 0xE2, b2_c, 0x37, 0xD2]); // vpcmpgtq ymm2, ymm(creg), ymm2
                 }
                 PredOp::Ge => {
-                    c.extend_from_slice(&[0xC4, 0xE2, 0x65, 0x37, 0xD2]); // vpcmpgtq ymm2, ymm3, ymm2
-                    c.extend_from_slice(&[0xC5, 0xED, 0xEF, 0xD4]); // vpxor ymm2, ymm2, ymm4
+                    c.extend_from_slice(&[0xC4, 0xE2, b2_c, 0x37, 0xD2]);
+                    c.extend_from_slice(&[0xC5, 0xED, 0xEF, 0xD4]);
                 }
             }
 
