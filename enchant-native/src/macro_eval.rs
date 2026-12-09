@@ -4265,8 +4265,27 @@ impl EvalRuntime {
                 if let Some(h) = coll.as_heap() {
                     match &h.payload {
                         HeapPayload::Vec(xs) => {
+                            let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                                Some(HeapPayload::Closure { func_id, .. }) => {
+                                    let fid = *func_id as usize;
+                                    self.get_bc_fn_cached(fid)
+                                        .or_else(|| self.maybe_promote_bc_fn(fid))
+                                        .filter(|bc| bc.accepts_arity(2))
+                                }
+                                _ => None,
+                            };
                             for x in xs.iter() {
-                                acc = self.apply_value(f, &[acc, x.clone()])?;
+                                if let Some(ref bc) = cached_bc {
+                                    acc = crate::ec_vm::exec_bc_fn_owned(self, bc, vec![acc, x.clone()])?;
+                                } else {
+                                    acc = self.apply_value(f, &[acc, x.clone()])?;
+                                    if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                                        let fid = *func_id as usize;
+                                        cached_bc = self.get_bc_fn_cached(fid)
+                                            .or_else(|| self.maybe_promote_bc_fn(fid))
+                                            .filter(|bc| bc.accepts_arity(2));
+                                    }
+                                }
                                 if let Some(ah) = acc.as_heap() {
                                     if let HeapPayload::Reduced(inner) = &ah.payload {
                                         return Ok(inner.clone());

@@ -1289,11 +1289,19 @@ pub fn exec_bc_fn(
     entry_bc: &Arc<BytecodeFn>,
     args: &[Value],
 ) -> Result<Value, String> {
+    exec_bc_fn_owned(rt, entry_bc, args.to_vec())
+}
+
+pub fn exec_bc_fn_owned(
+    rt: &mut EvalRuntime,
+    entry_bc: &Arc<BytecodeFn>,
+    mut args: Vec<Value>,
+) -> Result<Value, String> {
     let mut cur_arity_idx = entry_bc
         .select_index(args.len())
         .ok_or_else(|| format!("vm: wrong arity {}", args.len()))?;
 
-    if let Some(val) = try_auto_tier_call(rt, &entry_bc.arities[cur_arity_idx], args) {
+    if let Some(val) = try_auto_tier_call(rt, &entry_bc.arities[cur_arity_idx], &args) {
         return Ok(val);
     }
 
@@ -1306,12 +1314,15 @@ pub fn exec_bc_fn(
         let ch = &cur_bc.arities[cur_arity_idx];
         ensure_reg_window(&mut rt.vm_regs, bp, ch.num_regs as usize);
         let fixed = ch.arity as usize;
+        let argc = args.len();
+        let mut drained = args.drain(..);
         for i in 0..fixed {
-            rt.vm_regs[bp + i] = args[i].clone();
+            rt.vm_regs[bp + i] = drained.next().unwrap_or_else(Value::nil);
         }
         if ch.is_variadic {
-            rt.vm_regs[bp + fixed] = if args.len() > fixed {
-                Value::list_from_slice(&args[fixed..])
+            let rest: Vec<Value> = drained.collect();
+            rt.vm_regs[bp + fixed] = if argc > fixed {
+                Value::list_from_slice(&rest)
             } else {
                 Value::nil()
             };
@@ -1689,7 +1700,8 @@ pub fn exec_bc_fn(
             Op::Assoc(dst, mr, kr, vr) => {
                 let k = rt.vm_regs[bp + kr as usize].clone();
                 let v = rt.vm_regs[bp + vr as usize].clone();
-                let m = if dst == mr {
+                let tail_dead = matches!(ch.code.get(pc + 1), Some(Op::Return(r)) if *r == dst);
+                let m = if dst == mr || (tail_dead && mr != kr && mr != vr) {
                     std::mem::replace(&mut rt.vm_regs[bp + mr as usize], Value::nil())
                 } else {
                     rt.vm_regs[bp + mr as usize].clone()
@@ -1718,7 +1730,8 @@ pub fn exec_bc_fn(
             }
             Op::Conj(dst, cr, ir) => {
                 let item = rt.vm_regs[bp + ir as usize].clone();
-                let coll = if dst == cr {
+                let tail_dead = matches!(ch.code.get(pc + 1), Some(Op::Return(r)) if *r == dst);
+                let coll = if dst == cr || (tail_dead && cr != ir) {
                     std::mem::replace(&mut rt.vm_regs[bp + cr as usize], Value::nil())
                 } else {
                     rt.vm_regs[bp + cr as usize].clone()

@@ -113,62 +113,36 @@
     [(or from 0) (or to VALID-FOREVER)]))
 
 (defn- retraction-index
-  "The retractions in `retracts` paired against assertions, as a closure
-   `(later? d tx)`: whether datom `d`'s `[e a v]` fact was retracted at or
-   after `tx`. Only ever handed retractions (the caller splits first).
-
-   Facts live in an Erlang map keyed by an `{e, a, v}` TUPLE when `v` is an
-   integer/string/keyword (identical terms ⇔ equal values), else by a bl
-   vector in a second bl map (floats 1 vs 1.0, composites). The tuple path is
-   the one that matters: no vector build, no k-eqv/k-compare per probe."
+  "Pure idiomatic Enchant retraction index (compiles to Tier-0 bytecode + FBIP).
+   Pairs retractions at or before `basis-t` against assertions in O(1) map probes."
   [db retracts]
   (let [bt (basis-t db)
-        simple? (fn [v] (or (erlang/is_integer v) (erlang/is_binary v) (erlang/is_atom v)))
-        idx (BeamLisp.Ns.Rt/k-reduce
+        idx (reduce
               (fn [acc d]
-                (if (<= (get d 3) bt)
-                  (let [e (get d 0) a (get d 1) raw-v (get d 2) tx (get d 3)
-                        ea (erlang/list_to_tuple (list :ea e a))
-                        prev-ea (maps/get ea acc nil)
-                        acc (if (and (erlang/=/= prev-ea nil) (>= prev-ea tx)) acc (maps/put ea tx acc))
-                        v (if (simple? raw-v) raw-v (datom.index/value-key raw-v))]
-                    (if (simple? v)
-                      (let [k (erlang/list_to_tuple (list e a v))
-                            known (maps/get k acc nil)]
-                        (if (and (erlang/=/= known nil) (>= known tx)) acc (maps/put k tx acc)))
-                      (let [k [e a v]
-                            cm (maps/get :composite acc {})
-                            known (get cm k)]
-                        (if (and (erlang/=/= known nil) (>= known tx))
-                          acc
-                          (maps/put :composite (assoc cm k tx) acc)))))
-                  acc))
-              (maps/new)
-              retracts)
-        composite (maps/get :composite idx {})
-        has-comp? (not (empty? composite))]
+                (let [tx (get d 3)]
+                  (if (<= tx bt)
+                    (let [e (get d 0) a (get d 1) v (get d 2)
+                          ea [:ea e a]
+                          prev-ea (get acc ea)
+                          acc (if (and (some? prev-ea) (>= prev-ea tx)) acc (assoc acc ea tx))
+                          k [e a v]
+                          known (get acc k)]
+                      (if (and (some? known) (>= known tx)) acc (assoc acc k tx)))
+                    acc)))
+              {}
+              retracts)]
     (fn [d tx]
       (let [e (get d 0) a (get d 1)
-            max-r (maps/get (erlang/list_to_tuple (list :ea e a)) idx nil)]
-        (if (or (erlang/=:= max-r nil) (< max-r tx))
+            max-r (get idx [:ea e a])]
+        (if (or (nil? max-r) (< max-r tx))
           true
-          (let [raw-v (get d 2)]
-            (if (simple? raw-v)
-              (let [r (maps/get (erlang/list_to_tuple (list e a raw-v)) idx nil)]
-                (or (erlang/=:= r nil) (< r tx)))
-              (if (not has-comp?)
-                true
-                (let [v (datom.index/value-key raw-v)
-                      r (if (simple? v)
-                          (maps/get (erlang/list_to_tuple (list e a v)) idx nil)
-                          (get composite [e a v]))]
-                  (or (erlang/=:= r nil) (< r tx)))))))))))
+          (let [r (get idx [e a (get d 2)])]
+            (or (nil? r) (< r tx))))))))
 
 (defn- no-retraction?
-  "Whether `ds` holds nothing but assertions — one kernel fold, short of
-   materialising anything."
+  "Whether `ds` holds nothing but assertions — pure Enchant Tier-0 fold."
   [ds]
-  (BeamLisp.Ns.Rt/k-reduce (fn [ok d] (and ok (erlang/=:= true (get d 4)))) true ds))
+  (reduce (fn [ok d] (if (and ok (= true (get d 4))) true (reduced false))) true ds))
 
 (defn filter-datoms
   "Apply this value's filter to a scan result, in ONE pass over the candidates
@@ -196,15 +170,11 @@
         va (:valid-at db)
         vb (:valid-between db)]
     (if (and (nil? va) (nil? vb))
-      ; Native Rust fast path in enchant-native (exact transaction-time + retraction semantics).
-      (try
-        (ec.store/filter-datoms candidates bt st (= (:filter-mode db) :history))
-        (catch _
-      ; Fallback to interpreted Lisp path when ec.store/filter-datoms is absent.
+      ; no valid-time bound: transaction-time filtering only, as before.
       (if (= (:filter-mode db) :history)
         (do (swap! FILTER-STATS (fn [m] (assoc m :history (inc (get m :history 0)))))
             (keep-where (fn [d] (let [tx (get d 3)]
-                               (and (<= tx bt) (or (erlang/=:= st nil) (> tx st)))))
+                               (and (<= tx bt) (or (nil? st) (> tx st)))))
                      candidates))
         ; THE common case: a scan that holds no retraction at all. Then every
         ; visible datom is an assertion that nothing has un-asserted, and the
@@ -215,17 +185,17 @@
         (if (no-retraction? candidates)
           (do (swap! FILTER-STATS (fn [m] (assoc m :fast (inc (get m :fast 0)))))
               (keep-where (fn [d] (let [tx (get d 3)]
-                                 (and (<= tx bt) (or (erlang/=:= st nil) (> tx st)))))
+                                 (and (<= tx bt) (or (nil? st) (> tx st)))))
                        candidates))
           (do (swap! FILTER-STATS (fn [m] (assoc m :indexed (inc (get m :indexed 0)))))
               (let [later? (retraction-index
-                                  db (keep-where (fn [d] (erlang/=/= true (get d 4))) candidates))]
+                                  db (keep-where (fn [d] (not= true (get d 4))) candidates))]
                 (keep-where (fn [d] (let [tx (get d 3)]
                                    (and (<= tx bt)
-                                        (or (erlang/=:= st nil) (> tx st))
-                                        (erlang/=:= true (get d 4))
+                                        (or (nil? st) (> tx st))
+                                        (= true (get d 4))
                                         (later? d tx))))
-                         candidates)))))))
+                         candidates)))))
       ; A valid-time bound changes the ORDER: valid-time is filtered FIRST, then
       ; transaction-time supersession is computed AMONG the surviving datoms.
       ; This is the essence of bitemporality — a fact superseded by a later
@@ -245,7 +215,7 @@
                               (and (<= (get w 0) va) (< va (get w 1)))
                               (let [a (get vb 0) b (get vb 1)]
                                 (and (< (get w 0) b) (> (get w 1) a))))))
-            visible-tx (fn [tx] (and (<= tx bt) (or (erlang/=:= st nil) (> tx st))))
+            visible-tx (fn [tx] (and (<= tx bt) (or (nil? st) (> tx st))))
             in-valid (keep-where keep-window candidates)]
         (cond
           ; a RANGE (valid-between) is history-like: a fact valid anywhere in the
@@ -254,7 +224,7 @@
           ; visible assertion in the range (basis/since still apply).
           (some? vb)
             (keep-where (fn [d] (and (visible-tx (get d 3))
-                                  (erlang/=:= true (get d 4))))
+                                  (= true (get d 4))))
                      in-valid)
           (= (:filter-mode db) :history)
             (keep-where (fn [d] (visible-tx (get d 3))) in-valid)
@@ -263,10 +233,10 @@
             (if (no-retraction? in-valid)
               (keep-where (fn [d] (visible-tx (get d 3))) in-valid)
               (let [later? (retraction-index
-                                  db (keep-where (fn [d] (erlang/=/= true (get d 4))) in-valid))]
+                                  db (keep-where (fn [d] (not= true (get d 4))) in-valid))]
                 (keep-where (fn [d] (let [tx (get d 3)]
                                    (and (visible-tx tx)
-                                        (erlang/=:= true (get d 4))
+                                        (= true (get d 4))
                                         (later? d tx))))
                          in-valid))))))))
 
@@ -490,21 +460,18 @@
         ds (if (nil? eid) [] (datoms db :eavt eid))]
     (if (empty? ds)
       nil
-      (let [many-set (set (keep (fn [[a defn]] (when (datom.schema/many? (schema-of db) a) a)) (schema-of db)))]
-        (try
-          (ec.store/hydrate-entity eid ds many-set)
-          (catch _
-            (reduce (fn [acc d]
-                      (let [a (datom.index/-a d)
-                            v (datom.index/-v d)]
-                        (if (contains? many-set a)
-                          (assoc acc a (conj (or (get acc a) []) v))
-                          (assoc acc a v))))
-                    {:db/id eid}
-                    ds))))))))
+      (reduce (fn [acc d]
+                (let [a (datom.index/-a d)
+                      v (datom.index/-v d)]
+                  (if (datom.schema/many? (schema-of db) a)
+                    (assoc acc a (conj (or (get acc a) []) v))
+                    (assoc acc a v))))
+              {:db/id eid}
+              ds)))))
 
 (defn entities
-  "Batch-hydrate a collection of entity ids in ONE store crossing + ONE native Rust pass."
+  "Batch-hydrate a collection of entity ids in ONE store crossing in pure Enchant.
+   Uses FBIP in-place map/vec updates inside `reduce`."
   [db eids]
   (if (= (:filter-mode db) :history)
     (throw (ex-info "entities is not meaningful on a history view" {:count (count eids)}))
@@ -512,11 +479,20 @@
       (if (empty? ids)
         []
         (let [ds (datoms-many db :eavt (mapv vector ids))
-              many-set (set (keep (fn [[a _]] (when (datom.schema/many? (schema-of db) a) a)) (schema-of db)))]
-          (try
-            (ec.store/hydrate-entities ds many-set)
-            (catch _
-              (vec (keep #(entity db %) ids)))))))))
+              sch (schema-of db)
+              many-set (set (keep (fn [[a _]] (when (datom.schema/many? sch a) a)) sch))
+              grouped (reduce (fn [acc d]
+                                (let [e (get d 0)
+                                      a (get d 1)
+                                      v (get d 2)
+                                      m (or (get acc e) {:db/id e})
+                                      m2 (if (contains? many-set a)
+                                           (assoc m a (conj (or (get m a) []) v))
+                                           (assoc m a v))]
+                                  (assoc acc e m2)))
+                              {}
+                              ds)]
+          (vec (keep #(get grouped %) ids)))))))
 
 (defn attr-value
   "The value of `[e a]`, or nil.
