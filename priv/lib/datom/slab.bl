@@ -1,0 +1,48 @@
+(ns datom.slab
+  "Layer 1: Portable Zero-Copy Cross-Process `mmap` Columnar Slab Facade (Frontier 4).
+
+   Exports a live columnar store (`ECSLAB01` relocatable binary format with
+   deterministic 64-bit FNV-1a keyword/atom hashes) and attaches it in another
+   OS process via `mmap(PROT_READ, MAP_SHARED)` with 0 bytes copied and 0 us
+   JSON/EDN parsing. Degrades cleanly with `available?` on non-native targets."
+  (:require [clojure.string :as str]))
+
+(defn available?
+  "True iff native zero-copy `ec.slab/*` primitives are present in this runtime."
+  []
+  (try
+    (do (ec.slab/info -1) true)
+    (catch e
+      (let [msg (str e)]
+        (not (or (nil? msg) (= msg "") (str/includes? msg "unknown builtin")))))))
+
+(defn export-columnar
+  "Export columnar store `col-id` to a relocatable `ECSLAB01` file at `path`.
+   Returns `{:path path :bytes n :rows r :cols c}`."
+  [col-id path]
+  (ec.slab/export-columnar col-id path))
+
+(defn attach
+  "Attach an `ECSLAB01` slab file into this process via zero-copy `mmap(MAP_SHARED)`.
+   Returns a handle map `{:slab/id sid :slab/path path :slab/info {...}}`."
+  [path]
+  (let [sid (ec.slab/attach path)
+        info (ec.slab/info sid)]
+    {:slab/id sid
+     :slab/path path
+     :slab/info info}))
+
+(defn info
+  "Return metadata `{:rows r :cols c :bytes b :zero-copy true}` for an attached slab."
+  [slab]
+  (ec.slab/info (if (map? slab) (:slab/id slab) slab)))
+
+(defn sum-where
+  "Zero-allocation, zero-copy sum of `sum-col` over rows matching flat `preds` (`[:k v ...]`)."
+  [slab sum-col preds]
+  (ec.slab/sum-where (if (map? slab) (:slab/id slab) slab) sum-col preds))
+
+(defn count-where
+  "Zero-allocation, zero-copy count of rows matching flat `preds` (`[:k v ...]`)."
+  [slab preds]
+  (ec.slab/count-where (if (map? slab) (:slab/id slab) slab) preds))

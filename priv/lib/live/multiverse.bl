@@ -1,208 +1,39 @@
 (ns live.multiverse
-  "Frontier 2: O(Δ) Algebraic Time-Travel & Zero-Copy Multiverse Branching.
+  "Layer 2: Reactive Facade over `datom.multiverse` (Frontier 2).
 
-   Combines signed Z-set transaction deltas, `ec.col/apply-deltas!` (7 µs O(Δ)
-   columnar maintenance), and `TAG_IMMORTAL` zero-RC base snapshots (`live.frozen`)
-   to provide:
-     1. Instant O(Δ) `rewind-to!` and `fast-forward-to!` over live columnar + entity state.
-     2. Zero-copy speculative `fork-branch` overlays ('What-If' multiverse worlds)
-        that fork 50,000+ entities in microseconds with 0 bytes of base data copied,
-        and either `commit-branch!` atomically or `discard-branch!` in O(1)."
-  (:require [live.frozen :as frozen]))
+   Preserves 100% backward compatibility for callers of `live.multiverse/*`
+   while placing the core Z-set time-travel and zero-copy overlay engine in
+   Layer 1 (`datom.multiverse`). Also provides `rewind-with-wire-patch!` and
+   `fast-forward-with-wire-patch!` to stream O(Δ) time-travel frames directly
+   to connected browsers."
+  (:require [datom.multiverse :as dm]
+            [live.wire-patch :as wp]))
 
-(defn- index-entities [entities id-attr]
-  (let [n (count entities)]
-    (loop [i 0 acc {}]
-      (if (>= i n)
-        acc
-        (let [e (nth entities i)
-              eid (get e id-attr)]
-          (recur (+ i 1) (assoc acc eid e)))))))
+(def create-world dm/create-world)
+(def current-tx dm/current-tx)
+(def col-id dm/col-id)
+(def get-entity dm/get-entity)
+(def history-count dm/history-count)
+(def transact! dm/transact!)
+(def rewind-to! dm/rewind-to!)
+(def fast-forward-to! dm/fast-forward-to!)
+(def fork-branch dm/fork-branch)
+(def branch-transact! dm/branch-transact!)
+(def branch-get dm/branch-get)
+(def branch-diff dm/branch-diff)
+(def commit-branch! dm/commit-branch!)
+(def discard-branch! dm/discard-branch!)
 
-(defn create-world
-  "Create a time-travel & multiverse-capable world from initial entities + columnar schema."
-  [entities schema id-attr]
-  (let [by-id (frozen/freeze-value (index-entities entities id-attr))
-        col-id (ec.col/build entities schema id-attr)]
-    {:world/state (atom {:by-id by-id
-                         :col-id col-id
-                         :id-attr id-attr
-                         :schema schema
-                         :history []
-                         :cursor 0})}))
+(defn rewind-with-wire-patch!
+  "Rewind `world` to `target-tx` in O(Δ) and immediately encode the applied
+   inverse deltas into a Frontier 1 wire-patch frame for live UI time-travel."
+  [world wire-tpl target-tx]
+  (let [res (dm/rewind-to! world target-tx)]
+    (assoc res :wire (wp/encode-slot-patches-batch wire-tpl (:deltas res)))))
 
-(defn current-tx [world]
-  (:cursor @(:world/state world)))
-
-(defn col-id [world]
-  (:col-id @(:world/state world)))
-
-(defn get-entity [world eid]
-  (get (:by-id @(:world/state world)) eid))
-
-(defn- apply-to-by-id [by-id deltas]
-  (loop [ds deltas acc by-id]
-    (if (empty? ds)
-      acc
-      (let [d (first ds)
-            eid (nth d 0)
-            attr (nth d 1)
-            val (nth d 2)
-            added? (nth d 3)]
-        (if (not added?)
-          (if (nil? val)
-            (recur (rest ds) (dissoc acc eid))
-            (let [cur (get acc eid)]
-              (if cur
-                (recur (rest ds) (assoc acc eid (dissoc cur attr)))
-                (recur (rest ds) acc))))
-          (let [cur (or (get acc eid) {:id eid})]
-            (recur (rest ds) (assoc acc eid (assoc cur attr val)))))))))
-
-(defn- build-inverse-deltas [by-id deltas]
-  (loop [ds deltas inv []]
-    (if (empty? ds)
-      inv
-      (let [d (first ds)
-            eid (nth d 0)
-            attr (nth d 1)
-            old-ent (get by-id eid)
-            old-val (when old-ent (get old-ent attr))]
-        (if (nil? old-ent)
-          ;; Entity did not exist -> inverse is retract whole entity
-          (recur (rest ds) (conj inv [eid attr nil false]))
-          (if (nil? old-val)
-            ;; Attribute did not exist -> inverse is retract attribute
-            (recur (rest ds) (conj inv [eid attr :retract false]))
-            ;; Attribute had previous value -> inverse restores previous value
-            (recur (rest ds) (conj inv [eid attr old-val true]))))))))
-
-(defn transact!
-  "Apply `deltas` (`[[eid attr val added?] ...]`) in O(Δ), recording exact
-   inverse deltas for O(Δ) time-travel."
-  [world deltas]
-  (let [st-atom (:world/state world)
-        st @st-atom
-        by-id (:by-id st)
-        cursor (:cursor st)
-        hist (:history st)
-        ;; Truncate redo tail if we branched from a rewound point
-        base-hist (if (< cursor (count hist))
-                    (subvec hist 0 cursor)
-                    hist)
-        inv (build-inverse-deltas by-id deltas)
-        next-by-id (apply-to-by-id by-id deltas)
-        _ (ec.col/apply-deltas! (:col-id st) deltas)
-        tx-id (+ cursor 1)
-        tx-rec {:tx tx-id :fwd deltas :inv inv}]
-    (reset! st-atom (assoc st
-                           :by-id next-by-id
-                           :history (conj base-hist tx-rec)
-                           :cursor tx-id))
-    tx-id))
-
-(defn rewind-to!
-  "Rewind live entity + columnar state back to `target-tx` in O(Δ)."
-  [world target-tx]
-  (let [st-atom (:world/state world)
-        st @st-atom
-        hist (:history st)
-        col (:col-id st)]
-    (loop [cur (:cursor st) by-id (:by-id st) steps 0]
-      (if (<= cur target-tx)
-        (do
-          (reset! st-atom (assoc st :by-id by-id :cursor cur))
-          {:tx cur :steps steps})
-        (let [tx-rec (nth hist (- cur 1))
-              inv (:inv tx-rec)
-              next-by-id (apply-to-by-id by-id inv)
-              _ (ec.col/apply-deltas! col inv)]
-          (recur (- cur 1) next-by-id (+ steps 1)))))))
-
-(defn fast-forward-to!
-  "Fast-forward live entity + columnar state to `target-tx` in O(Δ)."
-  [world target-tx]
-  (let [st-atom (:world/state world)
-        st @st-atom
-        hist (:history st)
-        max-tx (count hist)
-        goal (if (> target-tx max-tx) max-tx target-tx)
-        col (:col-id st)]
-    (loop [cur (:cursor st) by-id (:by-id st) steps 0]
-      (if (>= cur goal)
-        (do
-          (reset! st-atom (assoc st :by-id by-id :cursor cur))
-          {:tx cur :steps steps})
-        (let [tx-rec (nth hist cur)
-              fwd (:fwd tx-rec)
-              next-by-id (apply-to-by-id by-id fwd)
-              _ (ec.col/apply-deltas! col fwd)]
-          (recur (+ cur 1) next-by-id (+ steps 1)))))))
-
-;; ---------------------------------------------------------------------------
-;; Zero-Copy Speculative "What-If" Multiverse Branches
-;; ---------------------------------------------------------------------------
-
-(defn fork-branch
-  "Fork a zero-copy speculative overlay branch on top of `world`'s current
-   immutable base snapshot. Copies 0 bytes of the base entities!"
-  [world branch-name]
-  (let [st @(:world/state world)]
-    {:branch/name branch-name
-     :branch/base-tx (:cursor st)
-     :branch/base-by-id (:by-id st)
-     :branch/state (atom {:overlay {} :deltas [] :active? true})}))
-
-(defn branch-transact!
-  "Apply speculative deltas ONLY to `branch`'s private overlay. Main world is untouched."
-  [branch deltas]
-  (let [st-atom (:branch/state branch)
-        st @st-atom
-        base (:branch/base-by-id branch)
-        next-overlay
-        (loop [ds deltas ov (:overlay st)]
-          (if (empty? ds)
-            ov
-            (let [d (first ds)
-                  eid (nth d 0)
-                  attr (nth d 1)
-                  val (nth d 2)
-                  added? (nth d 3)
-                  cur (or (get ov eid) (get base eid) {:id eid})]
-              (if (not added?)
-                (if (nil? val)
-                  (recur (rest ds) (assoc ov eid :branch/retracted))
-                  (recur (rest ds) (assoc ov eid (dissoc cur attr))))
-                (recur (rest ds) (assoc ov eid (assoc cur attr val)))))))
-        next-deltas (loop [ds deltas acc (:deltas st)]
-                      (if (empty? ds) acc (recur (rest ds) (conj acc (first ds)))))]
-    (reset! st-atom (assoc st :overlay next-overlay :deltas next-deltas))
-    (count next-deltas)))
-
-(defn branch-get
-  "Read entity `eid` as seen inside `branch` (overlay takes precedence over shared base)."
-  [branch eid]
-  (let [ov (:overlay @(:branch/state branch))]
-    (if (contains? ov eid)
-      (let [v (get ov eid)]
-        (if (= v :branch/retracted) nil v))
-      (get (:branch/base-by-id branch) eid))))
-
-(defn branch-diff
-  "Return the exact algebraic Δ vector produced inside `branch`."
-  [branch]
-  (:deltas @(:branch/state branch)))
-
-(defn commit-branch!
-  "Atomically commit `branch`'s Δ vector into `world`."
-  [world branch]
-  (let [ds (branch-diff branch)
-        tx (transact! world ds)]
-    (swap! (:branch/state branch) assoc :active? false)
-    {:committed-tx tx :deltas (count ds)}))
-
-(defn discard-branch!
-  "Drop a speculative branch in O(1) without touching `world`."
-  [branch]
-  (reset! (:branch/state branch) {:overlay {} :deltas [] :active? false})
-  true)
+(defn fast-forward-with-wire-patch!
+  "Fast-forward `world` to `target-tx` in O(Δ) and immediately encode the applied
+   forward deltas into a Frontier 1 wire-patch frame for live UI time-travel."
+  [world wire-tpl target-tx]
+  (let [res (dm/fast-forward-to! world target-tx)]
+    (assoc res :wire (wp/encode-slot-patches-batch wire-tpl (:deltas res)))))

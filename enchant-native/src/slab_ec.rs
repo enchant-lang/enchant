@@ -53,6 +53,12 @@ pub struct SlabColMeta {
     pub byte_len: usize,
 }
 
+enum ResolvedSlabPred<'a> {
+    I64(&'a [i64], i64),
+    U64(&'a [u64], u64),
+    U8(&'a [u8], u8),
+}
+
 pub struct AttachedSlab {
     ptr: *const u8,
     len: usize,
@@ -107,48 +113,32 @@ impl AttachedSlab {
         }
     }
 
-    fn eval_mask(&self, preds: &[(AtomId, Value)]) -> Vec<u8> {
-        let mut mask = self.alive_slice().to_vec();
+    /// Resolve predicate columns once into typed zero-copy mmap slices (0 heap mask alloc!).
+    fn resolve_preds<'a>(&'a self, preds: &[(AtomId, Value)]) -> Option<Vec<ResolvedSlabPred<'a>>> {
+        let mut out = Vec::with_capacity(preds.len());
         for (col_atom, target) in preds {
             let h = atom_hash64(*col_atom);
-            let Some(meta) = self.cols.get(&h) else {
-                mask.fill(0);
-                return mask;
-            };
+            let meta = self.cols.get(&h)?;
             match meta.kind {
-                0 => {
-                    let xs = self.col_i64(meta);
-                    let want = target.as_int().unwrap_or(i64::MIN);
-                    for i in 0..self.row_count {
-                        mask[i] &= (xs[i] == want) as u8;
-                    }
-                }
-                1 => {
-                    let xs = self.col_u64(meta);
-                    let want = target
-                        .as_atom()
-                        .map(atom_hash64)
-                        .unwrap_or(u64::MAX);
-                    for i in 0..self.row_count {
-                        mask[i] &= (xs[i] == want) as u8;
-                    }
-                }
-                2 => {
-                    let xs = self.col_u8(meta);
-                    let want = if target.is_truthy() { 1u8 } else { 0u8 };
-                    for i in 0..self.row_count {
-                        mask[i] &= (xs[i] == want) as u8;
-                    }
-                }
-                _ => {
-                    mask.fill(0);
-                    return mask;
-                }
+                0 => out.push(ResolvedSlabPred::I64(
+                    self.col_i64(meta),
+                    target.as_int().unwrap_or(i64::MIN),
+                )),
+                1 => out.push(ResolvedSlabPred::U64(
+                    self.col_u64(meta),
+                    target.as_atom().map(atom_hash64).unwrap_or(u64::MAX),
+                )),
+                2 => out.push(ResolvedSlabPred::U8(
+                    self.col_u8(meta),
+                    if target.is_truthy() { 1u8 } else { 0u8 },
+                )),
+                _ => return None,
             }
         }
-        mask
+        Some(out)
     }
 
+    /// Zero-allocation single-pass sum over mmap'd columnar slices.
     pub fn sum_where(&self, sum_col: AtomId, preds: &[(AtomId, Value)]) -> i64 {
         let h = atom_hash64(sum_col);
         let Some(meta) = self.cols.get(&h) else {
@@ -157,20 +147,53 @@ impl AttachedSlab {
         if meta.kind != 0 {
             return 0;
         }
+        let Some(rpreds) = self.resolve_preds(preds) else {
+            return 0;
+        };
+        let alive = self.alive_slice();
         let vals = self.col_i64(meta);
-        let mask = self.eval_mask(preds);
         let mut acc = 0i64;
-        for i in 0..self.row_count {
-            acc = acc.wrapping_add((-(mask[i] as i64)) & vals[i]);
+        'row: for i in 0..self.row_count {
+            if alive[i] == 0 {
+                continue;
+            }
+            for rp in &rpreds {
+                let ok = match rp {
+                    ResolvedSlabPred::I64(xs, w) => xs[i] == *w,
+                    ResolvedSlabPred::U64(xs, w) => xs[i] == *w,
+                    ResolvedSlabPred::U8(xs, w) => xs[i] == *w,
+                };
+                if !ok {
+                    continue 'row;
+                }
+            }
+            acc = acc.wrapping_add(vals[i]);
         }
         acc
     }
 
+    /// Zero-allocation single-pass count over mmap'd columnar slices.
     pub fn count_where(&self, preds: &[(AtomId, Value)]) -> usize {
-        let mask = self.eval_mask(preds);
+        let Some(rpreds) = self.resolve_preds(preds) else {
+            return 0;
+        };
+        let alive = self.alive_slice();
         let mut cnt = 0usize;
-        for i in 0..self.row_count {
-            cnt += mask[i] as usize;
+        'row: for i in 0..self.row_count {
+            if alive[i] == 0 {
+                continue;
+            }
+            for rp in &rpreds {
+                let ok = match rp {
+                    ResolvedSlabPred::I64(xs, w) => xs[i] == *w,
+                    ResolvedSlabPred::U64(xs, w) => xs[i] == *w,
+                    ResolvedSlabPred::U8(xs, w) => xs[i] == *w,
+                };
+                if !ok {
+                    continue 'row;
+                }
+            }
+            cnt += 1;
         }
         cnt
     }

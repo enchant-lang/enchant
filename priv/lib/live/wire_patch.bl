@@ -1,49 +1,91 @@
 (ns live.wire-patch
-  "Frontier 1: Wire-Compiled Reactive Binary/Slot Patching.
+  "Layer 2: Wire-Compiled Reactive Slot Patching (Frontier 1).
    Bypasses both HTML serialization and Virtual DOM diffing on live updates.
 
    A compiled view template sends its static skeleton ONCE to the client.
-   Subsequent ΔDB transactions stream compact slot patches `(op, row-id, hole-idx, val)`
-   straight from `datom.dbsp` deltas to a ~35-line browser slot-array updater.")
+   Subsequent ΔDB transactions stream escaped, compact slot patches
+   `(op, row-id, hole-idx, val)` straight from `datom.dbsp` deltas to a
+   ~45-line zero-dependency browser slot-array updater.")
+
+(defn- escape-wire-val
+  "Escape wire delimiters (`\\`, `|`, `\\n`) so arbitrary text never corrupts frames."
+  [s]
+  (let [n (count s)]
+    (loop [i 0 dirty? false]
+      (if (>= i n)
+        (if (not dirty?)
+          s
+          (loop [j 0 acc []]
+            (if (>= j n)
+              (apply str acc)
+              (let [ch (subs s j (+ j 1))]
+                (cond
+                  (= ch "\\") (recur (+ j 1) (conj acc "\\\\"))
+                  (= ch "|")  (recur (+ j 1) (conj acc "\\p"))
+                  (= ch "\n") (recur (+ j 1) (conj acc "\\n"))
+                  :else       (recur (+ j 1) (conj acc ch)))))))
+        (let [ch (subs s i (+ i 1))]
+          (if (or (= ch "\\") (= ch "|") (= ch "\n"))
+            (recur n true)
+            (recur (+ i 1) false)))))))
 
 (defn compile-wire-template
-  "Compile a row view spec `{:id name :tag :tr :holes [{:attr :title :kind :text} ...]}`
+  "Compile a row view spec `{:id name :tag :tr :holes [{:attr :title :class ...} ...]}`
    into a wire-patch descriptor with:
      - `:template-id` — stable string id
      - `:skeleton-html` — sent once per client session
      - `:attr->hole` — O(1) map from Datom attribute kw to integer hole index
+     - `:read-set` — set of observed Datom attributes (integrates with `live.socket`)
      - `:hole-count` — number of dynamic slots per row."
   [{:keys [id tag holes] :or {tag :div}}]
   (let [tag-s (name tag)
+        nh (count holes)
         attr->hole
-        (loop [i 0 hs holes acc {}]
-          (if (empty? hs)
+        (loop [i 0 acc {}]
+          (if (>= i nh)
             acc
-            (let [h (first hs)]
-              (recur (+ i 1) (rest hs) (assoc acc (:attr h) i)))))
+            (recur (+ i 1) (assoc acc (:attr (nth holes i)) i))))
+        read-set (set (keys attr->hole))
         skeleton-parts
-        (loop [i 0 hs holes acc [(str "<" tag-s " data-ec-row=\"\">")]]
-          (if (empty? hs)
+        (loop [i 0 acc [(str "<" tag-s " data-ec-row=\"\">")]]
+          (if (>= i nh)
             (conj acc (str "</" tag-s ">"))
-            (let [h (first hs)
+            (let [h (nth holes i)
                   cls (or (:class h) "ec-slot")]
               (recur (+ i 1)
-                     (rest hs)
                      (conj acc (str "<span class=\"" cls "\" data-ec-slot=\"" i "\"></span>"))))))]
     {:wire/template true
      :template-id (str (or id "tpl") "-v1")
      :skeleton-html (apply str skeleton-parts)
      :attr->hole attr->hole
-     :hole-count (count holes)}))
+     :read-set read-set
+     :hole-count nh}))
+
+(defn compile-from-dual-view
+  "Derive a Frontier 1 wire template automatically from a `defview` / `dual-view`
+   descriptor's statically inferred `:read-set`."
+  [dual-view id]
+  (let [attrs (vec (or (:read-set dual-view) []))
+        holes (loop [i 0 n (count attrs) acc []]
+                (if (>= i n)
+                  acc
+                  (let [a (nth attrs i)]
+                    (recur (+ i 1) n (conj acc {:attr a :class (str "ec-" (name a))})))))]
+    (compile-wire-template {:id (or id "dual-wire") :tag :div :holes holes})))
+
+(defn wire-view-result?
+  "True iff `v` is a `{:live/wire-view tpl :items [...]}` route return map."
+  [v]
+  (and (map? v) (some? (:live/wire-view v))))
 
 (defn encode-slot-patches
-  "Encode a batch of Datom deltas `[[eid attr val added?] ...]` into compact wire
-   slot-patch frames. Only deltas touching an attribute in `:attr->hole` emit a
-   patch; irrelevant attributes produce 0 bytes.
+  "Encode a batch of Datom deltas `[[eid attr val added?] ...]` into escaped
+   compact wire slot-patch frames. Only deltas touching an attribute in
+   `:attr->hole` emit a patch; irrelevant attributes produce 0 bytes.
 
    Wire format (newline-delimited compact opcodes):
-     `S|<eid>|<hole-idx>|<val>`   — set slot text
-     `R|<eid>`                    — retract/remove row"
+     `S|<eid>|<hole-idx>|<escaped-val>`   — set slot text
+     `R|<eid>`                            — retract/remove row"
   [wire-tpl deltas]
   (let [attr->hole (:attr->hole wire-tpl)
         n (count deltas)
@@ -66,10 +108,10 @@
                 (let [hole (get attr->hole attr)]
                   (if (nil? hole)
                     (recur (+ i 1) acc)
-                    (recur (+ i 1)
-                           (conj acc (str "S|" eid "|" hole "|"
-                                          (if (keyword? val) (name val) (str val))
-                                          "\n")))))))))]
+                    (let [raw-s (if (keyword? val) (name val) (str val))
+                          esc-s (escape-wire-val raw-s)]
+                      (recur (+ i 1)
+                             (conj acc (str "S|" eid "|" hole "|" esc-s "\n"))))))))))]
     (apply str buf)))
 
 (defn encode-slot-patches-batch
@@ -84,13 +126,37 @@
      :bytes (count frame)
      :ops ops}))
 
+(defn items->initial-deltas
+  "Convert initial entity maps into assert deltas for wire-mount hydration."
+  [wire-tpl items id-kw]
+  (let [attrs (vec (keys (:attr->hole wire-tpl)))
+        na (count attrs)
+        ni (count items)]
+    (loop [i 0 acc []]
+      (if (>= i ni)
+        acc
+        (let [item (nth items i)
+              eid (get item (or id-kw :id))
+              next-acc
+              (loop [j 0 out acc]
+                (if (>= j na)
+                  out
+                  (let [a (nth attrs j)
+                        v (get item a)]
+                    (if (nil? v)
+                      (recur (+ j 1) out)
+                      (recur (+ j 1) (conj out [eid a v true]))))))]
+          (recur (+ i 1) next-acc))))))
+
 (def browser-runtime-js
-  "Minimal zero-dependency browser slot-array runtime (~35 lines).
-   Hydrates a template skeleton once, then applies incoming wire frames directly
-   to DOM textContent without HTML parsing or VDOM diffing."
+  "Minimal zero-dependency browser slot-array runtime (~45 lines).
+   Hydrates a template skeleton once, then applies incoming escaped wire frames
+   directly to DOM textContent without HTML parsing or VDOM diffing."
   "(() => {
+  if (window.__ecWirePatch) return;
   const rows = new Map();
   let tplEl = null;
+  const unesc = (s) => s.indexOf('\\\\') === -1 ? s : s.replace(/\\\\([\\\\pn])/g, (_, c) => c === 'p' ? '|' : c === 'n' ? '\\n' : '\\\\');
   window.__ecWireMount = (root, skeletonHtml) => {
     const t = document.createElement('template');
     t.innerHTML = skeletonHtml;
@@ -113,7 +179,7 @@
         const p3 = line.indexOf('|', p2 + 1);
         const eid = line.slice(p1 + 1, p2);
         const hole = line.slice(p2 + 1, p3) | 0;
-        const val = line.slice(p3 + 1);
+        const val = unesc(line.slice(p3 + 1));
         let rec = rows.get(eid);
         if (!rec) {
           const el = tplEl.cloneNode(true);
@@ -129,3 +195,15 @@
     }
   };
 })();")
+
+(defn render-wire-mount-html
+  "Render initial SSR container + embedded wire-patch runtime + skeleton for a
+   `{:live/wire-view tpl :items [...] :id-kw :id}` route result."
+  [wire-tpl items id-kw]
+  (let [tid (:template-id wire-tpl)
+        init-frame (encode-slot-patches wire-tpl (items->initial-deltas wire-tpl items id-kw))]
+    (str "<div class=\"ec-wire-root\" data-ec-wire-tpl=\"" tid "\"></div>"
+         "<script>" browser-runtime-js "</script>"
+         "<script>(function(){var r=document.querySelector('[data-ec-wire-tpl=\"" tid "\"]');"
+         "if(r&&window.__ecWireMount){window.__ecWireMount(r," (pr-str (:skeleton-html wire-tpl)) ");"
+         "window.__ecWirePatch(r," (pr-str init-frame) ");}})();</script>")))

@@ -63,6 +63,7 @@
             [live.hiccup :as h]
             [live.diff :as diff]
             [live.dual-view :as dual]
+            [live.wire-patch :as wire]
             [loom.token :as t]
             [datom]
             [datom.db]
@@ -384,8 +385,12 @@
   (let [locals {:app app :me me :route target}]
     ;; Dispatch installs the per-route theme exactly once before the screen.
     (let [tree (dispatch nil (when session (datom/db session)) locals)]
-      (if (dual/dual-view-result? tree)
+      (cond
+        (dual/dual-view-result? tree)
         (measure/phase :html (dual/render-ssr (:live/dual-view tree) (:items tree)))
+        (wire/wire-view-result? tree)
+        (measure/phase :html (wire/render-wire-mount-html (:live/wire-view tree) (:items tree) (:id-kw tree)))
+        :else
         (measure/phase :html (h/hiccup->html tree)))))))
 
 (defn- render-page
@@ -404,13 +409,17 @@
                   (fn [] (dispatch nil (when session (datom/db session)) locals)))
         raw-val (:value tracked)
         dual? (dual/dual-view-result? raw-val)
+        wire? (wire/wire-view-result? raw-val)
         dual-view (when dual? (:live/dual-view raw-val))
-        tree (if dual?
-               (:tree (dual/update-live dual-view nil (:items raw-val)))
-               raw-val)
-        body (if dual?
-               (measure/phase :html (dual/render-ssr dual-view (:items raw-val)))
-               (measure/phase :html (h/hiccup->html tree)))
+        wire-html (when wire? (wire/render-wire-mount-html (:live/wire-view raw-val) (:items raw-val) (:id-kw raw-val)))
+        tree (cond
+               dual? (:tree (dual/update-live dual-view nil (:items raw-val)))
+               wire? [:raw wire-html]
+               :else raw-val)
+        body (cond
+               dual? (measure/phase :html (dual/render-ssr dual-view (:items raw-val)))
+               wire? (measure/phase :html wire-html)
+               :else (measure/phase :html (h/hiccup->html tree)))
         ;; id="live-style": the client appends the rules a later mount/patch
         ;; reaches INTO this sheet, so they keep the cascade position the
         ;; app's :shell gave it (an app sheet placed after it still wins).

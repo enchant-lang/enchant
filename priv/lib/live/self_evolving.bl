@@ -1,13 +1,22 @@
 (ns live.self-evolving
-  "Frontier 5: Self-Aware, Self-Specializing Live Runtime.
+  "Layer 2: Self-Aware, Self-Specializing Live Runtime (Frontier 5).
 
    1. Keeps the running application's own ANF-TriHybrid dependency & contract
-      graph live in-process via `ec.anf/analyze-source` (< 1 ms).
+      graph live in-process via `ec.anf/analyze-source` (< 0.3 ms).
    2. Gates live hot-code edits on syntax + arity/purity contract drift and
       computes exact transitive blast radius across registered views/defs.
    3. Runtime-guided auto-specialization: watches live query call frequency and
       automatically promotes hot queries into Frontier 3 fused x86_64 native
-      kernels (`ec.col/compile-query`) while the app is running.")
+      kernels (`ec.col/compile-query`) while the app is running. Range predicates
+      (`:>`, `:>=`, `:<`, `:<=`, `:!=`) promote immediately on call 1 for exactness."
+  (:require [datom.columnar :as col]))
+
+(defn anf-available?
+  "True iff native in-process `ec.anf/analyze-source` is available."
+  []
+  (try
+    (boolean (:ok (ec.anf/analyze-source "(ns probe)")))
+    (catch _ false)))
 
 (defn create-graph
   "Create a live in-process ANF dependency & contract graph."
@@ -15,14 +24,16 @@
   {:graph/state (atom {:modules {}      ;; mod-id -> {:defs {name meta} :callees #{...}}
                        :def->mod {}     ;; def-name -> mod-id
                        :rev-deps {}     ;; callee-name -> #{caller-mod-id ...}
-                       :views {}})})    ;; view-id -> #{dep-def-name ...}
+                       :views {}        ;; view-id -> #{dep-def-name ...}
+                       :reloads 0})})
 
 (defn- index-defs-map [defs-vec]
-  (loop [ds defs-vec acc {}]
-    (if (empty? ds)
-      acc
-      (let [d (first ds)]
-        (recur (rest ds) (assoc acc (:name d) d))))))
+  (let [n (count defs-vec)]
+    (loop [i 0 acc {}]
+      (if (>= i n)
+        acc
+        (let [d (nth defs-vec i)]
+          (recur (+ i 1) (assoc acc (:name d) d)))))))
 
 (defn register-module!
   "Analyze `source-str` in-process via `ec.anf/analyze-source` and mount its
@@ -62,7 +73,7 @@
 (defn propose-hot-edit
   "Analyze `new-source` for `mod-id` in-process:
      - Checks syntax via ANF reader/compiler
-     - Detects contract drift (arity changes or pure -> impure regressions)
+     - Detects contract drift (arity changes, removals, or pure -> impure regressions)
      - Computes exact blast radius (dependent modules + live views to hot-patch)."
   [graph mod-id new-source]
   (let [res (ec.anf/analyze-source new-source)]
@@ -72,7 +83,6 @@
             old-mod (get-in st [:modules mod-id])
             old-defs (or (:defs old-mod) {})
             new-defs (index-defs-map (:defs res))
-            ;; Check contract drift for existing defs
             drift
             (loop [ks (keys old-defs) acc []]
               (if (empty? ks)
@@ -90,7 +100,6 @@
                     (recur (rest ks) (conj acc {:def k :kind :purity-drift}))
                     :else
                     (recur (rest ks) acc)))))
-            ;; Compute affected modules & live views
             changed-names (set (keys new-defs))
             affected-mods
             (loop [ns (seq changed-names) acc #{mod-id}]
@@ -119,14 +128,38 @@
          :nodes (:nodes res)
          :defs (count new-defs)}))))
 
+(defn hot-reload-module!
+  "Gate `new-source` through `propose-hot-edit`; if `:safe? true`, atomically
+   update `graph` and return `{:reloaded? true :affected-views [...] :reload-n k}`.
+   If unsafe, reject without mutating `graph`."
+  [graph mod-id new-source]
+  (let [prop (propose-hot-edit graph mod-id new-source)]
+    (if (not (:safe? prop))
+      (assoc prop :reloaded? false)
+      (do
+        (register-module! graph mod-id new-source)
+        (swap! (:graph/state graph) update :reloads + 1)
+        (assoc prop :reloaded? true :reload-n (:reloads @(:graph/state graph)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Runtime-Guided Auto-Specialization (Hot Query -> Fused x86_64 JIT Kernel)
 ;; ---------------------------------------------------------------------------
 
+(defn- all-eq-preds? [preds]
+  (let [n (count preds)]
+    (loop [i 0]
+      (if (>= i n)
+        true
+        (let [op (nth (nth preds i) 1)]
+          (if (or (= op :=) (= op :eq) (= op :==))
+            (recur (+ i 1))
+            false))))))
+
 (defn create-adaptive-runner
   "Create a self-specializing query runner over columnar `store-id`.
-   Once any query signature executes `threshold` times, it is automatically
-   compiled into a Frontier 3 fused x86_64 machine-code kernel."
+   Once any equality query executes `threshold` times (or immediately on call 1
+   for range predicates `:>`, `:>=`, `:<`, `:<=`, `:!=`), it is compiled into
+   a Frontier 3 fused x86_64 machine-code kernel."
   [store-id threshold]
   {:runner/store-id store-id
    :runner/threshold threshold
@@ -134,33 +167,33 @@
 
 (defn run-adaptive-sum
   "Execute a columnar sum query; automatically compiles to x86_64 native code
-   when hot (`count >= threshold`). `preds` is `[[col op val] ...]`."
+   when hot (`count >= threshold`) or when range operators are used."
   [runner sum-col preds]
   (let [sig [sum-col preds]
         st-atom (:runner/state runner)
         st @st-atom
-        existing-qid (get-in st [:kernels sig])]
-    (if existing-qid
-      {:value (ec.col/run-compiled-query existing-qid)
+        existing-q (get-in st [:kernels sig])]
+    (if existing-q
+      {:value (col/run-compiled-query existing-q)
        :tier :jit-fused-x64}
       (let [cnt (+ (or (get-in st [:counts sig]) 0) 1)
-            threshold (:runner/threshold runner)]
-        (if (>= cnt threshold)
-          (let [qid (ec.col/compile-query (:runner/store-id runner) sum-col preds)
-                val (ec.col/run-compiled-query qid)]
+            threshold (:runner/threshold runner)
+            promote? (or (>= cnt threshold) (not (all-eq-preds? preds)))]
+        (if promote?
+          (let [cq (col/compile-query (:runner/store-id runner) sum-col preds)
+                val (col/run-compiled-query cq)]
             (swap! st-atom (fn [s]
                              (-> s
                                  (assoc-in [:counts sig] cnt)
-                                 (assoc-in [:kernels sig] qid)
+                                 (assoc-in [:kernels sig] cq)
                                  (update :promotions + 1))))
             {:value val :tier :promoted-to-jit-fused-x64})
-          ;; Interpreted flat preds for `:=` fallback before promotion
-          (let [flat-preds (loop [ps preds acc []]
-                             (if (empty? ps)
+          (let [flat-preds (loop [i 0 n (count preds) acc []]
+                             (if (>= i n)
                                acc
-                               (let [p (first ps)]
-                                 (recur (rest ps) (conj (conj acc (nth p 0)) (nth p 2))))))
-                val (ec.col/query-sum (:runner/store-id runner) sum-col flat-preds)]
+                               (let [p (nth preds i)]
+                                 (recur (+ i 1) n (conj (conj acc (nth p 0)) (nth p 2))))))
+                val (col/sum-where (:runner/store-id runner) sum-col flat-preds)]
             (swap! st-atom assoc-in [:counts sig] cnt)
             {:value val :tier :interpreted}))))))
 

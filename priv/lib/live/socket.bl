@@ -36,6 +36,7 @@
             [live.projection :as projection]
             [live.diff :as diff]
             [live.dual-view :as dual]
+            [live.wire-patch :as wire]
             [datom]
             [datom.store-ets]
             [data.tap :as tap]
@@ -403,10 +404,17 @@
             tracked (datom.attr-marks/with-tracking (fn [] (render state)))
             raw-val (:value tracked)
             dual? (dual/dual-view-result? raw-val)
+            wire? (wire/wire-view-result? raw-val)
             dual-res (when dual?
                        (dual/update-live (:live/dual-view raw-val) (:dual-state state) (:items raw-val)))
-            tree (if dual? (:tree dual-res) raw-val)
-            static-rs (when dual? (:read-set (:live/dual-view raw-val)))
+            tree (cond
+                   dual? (:tree dual-res)
+                   wire? [:raw (wire/render-wire-mount-html (:live/wire-view raw-val) (:items raw-val) (:id-kw raw-val))]
+                   :else raw-val)
+            static-rs (cond
+                        dual? (:read-set (:live/dual-view raw-val))
+                        wire? (:read-set (:live/wire-view raw-val))
+                        :else nil)
             reads (if (seq static-rs)
                     (reduce (fn [m [sid rs]] (assoc m sid (into (or rs #{}) static-rs)))
                             (:reads tracked)
