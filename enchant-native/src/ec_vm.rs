@@ -202,6 +202,26 @@ struct BcCompiler<'a> {
 }
 
 impl<'a> BcCompiler<'a> {
+    fn expand_inline_body(&mut self, body: &[Value]) -> Result<Vec<Value>, ()> {
+        let saved_ns = std::mem::replace(&mut self.rt.current_ns, self.def_ns.clone());
+        let saved_ns_id = self.rt.current_ns_id;
+        self.rt.current_ns_id = self.def_ns_id;
+        let mut out = Vec::with_capacity(body.len());
+        let mut ok = true;
+        for f in body {
+            match self.rt.macroexpand_all(f) {
+                Ok(ef) => out.push(ef),
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        self.rt.current_ns = saved_ns;
+        self.rt.current_ns_id = saved_ns_id;
+        if ok { Ok(out) } else { Err(()) }
+    }
+
     fn alloc_reg(&mut self) -> u16 {
         let r = self.next_reg;
         self.next_reg += 1;
@@ -801,10 +821,11 @@ impl<'a> BcCompiler<'a> {
                         let exit_jpc = self.code.len();
                         self.code.push(Op::JumpIfFalse(r_cond, 0));
 
+                        let expanded_body = self.expand_inline_body(&body)?;
                         self.code.push(Op::Nth(r_x, r_coll, r_i));
                         self.locals.push(HashMap::new());
                         let bind_ok = self.bind_pattern(&params[0], r_x);
-                        let body_ok = if bind_ok.is_ok() { self.emit_do(&body, r_res) } else { Err(()) };
+                        let body_ok = if bind_ok.is_ok() { self.emit_do(&expanded_body, r_res) } else { Err(()) };
                         self.locals.pop();
                         bind_ok?;
                         body_ok?;
@@ -890,11 +911,12 @@ impl<'a> BcCompiler<'a> {
                         let exit_jpc = self.code.len();
                         self.code.push(Op::JumpIfFalse(r_cond, 0));
 
+                        let expanded_body = self.expand_inline_body(&body)?;
                         self.code.push(Op::Nth(r_x, r_coll, r_i));
                         self.locals.push(HashMap::new());
                         let b1 = self.bind_pattern(&params[0], r_acc);
                         let b2 = if b1.is_ok() { self.bind_pattern(&params[1], r_x) } else { Err(()) };
-                        let bok = if b2.is_ok() { self.emit_do(&body, r_next) } else { Err(()) };
+                        let bok = if b2.is_ok() { self.emit_do(&expanded_body, r_next) } else { Err(()) };
                         self.locals.pop();
                         b1?;
                         b2?;
