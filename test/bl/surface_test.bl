@@ -56,4 +56,50 @@
   (assert-eq (:id entry) :ec/demo-pill "registered in ec.surface.motif/registry")
   (assert-true (some? (get-in entry [:targets :tui :preview])) "catalog-entry has 4 targets"))
 
+
+;; 5. Track D: Reactive motif sessions, Datom tx-data emission & time-travel undo/redo
+(m/defmotif approval-gate
+  {:id :ec/approval-gate
+   :category :interactive
+   :doc "Interactive approval gate with Datom tx-data and time-travel history."
+   :defaults {:doc-id "doc-1" :status :pending :note ""}
+   :look [:card :row :between :align-center :gap :related]
+   :init (fn [props] {:doc-id (:doc-id props) :status (:status props) :note (:note props)})
+   :on {:approve (fn [st payload]
+                   {:state (assoc st :status :approved :note (or (:note payload) "Approved"))
+                    :tx [[:db/add (:doc-id st) :doc/approval :approved]]})
+        :request-changes (fn [st payload]
+                           {:state (assoc st :status :changes-requested :note (or (:note payload) "Needs revision"))
+                            :tx [[:db/add (:doc-id st) :doc/approval :changes-requested]]})
+        :reset (fn [st _]
+                 {:state (assoc st :status :pending :note "")
+                  :tx [[:db/add (:doc-id st) :doc/approval :pending]]})}}
+  [{:keys [status note]}]
+  (let [tone (case status :approved :success :changes-requested :warning :neutral)]
+    [:div {:look [:card :row :between :align-center :gap :related :tone tone]}
+     [:strong (name status)]
+     [:span (str note)]]))
+
+(let [s0 (m/create-session :ec/approval-gate {:doc-id "d-42"})
+      s1 (m/dispatch s0 :approve {:note "Looks great!"})
+      s2 (m/dispatch s1 :request-changes {:note "Fix clause 4"})
+      s-undo (m/undo s2)
+      s-redo (m/redo s-undo)
+      s-rep (m/replay :ec/approval-gate {:doc-id "d-42"}
+                      [[:approve {:note "First pass"}]
+                       [:reset nil]
+                       [:approve {:note "Final sign-off"}]])
+      entry (m/catalog-entry :ec/approval-gate)]
+  (assert-eq (get-in s0 [:state :status]) :pending "initial status pending")
+  (assert-eq (get-in s1 [:state :status]) :approved "dispatched approve")
+  (assert-eq (first (:last-tx s1)) [:db/add "d-42" :doc/approval :approved] "emits Datom tx-data")
+  (assert-eq (get-in s2 [:state :status]) :changes-requested "dispatched request-changes")
+  (assert-eq (get-in s-undo [:state :status]) :approved "undo restores approved")
+  (assert-eq (get-in s-redo [:state :status]) :changes-requested "redo restores changes-requested")
+  (assert-eq (count (:history s2)) 3 "history tracks init + 2 events")
+  (assert-eq (get-in s-rep [:state :note]) "Final sign-off" "deterministic replay matches")
+  (assert-true (vector? (:rendered s-rep)) "replay renders Hiccup")
+  (assert-true (:interactive? entry) "catalog marks interactive motif")
+  (assert-eq (:events entry) [:approve :request-changes :reset] "catalog lists events"))
+
 (println "EC_SURFACE_UPSTREAM_TESTS_PASSED (ec.surface + targets + paint-vars-typst + cross-ns defmotif)")
