@@ -314,15 +314,30 @@
         (ec.fs/write doc-path (str prev entry)))
       (catch _ nil))))
 
-(defn copilot-turn-async!
-  "Run a live in-process Enchant harness turn:
-   - Appends `* task` to `doc-path` (.bl.org)
-   - Calls DeepSeek with `system-prompt` + recent doc context + `task`
-   - Extracts & evaluates `#+begin_src enchant` cells live via `ec.sys/eval-string`
-   - Appends `* model` + `#+RESULTS:` to `doc-path`
-   - Invokes `(on-done {:ok {:prose ... :cells [...] :results [...]}})`."
-  [{:keys [doc-path system-prompt context task]} on-done]
-  (append-org! doc-path "task" (str task))
+(defn eval-cell!
+  "Evaluate a single Enchant source cell in-process and return {:ok bool :code :value|:error}."
+  [code]
+  (try
+    {:ok true :code code :value (str (ec.sys/eval-string code))}
+    (catch e
+      {:ok false :code code :error (str e)})))
+
+(defn format-results-org [results]
+  (if (> (count results) 0)
+    (str "\n#+RESULTS:\n"
+         (join "\n" (map #(if (:ok %) (str "=> " (:value %)) (str "ERR: " (:error %))) results)))
+    ""))
+
+(defn eval-cells!
+  "Evaluate a vector of Enchant cells in-process and append `#+RESULTS:` to `doc-path`."
+  [doc-path cells]
+  (let [results (mapv eval-cell! (or cells []))]
+    (when (and doc-path (> (count results) 0))
+      (append-org! doc-path "eval" (str (join "\n" (map #(str "#+begin_src enchant\n" % "\n#+end_src") cells))
+                                        (format-results-org results))))
+    results))
+
+(defn- build-copilot-messages [doc-path system-prompt context task]
   (let [prev-doc (if (and doc-path (try (ec.fs/exists? doc-path) (catch _ false)))
                    (let [d (str (ec.fs/read doc-path))]
                      (if (> (count d) 2400) (subs d (- (count d) 2400) (count d)) d))
@@ -333,22 +348,46 @@
                      "Keep prose super concise (1-3 sentences).")
         usr-msg (str (if (and context (> (count context) 0)) (str "Live state:\n" context "\n\n") "")
                      (if (> (count prev-doc) 0) (str "Recent session (.bl.org):\n" prev-doc "\n\n") "")
-                     "User request: " task)
+                     "User request: " task)]
+    [{:role "system" :content sys-msg}
+     {:role "user" :content usr-msg}]))
+
+(defn copilot-turn-async!
+  "Run a live in-process Enchant harness turn:
+   - Appends `* task` to `doc-path` (.bl.org)
+   - Calls DeepSeek with `system-prompt` + recent doc context + `task`
+   - Extracts `#+begin_src enchant` cells; if `:auto-exec?` is not false (YOLO default), evaluates them live
+   - Appends `* model` (+ `#+RESULTS:` when executed) to `doc-path`
+   - Invokes `(on-done {:ok {:reply ... :cells [...] :results [...] :executed? bool}})`."
+  [{:keys [doc-path system-prompt context task auto-exec?]} on-done]
+  (let [exec? (if (nil? auto-exec?) true (boolean auto-exec?))
+        msgs (build-copilot-messages doc-path system-prompt context task)
         prov (default-provider {:max-tokens 420 :temperature 0.2})]
-    (submit-async! prov [{:role "system" :content sys-msg}
-                         {:role "user" :content usr-msg}]
+    (append-org! doc-path "task" (str task))
+    (submit-async! prov msgs
                    (fn [res]
                      (if (:ok res)
                        (let [reply (:ok res)
                              cells (extract-enchant-cells reply)
-                             results (mapv (fn [code]
-                                             (try {:ok true :code code :value (str (ec.sys/eval-string code))}
-                                                  (catch e {:ok false :code code :error (str e)})))
-                                           cells)
-                             res-txt (if (> (count results) 0)
-                                       (str "\n#+RESULTS:\n"
-                                            (join "\n" (map #(if (:ok %) (str "=> " (:value %)) (str "ERR: " (:error %))) results)))
-                                       "")]
+                             results (if exec? (mapv eval-cell! cells) [])
+                             res-txt (format-results-org results)]
                          (append-org! doc-path "model" (str reply res-txt))
-                         (on-done {:ok {:reply reply :cells cells :results results}}))
+                         (on-done {:ok {:reply reply :cells cells :results results :executed? exec?}}))
                        (on-done res))))))
+
+(defn copilot-turn-sync!
+  "Synchronous counterpart to `copilot-turn-async!` (for RPC / HTTP / CLI turns)."
+  [{:keys [doc-path system-prompt context task auto-exec?]}]
+  (let [exec? (if (nil? auto-exec?) true (boolean auto-exec?))
+        msgs (build-copilot-messages doc-path system-prompt context task)
+        prov (default-provider {:max-tokens 420 :temperature 0.2})]
+    (append-org! doc-path "task" (str task))
+    (let [res (chat! prov msgs)]
+      (if (:ok res)
+        (let [reply (:ok res)
+              cells (extract-enchant-cells reply)
+              results (if exec? (mapv eval-cell! cells) [])
+              res-txt (format-results-org results)]
+          (append-org! doc-path "model" (str reply res-txt))
+          {:ok {:reply reply :cells cells :results results :executed? exec?}})
+        res))))
