@@ -2432,7 +2432,7 @@ impl EvalRuntime {
         })
     }
 
-    fn make_user_fn(
+    pub(crate) fn make_user_fn(
         &self,
         name_hint: Option<AtomId>,
         args: &[Value],
@@ -5202,15 +5202,9 @@ impl EvalRuntime {
                 if args.is_empty() || args[0].is_nil() {
                     return Ok(Value::nil());
                 }
-                let drop_keys = &args[1..];
-                if drop_keys.is_empty() || !drop_keys.iter().any(|dk| args[0].map_contains_key(dk)) {
-                    return Ok(args[0].clone());
-                }
-                let mut out = Value::empty_map();
-                for (k, v) in args[0].map_entries() {
-                    if !drop_keys.iter().any(|dk| dk == &k) {
-                        out = out.map_assoc(k, v);
-                    }
+                let mut out = args[0].clone();
+                for dk in &args[1..] {
+                    out = out.map_dissoc(dk);
                 }
                 Ok(out)
             }

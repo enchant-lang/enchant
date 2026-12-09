@@ -16,7 +16,7 @@ use crate::macro_eval::EvalRuntime;
 use crate::value::{atom_deref, atom_name, atom_reset, AtomId, HeapPayload, ShapeId, Value};
 use std::sync::Arc;
 
-use crate::macro_eval::{FnClause, UserFn};
+use crate::macro_eval::{EnvFrame, FnClause, UserFn};
 use crate::value::{intern_atom, register_shape};
 use std::collections::{HashMap, HashSet};
 
@@ -91,6 +91,7 @@ pub enum Op {
     Subvec(u16, u16, u16),              // dst, vec_reg, start_reg
     SubvecEnd(u16, u16, u16, u16),      // dst, vec_reg, start_reg, end_reg
     StrIndexOf(u16, u16, u16),          // dst, s_reg, needle_reg
+    MakeClosure(u16, u32, u16, u16, u8), // dst, func_id, syms_const_idx, base, cap_count
     CallUserFn(u32, u16, u16, u8),      // func_id, dst, base, argc
     CallDynamic(u16, u16, u16, u8),     // callee_reg, dst, base, argc
     Return(u16),                        // src
@@ -903,8 +904,110 @@ impl<'a> BcCompiler<'a> {
                     self.next_reg = saved;
                     return Ok(());
                 }
+                "case" if args.len() >= 2 && args.len() % 2 == 0 => {
+                    // (case expr k1 v1 k2 v2 ... default)
+                    let saved = self.next_reg;
+                    let r_val = self.alloc_reg();
+                    let r_k = self.alloc_reg();
+                    let r_eq = self.alloc_reg();
+                    self.emit_expr(&args[0], r_val)?;
+                    let pair_count = (args.len() - 2) / 2;
+                    let mut end_jumps = Vec::with_capacity(pair_count);
+                    for pi in 0..pair_count {
+                        let test_datum = &args[1 + pi * 2];
+                        let body_expr = &args[2 + pi * 2];
+                        // Test datum may be a single constant or a list of constants `(a b c)`
+                        let mut match_jumps = Vec::new();
+                        if matches!(test_datum.as_heap().map(|h| &h.payload), Some(HeapPayload::Cons(_, _))) {
+                            let mut cur = test_datum.clone();
+                            while let Some(HeapPayload::Cons(hd, tl)) = cur.as_heap().map(|h| &h.payload) {
+                                let ci = self.add_const(hd.clone());
+                                self.code.push(Op::LoadConst(r_k, ci));
+                                self.code.push(Op::Eq(r_eq, r_val, r_k));
+                                match_jumps.push(self.code.len());
+                                self.code.push(Op::JumpIfTrue(r_eq, 0));
+                                cur = tl.clone();
+                            }
+                            let skip_jpc = self.code.len();
+                            self.code.push(Op::Jump(0));
+                            let body_pc = self.code.len();
+                            for mj in match_jumps {
+                                self.code[mj] = Op::JumpIfTrue(r_eq, (body_pc as i32) - (mj as i32));
+                            }
+                            self.emit_expr(body_expr, dst)?;
+                            end_jumps.push(self.code.len());
+                            self.code.push(Op::Jump(0));
+                            let next_pc = self.code.len();
+                            self.code[skip_jpc] = Op::Jump((next_pc as i32) - (skip_jpc as i32));
+                        } else {
+                            let ci = self.add_const(test_datum.clone());
+                            self.code.push(Op::LoadConst(r_k, ci));
+                            self.code.push(Op::Eq(r_eq, r_val, r_k));
+                            let skip_jpc = self.code.len();
+                            self.code.push(Op::JumpIfFalse(r_eq, 0));
+                            self.emit_expr(body_expr, dst)?;
+                            end_jumps.push(self.code.len());
+                            self.code.push(Op::Jump(0));
+                            let next_pc = self.code.len();
+                            self.code[skip_jpc] = Op::JumpIfFalse(r_eq, (next_pc as i32) - (skip_jpc as i32));
+                        }
+                    }
+                    // Default clause
+                    self.emit_expr(&args[args.len() - 1], dst)?;
+                    let end_pc = self.code.len();
+                    for ej in end_jumps {
+                        self.code[ej] = Op::Jump((end_pc as i32) - (ej as i32));
+                    }
+                    self.next_reg = saved;
+                    return Ok(());
+                }
+                "fn" | "fn*" => {
+                    // Compile inner (fn ...) into a registered UserFn:
+                    //   - Zero-capture lambdas become a zero-alloc constant `Value::closure(fid, ...)`
+                    //     which auto-promotes to Tier-0 bytecode & Tier-1 x86_64 JIT!
+                    //   - Capturing lambdas emit `Op::MakeClosure` so the enclosing `defn` stays on Tier-0!
+                    let mut ref_syms = HashSet::new();
+                    for a in args {
+                        collect_referenced_syms(a, &mut ref_syms);
+                    }
+                    let mut captures: Vec<(AtomId, u16)> = Vec::new();
+                    let mut seen_caps: HashSet<AtomId> = HashSet::new();
+                    for frame in self.locals.iter().rev() {
+                        for (&sym, &reg) in frame.iter() {
+                            if ref_syms.contains(&sym) && seen_caps.insert(sym) {
+                                captures.push((sym, reg));
+                            }
+                        }
+                    }
+                    let empty_env = EnvFrame::default();
+                    let base_env = self.captured_env.as_deref().unwrap_or(&empty_env);
+                    let mut uf = self.rt.make_user_fn(None, args, base_env, false).map_err(|_| ())?;
+                    uf.def_ns = self.def_ns.clone();
+                    uf.def_ns_id = self.def_ns_id;
+                    let arity = uf.clauses.first().map(|c| c.params.len() as u8).unwrap_or(0);
+                    let fid = self.rt.push_user_fn(uf) as u32;
+                    if captures.is_empty() && self.captured_env.is_none() {
+                        let ci = self.add_const(Value::closure(fid, arity, Vec::new()));
+                        self.code.push(Op::LoadConst(dst, ci));
+                    } else if captures.len() <= 255 {
+                        let saved = self.next_reg;
+                        let base = self.next_reg;
+                        let mut sym_vals = Vec::with_capacity(captures.len());
+                        for (sym, src_reg) in &captures {
+                            let r = self.alloc_reg();
+                            self.code.push(Op::Move(r, *src_reg));
+                            sym_vals.push(Value::symbol(&atom_name(*sym)));
+                        }
+                        let syms_ci = self.add_const(Value::vec(sym_vals));
+                        self.code.push(Op::MakeClosure(dst, fid, syms_ci, base, captures.len() as u8));
+                        self.next_reg = saved;
+                    } else {
+                        return Err(());
+                    }
+                    return Ok(());
+                }
                 // Unsupported special forms -> cleanly bail out to tree-walker fallback
-                "fn" | "fn*" | "def" | "defn" | "defn-" | "defmacro" | "defonce"
+                "def" | "defn" | "defn-" | "defmacro" | "defonce"
                 | "try" | "throw" | "catch" | "finally" | "ns" | "require"
                 | "receive" | "case" | "defprotocol" | "defrecord" | "defmulti" | "defmethod" => {
                     return Err(());
@@ -1009,6 +1112,7 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
             m == reg || k == reg || v == reg
         }
         Op::MakeVec(_, base, n) | Op::MakeShapeMap(_, _, base, n)
+        | Op::MakeClosure(_, _, _, base, n)
         | Op::Str(_, base, n) | Op::CallUserFn(_, _, base, n) => {
             reg >= base && reg < base + n as u16
         }
@@ -1016,6 +1120,45 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         Op::MakeMap(_, base, pairs) => reg >= base && reg < base + (pairs as u16) * 2,
         Op::LoadConst(..) | Op::LoadVar(..) | Op::DerefConst(..) | Op::Jump(..) => false,
         _ => true,
+    }
+}
+
+fn collect_referenced_syms(v: &Value, out: &mut HashSet<AtomId>) {
+    if let Some(s) = v.as_symbol() {
+        out.insert(s);
+        return;
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Vec(xs) => {
+                for x in xs.iter() {
+                    collect_referenced_syms(x, out);
+                }
+            }
+            HeapPayload::Tuple(xs) => {
+                for x in xs.iter() {
+                    collect_referenced_syms(x, out);
+                }
+            }
+            HeapPayload::Cons(hd, tl) => {
+                collect_referenced_syms(hd, out);
+                collect_referenced_syms(tl, out);
+            }
+            HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                for (k, val) in v.map_entries() {
+                    collect_referenced_syms(&k, out);
+                    collect_referenced_syms(&val, out);
+                }
+            }
+            HeapPayload::Set(node) => {
+                let mut ps = Vec::new();
+                node.collect_entries(&mut ps);
+                for (k, _) in &ps {
+                    collect_referenced_syms(k, out);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -2082,6 +2225,21 @@ fn exec_bc_loop(
                     Value::vec(Vec::new())
                 };
                 rt.vm_regs[bp + dst as usize] = out;
+                pc += 1;
+            }
+            Op::MakeClosure(dst, fid, syms_ci, base, cap_count) => {
+                let tmpl = rt.get_user_fn_cached(fid as usize);
+                let mut env = tmpl.env.as_deref().cloned().unwrap_or_default();
+                if let Some(HeapPayload::Vec(syms)) = ch.consts[syms_ci as usize].as_heap().map(|h| &h.payload) {
+                    for i in 0..(cap_count as usize) {
+                        if let Some(sym) = syms[i].as_symbol() {
+                            env.insert(sym, rt.vm_regs[bp + base as usize + i].clone());
+                        }
+                    }
+                }
+                let mut uf = (*tmpl).clone();
+                uf.env = Some(Arc::new(env));
+                rt.vm_regs[bp + dst as usize] = Value::boxed_closure(Arc::new(uf));
                 pc += 1;
             }
             Op::StrIndexOf(dst, sr, nr) => {

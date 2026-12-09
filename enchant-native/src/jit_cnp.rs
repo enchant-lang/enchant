@@ -2650,12 +2650,32 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                     return None;
                 }
             }
-            Op::Move(dst, src) => {
+            Op::Move(dst, src) | Op::MoveConsume(dst, src) => {
                 let sty = st[src as usize];
                 if sty != 1 && sty != 2 {
                     return None;
                 }
                 st[dst as usize] = sty;
+                if !join_into(pc + 1, &st, &mut in_state, &mut worklist) {
+                    return None;
+                }
+            }
+            Op::Identical(d, a, b) => {
+                let ta = st[a as usize];
+                let tb = st[b as usize];
+                if (ta != 1 && ta != 2) || ta != tb {
+                    return None;
+                }
+                st[d as usize] = 2;
+                if !join_into(pc + 1, &st, &mut in_state, &mut worklist) {
+                    return None;
+                }
+            }
+            Op::IsPos(d, s) => {
+                if st[s as usize] != 1 {
+                    return None;
+                }
+                st[d as usize] = 2;
                 if !join_into(pc + 1, &st, &mut in_state, &mut worklist) {
                     return None;
                 }
@@ -2786,8 +2806,23 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 b.code.extend_from_slice(&imm.to_le_bytes());
                 emit_store_rax(&mut b.code, dst);
             }
-            Op::Move(dst, src) => {
+            Op::Move(dst, src) | Op::MoveConsume(dst, src) => {
                 emit_load_reg(&mut b.code, src, 0);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Identical(d, a, c) => {
+                emit_load_reg(&mut b.code, a, 0);
+                emit_load_reg(&mut b.code, c, 1);
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);       // cmp rax, rcx
+                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);       // sete al
+                b.code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]); // movzx rax, al
+                emit_store_rax(&mut b.code, d);
+            }
+            Op::IsPos(dst, src) => {
+                emit_load_reg(&mut b.code, src, 0);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);       // test rax, rax
+                b.code.extend_from_slice(&[0x0F, 0x9F, 0xC0]);       // setg al
+                b.code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]); // movzx rax, al
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Add(dst, lhs, rhs) => {

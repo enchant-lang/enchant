@@ -700,6 +700,78 @@ impl ChampNode {
         None
     }
 
+    /// O(log32 N) Perceus FBIP in-place removal (mutates uniquely owned spine nodes in place).
+    pub fn remove_mut(&mut self, key: &Value) -> bool {
+        let hash = Self::hash_val(key);
+        self.remove_mut_at(key, hash, 0)
+    }
+
+    fn remove_mut_at(&mut self, key: &Value, hash: u64, shift: u32) -> bool {
+        let bit = Self::bitpos(hash, shift);
+        if (self.data_map & bit) != 0 {
+            let idx = Self::index(self.data_map, bit);
+            if &self.entries[idx].0 == key {
+                self.data_map &= !bit;
+                self.entries.remove(idx);
+                self.count -= 1;
+                return true;
+            }
+            return false;
+        }
+        if (self.node_map & bit) != 0 {
+            let idx = Self::index(self.node_map, bit);
+            if self.children[idx].get_at(key, hash, shift + 5).is_none() {
+                return false;
+            }
+            let child_mut = Arc::make_mut(&mut self.children[idx]);
+            let removed = child_mut.remove_mut_at(key, hash, shift + 5);
+            if removed {
+                if child_mut.count == 0 {
+                    self.node_map &= !bit;
+                    self.children.remove(idx);
+                }
+                self.count -= 1;
+            }
+            return removed;
+        }
+        false
+    }
+
+    /// O(log32 N) persistent structural-sharing removal (path copy only along 1..3 spine nodes).
+    pub fn remove_persistent(&self, key: &Value) -> Self {
+        let hash = Self::hash_val(key);
+        self.remove_persistent_at(key, hash, 0).unwrap_or_else(|| self.clone())
+    }
+
+    fn remove_persistent_at(&self, key: &Value, hash: u64, shift: u32) -> Option<Self> {
+        let bit = Self::bitpos(hash, shift);
+        if (self.data_map & bit) != 0 {
+            let idx = Self::index(self.data_map, bit);
+            if &self.entries[idx].0 == key {
+                let mut next = self.clone();
+                next.data_map &= !bit;
+                next.entries.remove(idx);
+                next.count -= 1;
+                return Some(next);
+            }
+            return None;
+        }
+        if (self.node_map & bit) != 0 {
+            let idx = Self::index(self.node_map, bit);
+            let child_next = self.children[idx].remove_persistent_at(key, hash, shift + 5)?;
+            let mut next = self.clone();
+            if child_next.count == 0 {
+                next.node_map &= !bit;
+                next.children.remove(idx);
+            } else {
+                next.children[idx] = Arc::new(child_next);
+            }
+            next.count -= 1;
+            return Some(next);
+        }
+        None
+    }
+
     /// Perceus FBIP in-place insert: mutates directly if uniquely owned (rc == 1)!
     pub fn insert_mut(&mut self, key: Value, val: Value) -> bool {
         let hash = Self::hash_val(&key);
@@ -1433,17 +1505,45 @@ impl Value {
         self.as_str_bytes(scratch).and_then(|b| std::str::from_utf8(b).ok())
     }
 
-    /// Persistent map key removal with O(1) zero-alloc fast-path when key is absent.
+    /// Perceus FBIP `dissoc`: O(1) zero-alloc when key absent; O(log32 N) in-place
+    /// CHAMP removal when uniquely owned (`rc == 1`), or O(log32 N) path-copy when shared.
     pub fn map_dissoc(self, key: &Value) -> Value {
         if self.is_nil() {
             return Value::nil();
         }
-        if !self.map_contains_key(key) {
+        let key = key.canonical_key();
+        if !self.map_contains_key(&key) {
             return self;
+        }
+        if self.is_heap_ref() {
+            let ptr = self.ptr();
+            let is_unique = self.is_ptr() && unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
+            if is_unique {
+                if let HeapPayload::ChampMap(ref mut node) = unsafe { &mut (*ptr).payload } {
+                    FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                    node.remove_mut(&key);
+                    return self;
+                }
+            }
+            if let HeapPayload::ChampMap(ref node) = unsafe { &(*ptr).payload } {
+                FBIP_CLONES.fetch_add(1, Ordering::Relaxed);
+                let next = node.remove_persistent(&key);
+                return Value::alloc(HeapPayload::ChampMap(next));
+            }
+            if let HeapPayload::ShapeMap { shape, ref values } = unsafe { &(*ptr).payload } {
+                let mut champ = ChampNode::empty();
+                for (k, v) in shape_keys(*shape).into_iter().zip(values.iter()) {
+                    let kv = Value::atom(k);
+                    if kv != key {
+                        champ.insert_mut(kv, v.clone());
+                    }
+                }
+                return Value::alloc(HeapPayload::ChampMap(champ));
+            }
         }
         let mut out = Value::empty_map();
         for (k, v) in self.map_entries() {
-            if &k != key {
+            if k != key {
                 out = out.map_assoc(k, v);
             }
         }

@@ -1077,6 +1077,7 @@ impl Writer {
                 Op::Subvec(a, b, c) => { self.u8(69); self.varu16(a); self.varu16(b); self.varu16(c); }
                 Op::SubvecEnd(a, b, c, d) => { self.u8(70); self.varu16(a); self.varu16(b); self.varu16(c); self.varu16(d); }
                 Op::StrIndexOf(a, b, c) => { self.u8(71); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::MakeClosure(dst, fid, syms_ci, base, n) => { self.u8(72); self.varu16(dst); self.varu32(fid); self.varu16(syms_ci); self.varu16(base); self.u8(n); }
             }
             }
         }
@@ -2082,6 +2083,7 @@ impl<'a> ImgReader<'a> {
                 69 => Op::Subvec(self.varu16()?, self.varu16()?, self.varu16()?),
                 70 => Op::SubvecEnd(self.varu16()?, self.varu16()?, self.varu16()?, self.varu16()?),
                 71 => Op::StrIndexOf(self.varu16()?, self.varu16()?, self.varu16()?),
+                72 => Op::MakeClosure(self.varu16()?, self.varu32()?, self.varu16()?, self.varu16()?, self.u8()?),
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);
