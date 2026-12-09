@@ -1317,7 +1317,7 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         | Op::Str(_, base, n) | Op::CallUserFn(_, _, base, n) => {
             reg >= base && reg < base + n as u16
         }
-        Op::CallDynamic(_, f, base, n) => f == reg || (reg >= base && reg < base + n as u16),
+        Op::CallDynamic(f, _, base, n) => f == reg || (reg >= base && reg < base + n as u16),
         Op::MakeMap(_, base, pairs) => reg >= base && reg < base + (pairs as u16) * 2,
         Op::LoadConst(..) | Op::LoadVar(..) | Op::DerefConst(..) | Op::Jump(..) => false,
         _ => true,
