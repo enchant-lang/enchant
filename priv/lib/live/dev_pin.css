@@ -697,17 +697,29 @@
 
 
 /* ============================================================================
-   loom.motif.dock — Compact Icon-Only Pill + Hover Handle + Magnetic Edges
+   loom.motif.dock — Compact Icon-Only Pill + Outer-Edge Hover Handle
    ============================================================================ */
 .lp-dock {
-  gap: 3px;
+  gap: 0;
   padding: 4px;
   right: auto;
   bottom: auto;
+  border-radius: 22px;
   touch-action: none;
   will-change: left, top, transform;
 }
-.lp-dock[data-orientation="vertical"] {
+.lp-dock-icons {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+/* Outer-edge handle placement: always faces the screen border the dock sticks to */
+.lp-dock[data-edge="bottom"] { flex-direction: column; }
+.lp-dock[data-edge="top"]    { flex-direction: column-reverse; }
+.lp-dock[data-edge="right"]  { flex-direction: row; }
+.lp-dock[data-edge="left"]   { flex-direction: row-reverse; }
+
+.lp-dock[data-orientation="vertical"] .lp-dock-icons {
   flex-direction: column;
 }
 .lp-dock.dragging {
@@ -722,12 +734,14 @@
               transform 180ms cubic-bezier(.22, 1, .36, 1),
               border-color 160ms ease;
 }
+
+/* Handle on horizontal edges (top / bottom): slim horizontal bar on the outer side */
 .lp-handle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 0;
-  height: 28px;
+  width: 100%;
+  height: 0;
   opacity: 0;
   overflow: hidden;
   color: var(--lp-muted);
@@ -735,24 +749,51 @@
   border-radius: 999px;
   transition: width 160ms cubic-bezier(.22, 1, .36, 1),
               height 160ms cubic-bezier(.22, 1, .36, 1),
+              margin 160ms cubic-bezier(.22, 1, .36, 1),
               opacity 140ms ease,
               color 120ms ease,
               background 120ms ease;
 }
-.lp-dock:hover .lp-handle,
-.lp-dock.dragging .lp-handle {
-  width: 20px;
-  opacity: 0.78;
+.lp-dock[data-edge="bottom"]:hover .lp-handle,
+.lp-dock[data-edge="bottom"].dragging .lp-handle {
+  height: 16px;
+  margin-top: 3px;
+  opacity: 0.82;
 }
+.lp-dock[data-edge="top"]:hover .lp-handle,
+.lp-dock[data-edge="top"].dragging .lp-handle {
+  height: 16px;
+  margin-bottom: 3px;
+  opacity: 0.82;
+}
+
+/* Handle on vertical edges (left / right): slim vertical bar on the outer side */
 .lp-dock[data-orientation="vertical"] .lp-handle {
-  width: 28px;
-  height: 0;
+  width: 0;
+  height: 100%;
+  min-height: 28px;
 }
-.lp-dock[data-orientation="vertical"]:hover .lp-handle,
-.lp-dock[data-orientation="vertical"].dragging .lp-handle {
-  width: 28px;
-  height: 18px;
-  opacity: 0.78;
+.lp-dock[data-edge="right"]:hover .lp-handle,
+.lp-dock[data-edge="right"].dragging .lp-handle {
+  width: 16px;
+  margin-left: 3px;
+  opacity: 0.82;
+}
+.lp-dock[data-edge="left"]:hover .lp-handle,
+.lp-dock[data-edge="left"].dragging .lp-handle {
+  width: 16px;
+  margin-right: 3px;
+  opacity: 0.82;
+}
+.lp-handle-bar {
+  width: 26px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: currentColor;
+}
+.lp-dock[data-orientation="vertical"] .lp-handle-bar {
+  width: 3.5px;
+  height: 26px;
 }
 .lp-handle:hover {
   color: var(--lp-text);
@@ -788,8 +829,4 @@
   background: var(--lp-amber);
   color: #1a1207;
   box-shadow: 0 1px 4px rgba(0,0,0,0.4);
-}
-
-.lp-dock[data-handle-side="end"] .lp-handle {
-  order: 10;
 }

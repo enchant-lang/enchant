@@ -1235,39 +1235,36 @@
            data-part="floating-dock"
            data-edge="${state.dockEdge}"
            data-orientation="${(state.dockEdge === 'left' || state.dockEdge === 'right') ? 'vertical' : 'horizontal'}"
-           data-handle-side="${state.dockRatio >= 0.5 ? 'end' : 'start'}"
            role="toolbar"
            aria-label="Loom Pin Toolbar">
-        <div class="lp-handle" data-part="dock-handle" data-act="drag-handle" title="Drag or flick to throw to any edge" aria-label="Move toolbar">
-          <svg viewBox="0 0 12 16" width="10" height="14" fill="currentColor" aria-hidden="true">
-            <circle cx="3.5" cy="3" r="1.3"/><circle cx="8.5" cy="3" r="1.3"/>
-            <circle cx="3.5" cy="8" r="1.3"/><circle cx="8.5" cy="8" r="1.3"/>
-            <circle cx="3.5" cy="13" r="1.3"/><circle cx="8.5" cy="13" r="1.3"/>
-          </svg>
-        </div>
-        <button type="button" class="lp-dock-btn icon-only ${state.picking ? 'picking' : 'primary'}" data-act="pick" title="${state.picking ? 'Picking element… (Esc to cancel)' : 'Pin element (Alt+P)'}" aria-label="Pin">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>
-          </svg>
-        </button>
-        ${batchCount > 0 ? `
-          <button type="button" class="lp-dock-btn icon-only" data-act="toggle-batch" title="Batch queue (${batchCount})" aria-label="Batch">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>
+        <div class="lp-dock-icons">
+          <button type="button" class="lp-dock-btn icon-only ${state.picking ? 'picking' : 'primary'}" data-act="pick" title="${state.picking ? 'Picking element… (Esc to cancel)' : 'Pin element (Alt+P)'}" aria-label="Pin">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>
             </svg>
-            <span class="lp-dot-badge">${batchCount}</span>
-          </button>` : ''}
-        <button type="button" class="lp-dock-btn icon-only" data-act="toggle-dimension" title="Enchant Dimension (ANF + JS Compiler)" aria-label="Dimension">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z"/>
-          </svg>
-        </button>
-        <button type="button" class="lp-dock-btn icon-only" data-act="toggle-history" title="History & live status (Alt+H)" aria-label="History">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>
-          </svg>
-          ${activeHistCount > 0 ? `<span class="lp-dot-badge" style="background:var(--lp-accent);color:#06231e;">${activeHistCount}</span>` : ''}
-        </button>
+          </button>
+          ${batchCount > 0 ? `
+            <button type="button" class="lp-dock-btn icon-only" data-act="toggle-batch" title="Batch queue (${batchCount})" aria-label="Batch">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>
+              </svg>
+              <span class="lp-dot-badge">${batchCount}</span>
+            </button>` : ''}
+          <button type="button" class="lp-dock-btn icon-only" data-act="toggle-dimension" title="Enchant Dimension (ANF + JS Compiler)" aria-label="Dimension">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z"/>
+            </svg>
+          </button>
+          <button type="button" class="lp-dock-btn icon-only" data-act="toggle-history" title="History & live status (Alt+H)" aria-label="History">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>
+            </svg>
+            ${activeHistCount > 0 ? `<span class="lp-dot-badge" style="background:var(--lp-accent);color:#06231e;">${activeHistCount}</span>` : ''}
+          </button>
+        </div>
+        <div class="lp-handle" data-part="dock-handle" data-act="drag-handle" title="Drag or flick to throw to any edge" aria-label="Move toolbar">
+          <span class="lp-handle-bar"></span>
+        </div>
       </div>
     `;
 
