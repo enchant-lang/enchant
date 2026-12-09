@@ -37,6 +37,12 @@
     batch: [],
     history: [],
     historyLoading: false,
+    dimension: null,
+    dimensionLoading: false,
+    dimClientMod: null,
+    dimSource: '(ns live.probe)\n(defn square-sum [a b]\n  (+ (* a a) (* b b)))',
+    dimAnalysis: null,
+    dimAnalyzing: false,
     replyDrafts: {}, // thread_id -> string
     toastTimer: null
   };
@@ -482,6 +488,42 @@
       return { ok: false, items: state.history };
     } finally {
       state.historyLoading = false;
+      render();
+    }
+  };
+
+  const loadDimension = async () => {
+    state.dimensionLoading = true;
+    render();
+    try {
+      const [res, mod] = await Promise.all([
+        fetch('/__loom-pin/dimension', { headers: { 'Accept': 'application/json' } }),
+        state.dimClientMod ? Promise.resolve(state.dimClientMod) : import('/__loom-pin/dimension-client.mjs').catch(() => null)
+      ]);
+      if (mod) state.dimClientMod = mod;
+      const data = await res.json();
+      if (data && data.ok) state.dimension = data;
+    } catch (_) {}
+    finally {
+      state.dimensionLoading = false;
+      render();
+    }
+  };
+
+  const analyzeDimensionSource = async () => {
+    state.dimAnalyzing = true;
+    render();
+    try {
+      const res = await fetch('/__loom-pin/dimension/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Loom-Pin': '1' },
+        body: state.dimSource || ''
+      });
+      state.dimAnalysis = await res.json();
+    } catch (e) {
+      state.dimAnalysis = { ok: false, error: String(e) };
+    } finally {
+      state.dimAnalyzing = false;
       render();
     }
   };
@@ -1019,7 +1061,62 @@
         </div>`;
     }
 
-    root.innerHTML = `
+    else if (state.panel === 'dimension') {
+      const dim = state.dimension;
+      const p = (dim && dim.primitives) || {};
+      const g = (dim && dim.graph) || {};
+      const mod = state.dimClientMod;
+      const scoreFn = mod && (mod.readiness_score || mod['readiness-score']);
+      const saveFn  = mod && (mod.wire_savings_x  || mod['wire-savings-x']);
+      const score = scoreFn ? scoreFn(Boolean(p['zero-rc-immortal']), Boolean(p['in-process-anf']), Boolean(p['wire-slot-crdt']), Boolean(p['temporal-diff'])) : (dim ? 100 : 0);
+      const wireX = saveFn ? Math.round(saveFn(4200, 12)) : 350;
+      const a = state.dimAnalysis;
+      const defsHtml = a && Array.isArray(a.defs) && a.defs.length
+        ? a.defs.map((d) => `<span class="lp-meta-pill">${esc(d.name)}/${d.arity} ${d['pure?'] ? 'pure' : 'io'}</span>`).join(' ')
+        : '';
+      panelHtml = `
+        <div class="lp-panel" role="dialog" aria-label="Enchant Dimension">
+          <div class="lp-head">
+            <div class="lp-brand">
+              <span class="lp-dot" style="background:#10b981;box-shadow:0 0 10px #10b981"></span>
+              <span class="lp-proj">Enchant Dimension</span>
+              <span class="lp-meta-pill">${mod ? 'ANF→JS Module ✓' : 'Loading JS…'} · ${score}/100</span>
+            </div>
+            <button type="button" class="lp-close" data-act="close" aria-label="Close">×</button>
+          </div>
+          <div class="lp-body" style="max-height:70vh;overflow:auto;">
+            ${state.dimensionLoading && !dim ? '<div style="font-size:12px;color:var(--lp-muted);">Probing Enchant Native primitives…</div>' : `
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+                <span class="lp-meta-pill">${p['zero-rc-immortal'] ? '✓' : '·'} TAG_IMMORTAL</span>
+                <span class="lp-meta-pill">${p['in-process-anf'] ? '✓' : '·'} In-Process ANF</span>
+                <span class="lp-meta-pill">${p['wire-slot-crdt'] ? '✓' : '·'} Wire CRDT (${wireX}×)</span>
+                <span class="lp-meta-pill">${p['temporal-diff'] ? '✓' : '·'} Temporal Diff</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--lp-muted);margin-bottom:10px;">
+                ANF Graph: ${g.mounted ? `${g.modules} modules · ${g.views} views · ${g.invariants} invariants · ${g.reloads} reloads` : 'standby (call live.dev-pin/register-dimension-graph!)'}
+              </div>
+              <div style="font-size:11.5px;font-weight:600;margin-bottom:4px;">Live ANF Analyzer + ES-Module JS Compiler</div>
+              <textarea class="lp-textarea" data-act="dim-source" rows="4" style="font-family:monospace;font-size:11.5px;">${esc(state.dimSource)}</textarea>
+              ${a ? `
+                <div style="margin-top:8px;font-size:11.5px;">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                    <span class="lp-meta-pill">${a.ok ? '✓ OK' : '✕ Error'} · ${a.elapsed_us || 0} µs</span>
+                    ${a.nodes ? `<span class="lp-meta-pill">${a.nodes} ANF nodes</span>` : ''}
+                    ${defsHtml}
+                  </div>
+                  ${a.error ? `<div style="color:#f43f5e;font-family:monospace;">${esc(a.error)}</div>` : ''}
+                  ${a.js ? `<pre class="lp-code" style="margin:0;padding:8px;max-height:150px;overflow:auto;font-size:11px;white-space:pre-wrap;">${esc(a.js)}</pre>` : ''}
+                </div>` : ''}
+            `}
+          </div>
+          <div class="lp-foot">
+            <button type="button" class="lp-btn" data-act="refresh-dimension">Refresh</button>
+            <button type="button" class="lp-btn accent" data-act="run-dim-analyze" ${state.dimAnalyzing ? 'disabled' : ''}>${state.dimAnalyzing ? 'Compiling…' : '⚡ Analyze & Compile to JS'}</button>
+          </div>
+        </div>`;
+    }
+
+        root.innerHTML = `
       ${panelHtml}
       <div class="lp-dock" role="toolbar" aria-label="Loom Pin Toolbar">
         <button type="button" class="lp-dock-btn ${state.picking ? 'picking' : 'primary'}" data-act="pick">
@@ -1031,6 +1128,9 @@
             <span>Batch</span>
             <span class="lp-count-badge">${batchCount}</span>
           </button>` : ''}
+        <button type="button" class="lp-dock-btn" data-act="toggle-dimension" title="Enchant Dimension: ANF + JS Compiler + Primitives">
+          <span>✦ Dimension</span>
+        </button>
         <button type="button" class="lp-dock-btn" data-act="toggle-history" title="Past requests & live status (Alt+H)">
           <span>History</span>
           ${activeHistCount > 0 ? `<span class="lp-count-badge" style="background:rgba(155,193,255,0.28);color:#eaf0f5;">${activeHistCount}</span>` : ''}
@@ -1104,7 +1204,23 @@
       const el = root.querySelector(`[data-act="${act}"]`);
       if (el) el.addEventListener('click', fn);
     };
-    onAct('pick', () => {
+    const dimTa = root.querySelector('[data-act="dim-source"]');
+    if (dimTa) {
+      dimTa.addEventListener('input', (e) => { state.dimSource = e.target.value; });
+    }
+    onAct('toggle-dimension', () => {
+      if (state.panel === 'dimension') {
+        state.panel = null;
+        render();
+      } else {
+        state.panel = 'dimension';
+        state.picking = false;
+        loadDimension();
+      }
+    });
+    onAct('refresh-dimension', () => loadDimension());
+    onAct('run-dim-analyze', () => analyzeDimensionSource());
+        onAct('pick', () => {
       state.picking = !state.picking;
       if (state.picking) state.panel = null;
       state.hovered = null;

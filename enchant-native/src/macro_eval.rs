@@ -4313,6 +4313,30 @@ impl EvalRuntime {
                     }
                 }
             }
+            "ec.anf/compile-js" => {
+                let src_str = args[0].as_str_owned().ok_or("ec.anf/compile-js: expected source string")?;
+                let src = src_str.as_bytes();
+                let mut r_arena = crate::reader::ReaderArena::new();
+                let mut a_arena = crate::anf::AnfArena::new();
+                match crate::reader::Reader::read_all(src, &mut r_arena) {
+                    Err(e) => {
+                        let mut m = Value::empty_map();
+                        m = m.map_assoc(Value::keyword("ok"), Value::bool(false));
+                        m = m.map_assoc(Value::keyword("error"), Value::string(&e.msg));
+                        Ok(m)
+                    }
+                    Ok(forms) => {
+                        let unit = crate::anf::Compiler::compile_unit(src, &r_arena, &forms, &mut a_arena);
+                        let js = crate::lower_js::JsEmitter::emit_unit(&a_arena, &unit);
+                        let mut m = Value::empty_map();
+                        m = m.map_assoc(Value::keyword("ok"), Value::bool(true));
+                        m = m.map_assoc(Value::keyword("ns"), Value::string(&unit.ns));
+                        m = m.map_assoc(Value::keyword("nodes"), Value::int(unit.nodes_emitted as i64));
+                        m = m.map_assoc(Value::keyword("js"), Value::string(&js));
+                        Ok(m)
+                    }
+                }
+            }
             "ec.mem/freeze" => {
                 Ok(crate::arena_ec::freeze_immortal(args[0].clone()))
             }

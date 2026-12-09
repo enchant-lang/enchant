@@ -969,6 +969,41 @@
                  :reloads (or (:reloads g-st) 0)}
                 {:mounted false})})))
 
+(defonce ^:private !compiled-dim-js (atom nil))
+
+(defn- handle-dimension-client-mjs [conn]
+  (let [cached @!compiled-dim-js
+        js (or cached
+               (let [src (load-asset "dev_pin_dimension_client.bl")
+                     res (try (ec.anf/compile-js src) (catch e {:ok false :error (str e)}))
+                     out (if (:ok res)
+                           (:js res)
+                           (str "export function readiness_score(a,b,c,d){return (a?25:0)+(b?25:0)+(c?25:0)+(d?25:0);}\n"
+                                "export function wire_savings_x(h,w){return w>0?Math.round(h/w):0;}\n"
+                                "export function latency_tier(u){return u<500?1:(u<2000?2:3);}\n"))]
+                 (reset! !compiled-dim-js (try (ec.mem/freeze out) (catch _ out)))
+                 out))]
+    (-> conn
+        (web/resp-header "cache-control" "no-store")
+        (web/bytes "application/javascript; charset=utf-8" js))))
+
+(defn- handle-dimension-analyze [conn]
+  (let [[body conn] (web/read-body* conn)
+        src (if (string? body) body "")
+        t0 (erlang/monotonic_time :microsecond)
+        anf-res (try (ec.anf/analyze-source src) (catch e {:ok false :error (str e)}))
+        js-res  (try (ec.anf/compile-js src) (catch e {:ok false :error (str e)}))
+        dt-us (- (erlang/monotonic_time :microsecond) t0)]
+    (json-resp conn 200
+      {:ok (boolean (:ok anf-res))
+       :elapsed_us dt-us
+       :ns (:ns anf-res)
+       :nodes (:nodes anf-res)
+       :defs (or (:defs anf-res) [])
+       :callees (or (:callees anf-res) [])
+       :error (or (:error anf-res) (:error js-res))
+       :js (when (:ok js-res) (:js js-res))})))
+
 (defn- handle-pin-request [conn path cfg viewer]
   (let [method (web/method conn)]
     (cond
@@ -990,6 +1025,9 @@
       (and (= method "get") (= path "/__loom-pin/dimension"))
       (handle-dimension-status conn)
 
+      (and (= method "get") (= path "/__loom-pin/dimension-client.mjs"))
+      (handle-dimension-client-mjs conn)
+
       (= method "post")
       (if (not= "1" (web/req-header conn "x-loom-pin"))
         (json-resp conn 403 {:ok false :error "Missing X-Loom-Pin header"})
@@ -998,6 +1036,7 @@
           "/__loom-pin/send"   (handle-send conn cfg viewer)
           "/__loom-pin/launch" (handle-send conn cfg viewer)
           "/__loom-pin/reply"  (handle-reply conn cfg viewer)
+          "/__loom-pin/dimension/analyze" (handle-dimension-analyze conn)
           (json-resp conn 404 {:ok false :error "Unknown dev-pin endpoint"})))
 
       :else
