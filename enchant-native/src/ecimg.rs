@@ -1066,6 +1066,10 @@ impl Writer {
                 Op::IsVec(a, b) => { self.u8(58); self.varu16(a); self.varu16(b); }
                 Op::IsMap(a, b) => { self.u8(59); self.varu16(a); self.varu16(b); }
                 Op::IsInt(a, b) => { self.u8(60); self.varu16(a); self.varu16(b); }
+                Op::AssocMove(a, b, c, d) => { self.u8(61); self.varu16(a); self.varu16(b); self.varu16(c); self.varu16(d); }
+                Op::ConjMove(a, b, c) => { self.u8(62); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Contains(a, b, c) => { self.u8(63); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Reduced(a, b) => { self.u8(64); self.varu16(a); self.varu16(b); }
             }
             }
         }
@@ -2060,6 +2064,10 @@ impl<'a> ImgReader<'a> {
                 58 => Op::IsVec(self.varu16()?, self.varu16()?),
                 59 => Op::IsMap(self.varu16()?, self.varu16()?),
                 60 => Op::IsInt(self.varu16()?, self.varu16()?),
+                61 => Op::AssocMove(self.varu16()?, self.varu16()?, self.varu16()?, self.varu16()?),
+                62 => Op::ConjMove(self.varu16()?, self.varu16()?, self.varu16()?),
+                63 => Op::Contains(self.varu16()?, self.varu16()?, self.varu16()?),
+                64 => Op::Reduced(self.varu16()?, self.varu16()?),
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);

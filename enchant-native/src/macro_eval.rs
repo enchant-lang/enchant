@@ -4276,7 +4276,7 @@ impl EvalRuntime {
                             };
                             for x in xs.iter() {
                                 if let Some(ref bc) = cached_bc {
-                                    acc = crate::ec_vm::exec_bc_fn_owned(self, bc, vec![acc, x.clone()])?;
+                                    acc = crate::ec_vm::exec_bc_fn_2_owned(self, bc, acc, x.clone())?;
                                 } else {
                                     acc = self.apply_value(f, &[acc, x.clone()])?;
                                     if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {

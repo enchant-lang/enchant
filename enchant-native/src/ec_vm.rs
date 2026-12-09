@@ -59,6 +59,10 @@ pub enum Op {
     GetKw(u16, u16, u32),               // dst, map_reg, atom_id (direct O(1) kw lookup)
     GetKwDefault(u16, u16, u32, u16),   // dst, map_reg, atom_id, default_reg
     Assoc(u16, u16, u16, u16),          // dst, map_reg, key_reg, val_reg
+    AssocMove(u16, u16, u16, u16),      // dst, map_reg(moved FBIP), key_reg, val_reg
+    ConjMove(u16, u16, u16),            // dst, coll_reg(moved FBIP), item_reg
+    Contains(u16, u16, u16),            // dst, coll_reg, key_reg
+    Reduced(u16, u16),                  // dst, src
     Conj(u16, u16, u16),                // dst, coll_reg, item_reg
     Nth(u16, u16, u16),                 // dst, coll_reg, idx_reg
     Count(u16, u16),                    // dst, coll_reg
@@ -176,6 +180,7 @@ struct BcCompiler<'a> {
     rt: &'a mut EvalRuntime,
     def_ns: String,
     def_ns_id: AtomId,
+    captured_env: Option<Arc<crate::macro_eval::EnvFrame>>,
     code: Vec<Op>,
     consts: Vec<Value>,
     next_reg: u16,
@@ -210,6 +215,19 @@ impl<'a> BcCompiler<'a> {
             if let Some(&r) = scope.get(&sym) {
                 return Some(r);
             }
+        }
+        None
+    }
+
+    fn lookup_captured(&self, sym: AtomId) -> Option<Value> {
+        let mut cur = self.captured_env.as_deref();
+        while let Some(frame) = cur {
+            for (k, v) in frame.slots.iter().rev() {
+                if *k == sym {
+                    return Some(v.clone());
+                }
+            }
+            cur = frame.parent.as_deref();
         }
         None
     }
@@ -304,6 +322,11 @@ impl<'a> BcCompiler<'a> {
                 if r != dst {
                     self.code.push(Op::Move(dst, r));
                 }
+                return Ok(());
+            }
+            if let Some(val) = self.lookup_captured(sym) {
+                let ci = self.add_const(val);
+                self.code.push(Op::LoadConst(dst, ci));
                 return Ok(());
             }
             if let Some(val) = self.resolve_var_in_def_ns(sym) {
@@ -687,6 +710,8 @@ impl<'a> BcCompiler<'a> {
                 // Fast-path pure builtins compiled directly to single VM opcodes
                 "not" if args.len() == 1 => return self.emit_unary(args, dst, Op::Not),
                 "nil?" if args.len() == 1 => return self.emit_unary(args, dst, Op::IsNil),
+                "reduced" if args.len() == 1 => return self.emit_unary(args, dst, Op::Reduced),
+                "contains?" if args.len() == 2 => return self.emit_binary(args, dst, Op::Contains),
                 "some?" if args.len() == 1 => return self.emit_unary(args, dst, Op::IsSome),
                 "keyword?" if args.len() == 1 => return self.emit_unary(args, dst, Op::IsKeyword),
                 "string?" if args.len() == 1 => return self.emit_unary(args, dst, Op::IsString),
@@ -901,10 +926,97 @@ impl<'a> BcCompiler<'a> {
     }
 }
 
+fn op_reads_reg(op: &Op, reg: u16) -> bool {
+    match *op {
+        Op::Move(_, s) | Op::IsNil(_, s) | Op::IsSome(_, s) | Op::Not(_, s)
+        | Op::Count(_, s) | Op::First(_, s) | Op::Second(_, s)
+        | Op::ToVec(_, s) | Op::Deref(_, s) | Op::Return(s)
+        | Op::JumpIfFalse(s, _) | Op::JumpIfTrue(s, _)
+        | Op::StrLen(_, s) | Op::StrDowncase(_, s) | Op::StrUpcase(_, s)
+        | Op::Name(_, s) | Op::Keyword(_, s) | Op::IsString(_, s)
+        | Op::IsSymbol(_, s) | Op::IsVec(_, s) | Op::IsMap(_, s) | Op::IsInt(_, s)
+        | Op::GetKw(_, s, _) | Op::Reduced(_, s) => s == reg,
+        Op::Add(_, a, b) | Op::Sub(_, a, b) | Op::Mul(_, a, b) 
+        | Op::Max(_, a, b) | Op::Min(_, a, b)
+        | Op::Lt(_, a, b) | Op::Le(_, a, b) | Op::Gt(_, a, b) | Op::Ge(_, a, b)
+        | Op::Eq(_, a, b) | Op::Neq(_, a, b) | Op::MapGet(_, a, b)
+        | Op::Conj(_, a, b) | Op::ConjMove(_, a, b) | Op::Nth(_, a, b)
+        | Op::StrStartsWith(_, a, b) | Op::StrSplit(_, a, b) | Op::StrSlice2(_, a, b)
+        | Op::GetKwDefault(_, a, _, b) | Op::Contains(_, a, b) => a == reg || b == reg,
+        Op::Assoc(_, m, k, v) | Op::AssocMove(_, m, k, v)
+        | Op::MapGetDefault(_, m, k, v) | Op::StrSlice3(_, m, k, v) => {
+            m == reg || k == reg || v == reg
+        }
+        Op::MakeVec(_, base, n) | Op::MakeShapeMap(_, _, base, n)
+        | Op::Str(_, base, n) | Op::CallUserFn(_, _, base, n) => {
+            reg >= base && reg < base + n as u16
+        }
+        Op::CallDynamic(_, f, base, n) => f == reg || (reg >= base && reg < base + n as u16),
+        Op::MakeMap(_, base, pairs) => reg >= base && reg < base + (pairs as u16) * 2,
+        Op::LoadConst(..) | Op::LoadVar(..) | Op::DerefConst(..) | Op::Jump(..) => false,
+        _ => true,
+    }
+}
+
+fn optimize_fbip_moves(code: &mut [Op]) {
+    let mut loop_start = usize::MAX;
+    for (i, op) in code.iter().enumerate() {
+        let target = match *op {
+            Op::Jump(off) | Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) if off < 0 => {
+                (i as isize + off as isize).max(0) as usize
+            }
+            _ => usize::MAX,
+        };
+        if target < loop_start {
+            loop_start = target;
+        }
+    }
+    let len = code.len();
+    for i in 0..len {
+        if i >= loop_start {
+            continue;
+        }
+        match code[i] {
+            Op::Assoc(dst, mr, kr, vr) if mr != kr && mr != vr => {
+                let mut read_later = false;
+                for j in (i + 1)..len {
+                    if op_reads_reg(&code[j], mr) {
+                        read_later = true;
+                        break;
+                    }
+                    if matches!(code[j], Op::Return(_)) {
+                        break;
+                    }
+                }
+                if !read_later {
+                    code[i] = Op::AssocMove(dst, mr, kr, vr);
+                }
+            }
+            Op::Conj(dst, cr, ir) if cr != ir => {
+                let mut read_later = false;
+                for j in (i + 1)..len {
+                    if op_reads_reg(&code[j], cr) {
+                        read_later = true;
+                        break;
+                    }
+                    if matches!(code[j], Op::Return(_)) {
+                        break;
+                    }
+                }
+                if !read_later {
+                    code[i] = Op::ConjMove(dst, cr, ir);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn compile_clause(
     rt: &mut EvalRuntime,
     def_ns: &str,
     def_ns_id: AtomId,
+    captured_env: Option<Arc<crate::macro_eval::EnvFrame>>,
     cl: &FnClause,
 ) -> Option<ArityChunk> {
     if cl.guard.is_some() || cl.params.len() > 16 {
@@ -936,6 +1048,7 @@ fn compile_clause(
         rt,
         def_ns: def_ns.to_string(),
         def_ns_id,
+        captured_env,
         code: Vec::with_capacity(64),
         consts: Vec::with_capacity(16),
         next_reg: total_param_slots as u16,
@@ -965,6 +1078,7 @@ fn compile_clause(
         return None;
     }
     compiler.code.push(Op::Return(ret));
+    optimize_fbip_moves(&mut compiler.code);
 
     Some(ArityChunk {
         arity: cl.params.len() as u8,
@@ -980,12 +1094,12 @@ fn compile_clause(
 /// Returns `None` for macros, lexical-capture closures, guarded clauses, or unsupported
 /// special forms so they cleanly remain on the tree-walker with 100% behavioral fidelity.
 pub fn compile_user_fn(rt: &mut EvalRuntime, uf: &UserFn) -> Option<BytecodeFn> {
-    if uf.is_macro || uf.env.is_some() || uf.clauses.is_empty() {
+    if uf.is_macro || uf.clauses.is_empty() {
         return None;
     }
     let mut arities = Vec::with_capacity(uf.clauses.len());
     for cl in &uf.clauses {
-        arities.push(compile_clause(rt, &uf.def_ns, uf.def_ns_id, cl)?);
+        arities.push(compile_clause(rt, &uf.def_ns, uf.def_ns_id, uf.env.clone(), cl)?);
     }
     Some(BytecodeFn { arities })
 }
@@ -1292,6 +1406,30 @@ pub fn exec_bc_fn(
     exec_bc_fn_owned(rt, entry_bc, args.to_vec())
 }
 
+pub fn exec_bc_fn_2_owned(
+    rt: &mut EvalRuntime,
+    entry_bc: &Arc<BytecodeFn>,
+    a0: Value,
+    a1: Value,
+) -> Result<Value, String> {
+    let cur_arity_idx = entry_bc
+        .select_index(2)
+        .ok_or_else(|| "vm: wrong arity 2".to_string())?;
+    let entry_sp = rt.vm_regs.len();
+    let bp = entry_sp;
+    {
+        let ch = &entry_bc.arities[cur_arity_idx];
+        ensure_reg_window(&mut rt.vm_regs, bp, ch.num_regs as usize);
+        if ch.arity == 2 && !ch.is_variadic {
+            rt.vm_regs[bp] = a0;
+            rt.vm_regs[bp + 1] = a1;
+        } else {
+            return exec_bc_fn_owned(rt, entry_bc, vec![a0, a1]);
+        }
+    }
+    exec_bc_loop(rt, Arc::clone(entry_bc), cur_arity_idx, entry_sp)
+}
+
 pub fn exec_bc_fn_owned(
     rt: &mut EvalRuntime,
     entry_bc: &Arc<BytecodeFn>,
@@ -1329,7 +1467,17 @@ pub fn exec_bc_fn_owned(
         }
     }
 
-    let mut frames: Vec<VmFrame> = Vec::with_capacity(16);
+    exec_bc_loop(rt, cur_bc, cur_arity_idx, entry_sp)
+}
+
+fn exec_bc_loop(
+    rt: &mut EvalRuntime,
+    mut cur_bc: Arc<BytecodeFn>,
+    mut cur_arity_idx: usize,
+    entry_sp: usize,
+) -> Result<Value, String> {
+    let mut bp = entry_sp;
+    let mut frames: Vec<VmFrame> = Vec::new();
     let mut pc: usize = 0;
 
     let result: Result<Value, String> = loop {
@@ -1695,6 +1843,76 @@ pub fn exec_bc_fn_owned(
                     }
                 };
                 rt.vm_regs[bp + dst as usize] = out;
+                pc += 1;
+            }
+            Op::AssocMove(dst, mr, kr, vr) => {
+                let k = rt.vm_regs[bp + kr as usize].clone();
+                let v = rt.vm_regs[bp + vr as usize].clone();
+                let m = std::mem::replace(&mut rt.vm_regs[bp + mr as usize], Value::nil());
+                rt.vm_regs[bp + dst as usize] = if let Some(HeapPayload::Vec(xs)) = m.as_heap().map(|h| &h.payload) {
+                    if let Some(i) = k.as_int() {
+                        let idx = i as usize;
+                        if i >= 0 && idx < xs.len() {
+                            let mut nv = xs.clone();
+                            nv[idx] = v;
+                            Value::vec(nv)
+                        } else if i >= 0 && idx == xs.len() {
+                            m.vec_conj(v)
+                        } else {
+                            m
+                        }
+                    } else {
+                        m
+                    }
+                } else {
+                    m.map_assoc(k, v)
+                };
+                pc += 1;
+            }
+            Op::ConjMove(dst, cr, ir) => {
+                let item = rt.vm_regs[bp + ir as usize].clone();
+                let coll = std::mem::replace(&mut rt.vm_regs[bp + cr as usize], Value::nil());
+                rt.vm_regs[bp + dst as usize] = if coll.is_nil() {
+                    Value::list_from_slice(&[item])
+                } else if coll.is_empty_list() {
+                    Value::cons(item, Value::empty_list())
+                } else if matches!(coll.as_heap().map(|h| &h.payload), Some(HeapPayload::Vec(_))) {
+                    coll.vec_conj(item)
+                } else if matches!(coll.as_heap().map(|h| &h.payload), Some(HeapPayload::Set(_))) {
+                    coll.set_conj(item)
+                } else if matches!(coll.as_heap().map(|h| &h.payload), Some(HeapPayload::Cons(_, _))) {
+                    Value::cons(item, coll)
+                } else {
+                    coll.vec_conj(item)
+                };
+                pc += 1;
+            }
+            Op::Contains(dst, cr, kr) => {
+                let coll = &rt.vm_regs[bp + cr as usize];
+                let key = &rt.vm_regs[bp + kr as usize];
+                let hit = if let Some(h) = coll.as_heap() {
+                    match &h.payload {
+                        HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                            coll.map_contains_key(key)
+                        }
+                        HeapPayload::Set(_) => coll.set_contains(key),
+                        HeapPayload::Vec(xs) => {
+                            key.as_int().map_or(false, |i| i >= 0 && (i as usize) < xs.len())
+                        }
+                        HeapPayload::Tuple(xs) => {
+                            key.as_int().map_or(false, |i| i >= 0 && (i as usize) < xs.len())
+                        }
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
+                rt.vm_regs[bp + dst as usize] = Value::bool(hit);
+                pc += 1;
+            }
+            Op::Reduced(dst, sr) => {
+                let v = rt.vm_regs[bp + sr as usize].clone();
+                rt.vm_regs[bp + dst as usize] = Value::reduced(v);
                 pc += 1;
             }
             Op::Assoc(dst, mr, kr, vr) => {
