@@ -1,0 +1,34 @@
+(ns live.frozen
+  "Avenue 5: Frozen-World Partial Evaluation & Zero-RC Immortal Values.
+
+   Any immutable boot/config/stylesheet/chrome value can be recursively frozen
+   into `TAG_IMMORTAL` (`0xFFF9`) via `ec.mem/freeze`, eliminating ALL atomic
+   reference-count traffic on subsequent clones and drops across threads.
+   `freeze-html` pre-renders static Hiccup chrome ONCE into an immortal
+   `[:raw html]` node so static shells cost ~0 ns on every request.")
+
+(defn freeze-value
+  "Recursively freeze an immutable value tree into `TAG_IMMORTAL` (zero atomic RC)."
+  [v]
+  (ec.mem/freeze v))
+
+(defn immortal?
+  "True iff `v` is tagged `TAG_IMMORTAL`."
+  [v]
+  (ec.mem/immortal? v))
+
+(defn freeze-html
+  "Partially evaluate a static Hiccup tree ONCE into an immortal pre-escaped
+   `[:raw html-str]` node (zero re-rendering, zero atomic RC per request)."
+  [hiccup]
+  (let [html (ec.html/render hiccup)]
+    (ec.mem/freeze [:raw html])))
+
+(defn with-request-arena
+  "Execute `(f)` with a fresh thread-local request bump arena reset before & after."
+  [f]
+  (ec.mem/arena-reset!)
+  (try
+    (f)
+    (finally
+      (ec.mem/arena-reset!))))

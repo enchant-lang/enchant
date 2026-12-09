@@ -12,6 +12,8 @@ mod actor;
 mod android_jni;
 mod analysis;
 mod anf;
+mod arena_ec;
+mod columnar_ec;
 mod aot_cmp;
 mod boot_rt;
 mod daemon;
@@ -37,6 +39,7 @@ mod phash2_ec;
 mod pty_vt;
 mod tls_ec;
 mod host_ec;
+mod os_ec;
 mod store_ec;
 mod web_ec;
 mod workbench;
@@ -936,6 +939,7 @@ fn cmd_run_source(
 }
 
 fn main() {
+    os_ec::early_block_signals();
     host_ec::init_allocator_tuning();
     #[cfg(unix)]
     unsafe {
@@ -1222,6 +1226,7 @@ fn main() {
         "boot-core" => boot_rt::cmd_boot_core(Path::new(args.get(2).map(|s| s.as_str()).unwrap_or("../priv/boot/core.bl"))),
         "image" => cmd_build_ecimg(&args[2..]),
         "run-image" => cmd_run_ecimg(&args[2..]),
+        "exec-image" => cmd_exec_ecimg(&args[2..]),
         other => Err(format!("unknown command: {}", other)),
     };
 
@@ -1362,5 +1367,27 @@ fn cmd_run_ecimg(args: &[String]) -> Result<(), String> {
     } else {
         println!("loaded {} in {:.2}ms", args[0], load_ms);
     }
+    Ok(())
+}
+
+fn cmd_exec_ecimg(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        return Err("usage: enchant-native exec-image <file.ecimg> <expr> [-- args...]".into());
+    }
+    let img_path = &args[0];
+    let expr = &args[1];
+    let mut script_args: Vec<String> = Vec::new();
+    let mut i = 2usize;
+    if i < args.len() && args[i] == "--" {
+        i += 1;
+    }
+    while i < args.len() {
+        script_args.push(args[i].clone());
+        i += 1;
+    }
+    host_ec::set_script_argv(script_args);
+    let bytes = std::fs::read(img_path).map_err(|e| format!("read {}: {}", img_path, e))?;
+    let mut rt = ecimg::load_ecimg(&bytes)?;
+    let _ = rt.eval_source(expr.as_bytes())?;
     Ok(())
 }

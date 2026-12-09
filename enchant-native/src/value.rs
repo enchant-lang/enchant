@@ -1372,6 +1372,62 @@ impl Value {
     }
 
     #[inline]
+    /// Avenue 5: Recursively freeze a `Value` tree into `TAG_IMMORTAL` (`0xFFF9`).
+    /// Immortal values perform ZERO atomic RC traffic on `Clone` and `Drop`.
+    pub fn freeze_immortal(self) -> Value {
+        if !self.is_ptr() {
+            return self;
+        }
+        let Some(h) = self.as_heap() else {
+            return self;
+        };
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } => {
+                Value::alloc_immortal(HeapPayload::Str {
+                    buf: Arc::clone(buf),
+                    start: *start,
+                    len: *len,
+                })
+            }
+            HeapPayload::Bytes { buf, start, len } => {
+                Value::alloc_immortal(HeapPayload::Bytes {
+                    buf: Arc::clone(buf),
+                    start: *start,
+                    len: *len,
+                })
+            }
+            HeapPayload::Vec(xs) => {
+                let frozen: Vec<Value> = xs.iter().map(|x| x.clone().freeze_immortal()).collect();
+                Value::alloc_immortal(HeapPayload::Vec(frozen))
+            }
+            HeapPayload::Tuple(xs) => {
+                let frozen: Vec<Value> = xs.iter().map(|x| x.clone().freeze_immortal()).collect();
+                Value::alloc_immortal(HeapPayload::Tuple(frozen.into_boxed_slice()))
+            }
+            HeapPayload::ShapeMap { shape, values } => {
+                let frozen: Vec<Value> = values.iter().map(|x| x.clone().freeze_immortal()).collect();
+                Value::alloc_immortal(HeapPayload::ShapeMap {
+                    shape: *shape,
+                    values: frozen.into_boxed_slice(),
+                })
+            }
+            HeapPayload::Cons(a, b) => {
+                let fa = a.clone().freeze_immortal();
+                let fb = b.clone().freeze_immortal();
+                Value::alloc_immortal(HeapPayload::Cons(fa, fb))
+            }
+            HeapPayload::ChampMap(node) => {
+                let mut next = ChampNode::empty();
+                for (k, v) in self.map_entries() {
+                    next.insert_mut(k.freeze_immortal(), v.freeze_immortal());
+                }
+                let _ = node;
+                Value::alloc_immortal(HeapPayload::ChampMap(next))
+            }
+            _ => self,
+        }
+    }
+
     pub fn is_immortal(&self) -> bool {
         (self.0 & TAG_MASK) == TAG_IMMORTAL
     }

@@ -3219,12 +3219,59 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     let heap_layout = crate::frontiers::probe_heap_layout();
     let mut ic_slots: Vec<Box<GetKwIcSlot>> = Vec::new();
     let nregs = (chunk.num_regs as usize).max(chunk.arity as usize).max(1);
+    // Avenue 2: Count virtual register frequency and promote top 4 hottest regs
+    // into x86_64 callee-saved hardware registers r12, r13, r14, r15 (0 stack traffic!).
+    let mut reg_freq = vec![0u32; nregs];
+    let mut bump = |r: u16| {
+        if (r as usize) < nregs {
+            reg_freq[r as usize] = reg_freq[r as usize].saturating_add(1);
+        }
+    };
+    for op in &chunk.code {
+        match *op {
+            Op::LoadConst(d, _) => bump(d),
+            Op::Move(d, s) | Op::MoveConsume(d, s) | Op::GetKw(d, s, _)
+            | Op::Count(d, s) | Op::First(d, s) | Op::Second(d, s)
+            | Op::IsNil(d, s) | Op::IsSome(d, s) | Op::IsKeyword(d, s)
+            | Op::IsVec(d, s) | Op::IsMap(d, s) | Op::IsInt(d, s)
+            | Op::Not(d, s) | Op::Inc(d, s) | Op::Dec(d, s) | Op::IsPos(d, s) => {
+                bump(d); bump(s);
+            }
+            Op::Nth(d, a, c) | Op::Identical(d, a, c) | Op::Eq(d, a, c) | Op::Neq(d, a, c)
+            | Op::Lt(d, a, c) | Op::Le(d, a, c) | Op::Gt(d, a, c) | Op::Ge(d, a, c)
+            | Op::Add(d, a, c) | Op::Sub(d, a, c) => {
+                bump(d); bump(a); bump(c);
+            }
+            Op::JumpIfFalse(r, _) | Op::JumpIfTrue(r, _) | Op::Return(r) => bump(r),
+            _ => {}
+        }
+    }
+    let mut ranked: Vec<(u32, u16)> = reg_freq
+        .iter()
+        .enumerate()
+        .filter(|&(_, &f)| f > 0)
+        .map(|(r, &f)| (f, r as u16))
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut hw_map: [i8; 64] = [-1; 64];
+    for (hw_idx, &(_, vreg)) in ranked.iter().take(4).enumerate() {
+        if (vreg as usize) < 64 {
+            hw_map[vreg as usize] = hw_idx as i8; // 0=r12, 1=r13, 2=r14, 3=r15
+        }
+    }
+
     let mut b = CnpBuilder::new();
     b.fn_entries.push(0);
     b.fn_name_to_id.insert("bc_value_tier".into(), 0);
 
     let frame_bytes = (((nregs * 8) + 15) & !15) as i32;
     let emit_load = |code: &mut Vec<u8>, reg: u16, reg_id: u8| {
+        let hw = if (reg as usize) < 64 { hw_map[reg as usize] } else { -1 };
+        if hw >= 0 {
+            let modrm = 0xC0 | (((4 + hw as u8) & 7) << 3) | (reg_id & 7);
+            code.extend_from_slice(&[0x4C, 0x89, modrm]);
+            return;
+        }
         // 0=rax, 1=rcx, 6=rsi, 7=rdi
         let disp = (reg as i32) * 8;
         let modrm = match reg_id {
@@ -3238,6 +3285,12 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
         code.extend_from_slice(&disp.to_le_bytes());
     };
     let emit_store_rax = |code: &mut Vec<u8>, reg: u16| {
+        let hw = if (reg as usize) < 64 { hw_map[reg as usize] } else { -1 };
+        if hw >= 0 {
+            let modrm = 0xC0 | ((4 + hw as u8) & 7);
+            code.extend_from_slice(&[0x49, 0x89, modrm]);
+            return;
+        }
         let disp = (reg as i32) * 8;
         code.extend_from_slice(&[0x48, 0x89, 0x84, 0x24]);
         code.extend_from_slice(&disp.to_le_bytes());
@@ -3299,8 +3352,8 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
         code.extend_from_slice(&[0x48, 0x01, 0xD0]);                   // add rax, rdx
     };
 
-    // Prologue: push rbx; sub rsp, frame_bytes; mov rbx, rsi (deopt_out)
-    b.code.push(0x53);
+    // Prologue: push rbx, r12, r13, r14, r15 (odd count -> 16-byte stack aligned!)
+    b.code.extend_from_slice(&[0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57]);
     b.code.extend_from_slice(&[0x48, 0x81, 0xEC]);
     b.code.extend_from_slice(&frame_bytes.to_le_bytes());
     b.code.extend_from_slice(&[0x48, 0x89, 0xF3]);
@@ -3406,8 +3459,46 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             }
             Op::Count(dst, cr) => {
                 emit_load(&mut b.code, cr, 7);
-                emit_call_abs(&mut b.code, ec_jit_count_borrowed as *const () as usize);
-                emit_store_rax(&mut b.code, dst);
+                if let Some(ly) = heap_layout {
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF8]);
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 48]);
+                    b.code.extend_from_slice(&[0x25, 0xFE, 0xFF, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x3D, 0xF8, 0xFF, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j1 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0xB9]);
+                    b.code.extend_from_slice(&0x0000_FFFF_FFFF_FFFFu64.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xFA]);
+                    b.code.extend_from_slice(&[0x48, 0x21, 0xCA]);
+                    b.code.extend_from_slice(&[0x80, 0xBA]);
+                    b.code.extend_from_slice(&(ly.disc_off as i32).to_le_bytes());
+                    b.code.push(ly.vec_disc);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j2 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x8B, 0x82]);
+                    b.code.extend_from_slice(&(ly.vec_len_off as i32).to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0xBA]);
+                    b.code.extend_from_slice(&VJIT_TAG_INT.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x09, 0xD0]);
+                    b.code.push(0xE9);
+                    let jdone = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    let slow_off = b.code.len();
+                    for jp in [j1, j2] {
+                        let rel = (slow_off as isize - (jp as isize + 4)) as i32;
+                        b.code[jp..jp + 4].copy_from_slice(&rel.to_le_bytes());
+                    }
+                    emit_call_abs(&mut b.code, ec_jit_count_borrowed as *const () as usize);
+                    let done_off = b.code.len();
+                    let rel_done = (done_off as isize - (jdone as isize + 4)) as i32;
+                    b.code[jdone..jdone + 4].copy_from_slice(&rel_done.to_le_bytes());
+                    emit_store_rax(&mut b.code, dst);
+                } else {
+                    emit_call_abs(&mut b.code, ec_jit_count_borrowed as *const () as usize);
+                    emit_store_rax(&mut b.code, dst);
+                }
             }
             Op::Nth(dst, cr, ir) => {
                 emit_load(&mut b.code, cr, 7);                         // rdi = coll
@@ -3632,8 +3723,7 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 emit_load(&mut b.code, r, 0);
                 b.code.extend_from_slice(&[0x48, 0x81, 0xC4]);
                 b.code.extend_from_slice(&frame_bytes.to_le_bytes());
-                b.code.push(0x5B);
-                b.code.push(0xC3);
+                b.code.extend_from_slice(&[0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0xC3]);
             }
             _ => return None,
         }
@@ -3645,8 +3735,7 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     b.code.extend_from_slice(&[0x48, 0x31, 0xC0]);                         // xor rax, rax
     b.code.extend_from_slice(&[0x48, 0x81, 0xC4]);
     b.code.extend_from_slice(&frame_bytes.to_le_bytes());
-    b.code.push(0x5B);
-    b.code.push(0xC3);
+    b.code.extend_from_slice(&[0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0xC3]);
 
     for (pos, target_pc) in jump_patches {
         let target_off = op_offsets[target_pc];

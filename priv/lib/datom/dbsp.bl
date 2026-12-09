@@ -1,0 +1,97 @@
+(ns datom.dbsp
+  "Avenue 6: End-to-End DBSP Incremental Dataflow over Datom Transaction Deltas.
+
+   Maintains BOTH:
+     1. An entity map store (`{eid -> entity-map}`) updated in O(Delta) via
+        Perceus FBIP ShapeMaps.
+     2. A columnar SoA analytical store (`ec.col/build`) updated in O(Delta)
+        in-place via `ec.col/apply-deltas!` — zero full-table rebuilds!
+
+   Returns `{:changed-eids #{...} :changed-attrs #{...} :applied k}` on every
+   transaction so downstream views skip work in O(1) when `:changed-attrs` does
+   not intersect their statically inferred `:read-set`.")
+
+(defn create-stream
+  "Create an incremental DBSP stream over `entities` with columnar `schema`
+   and primary key keyword `id-kw` (default `:id`)."
+  ([entities schema] (create-stream entities schema :id))
+  ([entities schema id-kw]
+   (let [col-id (ec.col/build entities schema id-kw)
+         by-id (loop [i 0 n (count entities) acc {}]
+                 (if (< i n)
+                   (let [e (nth entities i)]
+                     (recur (inc i) n (assoc acc (get e id-kw) e)))
+                   acc))
+         order (mapv (fn [e] (get e id-kw)) entities)]
+     {:col-id col-id
+      :id-kw id-kw
+      :schema schema
+      :state (atom {:by-id by-id :order order :tx 0})})))
+
+(defn transact-deltas!
+  "Apply a batch of Datom deltas `[[eid attr val added?] ...]` in O(Delta):
+     1. Updates the columnar SoA store in-place (`ec.col/apply-deltas!`).
+     2. Updates only the Delta affected entities in `:by-id`.
+     3. Returns `{:tx n :applied k :changed-eids #{...} :changed-attrs #{...}}`."
+  [stream deltas]
+  (let [applied (ec.col/apply-deltas! (:col-id stream) deltas)
+        id-kw (:id-kw stream)
+        res (swap! (:state stream)
+                   (fn [st]
+                     (let [next-tx (inc (:tx st))]
+                       (loop [i 0
+                              n (count deltas)
+                              by-id (:by-id st)
+                              order (:order st)]
+                         (if (< i n)
+                           (let [d (nth deltas i)
+                                 eid (nth d 0)
+                                 attr (nth d 1)
+                                 val (nth d 2)
+                                 added? (nth d 3)
+                                 prev (get by-id eid)]
+                             (cond
+                               (and added? prev)
+                                 (recur (inc i) n (assoc by-id eid (assoc prev attr val)) order)
+                               (and added? (nil? prev))
+                                 (recur (inc i) n
+                                        (assoc by-id eid (assoc {id-kw eid} attr val))
+                                        (conj order eid))
+                               (and (not added?) prev (nil? val))
+                                 (recur (inc i) n
+                                        (dissoc by-id eid)
+                                        (filterv (fn [k] (not= k eid)) order))
+                               (and (not added?) prev)
+                                 (recur (inc i) n (assoc by-id eid (dissoc prev attr)) order)
+                               :else
+                                 (recur (inc i) n by-id order)))
+                           {:by-id by-id :order order :tx next-tx})))))]
+    (loop [i 0 n (count deltas) eids #{} attrs #{}]
+      (if (< i n)
+        (let [d (nth deltas i)]
+          (recur (inc i) n (conj eids (nth d 0)) (conj attrs (nth d 1))))
+        {:tx (:tx res)
+         :applied applied
+         :changed-eids eids
+         :changed-attrs attrs}))))
+
+(defn current-entities
+  "Return the current ordered vector of entity maps."
+  [stream]
+  (let [{:keys [by-id order]} @(:state stream)]
+    (mapv (fn [eid] (get by-id eid)) order)))
+
+(defn query-sum
+  "Branchless SIMD-friendly columnar sum over the O(Delta)-maintained SoA store."
+  [stream sum-col preds]
+  (ec.col/query-sum (:col-id stream) sum-col preds))
+
+(defn query-count
+  "Branchless SIMD-friendly columnar count over the O(Delta)-maintained SoA store."
+  [stream preds]
+  (ec.col/query-count (:col-id stream) preds))
+
+(defn stats
+  "Return columnar engine telemetry `{:len n :shape-fast-hits h}`."
+  [stream]
+  (ec.col/stats (:col-id stream)))

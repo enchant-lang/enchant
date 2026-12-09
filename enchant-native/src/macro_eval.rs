@@ -4035,9 +4035,41 @@ impl EvalRuntime {
                     Some(HeapPayload::Vec(xs)) => xs.iter().filter_map(|v| v.as_atom()).collect(),
                     _ => return Err("ec.col/build: arg 1 must be vector of column keywords".into()),
                 };
-                let tbl = crate::frontiers::DynamicColumnarTable::from_entities_schema(entities, &schema);
-                let id = crate::frontiers::dyn_col_register(tbl);
+                let id_atom = args.get(2).and_then(|v| v.as_atom());
+                let store = crate::columnar_ec::ColumnarStore::build(entities, &schema, id_atom);
+                let id = crate::columnar_ec::register_store(store);
                 Ok(Value::int(id as i64))
+            }
+            "ec.col/apply-deltas!" => {
+                let id = args[0].as_int().ok_or("ec.col/apply-deltas!: expected table id")? as u64;
+                let mut deltas: Vec<(i64, AtomId, Value, bool)> = Vec::new();
+                if let Some(h) = args[1].as_heap() {
+                    if let HeapPayload::Vec(rows) = &h.payload {
+                        for row in rows {
+                            if let Some(rh) = row.as_heap() {
+                                if let HeapPayload::Vec(tup) = &rh.payload {
+                                    if tup.len() >= 4 {
+                                        if let (Some(eid), Some(attr)) = (tup[0].as_int(), tup[1].as_atom()) {
+                                            deltas.push((eid, attr, tup[2].clone(), tup[3].is_truthy()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let store = crate::columnar_ec::get_store(id).ok_or("ec.col/apply-deltas!: unknown table id")?;
+                let applied = store.lock().unwrap().apply_deltas(&deltas);
+                Ok(Value::int(applied as i64))
+            }
+            "ec.col/stats" => {
+                let id = args[0].as_int().ok_or("ec.col/stats: expected table id")? as u64;
+                let store = crate::columnar_ec::get_store(id).ok_or("ec.col/stats: unknown table id")?;
+                let g = store.lock().unwrap();
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("len"), Value::int(g.len as i64));
+                m = m.map_assoc(Value::keyword("shape-fast-hits"), Value::int(g.shape_fast_hits as i64));
+                Ok(m)
             }
             "ec.col/query-sum" => {
                 let id = args[0].as_int().ok_or("ec.col/query-sum: expected table id")? as u64;
@@ -4052,8 +4084,9 @@ impl EvalRuntime {
                         }
                     }
                 }
-                let tbl = crate::frontiers::dyn_col_get(id).ok_or("ec.col/query-sum: unknown table id")?;
-                Ok(Value::int(tbl.sum_where_preds(sum_col, &preds)))
+                let store = crate::columnar_ec::get_store(id).ok_or("ec.col/query-sum: unknown table id")?;
+                let ans = store.lock().unwrap().sum_where(sum_col, &preds);
+                Ok(Value::int(ans))
             }
             "ec.col/query-count" => {
                 let id = args[0].as_int().ok_or("ec.col/query-count: expected table id")? as u64;
@@ -4067,8 +4100,28 @@ impl EvalRuntime {
                         }
                     }
                 }
-                let tbl = crate::frontiers::dyn_col_get(id).ok_or("ec.col/query-count: unknown table id")?;
-                Ok(Value::int(tbl.count_where_preds(&preds) as i64))
+                let store = crate::columnar_ec::get_store(id).ok_or("ec.col/query-count: unknown table id")?;
+                let ans = store.lock().unwrap().count_where(&preds);
+                Ok(Value::int(ans as i64))
+            }
+            "ec.mem/freeze" => {
+                Ok(crate::arena_ec::freeze_immortal(args[0].clone()))
+            }
+            "ec.mem/immortal?" => {
+                Ok(Value::bool(args[0].is_immortal()))
+            }
+            "ec.mem/arena-reset!" => {
+                crate::arena_ec::arena_reset();
+                Ok(Value::nil())
+            }
+            "ec.mem/arena-stats" => {
+                let (used, cap, resets, bytes) = crate::arena_ec::arena_stats();
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("used"), Value::int(used as i64));
+                m = m.map_assoc(Value::keyword("cap"), Value::int(cap as i64));
+                m = m.map_assoc(Value::keyword("resets"), Value::int(resets as i64));
+                m = m.map_assoc(Value::keyword("bytes"), Value::int(bytes as i64));
+                Ok(m)
             }
             "str" => {
                 let has_bytes = args.iter().any(|a| {
