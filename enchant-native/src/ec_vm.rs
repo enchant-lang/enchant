@@ -2015,7 +2015,7 @@ fn exec_bc_loop(
                 rt.current_ns = atom_name(AtomId(ns_id));
                 let val = rt
                     .resolve_symbol_cached(AtomId(sym_id))
-                    .unwrap_or_else(Value::nil);
+                    .unwrap_or_else(|| Value::symbol(&atom_name(AtomId(sym_id))));
                 rt.current_ns = saved_ns;
                 rt.current_ns_id = saved_id;
                 rt.vm_regs[bp + dst as usize] = val;
@@ -2853,6 +2853,7 @@ fn exec_bc_loop(
             }
             Op::CallDynamic(fn_r, dst, base, argc) => {
                 let callee = rt.vm_regs[bp + fn_r as usize].clone();
+
                 let arg_start = bp + base as usize;
                 let call_args: Vec<Value> =
                     rt.vm_regs[arg_start..arg_start + argc as usize].to_vec();
