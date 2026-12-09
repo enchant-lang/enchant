@@ -2556,6 +2556,7 @@ pub struct AutoTierJitCode {
     pub expected_epoch: u64,
     pub arity: usize,
     pub returns_bool: bool,
+    pub is_value_mode: bool,
     pub code_bytes: usize,
     pub compile_us: f64,
 }
@@ -2986,6 +2987,7 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
         expected_epoch,
         arity: chunk.arity as usize,
         returns_bool,
+        is_value_mode: false,
         code_bytes,
         compile_us,
     }))
@@ -2993,5 +2995,505 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
 
 #[cfg(not(target_arch = "x86_64"))]
 pub fn compile_bc_arity_x64(_chunk: &crate::ec_vm::ArityChunk, _expected_epoch: u64) -> Option<std::sync::Arc<AutoTierJitCode>> {
+    None
+}
+
+// ── Tier-1 Value-Register Copy-and-Patch JIT (Zero-RC Borrowed Reads) ────────
+
+const VJIT_TAG_MASK: u64 = 0xFFFF_0000_0000_0000;
+const VJIT_PAYLOAD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+const VJIT_TAG_INT: u64 = 0x7FF9_0000_0000_0000;
+const VJIT_TAG_ATOM: u64 = 0x7FFA_0000_0000_0000;
+const VJIT_NIL: u64 = 0x7FF8_0000_0000_0000;
+const VJIT_FALSE: u64 = 0x7FF8_0000_0000_0001;
+const VJIT_TRUE: u64 = 0x7FF8_0000_0000_0002;
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_get_kw_borrowed(map_bits: u64, atom_id: u32) -> u64 {
+    let m = unsafe { crate::value::Value::from_raw_bits_borrowed(map_bits) };
+    m.map_get_atom_borrowed(crate::value::AtomId(atom_id))
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_count_borrowed(coll_bits: u64) -> u64 {
+    let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    let n: i64 = if c.is_nil() || c.is_empty_list() {
+        0
+    } else if c.is_short_str() {
+        c.short_str_bytes().1 as i64
+    } else if let Some(h) = c.as_heap() {
+        match &h.payload {
+            crate::value::HeapPayload::Vec(xs) => xs.len() as i64,
+            crate::value::HeapPayload::Tuple(xs) => xs.len() as i64,
+            crate::value::HeapPayload::ChampMap(m) => m.count as i64,
+            crate::value::HeapPayload::ShapeMap { values, .. } => values.len() as i64,
+            crate::value::HeapPayload::Set(s) => s.count as i64,
+            crate::value::HeapPayload::Str { buf, start, len } => {
+                std::str::from_utf8(&buf[*start as usize..(*start + *len) as usize])
+                    .map(|s| s.chars().count() as i64)
+                    .unwrap_or(*len as i64)
+            }
+            _ => 0,
+        }
+    } else {
+        0
+    };
+    crate::value::Value::int(n).raw_bits()
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_nth_borrowed(coll_bits: u64, idx_bits: u64) -> u64 {
+    let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    let idx_v = unsafe { crate::value::Value::from_raw_bits_borrowed(idx_bits) };
+    let Some(i) = idx_v.as_int() else { return VJIT_NIL; };
+    if i < 0 { return VJIT_NIL; }
+    let idx = i as usize;
+    if let Some(h) = c.as_heap() {
+        match &h.payload {
+            crate::value::HeapPayload::Vec(xs) => xs.get(idx).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+            crate::value::HeapPayload::Tuple(xs) => xs.get(idx).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+            _ => VJIT_NIL,
+        }
+    } else {
+        VJIT_NIL
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_first_borrowed(coll_bits: u64) -> u64 {
+    let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    if let Some(h) = c.as_heap() {
+        match &h.payload {
+            crate::value::HeapPayload::Vec(xs) => xs.first().map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+            crate::value::HeapPayload::Tuple(xs) => xs.first().map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+            crate::value::HeapPayload::Cons(hd, _) => hd.raw_bits(),
+            _ => VJIT_NIL,
+        }
+    } else {
+        VJIT_NIL
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_second_borrowed(coll_bits: u64) -> u64 {
+    let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    if let Some(h) = c.as_heap() {
+        match &h.payload {
+            crate::value::HeapPayload::Vec(xs) => xs.get(1).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+            crate::value::HeapPayload::Tuple(xs) => xs.get(1).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+            _ => VJIT_NIL,
+        }
+    } else {
+        VJIT_NIL
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_eq_borrowed(a_bits: u64, b_bits: u64) -> u64 {
+    if a_bits == b_bits { return VJIT_TRUE; }
+    let a = unsafe { crate::value::Value::from_raw_bits_borrowed(a_bits) };
+    let b = unsafe { crate::value::Value::from_raw_bits_borrowed(b_bits) };
+    if *a == *b { VJIT_TRUE } else { VJIT_FALSE }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_is_vec_borrowed(bits: u64) -> u64 {
+    let v = unsafe { crate::value::Value::from_raw_bits_borrowed(bits) };
+    if matches!(v.as_heap().map(|h| &h.payload), Some(crate::value::HeapPayload::Vec(_))) {
+        VJIT_TRUE
+    } else {
+        VJIT_FALSE
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_is_map_borrowed(bits: u64) -> u64 {
+    let v = unsafe { crate::value::Value::from_raw_bits_borrowed(bits) };
+    if matches!(
+        v.as_heap().map(|h| &h.payload),
+        Some(crate::value::HeapPayload::ChampMap(_) | crate::value::HeapPayload::ShapeMap { .. })
+    ) {
+        VJIT_TRUE
+    } else {
+        VJIT_FALSE
+    }
+}
+
+/// Compile a read-only / non-allocating `ec_vm::ArityChunk` operating on arbitrary
+/// 64-bit NaN-boxed `Value`s (`ShapeMap` `GetKw`, `Vec` `Count`/`Nth`/`First`/`Second`,
+/// `IsNil`/`IsSome`/`IsKeyword`/`IsVec`/`IsMap`/`Identical`/`Eq`, and 48-bit small-int
+/// loops) into native x86_64 machine code with ZERO `Arc` refcount churn!
+#[cfg(target_arch = "x86_64")]
+pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u64) -> Option<std::sync::Arc<AutoTierJitCode>> {
+    use crate::ec_vm::Op;
+    if chunk.is_variadic || chunk.arity as usize > 8 || chunk.num_regs as usize > 64 || chunk.code.is_empty() {
+        return None;
+    }
+    // Pass 1: Verify every opcode is supported in zero-RC borrowed Value mode
+    for op in &chunk.code {
+        match *op {
+            Op::LoadConst(_, ci) => {
+                if (ci as usize) >= chunk.consts.len() { return None; }
+            }
+            Op::Move(..) | Op::MoveConsume(..)
+            | Op::GetKw(..) | Op::Count(..) | Op::Nth(..) | Op::First(..) | Op::Second(..)
+            | Op::IsNil(..) | Op::IsSome(..) | Op::IsKeyword(..) | Op::IsVec(..) | Op::IsMap(..) | Op::IsInt(..)
+            | Op::Identical(..) | Op::Eq(..) | Op::Neq(..) | Op::Not(..)
+            | Op::Lt(..) | Op::Le(..) | Op::Gt(..) | Op::Ge(..)
+            | Op::Add(..) | Op::Sub(..) | Op::Inc(..) | Op::Dec(..) | Op::IsPos(..)
+            | Op::Jump(..) | Op::JumpIfFalse(..) | Op::JumpIfTrue(..)
+            | Op::Return(..) => {}
+            _ => return None,
+        }
+    }
+
+    let t0 = Instant::now();
+    let nregs = (chunk.num_regs as usize).max(chunk.arity as usize).max(1);
+    let mut b = CnpBuilder::new();
+    b.fn_entries.push(0);
+    b.fn_name_to_id.insert("bc_value_tier".into(), 0);
+
+    let frame_bytes = (((nregs * 8) + 15) & !15) as i32;
+    let emit_load = |code: &mut Vec<u8>, reg: u16, reg_id: u8| {
+        // 0=rax, 1=rcx, 6=rsi, 7=rdi
+        let disp = (reg as i32) * 8;
+        let modrm = match reg_id {
+            0 => 0x84,
+            1 => 0x8C,
+            6 => 0xB4,
+            7 => 0xBC,
+            _ => unreachable!(),
+        };
+        code.extend_from_slice(&[0x48, 0x8B, modrm, 0x24]);
+        code.extend_from_slice(&disp.to_le_bytes());
+    };
+    let emit_store_rax = |code: &mut Vec<u8>, reg: u16| {
+        let disp = (reg as i32) * 8;
+        code.extend_from_slice(&[0x48, 0x89, 0x84, 0x24]);
+        code.extend_from_slice(&disp.to_le_bytes());
+    };
+    let emit_call_abs = |code: &mut Vec<u8>, addr: usize| {
+        code.extend_from_slice(&[0x48, 0xB8]); // movabs rax, addr
+        code.extend_from_slice(&(addr as u64).to_le_bytes());
+        code.extend_from_slice(&[0xFF, 0xD0]); // call rax
+    };
+    // Guard that `rax` is a NaN-boxed 48-bit int (`(rax >> 48) == 0x7FF9`), sign-extend to i64 in `rax`, else deopt
+    let emit_unbox_i48_rax = |code: &mut Vec<u8>, deopts: &mut Vec<usize>| {
+        // mov rdx, rax; shr rdx, 48; cmp edx, 0x7FF9; jne deopt
+        code.extend_from_slice(&[0x48, 0x89, 0xC2]);                   // mov rdx, rax
+        code.extend_from_slice(&[0x48, 0xC1, 0xEA, 48]);               // shr rdx, 48
+        code.extend_from_slice(&[0x81, 0xFA]);                         // cmp edx, imm32
+        code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+        code.extend_from_slice(&[0x0F, 0x85]);                         // jne rel32
+        deopts.push(code.len());
+        code.extend_from_slice(&0i32.to_le_bytes());
+        // Sign-extend 48-bit -> 64-bit: shl rax, 16; sar rax, 16
+        code.extend_from_slice(&[0x48, 0xC1, 0xE0, 16]);
+        code.extend_from_slice(&[0x48, 0xC1, 0xF8, 16]);
+    };
+    let emit_unbox_i48_rcx = |code: &mut Vec<u8>, deopts: &mut Vec<usize>| {
+        code.extend_from_slice(&[0x48, 0x89, 0xCA]);                   // mov rdx, rcx
+        code.extend_from_slice(&[0x48, 0xC1, 0xEA, 48]);               // shr rdx, 48
+        code.extend_from_slice(&[0x81, 0xFA]);                         // cmp edx, imm32
+        code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+        code.extend_from_slice(&[0x0F, 0x85]);                         // jne rel32
+        deopts.push(code.len());
+        code.extend_from_slice(&0i32.to_le_bytes());
+        code.extend_from_slice(&[0x48, 0xC1, 0xE1, 16]);               // shl rcx, 16
+        code.extend_from_slice(&[0x48, 0xC1, 0xF9, 16]);               // sar rcx, 16
+    };
+    // Re-box signed i64 in `rax` into NaN-boxed 48-bit int, deopting if outside i48 range
+    let emit_box_i48_rax = |code: &mut Vec<u8>, deopts: &mut Vec<usize>| {
+        // Check sign-extension roundtrip: mov rdx, rax; shl rdx, 16; sar rdx, 16; cmp rdx, rax; jne deopt
+        code.extend_from_slice(&[0x48, 0x89, 0xC2]);                   // mov rdx, rax
+        code.extend_from_slice(&[0x48, 0xC1, 0xE2, 16]);               // shl rdx, 16
+        code.extend_from_slice(&[0x48, 0xC1, 0xFA, 16]);               // sar rdx, 16
+        code.extend_from_slice(&[0x48, 0x39, 0xC2]);                   // cmp rdx, rax
+        code.extend_from_slice(&[0x0F, 0x85]);                         // jne rel32
+        deopts.push(code.len());
+        code.extend_from_slice(&0i32.to_le_bytes());
+        // and rax, PAYLOAD_MASK; or rax, TAG_INT
+        code.extend_from_slice(&[0x48, 0xBA]);                         // movabs rdx, PAYLOAD_MASK
+        code.extend_from_slice(&VJIT_PAYLOAD_MASK.to_le_bytes());
+        code.extend_from_slice(&[0x48, 0x21, 0xD0]);                   // and rax, rdx
+        code.extend_from_slice(&[0x48, 0xBA]);                         // movabs rdx, TAG_INT
+        code.extend_from_slice(&VJIT_TAG_INT.to_le_bytes());
+        code.extend_from_slice(&[0x48, 0x09, 0xD0]);                   // or rax, rdx
+    };
+    // Convert 0/1 in `al` (after setcc) to VJIT_FALSE / VJIT_TRUE in `rax`!
+    // Since VJIT_TRUE = VJIT_FALSE + 1, this is just: movzx rax, al; movabs rdx, VJIT_FALSE; add rax, rdx
+    let emit_bool_al_to_rax = |code: &mut Vec<u8>| {
+        code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]);             // movzx rax, al
+        code.extend_from_slice(&[0x48, 0xBA]);                         // movabs rdx, VJIT_FALSE
+        code.extend_from_slice(&VJIT_FALSE.to_le_bytes());
+        code.extend_from_slice(&[0x48, 0x01, 0xD0]);                   // add rax, rdx
+    };
+
+    // Prologue: push rbx; sub rsp, frame_bytes; mov rbx, rsi (deopt_out)
+    b.code.push(0x53);
+    b.code.extend_from_slice(&[0x48, 0x81, 0xEC]);
+    b.code.extend_from_slice(&frame_bytes.to_le_bytes());
+    b.code.extend_from_slice(&[0x48, 0x89, 0xF3]);
+
+    // Copy args[0..arity] (raw Value bits) from [rdi + i*8] into [rsp + i*8]
+    for i in 0..(chunk.arity as u16) {
+        let disp = (i as i32) * 8;
+        b.code.extend_from_slice(&[0x48, 0x8B, 0x87]);
+        b.code.extend_from_slice(&disp.to_le_bytes());
+        emit_store_rax(&mut b.code, i);
+    }
+
+    let mut op_offsets: Vec<usize> = Vec::with_capacity(chunk.code.len() + 1);
+    let mut jump_patches: Vec<(usize, usize)> = Vec::new();
+    let mut deopt_patches: Vec<usize> = Vec::new();
+
+    if expected_epoch != 0 {
+        b.code.extend_from_slice(&[0x48, 0xB8]);
+        b.code.extend_from_slice(&expected_epoch.to_le_bytes());
+        b.code.extend_from_slice(&[0x48, 0x39, 0x02]);
+        b.code.extend_from_slice(&[0x0F, 0x85]);
+        deopt_patches.push(b.code.len());
+        b.code.extend_from_slice(&0i32.to_le_bytes());
+    }
+
+    for (pc, op) in chunk.code.iter().enumerate() {
+        op_offsets.push(b.code.len());
+        match *op {
+            Op::LoadConst(dst, ci) => {
+                let bits = chunk.consts[ci as usize].raw_bits();
+                b.code.extend_from_slice(&[0x48, 0xB8]);
+                b.code.extend_from_slice(&bits.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Move(dst, src) | Op::MoveConsume(dst, src) => {
+                emit_load(&mut b.code, src, 0);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::GetKw(dst, mr, aid) => {
+                emit_load(&mut b.code, mr, 7);                         // mov rdi, [rsp + mr*8]
+                b.code.push(0xBE);                                     // mov esi, aid
+                b.code.extend_from_slice(&aid.to_le_bytes());
+                emit_call_abs(&mut b.code, ec_jit_get_kw_borrowed as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Count(dst, cr) => {
+                emit_load(&mut b.code, cr, 7);
+                emit_call_abs(&mut b.code, ec_jit_count_borrowed as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Nth(dst, cr, ir) => {
+                emit_load(&mut b.code, cr, 7);
+                emit_load(&mut b.code, ir, 6);
+                emit_call_abs(&mut b.code, ec_jit_nth_borrowed as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::First(dst, cr) => {
+                emit_load(&mut b.code, cr, 7);
+                emit_call_abs(&mut b.code, ec_jit_first_borrowed as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Second(dst, cr) => {
+                emit_load(&mut b.code, cr, 7);
+                emit_call_abs(&mut b.code, ec_jit_second_borrowed as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::IsVec(dst, sr) => {
+                emit_load(&mut b.code, sr, 7);
+                emit_call_abs(&mut b.code, ec_jit_is_vec_borrowed as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::IsMap(dst, sr) => {
+                emit_load(&mut b.code, sr, 7);
+                emit_call_abs(&mut b.code, ec_jit_is_map_borrowed as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::IsNil(dst, sr) => {
+                emit_load(&mut b.code, sr, 0);
+                b.code.extend_from_slice(&[0x48, 0xB9]);               // movabs rcx, VJIT_NIL
+                b.code.extend_from_slice(&VJIT_NIL.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);         // cmp rax, rcx
+                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);         // sete al
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::IsSome(dst, sr) => {
+                emit_load(&mut b.code, sr, 0);
+                b.code.extend_from_slice(&[0x48, 0xB9]);
+                b.code.extend_from_slice(&VJIT_NIL.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);
+                b.code.extend_from_slice(&[0x0F, 0x95, 0xC0]);         // setne al
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::IsKeyword(dst, sr) => {
+                emit_load(&mut b.code, sr, 0);
+                b.code.extend_from_slice(&[0x48, 0xB9]);
+                b.code.extend_from_slice(&VJIT_TAG_MASK.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x21, 0xC8]);         // and rax, rcx
+                b.code.extend_from_slice(&[0x48, 0xB9]);
+                b.code.extend_from_slice(&VJIT_TAG_ATOM.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);
+                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::IsInt(dst, sr) => {
+                emit_load(&mut b.code, sr, 0);
+                b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 48]);     // shr rax, 48
+                b.code.extend_from_slice(&[0x3D]);                     // cmp eax, 0x7FF9
+                b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Identical(dst, a, c) => {
+                emit_load(&mut b.code, a, 0);
+                emit_load(&mut b.code, c, 1);
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);
+                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Eq(dst, a, c) | Op::Neq(dst, a, c) => {
+                emit_load(&mut b.code, a, 7);
+                emit_load(&mut b.code, c, 6);
+                emit_call_abs(&mut b.code, ec_jit_eq_borrowed as usize);
+                if matches!(op, Op::Neq(..)) {
+                    // Toggle VJIT_TRUE (..02) <-> VJIT_FALSE (..01): xor rax, 3
+                    b.code.extend_from_slice(&[0x48, 0x83, 0xF0, 0x03]);
+                }
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Not(dst, sr) => {
+                // Falsy iff rax == VJIT_NIL || rax == VJIT_FALSE, i.e. (rax | 1) == VJIT_FALSE!
+                emit_load(&mut b.code, sr, 0);
+                b.code.extend_from_slice(&[0x48, 0x83, 0xC8, 0x01]);   // or rax, 1
+                b.code.extend_from_slice(&[0x48, 0xB9]);
+                b.code.extend_from_slice(&VJIT_FALSE.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);
+                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);         // sete al (1 if falsy -> true)
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::IsPos(dst, sr) => {
+                emit_load(&mut b.code, sr, 0);
+                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x9F, 0xC0]);
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Inc(dst, sr) | Op::Dec(dst, sr) => {
+                emit_load(&mut b.code, sr, 0);
+                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                if matches!(op, Op::Inc(..)) {
+                    b.code.extend_from_slice(&[0x48, 0x83, 0xC0, 0x01]);
+                } else {
+                    b.code.extend_from_slice(&[0x48, 0x83, 0xE8, 0x01]);
+                }
+                emit_box_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Add(dst, a, c) | Op::Sub(dst, a, c) => {
+                emit_load(&mut b.code, a, 0);
+                emit_load(&mut b.code, c, 1);
+                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
+                if matches!(op, Op::Add(..)) {
+                    b.code.extend_from_slice(&[0x48, 0x01, 0xC8]);
+                } else {
+                    b.code.extend_from_slice(&[0x48, 0x29, 0xC8]);
+                }
+                emit_box_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Lt(d, a, c) | Op::Le(d, a, c) | Op::Gt(d, a, c) | Op::Ge(d, a, c) => {
+                emit_load(&mut b.code, a, 0);
+                emit_load(&mut b.code, c, 1);
+                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);
+                let setcc = match op {
+                    Op::Lt(..) => 0x9C,
+                    Op::Le(..) => 0x9E,
+                    Op::Gt(..) => 0x9F,
+                    Op::Ge(..) => 0x9D,
+                    _ => unreachable!(),
+                };
+                b.code.extend_from_slice(&[0x0F, setcc, 0xC0]);
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, d);
+            }
+            Op::Jump(off) => {
+                let target = (pc as isize + off as isize) as usize;
+                b.code.push(0xE9);
+                jump_patches.push((b.code.len(), target));
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+            }
+            Op::JumpIfFalse(r, off) | Op::JumpIfTrue(r, off) => {
+                let target = (pc as isize + off as isize) as usize;
+                // Enchant truthiness: falsy iff (rax | 1) == VJIT_FALSE
+                emit_load(&mut b.code, r, 0);
+                b.code.extend_from_slice(&[0x48, 0x83, 0xC8, 0x01]);
+                b.code.extend_from_slice(&[0x48, 0xB9]);
+                b.code.extend_from_slice(&VJIT_FALSE.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);
+                let jcc = if matches!(op, Op::JumpIfFalse(..)) { 0x84 } else { 0x85 }; // je / jne
+                b.code.extend_from_slice(&[0x0F, jcc]);
+                jump_patches.push((b.code.len(), target));
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+            }
+            Op::Return(r) => {
+                emit_load(&mut b.code, r, 0);
+                b.code.extend_from_slice(&[0x48, 0x81, 0xC4]);
+                b.code.extend_from_slice(&frame_bytes.to_le_bytes());
+                b.code.push(0x5B);
+                b.code.push(0xC3);
+            }
+            _ => return None,
+        }
+    }
+    op_offsets.push(b.code.len());
+
+    let deopt_label = b.code.len();
+    b.code.extend_from_slice(&[0x48, 0xC7, 0x03, 0x01, 0x00, 0x00, 0x00]); // mov qword [rbx], 1
+    b.code.extend_from_slice(&[0x48, 0x31, 0xC0]);                         // xor rax, rax
+    b.code.extend_from_slice(&[0x48, 0x81, 0xC4]);
+    b.code.extend_from_slice(&frame_bytes.to_le_bytes());
+    b.code.push(0x5B);
+    b.code.push(0xC3);
+
+    for (pos, target_pc) in jump_patches {
+        let target_off = op_offsets[target_pc];
+        let rel = (target_off as isize - (pos as isize + 4)) as i32;
+        b.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+    for pos in deopt_patches {
+        let rel = (deopt_label as isize - (pos as isize + 4)) as i32;
+        b.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+
+    let m = b.finalize(t0).ok()?;
+    let fn_ptr: extern "C" fn(*const i64, *mut u64, *const u64) -> i64 = unsafe { std::mem::transmute(m.ptr) };
+    let code_bytes = m.code_bytes;
+    let compile_us = m.compile_us;
+    AUTO_TIER_COMPILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if expected_epoch != 0 {
+        AUTO_TIER_INLINED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    Some(std::sync::Arc::new(AutoTierJitCode {
+        _module: m,
+        fn_ptr,
+        expected_epoch,
+        arity: chunk.arity as usize,
+        returns_bool: false,
+        is_value_mode: true,
+        code_bytes,
+        compile_us,
+    }))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn compile_bc_value_x64(_chunk: &crate::ec_vm::ArityChunk, _expected_epoch: u64) -> Option<std::sync::Arc<AutoTierJitCode>> {
     None
 }

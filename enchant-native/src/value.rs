@@ -1646,6 +1646,28 @@ impl Value {
         self.map_get_atom_opt(ka).unwrap_or_else(Value::nil)
     }
 
+    /// Zero-RC borrowed keyword lookup returning raw 64-bit NaN-boxed Value bits
+    /// (for Tier-1 Value-register JIT when `self` is pinned alive by caller).
+    #[inline]
+    pub fn map_get_atom_borrowed(&self, ka: AtomId) -> u64 {
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::ShapeMap { shape, values } => {
+                    if let Some(slot) = shape_slot(*shape, ka) {
+                        return values[slot].raw_bits();
+                    }
+                    return SPECIAL_NIL;
+                }
+                HeapPayload::ChampMap(node) => {
+                    let k = Value::atom(ka);
+                    return node.get(&k).map(|v| v.raw_bits()).unwrap_or(SPECIAL_NIL);
+                }
+                _ => {}
+            }
+        }
+        SPECIAL_NIL
+    }
+
     pub fn map_get(&self, key: &Value) -> Value {
         let key = &key.canonical_key();
         if let Some(h) = self.as_heap() {

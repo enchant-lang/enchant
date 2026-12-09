@@ -1664,6 +1664,17 @@ fn shift_op_regs(op: &Op, ro: u16, co: u16) -> Option<Op> {
         Op::Dec(d, s) => Op::Dec(d + ro, s + ro),
         Op::Identical(d, a, b) => Op::Identical(d + ro, a + ro, b + ro),
         Op::IsPos(d, s) => Op::IsPos(d + ro, s + ro),
+        Op::GetKw(d, m, aid) => Op::GetKw(d + ro, m + ro, aid),
+        Op::Count(d, c) => Op::Count(d + ro, c + ro),
+        Op::Nth(d, c, i) => Op::Nth(d + ro, c + ro, i + ro),
+        Op::First(d, c) => Op::First(d + ro, c + ro),
+        Op::Second(d, c) => Op::Second(d + ro, c + ro),
+        Op::IsNil(d, s) => Op::IsNil(d + ro, s + ro),
+        Op::IsSome(d, s) => Op::IsSome(d + ro, s + ro),
+        Op::IsKeyword(d, s) => Op::IsKeyword(d + ro, s + ro),
+        Op::IsVec(d, s) => Op::IsVec(d + ro, s + ro),
+        Op::IsMap(d, s) => Op::IsMap(d + ro, s + ro),
+        Op::IsInt(d, s) => Op::IsInt(d + ro, s + ro),
         Op::Add(d, a, b) => Op::Add(d + ro, a + ro, b + ro),
         Op::Sub(d, a, b) => Op::Sub(d + ro, a + ro, b + ro),
         Op::Mul(d, a, b) => Op::Mul(d + ro, a + ro, b + ro),
@@ -1829,10 +1840,12 @@ fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> 
     if st == 0 && calls >= 60 {
         let compiled_opt = slot.compiled.get_or_init(|| {
             if let Some((inlined, true)) = try_inline_leaf_calls(rt, ch) {
-                let epoch = rt.world_ver.load(Ordering::Acquire).max(1);
+                let epoch = crate::macro_eval::REDEF_EPOCH.load(Ordering::Acquire).max(1);
                 crate::jit_cnp::compile_bc_arity_x64(&inlined, epoch)
+                    .or_else(|| crate::jit_cnp::compile_bc_value_x64(&inlined, epoch))
             } else {
                 crate::jit_cnp::compile_bc_arity_x64(ch, 0)
+                    .or_else(|| crate::jit_cnp::compile_bc_value_x64(ch, 0))
             }
         });
         if compiled_opt.is_some() {
@@ -1845,18 +1858,28 @@ fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> 
     if slot.state.load(Ordering::Acquire) == 1 {
         if let Some(Some(ref jit)) = slot.compiled.get() {
             let mut raw_args = [0i64; 8];
-            for (i, v) in args.iter().enumerate() {
-                if let Some(n) = v.as_int() {
-                    raw_args[i] = n;
-                } else {
-                    return None;
+            if jit.is_value_mode {
+                for (i, v) in args.iter().enumerate() {
+                    raw_args[i] = v.raw_bits() as i64;
+                }
+            } else {
+                for (i, v) in args.iter().enumerate() {
+                    if let Some(n) = v.as_int() {
+                        raw_args[i] = n;
+                    } else {
+                        return None;
+                    }
                 }
             }
             let mut deopt_flag = 0u64;
-            let epoch_ptr = rt.world_ver.as_ptr() as *const u64;
+            let epoch_ptr = crate::macro_eval::REDEF_EPOCH.as_ptr() as *const u64;
             let out = (jit.fn_ptr)(raw_args.as_ptr(), &mut deopt_flag, epoch_ptr);
             if deopt_flag == 0 {
                 crate::jit_cnp::AUTO_TIER_CALLS.fetch_add(1, Ordering::Relaxed);
+                if jit.is_value_mode {
+                    let borrowed = unsafe { Value::from_raw_bits_borrowed(out as u64) };
+                    return Some((*borrowed).clone());
+                }
                 return Some(if jit.returns_bool {
                     Value::bool(out != 0)
                 } else {

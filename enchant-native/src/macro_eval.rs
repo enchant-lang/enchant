@@ -364,6 +364,10 @@ pub struct SharedWorld {
     pub caps: Option<TenantCaps>,
 }
 
+/// Monotonic epoch bumped ONLY when a global var/defn is defined or redefined
+/// (NOT on Tier-0 bytecode promotions), used by Tier-1.5 speculative leaf-inlining guards.
+pub static REDEF_EPOCH: AtomicU64 = AtomicU64::new(1);
+
 pub struct EvalRuntime {
     pub world: Arc<RwLock<SharedWorld>>,
     pub world_ver: Arc<AtomicU64>,
@@ -491,6 +495,7 @@ impl EvalRuntime {
     #[inline]
     fn bump_world_ver(&self) {
         self.world_ver.fetch_add(1, Ordering::Release);
+        REDEF_EPOCH.fetch_add(1, Ordering::Release);
     }
 
     #[inline]
@@ -591,7 +596,9 @@ impl EvalRuntime {
         if fid < self.bc_cache.len() {
             self.bc_cache[fid] = Some(Arc::clone(&arc_bc));
         }
-        self.bump_world_ver();
+        // Only bump world_ver so other threads see bc_fns; do NOT bump REDEF_EPOCH
+        // (promoting a fn to bytecode does not redefine any var or invalidate Tier-1.5 inlining!).
+        self.world_ver.fetch_add(1, Ordering::Release);
         Some(arc_bc)
     }
 
