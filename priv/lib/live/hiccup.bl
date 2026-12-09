@@ -257,6 +257,9 @@
    `(mapv …)` works wherever `(for …)` does; a vector headed by an attrs map
    (attributes with no tag) is an error."
   [node]
+  (try
+    (ec.html/render node)
+    (catch _
   (cond
     (nil? node) ""
     (string? node) (escape node)
@@ -313,7 +316,7 @@
         (throw (str "hiccup: a vector with attributes needs a tag [:tag {…} …], got "
                     (pr-str node)))
         (join "" (map hiccup->html node)))
-    :else (escape node)))
+    :else (escape node)))))
 
 (defn with-source-map
   "Run `(f)` with dev hiccup source-map attributes (`data-bl-src`) enabled on

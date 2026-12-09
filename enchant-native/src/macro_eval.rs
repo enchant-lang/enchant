@@ -4190,8 +4190,8 @@ impl EvalRuntime {
                     cur = tl;
                 }
             }
-            "filter" => {
-                if args.len() == 1 {
+            "filter" | "filterv" => {
+                if name == "filter" && args.len() == 1 {
                     let mut xenv = EnvFrame::default();
                     xenv.insert(intern_atom("__xf_p"), args[0].clone());
                     return self.eval_val(&self.parse_single_form(
@@ -4200,13 +4200,192 @@ impl EvalRuntime {
                 }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
-                let mut out = Vec::new();
+                let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Closure { func_id, .. }) => {
+                        let fid = *func_id as usize;
+                        self.get_bc_fn_cached(fid)
+                            .or_else(|| self.maybe_promote_bc_fn(fid))
+                            .filter(|bc| bc.accepts_arity(1))
+                    }
+                    _ => None,
+                };
+                let mut out = Vec::with_capacity(xs.len() / 2);
                 for x in xs {
-                    if self.apply_value(f, &[x.clone()])?.is_truthy() {
+                    let keep = if let Some(ref bc) = cached_bc {
+                        crate::ec_vm::exec_bc_fn_1_owned(self, bc, x.clone())?.is_truthy()
+                    } else {
+                        let r = self.apply_value(f, &[x.clone()])?.is_truthy();
+                        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                            let fid = *func_id as usize;
+                            cached_bc = self.get_bc_fn_cached(fid)
+                                .or_else(|| self.maybe_promote_bc_fn(fid))
+                                .filter(|bc| bc.accepts_arity(1));
+                        }
+                        r
+                    };
+                    if keep {
                         out.push(x);
                     }
                 }
+                Ok(if name == "filterv" { Value::vec(out) } else { Value::list_from_slice(&out) })
+            }
+            "mapv" if args.len() == 2 => {
+                let f = &args[0];
+                let xs = self.seq_to_vec_forced(&args[1])?;
+                let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Closure { func_id, .. }) => {
+                        let fid = *func_id as usize;
+                        self.get_bc_fn_cached(fid)
+                            .or_else(|| self.maybe_promote_bc_fn(fid))
+                            .filter(|bc| bc.accepts_arity(1))
+                    }
+                    _ => None,
+                };
+                let mut out = Vec::with_capacity(xs.len());
+                for x in xs {
+                    let v = if let Some(ref bc) = cached_bc {
+                        crate::ec_vm::exec_bc_fn_1_owned(self, bc, x)?
+                    } else {
+                        let r = self.apply_value(f, &[x])?;
+                        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                            let fid = *func_id as usize;
+                            cached_bc = self.get_bc_fn_cached(fid)
+                                .or_else(|| self.maybe_promote_bc_fn(fid))
+                                .filter(|bc| bc.accepts_arity(1));
+                        }
+                        r
+                    };
+                    out.push(v);
+                }
+                Ok(Value::vec(out))
+            }
+            "keep" if args.len() == 2 => {
+                let f = &args[0];
+                let xs = self.seq_to_vec_forced(&args[1])?;
+                let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Closure { func_id, .. }) => {
+                        let fid = *func_id as usize;
+                        self.get_bc_fn_cached(fid)
+                            .or_else(|| self.maybe_promote_bc_fn(fid))
+                            .filter(|bc| bc.accepts_arity(1))
+                    }
+                    _ => None,
+                };
+                let mut out = Vec::with_capacity(xs.len() / 2);
+                for x in xs {
+                    let v = if let Some(ref bc) = cached_bc {
+                        crate::ec_vm::exec_bc_fn_1_owned(self, bc, x)?
+                    } else {
+                        let r = self.apply_value(f, &[x])?;
+                        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                            let fid = *func_id as usize;
+                            cached_bc = self.get_bc_fn_cached(fid)
+                                .or_else(|| self.maybe_promote_bc_fn(fid))
+                                .filter(|bc| bc.accepts_arity(1));
+                        }
+                        r
+                    };
+                    if !v.is_nil() {
+                        out.push(v);
+                    }
+                }
                 Ok(Value::list_from_slice(&out))
+            }
+            "some" if args.len() == 2 => {
+                let f = &args[0];
+                let xs = self.seq_to_vec_forced(&args[1])?;
+                let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Closure { func_id, .. }) => {
+                        let fid = *func_id as usize;
+                        self.get_bc_fn_cached(fid)
+                            .or_else(|| self.maybe_promote_bc_fn(fid))
+                            .filter(|bc| bc.accepts_arity(1))
+                    }
+                    _ => None,
+                };
+                for x in xs {
+                    let v = if let Some(ref bc) = cached_bc {
+                        crate::ec_vm::exec_bc_fn_1_owned(self, bc, x)?
+                    } else {
+                        let r = self.apply_value(f, &[x])?;
+                        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                            let fid = *func_id as usize;
+                            cached_bc = self.get_bc_fn_cached(fid)
+                                .or_else(|| self.maybe_promote_bc_fn(fid))
+                                .filter(|bc| bc.accepts_arity(1));
+                        }
+                        r
+                    };
+                    if v.is_truthy() {
+                        return Ok(v);
+                    }
+                }
+                Ok(Value::nil())
+            }
+            "every?" if args.len() == 2 => {
+                let f = &args[0];
+                let xs = self.seq_to_vec_forced(&args[1])?;
+                let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Closure { func_id, .. }) => {
+                        let fid = *func_id as usize;
+                        self.get_bc_fn_cached(fid)
+                            .or_else(|| self.maybe_promote_bc_fn(fid))
+                            .filter(|bc| bc.accepts_arity(1))
+                    }
+                    _ => None,
+                };
+                for x in xs {
+                    let v = if let Some(ref bc) = cached_bc {
+                        crate::ec_vm::exec_bc_fn_1_owned(self, bc, x)?
+                    } else {
+                        let r = self.apply_value(f, &[x])?;
+                        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                            let fid = *func_id as usize;
+                            cached_bc = self.get_bc_fn_cached(fid)
+                                .or_else(|| self.maybe_promote_bc_fn(fid))
+                                .filter(|bc| bc.accepts_arity(1));
+                        }
+                        r
+                    };
+                    if !v.is_truthy() {
+                        return Ok(Value::bool(false));
+                    }
+                }
+                Ok(Value::bool(true))
+            }
+            "group-by" if args.len() == 2 => {
+                let f = &args[0];
+                let xs = self.seq_to_vec_forced(&args[1])?;
+                let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Closure { func_id, .. }) => {
+                        let fid = *func_id as usize;
+                        self.get_bc_fn_cached(fid)
+                            .or_else(|| self.maybe_promote_bc_fn(fid))
+                            .filter(|bc| bc.accepts_arity(1))
+                    }
+                    _ => None,
+                };
+                let mut groups: std::collections::HashMap<Value, Vec<Value>> = std::collections::HashMap::new();
+                for x in xs {
+                    let k = if let Some(ref bc) = cached_bc {
+                        crate::ec_vm::exec_bc_fn_1_owned(self, bc, x.clone())?
+                    } else {
+                        let r = self.apply_value(f, &[x.clone()])?;
+                        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                            let fid = *func_id as usize;
+                            cached_bc = self.get_bc_fn_cached(fid)
+                                .or_else(|| self.maybe_promote_bc_fn(fid))
+                                .filter(|bc| bc.accepts_arity(1));
+                        }
+                        r
+                    };
+                    groups.entry(k).or_default().push(x);
+                }
+                let mut m = Value::empty_map();
+                for (k, vs) in groups {
+                    m = m.map_assoc(k, Value::vec(vs));
+                }
+                Ok(m)
             }
             "transduce" => {
                 let (xform, rf, init, coll) = if args.len() == 4 {
@@ -4233,10 +4412,34 @@ impl EvalRuntime {
                 if args.len() == 2 {
                     let xs = self.seq_to_vec_forced(&args[1])?;
                     let mut acc = args[0].clone();
-                    for x in xs {
-                        acc = self.call_builtin("conj", &[acc, x])?;
+                    match acc.as_heap().map(|h| &h.payload) {
+                        Some(HeapPayload::Vec(_)) => {
+                            for x in xs { acc = acc.vec_conj(x); }
+                            Ok(acc)
+                        }
+                        Some(HeapPayload::Set(_)) => {
+                            for x in xs { acc = acc.set_conj(x); }
+                            Ok(acc)
+                        }
+                        Some(HeapPayload::ChampMap(_)) | Some(HeapPayload::ShapeMap { .. }) => {
+                            for x in xs {
+                                if let Some(HeapPayload::Vec(kv)) = x.as_heap().map(|h| &h.payload) {
+                                    if kv.len() >= 2 {
+                                        acc = acc.map_assoc(kv[0].clone(), kv[1].clone());
+                                        continue;
+                                    }
+                                }
+                                acc = self.call_builtin("conj", &[acc, x])?;
+                            }
+                            Ok(acc)
+                        }
+                        _ => {
+                            for x in xs {
+                                acc = self.call_builtin("conj", &[acc, x])?;
+                            }
+                            Ok(acc)
+                        }
                     }
-                    Ok(acc)
                 } else {
                     let conj_sym = Value::symbol("conj");
                     self.call_builtin("transduce", &[args[1].clone(), conj_sym, args[0].clone(), args[2].clone()])

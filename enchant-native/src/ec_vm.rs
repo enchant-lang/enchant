@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 pub enum Op {
     LoadConst(u16, u16),                // dst, const_idx
     Move(u16, u16),                     // dst, src
+    MoveConsume(u16, u16),              // dst, src (FBIP last-use move)
     DerefConst(u16, u16),               // dst, const_idx (direct AtomCell deref)
     Deref(u16, u16),                    // dst, src_reg
     LoadVar(u16, u32, u32),             // dst, ns_atom, sym_atom (fallback var resolve)
@@ -817,17 +818,37 @@ impl<'a> BcCompiler<'a> {
                     self.next_reg = saved;
                     return Ok(());
                 }
-                "assoc" if args.len() == 3 => {
+                "assoc" if args.len() >= 3 && args.len() % 2 == 1 => {
                     let saved = self.next_reg;
-                    let r0 = self.alloc_reg();
-                    let r1 = self.alloc_reg();
-                    let r2 = self.alloc_reg();
-                    self.emit_expr(&args[0], r0)?;
-                    self.emit_expr(&args[1], r1)?;
-                    self.emit_expr(&args[2], r2)?;
-                    self.code.push(Op::Assoc(dst, r0, r1, r2));
+                    let cur = self.alloc_reg();
+                    let rk = self.alloc_reg();
+                    let rv = self.alloc_reg();
+                    self.emit_expr(&args[0], cur)?;
+                    let pairs = (args.len() - 1) / 2;
+                    for pi in 0..pairs {
+                        self.emit_expr(&args[1 + pi * 2], rk)?;
+                        self.emit_expr(&args[2 + pi * 2], rv)?;
+                        let target = if pi + 1 == pairs { dst } else { cur };
+                        self.code.push(Op::Assoc(target, cur, rk, rv));
+                    }
                     self.next_reg = saved;
                     return Ok(());
+                }
+                "get-in" if args.len() == 2 => {
+                    if let Some(HeapPayload::Vec(path_items)) = args[1].as_heap().map(|h| &h.payload) {
+                        if !path_items.is_empty() && path_items.iter().all(|p| p.as_atom().is_some()) {
+                            let saved = self.next_reg;
+                            let cur = self.alloc_reg();
+                            self.emit_expr(&args[0], cur)?;
+                            for (pi, item) in path_items.iter().enumerate() {
+                                let aid = item.as_atom().unwrap();
+                                let target = if pi + 1 == path_items.len() { dst } else { cur };
+                                self.code.push(Op::GetKw(target, cur, aid.0));
+                            }
+                            self.next_reg = saved;
+                            return Ok(());
+                        }
+                    }
                 }
                 "str" => {
                     if args.len() > 255 {
@@ -928,7 +949,7 @@ impl<'a> BcCompiler<'a> {
 
 fn op_reads_reg(op: &Op, reg: u16) -> bool {
     match *op {
-        Op::Move(_, s) | Op::IsNil(_, s) | Op::IsSome(_, s) | Op::Not(_, s)
+        Op::Move(_, s) | Op::MoveConsume(_, s) | Op::IsNil(_, s) | Op::IsSome(_, s) | Op::Not(_, s)
         | Op::Count(_, s) | Op::First(_, s) | Op::Second(_, s)
         | Op::ToVec(_, s) | Op::Deref(_, s) | Op::Return(s)
         | Op::JumpIfFalse(s, _) | Op::JumpIfTrue(s, _)
@@ -1005,6 +1026,21 @@ fn optimize_fbip_moves(code: &mut [Op]) {
                 }
                 if !read_later {
                     code[i] = Op::ConjMove(dst, cr, ir);
+                }
+            }
+            Op::Move(dst, src) if dst != src => {
+                let mut read_later = false;
+                for j in (i + 1)..len {
+                    if op_reads_reg(&code[j], src) {
+                        read_later = true;
+                        break;
+                    }
+                    if matches!(code[j], Op::Return(_)) {
+                        break;
+                    }
+                }
+                if !read_later {
+                    code[i] = Op::MoveConsume(dst, src);
                 }
             }
             _ => {}
@@ -1406,6 +1442,28 @@ pub fn exec_bc_fn(
     exec_bc_fn_owned(rt, entry_bc, args.to_vec())
 }
 
+pub fn exec_bc_fn_1_owned(
+    rt: &mut EvalRuntime,
+    entry_bc: &Arc<BytecodeFn>,
+    a0: Value,
+) -> Result<Value, String> {
+    let cur_arity_idx = entry_bc
+        .select_index(1)
+        .ok_or_else(|| "vm: wrong arity 1".to_string())?;
+    let entry_sp = rt.vm_regs.len();
+    let bp = entry_sp;
+    {
+        let ch = &entry_bc.arities[cur_arity_idx];
+        ensure_reg_window(&mut rt.vm_regs, bp, ch.num_regs as usize);
+        if ch.arity == 1 && !ch.is_variadic {
+            rt.vm_regs[bp] = a0;
+        } else {
+            return exec_bc_fn_owned(rt, entry_bc, vec![a0]);
+        }
+    }
+    exec_bc_loop(rt, Arc::clone(entry_bc), cur_arity_idx, entry_sp)
+}
+
 pub fn exec_bc_fn_2_owned(
     rt: &mut EvalRuntime,
     entry_bc: &Arc<BytecodeFn>,
@@ -1490,6 +1548,11 @@ fn exec_bc_loop(
             }
             Op::Move(dst, src) => {
                 rt.vm_regs[bp + dst as usize] = rt.vm_regs[bp + src as usize].clone();
+                pc += 1;
+            }
+            Op::MoveConsume(dst, src) => {
+                rt.vm_regs[bp + dst as usize] =
+                    std::mem::replace(&mut rt.vm_regs[bp + src as usize], Value::nil());
                 pc += 1;
             }
             Op::DerefConst(dst, ci) => {

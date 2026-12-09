@@ -1070,6 +1070,7 @@ impl Writer {
                 Op::ConjMove(a, b, c) => { self.u8(62); self.varu16(a); self.varu16(b); self.varu16(c); }
                 Op::Contains(a, b, c) => { self.u8(63); self.varu16(a); self.varu16(b); self.varu16(c); }
                 Op::Reduced(a, b) => { self.u8(64); self.varu16(a); self.varu16(b); }
+                Op::MoveConsume(a, b) => { self.u8(65); self.varu16(a); self.varu16(b); }
             }
             }
         }
@@ -2068,6 +2069,7 @@ impl<'a> ImgReader<'a> {
                 62 => Op::ConjMove(self.varu16()?, self.varu16()?, self.varu16()?),
                 63 => Op::Contains(self.varu16()?, self.varu16()?, self.varu16()?),
                 64 => Op::Reduced(self.varu16()?, self.varu16()?),
+                65 => Op::MoveConsume(self.varu16()?, self.varu16()?),
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);
