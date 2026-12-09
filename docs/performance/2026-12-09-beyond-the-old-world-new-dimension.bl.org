@@ -6,32 +6,46 @@
 * Context
 This journal records a single continuous engineering arc on 2026-12-09 that started from one real user pain point — clicking *All pages →* in Team Machine Next felt too slow — and ended by unlocking a genuinely new runtime category inside Enchant (=enchant-native= + pure idiomatic Enchant libraries).
 
-* The Old World: Four Structural Taxes Every Conventional Stack Pays
-In almost every software stack today — Rust + Postgres + React, Elixir/Phoenix + LiveView, TypeScript + Next.js — teams accept four structural taxes as laws of nature:
+* The Vision: Software Without Translation Taxes
+Most software today is built out of *four separate worlds taped together*: a database that stores rows, an application runtime that copies them into hash maps/objects, a template or VDOM layer that rebuilds HTML trees from scratch, and a browser differ that walks everything again to figure out what changed. Even when you rewrite the middle layer in Rust, you are mostly just *translating between representations faster*.
 
-1. *The Serialization & Impedance Tax:*
-   Data lives in one layout in the database (B-trees / row pages), gets deserialized and copied into a second layout in application memory (hash maps / ORM structs), gets transformed into a third layout for HTML/VDOM trees, and gets serialized into a fourth layout to diff or transmit to the browser. Even when written in Rust, most CPU cycles are burned *translating between representations*.
-2. *The O(N) Re-Computation Tax:*
-   Change *one field on one row* out of 200 (or 50,000), and the system re-queries, re-renders all N rows, re-normalizes the tree, and re-diffs all N siblings just to rediscover the single cell that changed. Fast rendering merely hides an O(N) algorithm.
-3. *The Allocation & Ownership/GC Tax:*
-   Every HTTP or WebSocket request allocates thousands of ephemeral maps, vectors, and strings, paying atomic reference-count traffic (Rust =Arc=) or stop-the-world GC pauses (JS/JVM/Go) — even for static headers, stylesheets, and page chrome that never change across a million requests.
-4. *The SSR vs. Live-UI Split:*
-   You are forced to choose between pre-compiled static HTML templates (blazing fast for initial HTTP GET, useless for surgical live updates) or dynamic VDOM/Hiccup trees (great for live diffs, slow for initial SSR).
+The vision behind everything we built in Enchant is to *collapse those four worlds into one single-address-space, O(Delta) reactive dataflow machine* — while keeping the programmer's experience as simple and expressive as writing pure Lisp and Hiccup:
 
-In the old world, *expressiveness and silicon speed pull in opposite directions*: to get C/Rust speed, you surrender interactive homoiconic Lisp, immutable snapshots, and declarative UI.
+1. *One Memory Model From Storage to Silicon:*
+   Every value is a 64-bit NaN-boxed word with three ownership tiers managed automatically by the runtime:
+   - *Unique (=RC == 1=, Perceus FBIP):* looks immutable to the programmer, mutates in place like C (=O(N)= loops, zero clones).
+   - *Ephemeral (=TAG_ARENA=):* allocated in 2 instructions inside a request bump arena, zero atomic RC, bulk-freed in 1 instruction when the request ends — and automatically escape-promoted if it survives into an =atom= or DB transaction.
+   - *Immortal (=TAG_IMMORTAL=):* boot config, stylesheets, static chrome, and cached responses frozen once with *zero atomic RC forever*, shared freely across every thread and request.
+   Dynamic maps (=assoc {} ...=, Datom entities) automatically acquire *V8-style hidden classes (=ShapeMap=)*, so the Tier-1 x86_64/ARM64 JIT reads =(:field entity)= in a few machine instructions via inline caches, and the columnar engine transposes entities into SIMD-friendly SoA columns by direct slot index — with *zero schema boilerplate*.
 
-* The New Dimension: A Single-Address-Space, O(Delta) Reactive Dataflow Runtime
-By building and measuring Waves 1–5, prototyping all 5 "Past-Rust" Frontiers, and then productizing the 6 emergent avenues into a clean modular hierarchy, we proved the opposite thesis:
+2. *One Source of Truth for Both Speed and Live Reactivity:*
+   You write a view *once* as plain idiomatic Hiccup (=defview=). Because Hiccup is Lisp data, the compiler splits it at compile time into:
+   - *Pre-escaped static HTML slices* (~1 GB/s initial SSR first paint),
+   - *An exact database attribute =:read-set=* (so irrelevant database writes cost =0= view work), and
+   - *An =O(Delta)= incremental patcher* (so relevant writes re-render only the changed rows and emit surgical browser DOM patches).
+
+3. *End-to-End O(Delta) From Database Transaction to Browser Pixel:*
+   Instead of re-querying and re-rendering =N= rows whenever 1 thing changes, a Datom transaction delta =[e a v added?]= flows straight through:
+   - *Columnar SoA storage* (updated in place in microseconds, no rebuild),
+   - *Incremental relational views* (=Δfilter=, =Δgroup-by=, =Δjoin= — maintaining counts, sums, and joins in =O(Delta)=), and
+   - *Subscribed =defview=s* (filtered in =O(1)= by =:read-set=, patched in =O(Delta)= to the browser).
+   Whether a workspace has 200 items or 200,000, the cost of an edit scales with *what changed (=Delta=)*, not with *how much data exists (=N=)*.
+
+* Old Worlds vs. New Dimensions
+| Axis | The Old World | The New Dimension (Enchant) |
+|---|---|---|
+| *Architecture* | Four separate worlds taped together: DB -> App ORM/Maps -> HTML/VDOM -> Browser Diff. Most CPU cycles go to /translating between representations/. | *One single-address-space runtime.* Storage, columnar analytics, native JIT, and live DOM patching share one 64-bit NaN-boxed =Value= representation. |
+| *Scaling Law* | *O(N) everywhere.* Edit 1 cell in 200 (or 50,000) rows -> re-query N, re-render N, normalize N, diff N siblings to rediscover the 1 change. | *O(Delta) end-to-end.* A Datom delta =[e a v added?]= updates columnar storage in O(Delta), updates =Δfilter=/=Δgroup-by=/=Δjoin= in O(Delta), skips unaffected views in O(1), and patches only the Delta changed DOM nodes. |
+| *Memory & Ownership* | Pick your poison: stop-the-world GC pauses (JS/JVM/Go), atomic =Arc= RC churn on every clone, or fighting a manual borrow checker (Rust). | *Three automatic ownership tiers:* =RC == 1= Perceus FBIP in-place mutation (O(N) loops), =TAG_ARENA= 2-insn request bump allocation with automatic escape promotion, and =TAG_IMMORTAL= zero-RC frozen world. |
+| *Data Layout* | Dynamic maps hash strings on every field lookup; analytics requires exporting rows to SQLite/DuckDB/Postgres. | *V8-style Shape Transitions + Shape-Direct SoA.* Dynamic =(assoc {} ...)= entities automatically become monomorphic =ShapeMap=s -> read in ~4 x86_64/ARM64 instructions via inline caches, and transposed by slot index into SIMD-friendly columns. |
+| *Web Rendering* | False binary: fast pre-compiled static templates (bad for live updates) *or* dynamic VDOM/Hiccup (slow for initial SSR). | *Dual-mode =defview=.* Write plain Hiccup /once/ -> macro splits it into pre-escaped static byte slices (~1 GB/s SSR), an auto-inferred DB =:read-set=, and an O(Delta) live patcher. |
+| *The Core Trade-Off* | *Expressiveness vs. Speed.* To get C/Rust speed, you give up dynamic interactive Lisp, immutable snapshots, and declarative UI. | *Expressiveness /is/ the Speed.* Immutability enables =TAG_IMMORTAL= + 1-insn =Op::Identical= + FBIP; homoiconicity enables macro-derived SSR + =:read-set=; immutable deltas enable O(Delta) DBSP from disk to pixel. |
 
 #+BEGIN_QUOTE
-Immutability, homoiconicity, hidden classes, and delta streams are not overhead to be tolerated — they are the exact invariants that *enable* going past conventional Rust.
+In one sentence: The Old World makes you work harder to go faster; the New Dimension makes the *simplest, purest, most immutable way of writing software* also the fastest way to execute it on silicon.
 #+END_QUOTE
 
-- Because values are *immutable*, they can be *frozen immortal* (=TAG_IMMORTAL=, zero atomic RC), *pointer-compared in 1 CPU instruction* (=Op::Identical=), and *safely mutated in-place* when =RC == 1= (Perceus FBIP).
-- Because views are *Lisp data*, a single macro (=defview=) can *simultaneously* compile them into pre-escaped static HTML slices (~1 GB/s SSR) *and* statically infer their exact database attribute =:read-set=.
-- Because database changes are *immutable deltas* (=ΔDB=), storage, columnar analytics, and the browser DOM all move together in *O(Δ)*.
-
-** Modular Architecture Hierarchy (Shipped in =1907646a6=)
+* Modular Architecture Hierarchy (Shipped in =1907646a6= & =cb43b9a98=)
 #+BEGIN_EXAMPLE
 Layer 2 — Unified Reactive Dataflow Engine
   • priv/lib/live/dimension.bl      — One declarative engine: ΔDB -> Columnar -> DOM
@@ -39,18 +53,21 @@ Layer 2 — Unified Reactive Dataflow Engine
 Layer 1 — Pure Idiomatic Enchant Libraries (Domain-Agnostic)
   • priv/lib/live/view_compiler.bl  — `defview` macro: 1 plain Hiccup body ->
                                       SSR template + hole extractor + auto `:read-set`
-  • priv/lib/datom/dbsp.bl          — O(Δ) entity store + columnar delta stream
+  • priv/lib/datom/dbsp.bl          — O(Δ) entity store + columnar delta stream +
+                                      relational DBSP (`Δfilter`, `Δgroup-by`, `Δjoin`)
   • priv/lib/live/frozen.bl         — TAG_IMMORTAL partial eval + request arena wrapper
   • priv/lib/live/dual_view.bl      — Dual-mode SSR + O(Δ) live patch coordinator
   • priv/lib/live/reactive_view.bl  — Versioned subtree cache + O(Δ) same-keys bypass
   • priv/lib/datom/columnar.bl      — Snapshot-keyed lazy columnar projection cache
 
 Layer 0 — Minimal General-Purpose Native Core (enchant-native, Zero Domain Hacks)
-  • value.rs        — 64-bit NaN-boxed Values, TAG_IMMORTAL (0-RC), V8 Shape Transitions, FBIP
-  • jit_cnp.rs      — Tier-1 x86_64 JIT: hardware reg-alloc (r12–r15), inline ShapeMap ICs,
-                      inline Vec::nth & Vec::count
+  • value.rs        — 64-bit NaN-boxed Values, TAG_IMMORTAL (0-RC), TAG_ARENA +
+                      automatic escape promotion, V8 Shape Transitions, FBIP
+  • jit_cnp.rs      — Tier-1 x86_64 JIT: hardware reg-alloc (r12–r15), pinned r10/r11,
+                      inline ShapeMap ICs, inline Vec::nth & Vec::count, tagged Inc/Lt
+  • jit_cnp_arm64.rs — ARM64 A64 cross-target parity (ShapeMap IC + x19–x22)
   • columnar_ec.rs  — Shape-Direct SoA transpose + O(Δ) apply-deltas! + branchless SIMD scans
-  • arena_ec.rs     — Thread-local 4 MB bump arena + recursive freeze_immortal
+  • arena_ec.rs     — Thread-local 4 MB bump arena + TAG_ARENA HeapObj alloc + freeze_immortal
   • html_ec.rs      — Pre-escaped static template compiler & zero-alloc renderer
   • ec_vm.rs        — Register bytecode VM + sound in-loop FBIP move optimization
 #+END_EXAMPLE
@@ -61,18 +78,22 @@ All numbers measured on real release builds of =enchant-native= with strict corr
 | Capability | Before | After | Speedup / Proof |
 |---|---|---|---|
 | =loop/recur= FBIP =Vec= =conj= (=n=8,000=) | 41.55 ms (O(N^2)) | *0.41 ms* (O(N)) | *100.4x* (=50,000= in 2.77 ms) |
-| Pure Enchant 1M =ShapeMap= reads (dynamic =assoc=) | 135 ms (Tier-0) / 37.2 ms (Wave 5) | *10.5–11.2 ms* (Reg-Alloc + Inline IC) | *12.0–12.8x* automatic |
+| Pure Enchant 1M =ShapeMap= reads (dynamic =assoc=) | 135 ms (Tier-0) / 37.2 ms (Wave 5) | *10.5–13.8 ms* (Reg-Alloc + Inline IC) | *10–12.8x* automatic |
 | Inline Monomorphic x86_64 =ShapeMap= kernel | 37.22 ms | *1.64–1.78 ms* (~1.7 ns/read) | *21.0x* |
 | Thread-local Request Bump Arena (100k allocs) | 15.27 ms (Rust heap) | *0.36 ms* (2-insn bump, 1-insn reset) | *42.2x* vs Rust heap |
+| Ephemeral =TAG_ARENA= + auto escape promo | manual heap alloc | *Verified* (=reset!/swap!= promotes) | Survives bulk arena reset intact |
 | Static Hiccup Pre-Compilation (65.6 KB, 200 rows) | 1.10 ms/page (Wave 4) | *0.067 ms/page* (template-only) | *16.4x*, byte-exact HTML |
 | Shape-Direct Columnar SoA build (50k x 4 cols) | generic map_get | *9.47 ms* (200,000/200,000 shape-direct) | 100% shape-direct hits |
 | Columnar SoA multi-predicate scan (1M entities) | 137 ms (Wave 5) / 44.9 ms (IC JIT) | *5.18 ms* (0.26 ms / 50k scan) | *26.5x* vs Wave 5, *8.7x* vs IC JIT |
 | O(Delta) in-place update on 50,000-row columnar store | full rebuild | *0.007 ms (7 us)* | Exact sum updated in-place |
+| Relational DBSP (=Δfilter= + =Δgroup-by= + =Δjoin=, 10k rows) | full 10k rescan | *1.65 ms/tx* warmed | Exact group sums & join updated in O(Delta) |
 | Unified =live.dimension= relevant tx (DB->Col->DOM) | 5.86 ms (O(N) diff) | *0.68 ms/tx* end-to-end | Exact patch =[[:text [4 0 0 0] ...]]= |
 | Unified =live.dimension= irrelevant tx (=:last-viewed-at=) | full re-render | *Skipped in O(1)* (=0= DOM work) | Auto-inferred =:read-set= filter |
 
-* Key Upstream Commits
+* Key Commits
 - =07c426853=..=4b984f1bf= — Waves 1–5 (FBIP CHAMP, register loop fusion, zero-alloc =html_ec=, Value-Register Tier-1 JIT + =REDEF_EPOCH=)
 - =f04a15f0c= — All 5 "Past-Rust" Frontier prototypes + in-loop FBIP move optimization
 - =b475882f5= — Productized Frontiers 1 & 5 + Perspectives 1–5 (Shape Transitions, Tier-1 IC, O(N) FBIP =conj=, Dual-View, Columnar Datom)
 - =1907646a6= — Full modular hierarchy (=columnar_ec.rs=, =arena_ec.rs=, =live.frozen=, =live.view-compiler=, =datom.dbsp=, =live.dimension=)
+- =cb43b9a98= — Next-Wave 5 (Pinned JIT =r10/r11= + tagged =Inc/Lt=, =TAG_ARENA= escape promo, Relational DBSP =filter/group-by/join=, ARM64 IC parity)
+- =6272aa2= (Team Machine Next) — Production adoption of =TAG_IMMORTAL= =ec.mem/freeze= on cached =:shell-chrome=, WS screens, and HTTP 200 responses
