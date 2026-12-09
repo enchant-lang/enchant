@@ -3384,7 +3384,13 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
         b.code.extend_from_slice(&0i32.to_le_bytes());
     }
 
+    let mut skip_next = false;
     for (pc, op) in chunk.code.iter().enumerate() {
+        if skip_next {
+            op_offsets.push(b.code.len());
+            skip_next = false;
+            continue;
+        }
         op_offsets.push(b.code.len());
         match *op {
             Op::LoadConst(dst, ci) => {
@@ -3678,16 +3684,30 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Add(dst, a, c) | Op::Sub(dst, a, c) => {
+                // Exact 48-bit signed add/sub via shl 16 + hardware JO + shr 16 + or r11!
                 emit_load(&mut b.code, a, 0);
                 emit_load(&mut b.code, c, 1);
-                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
-                emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
+                b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+                b.code.extend_from_slice(&[0x0F, 0x85]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x89, 0xCA, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
+                b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+                b.code.extend_from_slice(&[0x0F, 0x85]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0xC1, 0xE0, 16, 0x48, 0xC1, 0xE1, 16]); // shl 16
                 if matches!(op, Op::Add(..)) {
-                    b.code.extend_from_slice(&[0x48, 0x01, 0xC8]);
+                    b.code.extend_from_slice(&[0x48, 0x01, 0xC8]); // add rax, rcx
                 } else {
-                    b.code.extend_from_slice(&[0x48, 0x29, 0xC8]);
+                    b.code.extend_from_slice(&[0x48, 0x29, 0xC8]); // sub rax, rcx
                 }
-                emit_box_i48_rax(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x0F, 0x80]); // jo deopt (hardware 48-bit signed overflow!)
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 16]); // shr rax, 16 (logical)
+                b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]);     // or rax, r11 (VJIT_TAG_INT)
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Lt(d, a, c) | Op::Le(d, a, c) | Op::Gt(d, a, c) | Op::Ge(d, a, c) => {
@@ -3705,16 +3725,50 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 b.code.extend_from_slice(&0i32.to_le_bytes());
                 b.code.extend_from_slice(&[0x48, 0xC1, 0xE0, 16, 0x48, 0xC1, 0xE1, 16]);
                 b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);
-                let setcc = match op {
-                    Op::Lt(..) => 0x9C,
-                    Op::Le(..) => 0x9E,
-                    Op::Gt(..) => 0x9F,
-                    Op::Ge(..) => 0x9D,
-                    _ => unreachable!(),
-                };
-                b.code.extend_from_slice(&[0x0F, setcc, 0xC0]);
-                emit_bool_al_to_rax(&mut b.code);
-                emit_store_rax(&mut b.code, d);
+                // Super-instruction fusion: if next op is JumpIfFalse/JumpIfTrue on `d`,
+                // branch directly on CPU flags (zero bool boxing, zero VJIT_FALSE movabs!).
+                match chunk.code.get(pc + 1) {
+                    Some(Op::JumpIfFalse(jr, off)) if *jr == d => {
+                        let target = ((pc + 1) as isize + *off as isize) as usize;
+                        let jcc = match op {
+                            Op::Lt(..) => 0x8D, // jge (not <)
+                            Op::Le(..) => 0x8F, // jg  (not <=)
+                            Op::Gt(..) => 0x8E, // jle (not >)
+                            Op::Ge(..) => 0x8C, // jl  (not >=)
+                            _ => unreachable!(),
+                        };
+                        b.code.extend_from_slice(&[0x0F, jcc]);
+                        jump_patches.push((b.code.len(), target));
+                        b.code.extend_from_slice(&0i32.to_le_bytes());
+                        skip_next = true;
+                    }
+                    Some(Op::JumpIfTrue(jr, off)) if *jr == d => {
+                        let target = ((pc + 1) as isize + *off as isize) as usize;
+                        let jcc = match op {
+                            Op::Lt(..) => 0x8C, // jl
+                            Op::Le(..) => 0x8E, // jle
+                            Op::Gt(..) => 0x8F, // jg
+                            Op::Ge(..) => 0x8D, // jge
+                            _ => unreachable!(),
+                        };
+                        b.code.extend_from_slice(&[0x0F, jcc]);
+                        jump_patches.push((b.code.len(), target));
+                        b.code.extend_from_slice(&0i32.to_le_bytes());
+                        skip_next = true;
+                    }
+                    _ => {
+                        let setcc = match op {
+                            Op::Lt(..) => 0x9C,
+                            Op::Le(..) => 0x9E,
+                            Op::Gt(..) => 0x9F,
+                            Op::Ge(..) => 0x9D,
+                            _ => unreachable!(),
+                        };
+                        b.code.extend_from_slice(&[0x0F, setcc, 0xC0]);
+                        emit_bool_al_to_rax(&mut b.code);
+                        emit_store_rax(&mut b.code, d);
+                    }
+                }
             }
             Op::Jump(off) => {
                 let target = (pc as isize + off as isize) as usize;
