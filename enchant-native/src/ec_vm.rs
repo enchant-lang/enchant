@@ -1659,6 +1659,11 @@ fn shift_op_regs(op: &Op, ro: u16, co: u16) -> Option<Op> {
     Some(match *op {
         Op::LoadConst(d, ci) => Op::LoadConst(d + ro, ci + co),
         Op::Move(d, s) => Op::Move(d + ro, s + ro),
+        Op::MoveConsume(d, s) => Op::MoveConsume(d + ro, s + ro),
+        Op::Inc(d, s) => Op::Inc(d + ro, s + ro),
+        Op::Dec(d, s) => Op::Dec(d + ro, s + ro),
+        Op::Identical(d, a, b) => Op::Identical(d + ro, a + ro, b + ro),
+        Op::IsPos(d, s) => Op::IsPos(d + ro, s + ro),
         Op::Add(d, a, b) => Op::Add(d + ro, a + ro, b + ro),
         Op::Sub(d, a, b) => Op::Sub(d + ro, a + ro, b + ro),
         Op::Mul(d, a, b) => Op::Mul(d + ro, a + ro, b + ro),

@@ -703,6 +703,7 @@ impl EvalRuntime {
             "datom.codec/escape-nul" => return Some(Value::symbol("ec.datom/escape-nul")),
             "live.hiccup/hiccup->html" => return Some(Value::symbol("ec.html/render")),
             "live.hiccup/escape" => return Some(Value::symbol("ec.html/escape")),
+            "live.diff/normalize" => return Some(Value::symbol("ec.html/normalize")),
             "loom.token/realize" => return Some(Value::symbol("ec.html/realize")),
             _ => {}
         }
@@ -733,6 +734,9 @@ impl EvalRuntime {
                     "escape" => return Some(Value::symbol("ec.html/escape")),
                     _ => {}
                 }
+            }
+            if target_ns == "live.diff" && short == "normalize" {
+                return Some(Value::symbol("ec.html/normalize"));
             }
             if target_ns == "loom.token" && short == "realize" {
                 return Some(Value::symbol("ec.html/realize"));
@@ -3943,8 +3947,10 @@ impl EvalRuntime {
                 Ok(Value::nil())
             }
             "ec.html/render" => {
-                let html = crate::html_ec::render_hiccup(self, &args[0])?;
-                Ok(Value::string(&html))
+                crate::html_ec::render_hiccup_value(self, &args[0])
+            }
+            "ec.html/normalize" => {
+                crate::html_ec::normalize_hiccup(self, &args[0])
             }
             "ec.html/realize" => {
                 crate::html_ec::realize_tree(self, &args[0])

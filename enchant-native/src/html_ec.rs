@@ -6,7 +6,46 @@
 
 use crate::host_ec::json_encode;
 use crate::macro_eval::EvalRuntime;
-use crate::value::{atom_name, AtomId, HeapPayload, Value};
+use crate::value::{atom_name, intern_atom, AtomId, HeapPayload, Value};
+use std::cell::RefCell;
+use std::sync::OnceLock;
+
+struct HtmlAtoms {
+    id: AtomId,
+    class: AtomId,
+    key: AtomId,
+    live_region: AtomId,
+    live_memo: AtomId,
+}
+
+#[inline]
+fn html_atoms() -> &'static HtmlAtoms {
+    static ATOMS: OnceLock<HtmlAtoms> = OnceLock::new();
+    ATOMS.get_or_init(|| HtmlAtoms {
+        id: intern_atom("id"),
+        class: intern_atom("class"),
+        key: intern_atom("key"),
+        live_region: intern_atom("live/region"),
+        live_memo: intern_atom("live/memo"),
+    })
+}
+
+thread_local! {
+    static HTML_BUF: RefCell<String> = RefCell::new(String::with_capacity(16384));
+}
+
+#[inline]
+fn escape_value_into(v: &Value, out: &mut String) {
+    let mut scratch = [0u8; 5];
+    if let Some(s) = v.as_str(&mut scratch) {
+        escape_html_into(s, out);
+    } else if let Some(n) = v.as_int() {
+        let _ = write!(out, "{}", n);
+    } else if !v.is_nil() {
+        let s = format!("{}", v);
+        escape_html_into(&s, out);
+    }
+}
 use std::fmt::Write;
 
 #[inline]
@@ -289,14 +328,7 @@ fn render_attrs_into(parsed: &ParsedTag<'_>, attrs: Option<&Value>, out: &mut St
         out.push(' ');
         out.push_str(&kn);
         out.push_str("=\"");
-        if let Some(s) = v.as_str_owned() {
-            escape_html_into(&s, out);
-        } else if let Some(n) = v.as_int() {
-            let _ = write!(out, "{}", n);
-        } else {
-            let s = format!("{}", v);
-            escape_html_into(&s, out);
-        }
+        escape_value_into(v, out);
         out.push('"');
     }
     Ok(())
@@ -434,8 +466,9 @@ fn render_raw_child(rt: &mut EvalRuntime, node: &Value, out: &mut String) -> Res
     if node.is_nil() || node.is_empty_list() {
         return Ok(());
     }
-    if let Some(s) = node.as_str_owned() {
-        out.push_str(&s);
+    let mut scratch = [0u8; 5];
+    if let Some(s) = node.as_str(&mut scratch) {
+        out.push_str(s);
         return Ok(());
     }
     if let Some(n) = node.as_int() {
@@ -487,8 +520,9 @@ pub fn render_node_into(rt: &mut EvalRuntime, node: &Value, out: &mut String) ->
     if node.is_nil() || node.is_empty_list() {
         return Ok(());
     }
-    if let Some(s) = node.as_str_owned() {
-        escape_html_into(&s, out);
+    let mut scratch = [0u8; 5];
+    if let Some(s) = node.as_str(&mut scratch) {
+        escape_html_into(s, out);
         return Ok(());
     }
     if let Some(n) = node.as_int() {
@@ -525,21 +559,18 @@ pub fn render_node_into(rt: &mut EvalRuntime, node: &Value, out: &mut String) ->
                     }
 
                     if is_raw_text_tag(parsed.tag) {
-                        let raw_children: Vec<Value> = xs[child_start..].to_vec();
-                        for c in &raw_children {
+                        for c in &xs[child_start..] {
                             render_raw_child(rt, c, out)?;
                         }
                     } else if is_table_section(parsed.tag) {
-                        let raw_children: Vec<Value> = xs[child_start..].to_vec();
-                        let mut flat = Vec::with_capacity(raw_children.len());
-                        splice_children(rt, &raw_children, &mut flat)?;
+                        let mut flat = Vec::with_capacity(xs.len() - child_start);
+                        splice_children(rt, &xs[child_start..], &mut flat)?;
                         let fixed = parser_fixup_children(parsed.tag, flat);
                         for c in &fixed {
                             render_node_into(rt, c, out)?;
                         }
                     } else {
-                        let children: Vec<Value> = xs[child_start..].to_vec();
-                        for c in &children {
+                        for c in &xs[child_start..] {
                             render_node_into(rt, c, out)?;
                         }
                     }
@@ -555,8 +586,7 @@ pub fn render_node_into(rt: &mut EvalRuntime, node: &Value, out: &mut String) ->
                     ));
                 } else {
                     // Vector group of children
-                    let children = xs.clone();
-                    for c in &children {
+                    for c in xs.iter() {
                         render_node_into(rt, c, out)?;
                     }
                     return Ok(());
@@ -607,9 +637,185 @@ pub fn render_node_into(rt: &mut EvalRuntime, node: &Value, out: &mut String) ->
 }
 
 pub fn render_hiccup(rt: &mut EvalRuntime, node: &Value) -> Result<String, String> {
-    let mut out = String::with_capacity(4096);
-    render_node_into(rt, node, &mut out)?;
-    Ok(out)
+    HTML_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        render_node_into(rt, node, &mut buf)?;
+        let out = buf.clone();
+        if buf.capacity() > 512 * 1024 {
+            buf.shrink_to(16384);
+        }
+        Ok(out)
+    })
+}
+
+pub fn render_hiccup_value(rt: &mut EvalRuntime, node: &Value) -> Result<Value, String> {
+    HTML_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        render_node_into(rt, node, &mut buf)?;
+        let val = Value::string(&buf);
+        if buf.capacity() > 512 * 1024 {
+            buf.shrink_to(16384);
+        }
+        Ok(val)
+    })
+}
+
+/// Flatten children identically to `live.diff/splice-children`: drops nil/empty-list,
+/// splices Cons/LazySeq and vector groups (non-keyword, non-map head).
+fn splice_diff_one(rt: &mut EvalRuntime, item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    if item.is_nil() || item.is_empty_list() {
+        return Ok(());
+    }
+    if let Some(h) = item.as_heap() {
+        match &h.payload {
+            HeapPayload::Vec(xs) => {
+                if xs.is_empty() {
+                    return Ok(());
+                }
+                let first = &xs[0];
+                if first.as_atom().is_some() || is_map_val(first) {
+                    out.push(item.clone());
+                } else {
+                    for c in xs.iter() {
+                        splice_diff_one(rt, c, out)?;
+                    }
+                }
+                return Ok(());
+            }
+            HeapPayload::Cons(head, tail) => {
+                let hv = head.clone();
+                let tv = tail.clone();
+                splice_diff_one(rt, &hv, out)?;
+                let mut cur = tv;
+                loop {
+                    if cur.is_nil() || cur.is_empty_list() {
+                        break;
+                    }
+                    let forced = rt.force_lazy(&cur)?;
+                    if forced.is_nil() || forced.is_empty_list() {
+                        break;
+                    }
+                    if let Some(ch) = forced.as_heap() {
+                        if let HeapPayload::Cons(ch_h, ch_t) = &ch.payload {
+                            let h2 = ch_h.clone();
+                            let t2 = ch_t.clone();
+                            splice_diff_one(rt, &h2, out)?;
+                            cur = t2;
+                            continue;
+                        }
+                    }
+                    splice_diff_one(rt, &forced, out)?;
+                    break;
+                }
+                return Ok(());
+            }
+            HeapPayload::LazySeq(_) => {
+                let forced = rt.force_lazy(item)?;
+                return splice_diff_one(rt, &forced, out);
+            }
+            _ => {}
+        }
+    }
+    out.push(item.clone());
+    Ok(())
+}
+
+/// Native byte-exact mirror of `live.diff/normalize`:
+/// folds tag shorthand (`:span.x#id` -> `:span` + merged `:class`/`:id`),
+/// ensures explicit attrs map with `:key` and `:live/memo` stripped,
+/// splices child groups/seqs/nils, and applies HTML table-section fixups.
+pub fn normalize_hiccup(rt: &mut EvalRuntime, node: &Value) -> Result<Value, String> {
+    let Some(h) = node.as_heap() else {
+        return Ok(node.clone());
+    };
+    let HeapPayload::Vec(xs) = &h.payload else {
+        return Ok(node.clone());
+    };
+    if xs.is_empty() {
+        return Ok(node.clone());
+    }
+    let Some(tag_atom) = xs[0].as_atom() else {
+        return Ok(node.clone());
+    };
+
+    let atoms = html_atoms();
+    let (_, tag_short) = kw_full_and_short(tag_atom);
+    let parsed = parse_tag_str(&tag_short);
+    let has_shorthand = parsed.id.is_some() || !parsed.classes.is_empty();
+    let bare_tag = if has_shorthand {
+        Value::atom(intern_atom(parsed.tag))
+    } else {
+        xs[0].clone()
+    };
+
+    let has_attrs = xs.len() > 1 && is_map_val(&xs[1]);
+    let child_start = if has_attrs { 2 } else { 1 };
+    let mut attrs = if has_attrs {
+        xs[1].clone()
+    } else {
+        Value::empty_map()
+    };
+
+    if has_shorthand {
+        // Merge shorthand classes ahead of explicit :class
+        let mut cls = String::new();
+        for c in &parsed.classes {
+            if !cls.is_empty() {
+                cls.push(' ');
+            }
+            cls.push_str(c);
+        }
+        let exp_cls = attrs.map_get_atom(atoms.class);
+        if !exp_cls.is_nil() {
+            let mut sc = [0u8; 5];
+            if !cls.is_empty() {
+                cls.push(' ');
+            }
+            if let Some(s) = exp_cls.as_str(&mut sc) {
+                cls.push_str(s);
+            } else {
+                let _ = write!(cls, "{}", exp_cls);
+            }
+        }
+        let cls_key = Value::atom(atoms.class);
+        if cls.is_empty() {
+            attrs = attrs.map_dissoc(&cls_key);
+        } else {
+            attrs = attrs.map_assoc(cls_key, Value::string(&cls));
+        }
+        let id_key = Value::atom(atoms.id);
+        let exp_id = attrs.map_get_atom(atoms.id);
+        if exp_id.is_nil() {
+            if let Some(sh_id) = parsed.id {
+                attrs = attrs.map_assoc(id_key, Value::string(sh_id));
+            }
+        }
+    }
+
+    // Strip :key and :live/memo (O(1) zero-alloc when absent!)
+    attrs = attrs.map_dissoc(&Value::atom(atoms.key));
+    attrs = attrs.map_dissoc(&Value::atom(atoms.live_memo));
+
+    // Splice & normalize children
+    let mut flat = Vec::with_capacity(xs.len().saturating_sub(child_start));
+    for c in &xs[child_start..] {
+        splice_diff_one(rt, c, &mut flat)?;
+    }
+    let children = if is_table_section(parsed.tag) {
+        parser_fixup_children(parsed.tag, flat)
+    } else {
+        flat
+    };
+
+    let mut out = Vec::with_capacity(2 + children.len());
+    out.push(bare_tag);
+    out.push(attrs);
+    for c in &children {
+        out.push(normalize_hiccup(rt, c)?);
+    }
+    Ok(Value::vec(out))
 }
 
 
