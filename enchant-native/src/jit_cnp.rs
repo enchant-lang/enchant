@@ -2550,8 +2550,16 @@ pub static AUTO_TIER_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 pub static AUTO_TIER_DEOPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static AUTO_TIER_INLINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Monomorphic Inline Cache (IC) slot for `Op::GetKw` in Value-Register Tier-1 x86_64 JIT.
+#[repr(C)]
+pub struct GetKwIcSlot {
+    pub shape_id: u32,
+    pub slot_off: u32,
+}
+
 pub struct AutoTierJitCode {
     _module: CnpModule,
+    _ic_slots: Vec<Box<GetKwIcSlot>>,
     pub fn_ptr: extern "C" fn(*const i64, *mut u64, *const u64) -> i64,
     pub expected_epoch: u64,
     pub arity: usize,
@@ -2983,6 +2991,7 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     }
     Some(std::sync::Arc::new(AutoTierJitCode {
         _module: m,
+        _ic_slots: Vec::new(),
         fn_ptr,
         expected_epoch,
         arity: chunk.arity as usize,
@@ -3164,6 +3173,25 @@ extern "C" fn ec_jit_is_map_borrowed(bits: u64) -> u64 {
 /// `IsNil`/`IsSome`/`IsKeyword`/`IsVec`/`IsMap`/`Identical`/`Eq`, and 48-bit small-int
 /// loops) into native x86_64 machine code with ZERO `Arc` refcount churn!
 #[cfg(target_arch = "x86_64")]
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_get_kw_ic_miss(map_bits: u64, atom_id: u32, ic_ptr: *mut GetKwIcSlot) -> u64 {
+    let v = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(map_bits) });
+    if let Some(h) = v.as_heap() {
+        if let crate::value::HeapPayload::ShapeMap { shape, values } = &h.payload {
+            if let Some(slot) = crate::value::shape_slot(*shape, crate::value::AtomId(atom_id)) {
+                unsafe {
+                    (*ic_ptr).slot_off = (slot * 8) as u32;
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+                    (*ic_ptr).shape_id = shape.0;
+                }
+                return values[slot].raw_bits();
+            }
+            return crate::value::Value::nil().raw_bits();
+        }
+    }
+    ec_jit_get_kw_borrowed(map_bits, atom_id)
+}
+
 pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u64) -> Option<std::sync::Arc<AutoTierJitCode>> {
     use crate::ec_vm::Op;
     if chunk.is_variadic || chunk.arity as usize > 8 || chunk.num_regs as usize > 64 || chunk.code.is_empty() {
@@ -3188,6 +3216,8 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     }
 
     let t0 = Instant::now();
+    let heap_layout = crate::frontiers::probe_heap_layout();
+    let mut ic_slots: Vec<Box<GetKwIcSlot>> = Vec::new();
     let nregs = (chunk.num_regs as usize).max(chunk.arity as usize).max(1);
     let mut b = CnpBuilder::new();
     b.fn_entries.push(0);
@@ -3311,21 +3341,136 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             }
             Op::GetKw(dst, mr, aid) => {
                 emit_load(&mut b.code, mr, 7);                         // mov rdi, [rsp + mr*8]
-                b.code.push(0xBE);                                     // mov esi, aid
-                b.code.extend_from_slice(&aid.to_le_bytes());
-                emit_call_abs(&mut b.code, ec_jit_get_kw_borrowed as usize);
-                emit_store_rax(&mut b.code, dst);
+                if let Some(ly) = heap_layout {
+                    let mut ic_box = Box::new(GetKwIcSlot { shape_id: u32::MAX, slot_off: 0 });
+                    let ic_addr = (&mut *ic_box as *mut GetKwIcSlot) as usize;
+                    ic_slots.push(ic_box);
+                    // Check heap tag (0xFFF8 TAG_PTR or 0xFFF9 TAG_IMMORTAL)
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF8]);     // mov rax, rdi
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 48]); // shr rax, 48
+                    b.code.extend_from_slice(&[0x25, 0xFE, 0xFF, 0x00, 0x00]); // and eax, 0xFFFE
+                    b.code.extend_from_slice(&[0x3D, 0xF8, 0xFF, 0x00, 0x00]); // cmp eax, 0x7FFC
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j1 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    // Mask 48-bit ptr into rdx
+                    b.code.extend_from_slice(&[0x48, 0xB9]);
+                    b.code.extend_from_slice(&0x0000_FFFF_FFFF_FFFFu64.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xFA]);     // mov rdx, rdi
+                    b.code.extend_from_slice(&[0x48, 0x21, 0xCA]);     // and rdx, rcx
+                    // Check HeapPayload::ShapeMap discriminant
+                    b.code.extend_from_slice(&[0x80, 0xBA]);
+                    b.code.extend_from_slice(&(ly.disc_off as i32).to_le_bytes());
+                    b.code.push(ly.shape_disc);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j2 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    // Check IC cached shape_id
+                    b.code.extend_from_slice(&[0x49, 0xB8]);           // movabs r8, ic_addr
+                    b.code.extend_from_slice(&(ic_addr as u64).to_le_bytes());
+                    b.code.extend_from_slice(&[0x41, 0x8B, 0x08]);     // mov ecx, [r8]
+                    b.code.extend_from_slice(&[0x39, 0x8A]);           // cmp [rdx + shape_off], ecx
+                    b.code.extend_from_slice(&(ly.payload_shape_off as i32).to_le_bytes());
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j3 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    // FAST HIT: load [values_ptr + slot_off] directly!
+                    b.code.extend_from_slice(&[0x48, 0x8B, 0xB2]);     // mov rsi, [rdx + vals_ptr_off]
+                    b.code.extend_from_slice(&(ly.payload_values_ptr_off as i32).to_le_bytes());
+                    b.code.extend_from_slice(&[0x41, 0x8B, 0x48, 0x04]); // mov ecx, [r8 + 4]
+                    b.code.extend_from_slice(&[0x48, 0x8B, 0x04, 0x0E]); // mov rax, [rsi + rcx]
+                    b.code.push(0xE9);
+                    let jdone = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    // SLOW PATH: IC miss / ChampMap / nil
+                    let slow_off = b.code.len();
+                    for jp in [j1, j2, j3] {
+                        let rel = (slow_off as isize - (jp as isize + 4)) as i32;
+                        b.code[jp..jp + 4].copy_from_slice(&rel.to_le_bytes());
+                    }
+                    b.code.push(0xBE);                                 // mov esi, aid
+                    b.code.extend_from_slice(&aid.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0xBA]);           // movabs rdx, ic_addr
+                    b.code.extend_from_slice(&(ic_addr as u64).to_le_bytes());
+                    emit_call_abs(&mut b.code, ec_jit_get_kw_ic_miss as *const () as usize);
+                    let done_off = b.code.len();
+                    let rel_done = (done_off as isize - (jdone as isize + 4)) as i32;
+                    b.code[jdone..jdone + 4].copy_from_slice(&rel_done.to_le_bytes());
+                    emit_store_rax(&mut b.code, dst);
+                } else {
+                    b.code.push(0xBE);
+                    b.code.extend_from_slice(&aid.to_le_bytes());
+                    emit_call_abs(&mut b.code, ec_jit_get_kw_borrowed as *const () as usize);
+                    emit_store_rax(&mut b.code, dst);
+                }
             }
             Op::Count(dst, cr) => {
                 emit_load(&mut b.code, cr, 7);
-                emit_call_abs(&mut b.code, ec_jit_count_borrowed as usize);
+                emit_call_abs(&mut b.code, ec_jit_count_borrowed as *const () as usize);
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Nth(dst, cr, ir) => {
-                emit_load(&mut b.code, cr, 7);
-                emit_load(&mut b.code, ir, 6);
-                emit_call_abs(&mut b.code, ec_jit_nth_borrowed as usize);
-                emit_store_rax(&mut b.code, dst);
+                emit_load(&mut b.code, cr, 7);                         // rdi = coll
+                emit_load(&mut b.code, ir, 6);                         // rsi = idx
+                if let Some(ly) = heap_layout {
+                    // Check rdi is heap ptr (0xFFF8 TAG_PTR or 0xFFF9 TAG_IMMORTAL)
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF8]);     // mov rax, rdi
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 48]); // shr rax, 48
+                    b.code.extend_from_slice(&[0x25, 0xFE, 0xFF, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x3D, 0xF8, 0xFF, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j1 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    // Check rsi is small int (0x7FF9)
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF0]);     // mov rax, rsi
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 48]); // shr rax, 48
+                    b.code.extend_from_slice(&[0x3D, 0xF9, 0x7F, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j2 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    // Mask 48-bit ptr into rdx
+                    b.code.extend_from_slice(&[0x48, 0xB9]);
+                    b.code.extend_from_slice(&0x0000_FFFF_FFFF_FFFFu64.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xFA]);     // mov rdx, rdi
+                    b.code.extend_from_slice(&[0x48, 0x21, 0xCA]);     // and rdx, rcx
+                    // Check HeapPayload::Vec discriminant
+                    b.code.extend_from_slice(&[0x80, 0xBA]);
+                    b.code.extend_from_slice(&(ly.disc_off as i32).to_le_bytes());
+                    b.code.push(ly.vec_disc);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j3 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    // Unbox 48-bit signed int idx into rcx, check unsigned < vec_len
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF1]);     // mov rcx, rsi
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE1, 16]); // shl rcx, 16
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xF9, 16]); // sar rcx, 16
+                    b.code.extend_from_slice(&[0x48, 0x3B, 0x8A]);     // cmp rcx, [rdx + vec_len_off]
+                    b.code.extend_from_slice(&(ly.vec_len_off as i32).to_le_bytes());
+                    b.code.extend_from_slice(&[0x0F, 0x83]);           // jae slow (handles <0 and >=len!)
+                    let j4 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    // FAST HIT: load [vec_ptr + rcx*8]!
+                    b.code.extend_from_slice(&[0x4C, 0x8B, 0x82]);     // mov r8, [rdx + vec_ptr_off]
+                    b.code.extend_from_slice(&(ly.vec_ptr_off as i32).to_le_bytes());
+                    b.code.extend_from_slice(&[0x49, 0x8B, 0x04, 0xC8]); // mov rax, [r8 + rcx*8]
+                    b.code.push(0xE9);
+                    let jdone = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    // SLOW PATH
+                    let slow_off = b.code.len();
+                    for jp in [j1, j2, j3, j4] {
+                        let rel = (slow_off as isize - (jp as isize + 4)) as i32;
+                        b.code[jp..jp + 4].copy_from_slice(&rel.to_le_bytes());
+                    }
+                    emit_call_abs(&mut b.code, ec_jit_nth_borrowed as *const () as usize);
+                    let done_off = b.code.len();
+                    let rel_done = (done_off as isize - (jdone as isize + 4)) as i32;
+                    b.code[jdone..jdone + 4].copy_from_slice(&rel_done.to_le_bytes());
+                    emit_store_rax(&mut b.code, dst);
+                } else {
+                    emit_call_abs(&mut b.code, ec_jit_nth_borrowed as *const () as usize);
+                    emit_store_rax(&mut b.code, dst);
+                }
             }
             Op::First(dst, cr) => {
                 emit_load(&mut b.code, cr, 7);
@@ -3523,6 +3668,7 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     }
     Some(std::sync::Arc::new(AutoTierJitCode {
         _module: m,
+        _ic_slots: ic_slots,
         fn_ptr,
         expected_epoch,
         arity: chunk.arity as usize,

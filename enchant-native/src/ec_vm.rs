@@ -984,7 +984,7 @@ impl<'a> BcCompiler<'a> {
                 }
                 "max" if args.len() == 2 => return self.emit_binary(args, dst, Op::Max),
                 "min" if args.len() == 2 => return self.emit_binary(args, dst, Op::Min),
-                "conj" if args.len() == 2 => return self.emit_binary(args, dst, Op::Conj),
+                "conj" if args.len() == 2 => return self.emit_binary(args, dst, Op::ConjMove),
                 "nth" if args.len() == 2 => return self.emit_binary(args, dst, Op::Nth),
                 "starts-with?" | "String/starts_with?" if args.len() == 2 => {
                     return self.emit_binary(args, dst, Op::StrStartsWith)

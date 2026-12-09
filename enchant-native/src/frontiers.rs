@@ -17,15 +17,19 @@ use std::time::Instant;
 // ── Frontier 1: Inline Monomorphic x86_64 ShapeMap + Vec JIT ─────────────────
 
 #[cfg(target_arch = "x86_64")]
-struct VerifiedHeapLayout {
-    payload_shape_off: usize,
-    payload_values_ptr_off: usize,
-    vec_ptr_off: usize,
-    vec_len_off: usize,
+#[derive(Debug, Clone, Copy)]
+pub struct VerifiedHeapLayout {
+    pub disc_off: usize,
+    pub shape_disc: u8,
+    pub vec_disc: u8,
+    pub payload_shape_off: usize,
+    pub payload_values_ptr_off: usize,
+    pub vec_ptr_off: usize,
+    pub vec_len_off: usize,
 }
 
 #[cfg(target_arch = "x86_64")]
-fn probe_heap_layout() -> Option<&'static VerifiedHeapLayout> {
+pub fn probe_heap_layout() -> Option<&'static VerifiedHeapLayout> {
     static LAYOUT: OnceLock<Option<VerifiedHeapLayout>> = OnceLock::new();
     LAYOUT
         .get_or_init(|| {
@@ -84,7 +88,45 @@ fn probe_heap_layout() -> Option<&'static VerifiedHeapLayout> {
                 }
             }
 
+            // Probe exact HeapPayload enum discriminant byte offset & values!
+            let cm = Value::empty_map();
+            let sv = Value::string("probe-str");
+            let cv = Value::cons(v1.clone(), Value::empty_list());
+            let cm_base = (cm.raw_bits() & 0x0000_FFFF_FFFF_FFFF) as usize;
+            let sv_base = (sv.raw_bits() & 0x0000_FFFF_FFFF_FFFF) as usize;
+            let cv_base = (cv.raw_bits() & 0x0000_FFFF_FFFF_FFFF) as usize;
+            let mut disc_found: Option<(usize, u8, u8)> = None;
+            for off in 8..sm_obj_size {
+                unsafe {
+                    let b_sm1 = *((sm_base + off) as *const u8);
+                    let b_sm2 = *((sm2_base + off) as *const u8);
+                    let b_vec = *((vv_base + off) as *const u8);
+                    let b_cm = *((cm_base + off) as *const u8);
+                    let b_sv = *((sv_base + off) as *const u8);
+                    let b_cv = *((cv_base + off) as *const u8);
+                    if b_sm1 == b_sm2
+                        && b_sm1 != b_vec
+                        && b_sm1 != b_cm
+                        && b_sm1 != b_sv
+                        && b_sm1 != b_cv
+                        && b_vec != b_cm
+                        && b_vec != b_sv
+                        && b_vec != b_cv
+                        && b_cm != b_sv
+                        && b_cm != b_cv
+                        && b_sv != b_cv
+                    {
+                        disc_found = Some((off, b_sm1, b_vec));
+                        break;
+                    }
+                }
+            }
+            let (disc_off, shape_disc, vec_disc) = disc_found?;
+
             let layout = VerifiedHeapLayout {
+                disc_off,
+                shape_disc,
+                vec_disc,
                 payload_shape_off: payload_shape_off?,
                 payload_values_ptr_off: payload_values_ptr_off?,
                 vec_ptr_off: vec_ptr_off?,
@@ -434,4 +476,140 @@ pub fn col_register(tbl: ColumnarTable) -> u64 {
 pub fn col_get(id: u64) -> Option<Arc<ColumnarTable>> {
     let m = COL_TABLES.get_or_init(|| Mutex::new(HashMap::new()));
     m.lock().unwrap().get(&id).cloned()
+}
+
+// ============================================================================
+// Productized Frontier 5: General-Purpose Schema-Driven Columnar SoA Engine
+// ============================================================================
+//
+// Works on ANY Enchant entity map schema (`[:kind :place :active :price ...]`),
+// zero domain hardcoding in Rust. Auto-infers contiguous column types
+// (`Int64`, `Atom32`, `Bool8`) and executes branchless SIMD-friendly scans.
+
+pub enum ColVec {
+    Int64(Vec<i64>),
+    Atom32(Vec<u32>),
+    Bool8(Vec<u8>),
+}
+
+pub struct DynamicColumnarTable {
+    pub len: usize,
+    pub cols: std::collections::HashMap<AtomId, ColVec>,
+}
+
+impl DynamicColumnarTable {
+    pub fn from_entities_schema(entities: &[Value], schema: &[AtomId]) -> Self {
+        let n = entities.len();
+        let mut cols = std::collections::HashMap::with_capacity(schema.len());
+        for &col_atom in schema {
+            // Infer column kind from first non-nil value
+            let mut kind = 0u8; // 0 = Int64, 1 = Atom32, 2 = Bool8
+            for e in entities {
+                let v = e.map_get_atom(col_atom);
+                if !v.is_nil() {
+                    if v.as_atom().is_some() {
+                        kind = 1;
+                    } else if v.as_bool().is_some() {
+                        kind = 2;
+                    } else {
+                        kind = 0;
+                    }
+                    break;
+                }
+            }
+            let cv = match kind {
+                1 => {
+                    let mut buf = Vec::with_capacity(n);
+                    for e in entities {
+                        buf.push(e.map_get_atom(col_atom).as_atom().map(|a| a.0).unwrap_or(u32::MAX));
+                    }
+                    ColVec::Atom32(buf)
+                }
+                2 => {
+                    let mut buf = Vec::with_capacity(n);
+                    for e in entities {
+                        buf.push(if e.map_get_atom(col_atom).is_truthy() { 1u8 } else { 0u8 });
+                    }
+                    ColVec::Bool8(buf)
+                }
+                _ => {
+                    let mut buf = Vec::with_capacity(n);
+                    for e in entities {
+                        buf.push(e.map_get_atom(col_atom).as_int().unwrap_or(0));
+                    }
+                    ColVec::Int64(buf)
+                }
+            };
+            cols.insert(col_atom, cv);
+        }
+        Self { len: n, cols }
+    }
+
+    #[inline]
+    fn eval_mask(&self, preds: &[(AtomId, Value)]) -> Vec<u8> {
+        let mut mask = vec![1u8; self.len];
+        for (col_atom, target) in preds {
+            let Some(col) = self.cols.get(col_atom) else {
+                mask.fill(0);
+                return mask;
+            };
+            match col {
+                ColVec::Atom32(xs) => {
+                    let want = target.as_atom().map(|a| a.0).unwrap_or(u32::MAX);
+                    for i in 0..self.len {
+                        mask[i] &= (xs[i] == want) as u8;
+                    }
+                }
+                ColVec::Bool8(xs) => {
+                    let want = if target.is_truthy() { 1u8 } else { 0u8 };
+                    for i in 0..self.len {
+                        mask[i] &= (xs[i] == want) as u8;
+                    }
+                }
+                ColVec::Int64(xs) => {
+                    let want = target.as_int().unwrap_or(i64::MIN);
+                    for i in 0..self.len {
+                        mask[i] &= (xs[i] == want) as u8;
+                    }
+                }
+            }
+        }
+        mask
+    }
+
+    pub fn sum_where_preds(&self, sum_col: AtomId, preds: &[(AtomId, Value)]) -> i64 {
+        let Some(ColVec::Int64(vals)) = self.cols.get(&sum_col) else {
+            return 0;
+        };
+        let mask = self.eval_mask(preds);
+        let mut acc = 0i64;
+        for i in 0..self.len {
+            acc = acc.wrapping_add((-(mask[i] as i64)) & vals[i]);
+        }
+        acc
+    }
+
+    pub fn count_where_preds(&self, preds: &[(AtomId, Value)]) -> usize {
+        let mask = self.eval_mask(preds);
+        let mut cnt = 0usize;
+        for i in 0..self.len {
+            cnt += mask[i] as usize;
+        }
+        cnt
+    }
+}
+
+static DYN_COL_TABLES: OnceLock<Mutex<Vec<Arc<DynamicColumnarTable>>>> = OnceLock::new();
+
+pub fn dyn_col_register(tbl: DynamicColumnarTable) -> u64 {
+    let reg = DYN_COL_TABLES.get_or_init(|| Mutex::new(Vec::new()));
+    let mut g = reg.lock().unwrap();
+    let id = g.len() as u64;
+    g.push(Arc::new(tbl));
+    id
+}
+
+pub fn dyn_col_get(id: u64) -> Option<Arc<DynamicColumnarTable>> {
+    let reg = DYN_COL_TABLES.get_or_init(|| Mutex::new(Vec::new()));
+    reg.lock().unwrap().get(id as usize).cloned()
 }

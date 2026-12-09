@@ -4026,6 +4026,50 @@ impl EvalRuntime {
                 let tbl = crate::frontiers::col_get(id).ok_or("ec.col/count-where: unknown table id")?;
                 Ok(Value::int(tbl.count_where(want_type, want_place) as i64))
             }
+            "ec.col/build" => {
+                let entities: &[Value] = match args[0].as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(xs)) => xs.as_slice(),
+                    _ => return Err("ec.col/build: arg 0 must be vector of entity maps".into()),
+                };
+                let schema: Vec<AtomId> = match args[1].as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(xs)) => xs.iter().filter_map(|v| v.as_atom()).collect(),
+                    _ => return Err("ec.col/build: arg 1 must be vector of column keywords".into()),
+                };
+                let tbl = crate::frontiers::DynamicColumnarTable::from_entities_schema(entities, &schema);
+                let id = crate::frontiers::dyn_col_register(tbl);
+                Ok(Value::int(id as i64))
+            }
+            "ec.col/query-sum" => {
+                let id = args[0].as_int().ok_or("ec.col/query-sum: expected table id")? as u64;
+                let sum_col = args[1].as_atom().ok_or("ec.col/query-sum: arg 1 must be sum column kw")?;
+                let mut preds: Vec<(AtomId, Value)> = Vec::new();
+                if let Some(h) = args[2].as_heap() {
+                    if let HeapPayload::Vec(xs) = &h.payload {
+                        for pair in xs.chunks_exact(2) {
+                            if let Some(a) = pair[0].as_atom() {
+                                preds.push((a, pair[1].clone()));
+                            }
+                        }
+                    }
+                }
+                let tbl = crate::frontiers::dyn_col_get(id).ok_or("ec.col/query-sum: unknown table id")?;
+                Ok(Value::int(tbl.sum_where_preds(sum_col, &preds)))
+            }
+            "ec.col/query-count" => {
+                let id = args[0].as_int().ok_or("ec.col/query-count: expected table id")? as u64;
+                let mut preds: Vec<(AtomId, Value)> = Vec::new();
+                if let Some(h) = args[1].as_heap() {
+                    if let HeapPayload::Vec(xs) = &h.payload {
+                        for pair in xs.chunks_exact(2) {
+                            if let Some(a) = pair[0].as_atom() {
+                                preds.push((a, pair[1].clone()));
+                            }
+                        }
+                    }
+                }
+                let tbl = crate::frontiers::dyn_col_get(id).ok_or("ec.col/query-count: unknown table id")?;
+                Ok(Value::int(tbl.count_where_preds(&preds) as i64))
+            }
             "str" => {
                 let has_bytes = args.iter().any(|a| {
                     matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::Bytes { .. }))

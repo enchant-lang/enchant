@@ -255,7 +255,7 @@
                    out
                    (let [o (nth old-children i)
                          n (nth new-children i)]
-                     (if (erlang/=:= o n)
+                     (if (or (identical? o n) (erlang/=:= o n))
                        (recur (+ i 1) out)
                        (if (= (node-key o) (node-key n))
                          (let [inner (diff-fn (conj path i) o n)]
@@ -282,7 +282,7 @@
           (if (contains? old-idx k)
             (let [oi (get old-idx k)
                   o (nth old-children oi)
-                  next (if (erlang/=:= o n)
+                  next (if (or (identical? o n) (erlang/=:= o n))
                          out
                          (let [inner (diff-fn (conj path i) o n)]
                            (if (empty? inner) out (into out inner))))]
@@ -307,7 +307,7 @@
         paired (loop [i 0 out []]
                  (if (= i overlap) out
                    (let [o (nth old-children i) n (nth new-children i)]
-                     (if (erlang/=:= o n)
+                     (if (or (identical? o n) (erlang/=:= o n))
                        (recur (+ i 1) out)
                        (let [inner (diff-fn (conj path i) o n)]
                          (recur (+ i 1) (if (empty? inner) out (into out inner))))))))

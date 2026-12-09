@@ -1,0 +1,46 @@
+(ns datom.columnar
+  "Perspective 5: Lazy Snapshot-Cached Columnar Datom Projection.
+
+   Because Datom snapshots are immutable and identified by `(basis-t / snapshot-key)`,
+   a schema-driven columnar SoA table (`ec.col/build`) can be materialized lazily
+   ONCE per snapshot and reused across all dashboards, permission counts, and
+   analytical aggregations in microseconds (~500M rows/sec), auto-invalidating
+   whenever the snapshot key advances.")
+
+(defonce ^:private !cache (atom {}))
+
+(defn project
+  "Return the cached columnar table handle for `[snapshot-key schema]`, building
+   it lazily from `(entities-fn)` on cache miss (and evicting stale entries for
+   the same schema when `snapshot-key` advances)."
+  [snapshot-key schema entities-fn]
+  (let [cache-key [snapshot-key schema]
+        hit (get @!cache cache-key)]
+    (if hit
+      hit
+      (let [entities (entities-fn)
+            tbl-id (ec.col/build entities schema)
+            entry {:tbl-id tbl-id :snapshot snapshot-key :schema schema :count (count entities)}]
+        (swap! !cache (fn [m]
+                        (let [pruned (reduce (fn [acc [k v]]
+                                               (if (= (:schema v) schema)
+                                                 acc
+                                                 (assoc acc k v)))
+                                             {}
+                                             m)]
+                          (assoc pruned cache-key entry))))
+        entry))))
+
+(defn sum-where
+  "Branchless SIMD-friendly sum of `sum-col` over rows matching `preds` (`[:k v ...]`)."
+  [proj sum-col preds]
+  (ec.col/query-sum (:tbl-id proj) sum-col preds))
+
+(defn count-where
+  "Branchless SIMD-friendly count of rows matching `preds` (`[:k v ...]`)."
+  [proj preds]
+  (ec.col/query-count (:tbl-id proj) preds))
+
+(defn clear-cache!
+  []
+  (reset! !cache {}))

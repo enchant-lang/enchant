@@ -1,0 +1,43 @@
+(ns live.dual-view
+  "Perspective 3: Unified Dual-Mode View (Compiled SSR + O(Delta) Live Patching).
+
+   Compiles a single view specification into TWO complementary execution engines:
+     1. SSR Mode (`render-ssr`): pre-compiled static HTML template (`ec.html/compile-template`
+        + `ec.html/render-template-list`) for ~1 GB/s initial HTTP GET first paint.
+     2. Live Mode (`update-live`): incremental DBSP `live.reactive-view/diff-update`
+        producing byte-exact `live.diff` patch ops in O(Delta) for WebSocket edits."
+  (:require [live.reactive-view :as rv]))
+
+(defn compile-list-view
+  "Compile a dual-mode list view from a single spec map:
+     {:shell        Hiccup shell containing `[:raw-hole 0]` for the list body
+      :row-template Hiccup row containing `[:hole i]` placeholders
+      :row-holes    (fn [item] [v0 v1 ...]) extracting hole values for SSR
+      :row-hiccup   (fn [item] hiccup) for O(Delta) live row re-rendering
+      :wrap-tag     keyword (e.g. :tbody)
+      :wrap-attrs   map (e.g. {})
+      :key-fn       (fn [item] stable-key)
+      :version-fn   (fn [item] version-token)}"
+  [spec]
+  (assoc spec
+         :shell-tmpl (ec.html/compile-template (:shell spec))
+         :row-tmpl (ec.html/compile-template (:row-template spec))))
+
+(defn render-ssr
+  "Initial SSR / HTTP GET render using pre-compiled static HTML slices (~60 us / 65 KB)."
+  [view items]
+  (let [hole-fn (:row-holes view)
+        holes (mapv hole-fn items)
+        body (ec.html/render-template-list (:row-tmpl view) holes)]
+    (ec.html/render-template (:shell-tmpl view) [body])))
+
+(defn update-live
+  "Incremental O(Delta) WebSocket live update returning `{:cache :tree :ops :rendered :reused}`."
+  [view prev-state items]
+  (rv/diff-update prev-state
+                  items
+                  (:key-fn view)
+                  (:version-fn view)
+                  (:row-hiccup view)
+                  (:wrap-tag view)
+                  (:wrap-attrs view)))

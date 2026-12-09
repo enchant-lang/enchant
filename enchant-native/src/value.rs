@@ -265,6 +265,8 @@ pub struct ShapeDesc {
 struct ShapeRegistry {
     by_keys: HashMap<Vec<AtomId>, ShapeId>,
     descs: Vec<ShapeDesc>,
+    /// V8-style hidden-class transition edges: `(from_shape_or_MAX, added_key) -> next_shape`.
+    transitions: HashMap<(u32, AtomId), ShapeId>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -278,6 +280,7 @@ fn shapes() -> &'static RwLock<ShapeRegistry> {
         RwLock::new(ShapeRegistry {
             by_keys: HashMap::with_capacity(128),
             descs: Vec::with_capacity(128),
+            transitions: HashMap::with_capacity(256),
         })
     })
 }
@@ -288,6 +291,7 @@ fn shapes() -> &'static FastTable<ShapeRegistry> {
         FastTable::new(ShapeRegistry {
             by_keys: HashMap::with_capacity(128),
             descs: Vec::with_capacity(128),
+            transitions: HashMap::with_capacity(256),
         })
     })
 }
@@ -328,6 +332,80 @@ pub fn snapshot_shapes() -> Vec<Vec<AtomId>> {
     { shapes().read_ref().descs.iter().map(|d| d.keys.clone()).collect() }
     #[cfg(not(target_arch = "wasm32"))]
     { shapes().read().unwrap().descs.iter().map(|d| d.keys.clone()).collect() }
+}
+
+/// V8-style hidden-class transition: `(from_shape, new_key) -> next_shape`.
+/// Caps ShapeMap transitions at 16 keys; larger dynamic maps promote to CHAMP.
+pub const MAX_TRANSITION_SHAPE_KEYS: usize = 16;
+
+pub fn shape_transition(from: Option<ShapeId>, key: AtomId) -> Option<ShapeId> {
+    let from_id = from.map(|s| s.0).unwrap_or(u32::MAX);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let w = shapes().write_mut();
+        if let Some(&next) = w.transitions.get(&(from_id, key)) {
+            return Some(next);
+        }
+        let mut next_keys = match from {
+            Some(sid) => {
+                let existing = &w.descs[sid.0 as usize].keys;
+                if existing.len() >= MAX_TRANSITION_SHAPE_KEYS {
+                    return None;
+                }
+                let mut v = Vec::with_capacity(existing.len() + 1);
+                v.extend_from_slice(existing);
+                v
+            }
+            None => Vec::with_capacity(1),
+        };
+        next_keys.push(key);
+        let next_sid = if let Some(&id) = w.by_keys.get(&next_keys) {
+            id
+        } else {
+            let id = ShapeId(w.descs.len() as u32);
+            w.by_keys.insert(next_keys.clone(), id);
+            w.descs.push(ShapeDesc { keys: next_keys });
+            id
+        };
+        w.transitions.insert((from_id, key), next_sid);
+        Some(next_sid)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        {
+            let r = shapes().read().unwrap();
+            if let Some(&next) = r.transitions.get(&(from_id, key)) {
+                return Some(next);
+            }
+        }
+        let mut w = shapes().write().unwrap();
+        if let Some(&next) = w.transitions.get(&(from_id, key)) {
+            return Some(next);
+        }
+        let mut next_keys = match from {
+            Some(sid) => {
+                let existing = &w.descs[sid.0 as usize].keys;
+                if existing.len() >= MAX_TRANSITION_SHAPE_KEYS {
+                    return None;
+                }
+                let mut v = Vec::with_capacity(existing.len() + 1);
+                v.extend_from_slice(existing);
+                v
+            }
+            None => Vec::with_capacity(1),
+        };
+        next_keys.push(key);
+        let next_sid = if let Some(&id) = w.by_keys.get(&next_keys) {
+            id
+        } else {
+            let id = ShapeId(w.descs.len() as u32);
+            w.by_keys.insert(next_keys.clone(), id);
+            w.descs.push(ShapeDesc { keys: next_keys });
+            id
+        };
+        w.transitions.insert((from_id, key), next_sid);
+        Some(next_sid)
+    }
 }
 
 pub fn shape_slot(shape: ShapeId, key: AtomId) -> Option<usize> {
@@ -652,6 +730,9 @@ pub struct ChampNode {
 }
 
 impl ChampNode {
+    #[inline]
+    pub fn len(&self) -> usize { self.count }
+
     pub fn empty() -> Self {
         Self {
             data_map: 0,
@@ -1577,6 +1658,14 @@ impl Value {
             let is_unique = self.is_ptr() && unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
             if is_unique {
                 if let HeapPayload::ChampMap(ref mut node) = unsafe { &mut (*ptr).payload } {
+                    // Empty map + keyword -> V8-style ShapeMap root transition!
+                    if node.len() == 0 {
+                        if let Some(ka) = key.as_atom() {
+                            if let Some(sid) = shape_transition(None, ka) {
+                                return Value::shape_map(sid, vec![val]);
+                            }
+                        }
+                    }
                     FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
                     node.insert_mut(key, val);
                     return self;
@@ -1584,6 +1673,13 @@ impl Value {
             }
             // Shared map or ShapeMap promotion
             if let HeapPayload::ChampMap(ref node) = unsafe { &(*ptr).payload } {
+                if node.len() == 0 {
+                    if let Some(ka) = key.as_atom() {
+                        if let Some(sid) = shape_transition(None, ka) {
+                            return Value::shape_map(sid, vec![val]);
+                        }
+                    }
+                }
                 FBIP_CLONES.fetch_add(1, Ordering::Relaxed);
                 let next = node.insert_persistent(key, val);
                 return Value::alloc(HeapPayload::ChampMap(next));
@@ -1605,15 +1701,27 @@ impl Value {
                             next[slot] = val;
                             return Value::shape_map(*shape, next);
                         }
+                    } else if values.len() < MAX_TRANSITION_SHAPE_KEYS {
+                        if let Some(next_sid) = shape_transition(Some(*shape), ka) {
+                            let mut next = Vec::with_capacity(values.len() + 1);
+                            next.extend_from_slice(values);
+                            next.push(val);
+                            return Value::shape_map(next_sid, next);
+                        }
                     }
                 }
-                // Promote ShapeMap to CHAMP when adding a new key
+                // Promote ShapeMap to CHAMP when adding a non-keyword key or >16 keys
                 let mut champ = ChampNode::empty();
                 for (k, v) in shape_keys(*shape).into_iter().zip(values.iter()) {
                     champ.insert_mut(Value::atom(k), v.clone());
                 }
                 champ.insert_mut(key, val);
                 return Value::alloc(HeapPayload::ChampMap(champ));
+            }
+        }
+        if let Some(ka) = key.as_atom() {
+            if let Some(sid) = shape_transition(None, ka) {
+                return Value::shape_map(sid, vec![val]);
             }
         }
         let mut champ = ChampNode::empty();
