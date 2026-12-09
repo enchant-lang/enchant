@@ -196,7 +196,11 @@
         va (:valid-at db)
         vb (:valid-between db)]
     (if (and (nil? va) (nil? vb))
-      ; no valid-time bound: transaction-time filtering only, as before.
+      ; Native Rust fast path in enchant-native (exact transaction-time + retraction semantics).
+      (try
+        (ec.store/filter-datoms candidates bt st (= (:filter-mode db) :history))
+        (catch _
+      ; Fallback to interpreted Lisp path when ec.store/filter-datoms is absent.
       (if (= (:filter-mode db) :history)
         (do (swap! FILTER-STATS (fn [m] (assoc m :history (inc (get m :history 0)))))
             (keep-where (fn [d] (let [tx (get d 3)]
@@ -221,7 +225,7 @@
                                         (or (erlang/=:= st nil) (> tx st))
                                         (erlang/=:= true (get d 4))
                                         (later? d tx))))
-                         candidates)))))
+                         candidates)))))))
       ; A valid-time bound changes the ORDER: valid-time is filtered FIRST, then
       ; transaction-time supersession is computed AMONG the surviving datoms.
       ; This is the essence of bitemporality — a fact superseded by a later
@@ -486,14 +490,33 @@
         ds (if (nil? eid) [] (datoms db :eavt eid))]
     (if (empty? ds)
       nil
-      (reduce (fn [acc d]
-                (let [a (datom.index/-a d)
-                      v (datom.index/-v d)]
-                  (if (datom.schema/many? (schema-of db) a)
-                    (assoc acc a (conj (or (get acc a) []) v))
-                    (assoc acc a v))))
-              {:db/id eid}
-              ds)))))
+      (let [many-set (set (keep (fn [[a defn]] (when (datom.schema/many? (schema-of db) a) a)) (schema-of db)))]
+        (try
+          (ec.store/hydrate-entity eid ds many-set)
+          (catch _
+            (reduce (fn [acc d]
+                      (let [a (datom.index/-a d)
+                            v (datom.index/-v d)]
+                        (if (contains? many-set a)
+                          (assoc acc a (conj (or (get acc a) []) v))
+                          (assoc acc a v))))
+                    {:db/id eid}
+                    ds))))))))
+
+(defn entities
+  "Batch-hydrate a collection of entity ids in ONE store crossing + ONE native Rust pass."
+  [db eids]
+  (if (= (:filter-mode db) :history)
+    (throw (ex-info "entities is not meaningful on a history view" {:count (count eids)}))
+    (let [ids (vec (keep #(resolve-eid db %) eids))]
+      (if (empty? ids)
+        []
+        (let [ds (datoms-many db :eavt (mapv vector ids))
+              many-set (set (keep (fn [[a _]] (when (datom.schema/many? (schema-of db) a) a)) (schema-of db)))]
+          (try
+            (ec.store/hydrate-entities ds many-set)
+            (catch _
+              (vec (keep #(entity db %) ids)))))))))
 
 (defn attr-value
   "The value of `[e a]`, or nil.
