@@ -11,19 +11,19 @@
 
 (defn file-name [p]
   (let [s (str p)
-        parts (str/split s "/")]
+        parts (ec.str/split s "/")]
     (last (remove empty? parts))))
 
 (defn parent [p]
   (let [s (str p)
-        parts (vec (remove empty? (str/split s "/")))]
+        parts (vec (remove empty? (ec.str/split s "/")))]
     (when (> (count parts) 1)
       (let [prefix (if (str/starts-with? s "/") "/" "")]
         (str prefix (str/join "/" (subvec parts 0 (dec (count parts)))))))))
 
 (defn extension [p]
   (let [nm (or (file-name p) "")
-        parts (str/split nm ".")]
+        parts (ec.str/split nm ".")]
     (when (> (count parts) 1)
       (last parts))))
 
@@ -34,13 +34,18 @@
       (subs s 0 (- (count s) (inc (count ext))))
       s)))
 
-(defn size [p]
+(defn- stat-map [p]
   (let [st (ec.fs/stat (str p))]
-    (if (map? st) (:size st) 0)))
+    (cond
+      (and (vector? st) (= :ok (first st)) (map? (second st))) (second st)
+      (map? st) st
+      :else nil)))
+
+(defn size [p]
+  (or (:size (stat-map p)) 0))
 
 (defn last-modified-time [p]
-  (let [st (ec.fs/stat (str p))]
-    (when (map? st) (:mtime st))))
+  (:mtime (stat-map p)))
 
 (defn list-dir [dir]
   (let [d (str dir)

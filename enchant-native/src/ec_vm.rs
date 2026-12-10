@@ -3793,7 +3793,7 @@ mod call_builtin_tests {
             "(diff.oracle/f-loop-sum 25)",
             "(diff.oracle/f-map-shape 10 32)",
             "(diff.oracle/f-vec-conj 6)",
-            "(diff.oracle/f-str-ops "Enchant")",
+            r#"(diff.oracle/f-str-ops "Enchant")"#,
         ];
         for expr in cases {
             let v_ast = rt.eval_source(expr.as_bytes()).expect("tier-ast");

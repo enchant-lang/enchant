@@ -4,7 +4,7 @@
 
 (defn- split-cmd-args [args]
   (if (and (= 1 (count args)) (string? (first args)))
-    (vec (remove empty? (str/split (first args) " ")))
+    (vec (remove empty? (ec.str/split (first args) " ")))
     (mapv str args)))
 
 (defn sh
