@@ -1,0 +1,171 @@
+#+title: ec.phone.protocol — Unifying Datom Journal, Live Widgets & Safety Gates
+#+subtitle: Shared identically between Phase 0 (Android APK) and Phases 1-3 (ecinit/ecwm)
+#+date: 2026-12-10
+
+* Overview
+
+Every system event, notification, live home-screen widget, pin, note, and
+agentic tool confirmation flows through =ec.phone.protocol= as immutable Datoms
+and clean state transitions.
+
+#+begin_src enchant
+(ns ec.phone.protocol
+  "Unifying ec.phone/* Datom journal, fuzzy matcher, live widgets, and safety gates."
+  (:require [clojure.string :as str]))
+
+(defn now-ms []
+  (try (erlang/monotonic_time :millisecond) (catch _ 0)))
+
+;; ── Datom Event Journal ─────────────────────────────────────────────────
+
+(defn record-fact [st e a v]
+  (let [tx (inc (or (:tx st) 0))
+        fact {:tx tx :ts (now-ms) :e e :a a :v v}
+        facts (conj (or (:facts st) []) fact)
+        facts (if (> (count facts) 300)
+                (subvec facts (- (count facts) 300))
+                facts)]
+    (assoc st :tx tx :facts facts)))
+
+(defn recent-facts [st n]
+  (let [fs (or (:facts st) [])
+        cnt (count fs)
+        start (max 0 (- cnt n))]
+    (vec (reverse (subvec fs start cnt)))))
+
+;; ── Fuzzy App Matching ──────────────────────────────────────────────────
+
+(defn fuzzy-score [query label]
+  (let [q (str/lower-case (str/trim (str (or query ""))))
+        s (str/lower-case (str (or label "")))]
+    (cond
+      (= q "") 1
+      (= s q) 1000
+      (str/starts-with? s q) (+ 500 (- 60 (min 60 (count s))))
+      (str/includes? s (str " " q)) (+ 350 (- 60 (min 60 (count s))))
+      (str/includes? s q) (+ 200 (- 60 (min 60 (count s))))
+      :else
+      (let [qn (count q)
+            sn (count s)]
+        (loop [qi 0 si 0]
+          (cond
+            (= qi qn) (+ 80 (- 60 (min 60 sn)))
+            (= si sn) nil
+            (= (subs q qi (inc qi)) (subs s si (inc si)))
+            (recur (inc qi) (inc si))
+            :else
+            (recur qi (inc si))))))))
+
+(defn filter-apps
+  ([apps query] (filter-apps apps query 36))
+  ([apps query limit]
+   (let [q (str/trim (str (or query "")))]
+     (if (= q "")
+       (vec (take limit (sort-by #(str/lower-case (str (:label %))) apps)))
+       (->> apps
+            (keep (fn [app]
+                    (when-let [sc (or (fuzzy-score q (:label app))
+                                      (when-let [ps (fuzzy-score q (:pkg app))]
+                                        (int (/ ps 2))))]
+                      (assoc app :_score sc))))
+            (sort-by (fn [a] [(- (:_score a)) (str/lower-case (str (:label a)))]))
+            (take limit)
+            (mapv #(dissoc % :_score)))))))
+
+;; ── Pins, Notes, Persistent Live Widgets & Turns ────────────────────────
+
+(defn default-pins [apps]
+  (let [preferred ["phone" "dialer" "messages" "signal" "whatsapp" "telegram"
+                   "camera" "chrome" "firefox" "browser" "notes" "obsidian"
+                   "calendar" "terminal" "termux" "settings"]
+        by-pref (reduce
+                  (fn [acc kw]
+                    (if (>= (count acc) 6)
+                      acc
+                      (if-let [m (first (filter (fn [a]
+                                                  (and (not (some #(= (:pkg %) (:pkg a)) acc))
+                                                       (or (str/includes? (str/lower-case (str (:label a))) kw)
+                                                           (str/includes? (str/lower-case (str (:pkg a))) kw))))
+                                                apps))]
+                        (conj acc m)
+                        acc)))
+                  []
+                  preferred)]
+    (if (>= (count by-pref) 5)
+      (mapv :pkg by-pref)
+      (vec (take 6 (distinct (concat (map :pkg by-pref) (map :pkg apps))))))))
+
+(defn toggle-pin [st pkg]
+  (let [pins (vec (or (:pins st) []))
+        has? (some #(= % pkg) pins)
+        pins' (if has? (vec (remove #(= % pkg) pins)) (conj pins pkg))]
+    (-> st
+        (assoc :pins pins')
+        (record-fact (keyword "app" (str pkg)) :app/pinned? (not has?)))))
+
+(defn add-note [st text]
+  (let [t (str/trim (str text))]
+    (if (= t "")
+      st
+      (let [id (str "n" (inc (count (or (:notes st) []))))
+            note {:id id :text t :ts (now-ms)}
+            notes (vec (take 12 (cons note (or (:notes st) []))))]
+        (-> st
+            (assoc :notes notes)
+            (record-fact (keyword "note" id) :note/text t))))))
+
+(defn upsert-widget
+  "Add or update a persistent live Home-screen applet `{:id :title :body}`."
+  [st title body]
+  (let [t (str/trim (str (or title "APPLET")))
+        b (str/trim (str (or body "")))
+        id (str/lower-case (str/replace t #"[^a-zA-Z0-9]+" "-"))
+        existing (vec (remove #(= (:id %) id) (or (:widgets st) [])))
+        widgets (vec (take 3 (cons {:id id :title t :body b :ts (now-ms)} existing)))]
+    (-> st
+        (assoc :widgets widgets)
+        (record-fact (keyword "widget" id) :widget/upsert {:title t :body b}))))
+
+(defn remove-widget [st id]
+  (-> st
+      (assoc :widgets (vec (remove #(= (:id %) id) (or (:widgets st) []))))
+      (record-fact (keyword "widget" (str id)) :widget/removed true)))
+
+(defn add-turn [st role text actions]
+  (let [id (inc (count (or (:turns st) [])))
+        turn {:id id :role role :text (str text) :actions (vec (or actions []))}
+        turns (vec (take-last 24 (conj (vec (or (:turns st) [])) turn)))]
+    (-> st
+        (assoc :turns turns)
+        (record-fact (keyword "turn" (str id)) :harness/turn {:role role :text (str text)}))))
+
+;; ── Sensitive Tool Confirmation Queue (Braun Safety Gate) ───────────────
+
+(defn queue-confirmation [st item]
+  (let [id (str "c" (inc (or (:tx st) 0)))
+        entry (assoc item :id id)
+        q (conj (vec (or (:pending st) [])) entry)]
+    (-> st
+        (assoc :pending q)
+        (record-fact (keyword "confirm" id) :safety/queued item))))
+
+(defn drop-confirmation [st id]
+  (assoc st :pending (vec (remove #(= (:id %) id) (or (:pending st) [])))))
+
+;; ── Persistence Projection (survives restarts in filesDir) ──────────────
+
+(defn export-persisted [st]
+  {:theme (or (:theme st) :night)
+   :pins (vec (or (:pins st) []))
+   :notes (vec (take 10 (or (:notes st) [])))
+   :widgets (vec (take 3 (or (:widgets st) [])))})
+
+(defn merge-persisted [st saved]
+  (if (map? saved)
+    (cond-> st
+      (keyword? (:theme saved)) (assoc :theme (:theme saved))
+      (and (vector? (:pins saved)) (not (empty? (:pins saved)))) (assoc :pins (:pins saved))
+      (vector? (:notes saved)) (assoc :notes (:notes saved))
+      (vector? (:widgets saved)) (assoc :widgets (:widgets saved)))
+    st))
+#+end_src

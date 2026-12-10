@@ -133,4 +133,11 @@ object EnchantHost {
     )
     @JvmStatic external fun nativeNotifyOrientation(orient: String)
     @JvmStatic external fun nativeDeliverDeviceEvent(kind: String, jsonUtf8: ByteArray)
+
+    // ── Unified OpenGL ES 3.0 Renderer (`gl_ec.rs`) ────────────────────────
+    @JvmStatic external fun nativeGlAttach(surface: android.view.Surface, width: Int, height: Int, density: Float): Boolean
+    @JvmStatic external fun nativeGlResize(width: Int, height: Int, density: Float)
+    @JvmStatic external fun nativeGlDetach()
+    @JvmStatic external fun nativeGlUploadFont(pixels: ByteArray, width: Int, height: Int, cols: Int, rows: Int, advancesCsv: ByteArray)
+    @JvmStatic external fun nativeGlTouch(action: Int, xDp: Float, yDp: Float)
 }

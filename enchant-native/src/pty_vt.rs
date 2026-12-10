@@ -135,7 +135,10 @@ struct SockAddrUn {
 }
 
 extern "C" {
+    #[cfg(not(target_os = "android"))]
     fn __errno_location() -> *mut c_int;
+    #[cfg(target_os = "android")]
+    fn __errno() -> *mut c_int;
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
@@ -179,7 +182,10 @@ extern "C" {
 }
 
 fn errno() -> c_int {
-    unsafe { *__errno_location() }
+    #[cfg(not(target_os = "android"))]
+    { unsafe { *__errno_location() } }
+    #[cfg(target_os = "android")]
+    { unsafe { *__errno() } }
 }
 
 fn set_nonblock(fd: c_int, nb: bool) {

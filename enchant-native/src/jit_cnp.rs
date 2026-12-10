@@ -3827,6 +3827,7 @@ extern "C" fn ec_jit_get_kw_ic_miss(map_bits: u64, atom_id: u32, ic_ptr: *mut Ge
     ec_jit_get_kw_borrowed(map_bits, atom_id)
 }
 
+#[cfg(target_arch = "x86_64")]
 pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u64) -> Option<std::sync::Arc<AutoTierJitCode>> {
     use crate::ec_vm::Op;
     if chunk.is_variadic || chunk.arity as usize > 8 || chunk.num_regs as usize > 64 || chunk.code.is_empty() {

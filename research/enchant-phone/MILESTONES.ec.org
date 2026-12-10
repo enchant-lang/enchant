@@ -1,0 +1,50 @@
+#+title: Enchant Phone — Master Engineering Milestones (Phase 0 -> Phase 3)
+#+subtitle: Concrete deliverables, exact enchant-native extension points, and exit criteria
+#+date: 2026-12-10
+
+* Phase 0 — All-Tier Minimalist Launcher & Live Harness APK [COMPLETE / LIVE]
+
+- [X] Literate =.ec.org= codebase + CARI.institute =STYLE-GUIDE.ec.org=
+- [X] Upstreamed =:aero= (*Frutiger Glass*), =:night=, =:dusk=, =:mist= + std140 GPU shader uniforms to =priv/lib/loom/paint.bl=
+- [X] Bionic-clean =libenchant_android.so= (=arm64-v8a=, zero unversioned symbols, =4.69 ms= image load)
+- [X] OpenGL ES 3.0 fluid aurora + Frutiger Aero caustics shader with 60 FPS =u_time=
+- [X] All 4 authorization tiers wired (=PackageManager=, =NotificationListenerService= + inline reply, =AccessibilityService= reader/click/type, =SYSTEM_ALERT_WINDOW= floating HUD, persistent live widgets)
+- [X] Braun-style =[APPROVE]= / =[CANCEL]= safety gate for sensitive agent actions
+- [X] Verified in Enchant VM (=verify-headless!=) AND live on Samsung Galaxy S25 (=SM_S931B=)
+
+* Phase 1 — EnchantOS Mobile Core in QEMU =aarch64= (=ecinit= + =ecwm=) [NEXT]
+
+** Exact =enchant-native/= Extensions
+1. =enchant-native/src/wl_ec.rs=: Add DRM/KMS + GBM/EGL scanout backend + =libinput= (=wl_touch= multitouch gestures) + GLES 3.0 backdrop pass running the *exact same* =ec.phone.shaders/aurora-glsl=.
+2. =enchant-native/init/ecwm/shell.ec=: Implement the ~10 portable UI primitives so =ec.phone.parts= & =ec.phone.launcher= render natively inside =ecwm= with zero rewrite.
+3. =nix/enchant-phone-vm.nix=: Minimal mainline =aarch64= Linux kernel + =enchant-native= + =ecinit.ecimg= as PID 1 + =ecwm.ecimg=.
+
+* Phase 2 — =ecinit=-Supervised Android Container (=ecandroidd=)
+
+** Exact =enchant-native/= Extensions
+1. =enchant-native/src/os_ec.rs=: Add namespace flags (=CLONE_NEWPID=, =CLONE_NEWNS=, =CLONE_NEWUTS=, =CLONE_NEWIPC=), =ec.os/pivot-root=, =ec.os/mount-bind=, =ec.os/mount-binderfs=, and =ec.os/cgroup-freeze!=.
+2. =enchant-native/src/wl_ec.rs=: Add =zwp_linux_dmabuf_v1= for zero-copy Android =hwcomposer= rendering.
+3. =enchant-native/init/ecandroidd.ec=: Pure-Enchant container supervisor + host/Android bridge (apps, notifications, clipboard, intents) replacing Waydroid's Python + LXC + D-Bus stack.
+
+* Phase 3 — Mainline Phone Hardware Bring-Up
+
+** Target Devices (Mainline Linux / postmarketOS Tier 1)
+1. *OnePlus 6 / 6T* (=sdm845=, Freedreno) — first physical bring-up target.
+2. *Fairphone 5* (=qcm6490=, Freedreno) — modern daily-driver target.
+3. *Google Pixel 3a* (=sdm670=, Freedreno) — inexpensive secondary dev unit.
+
+** Pure-Enchant Hardware Daemons
+- =ecpowerd.ec=: DRM blanking, wakelocks, =/sys/class/power_supply=, thermal throttling, =android.slice= freeze-on-sleep, Linux =mem= suspend (<1.5%/hr standby).
+- =ecnetd.ec= & =ecmodemd.ec=: Wi-Fi/BT + QMI/MBIM cellular voice/SMS/LTE.
+- =ecsensord.ec=: IIO sensors (accelerometer, proximity, ambient light) + haptics + PipeWire audio.
+
+#+begin_src enchant
+(ns ec.phone.milestones
+  "Executable milestone status for Enchant Phone.")
+
+(def status
+  {:phase-0 :complete-live-on-s25
+   :phase-1 :ready-to-start
+   :phase-2 :planned
+   :phase-3 :planned})
+#+end_src

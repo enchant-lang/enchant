@@ -1,0 +1,66 @@
+#+title: loom.gl & gl_ec.rs — Unified OpenGL ES 3.0 Renderer for Android & Wayland ecwm
+#+subtitle: One Zero-Crate Rust GLES3 Engine + One Pure-Enchant Layout/Display-List Compiler
+#+author: Enchant Team
+#+date: 2026-12-10
+
+* Architectural Manifesto
+
+Instead of maintaining three incompatible UI renderers (HTML/CSS for web,
+Jetpack Compose for Android, and CPU software =ec.gfx= for Wayland =ecwm=),
+*Enchant Phone* and *EnchantOS* unify around a single pure-Enchant scene
+pipeline backed by *one zero-crate Rust OpenGL ES 3.0 engine* (=gl_ec.rs=):
+
+1. *Design & Components (=loom.paint= + =loom.motif= + =loom.parts=):*
+   Pure Enchant data structures with OKLCH perceptual contrast and CARI
+   *Luminous Tactile Modernism* palettes (=:night=, =:aero=, =:dusk=, =:mist=).
+2. *Pure-Enchant Layout & Hit-Testing (=loom.gl=):*
+   Computes exact =[x y w h]= boxes for =:box=, =:column=, =:row=, =:scroll=,
+   =:text=, =:text-field=, =:spacer=, and =:gpu-view=, emits a flat =ec.gl=
+   display list, and performs touch/mouse hit-testing (=find-hit=) + scroll
+   inertia directly in Enchant.
+3. *Single Rust OpenGL ES 3.0 Executor (=enchant-native/src/gl_ec.rs=):*
+   Dynamically loads =libEGL.so= and =libGLESv3.so= (=dlopen=, zero Cargo
+   crates). Binds identically to:
+   - *Android:* =ANativeWindow_fromSurface= on a bare =SurfaceView= (zero
+     Jetpack Compose, zero Material 3!).
+   - *Wayland / Linux =ecwm=:* =wl_egl_window= or GBM/DRM =EGLSurface= inside
+     =enchant-native/src/wl_ec.rs=.
+
+* The 4-Pass 120 FPS GPU Frame Pipeline (=gl_ec.rs=)
+
+| Pass | Target | Shader | What It Produces |
+| :--- | :--- | :--- | :--- |
+| *1. Living Backdrop* | =FBO 0= + Screen | Custom =#version 300 es= (=ec.phone.shaders/aurora-glsl=) | Sculptural silk aurora, Frutiger Aero caustics, 60/120 FPS =u_time=, OLED anti-banding grain |
+| *2. Dual-Kawase Blur* | =FBO 0 -> FBO 1= | 2-pass Kawase downsample + upsample | Real-time optical frosted-glass backdrop texture sampled by every glass card |
+| *3. SDF Frosted Glass* | Screen | SDF Rounded-Rect Uber-Shader | Subpixel anti-aliased rounded rectangles, real frosted backdrop blur from =FBO 1=, 1px CARI specular top rim, hairline border |
+| *4. Crisp Typography* | Screen | Alpha Glyph Atlas Quad Batch | Razor-sharp native system font atlas (Android =Typeface= / Linux FreeType or =wl_font8x8= fallback) |
+
+* Display List Wire Format (=ec.gl/submit!=)
+
+=loom.gl/compile= emits a flat vector of Enchant maps consumed by =ec.gl/submit!=:
+
+#+begin_src enchant
+(ns ec.phone.renderer-gl
+  "Specification of the unified ec.gl display-list opcodes shared by Android and Wayland ecwm.")
+
+(def op-schema
+  {:shader {:op :shader :glsl "string" :uniforms "[[r g b a] x 5]"}
+   :blur   {:op :blur   :radius 2.5}
+   :rrect  {:op :rrect  :x 0 :y 0 :w 100 :h 50 :radius 20
+            :bg [0.04 0.08 0.14 0.55] :border [0.4 0.7 1.0 0.3] :border-w 1.0
+            :glass 1.0 :specular 0.22}
+   :text   {:op :text   :x 0 :y 0 :size 16 :weight :normal
+            :color [0.97 0.98 1.0 1.0] :text "Hello Enchant"}
+   :clip   {:op :clip   :x 0 :y 0 :w 100 :h 50}
+   :unclip {:op :unclip}})
+#+end_src
+
+* Wayland =ecwm= Reuse Contract
+
+Because =ecwm/shell.ec= already builds its Noctalia bar, workspace pills, and
+Harness Copilot overlay as pure Enchant data + =find-hit= rectangles, switching
+=ecwm= from CPU =ec.gfx/*= to GPU =loom.gl= requires only:
+1. Binding =wl_ec.rs='s DRM/GBM =EGLSurface= to =gl_ec::attach_native_window=.
+2. Calling =(loom.gl/render! tree viewport)= instead of CPU pixel blitting.
+3. Passing Wayland client =DMA-BUF= textures as =:surface= ops in the exact
+   same =ec.gl= display list.

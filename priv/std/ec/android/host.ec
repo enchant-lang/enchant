@@ -91,15 +91,32 @@
     (erlang/apply (keyword ns-str) fn-kw args)
     nil))
 
+(def ^:private gl-touch-state (atom {:down-y nil :scroll-y 0.0 :dragged? false}))
+
+(defn- gl-render-if-loaded! [tree scroll-y]
+  (try
+    (when (erlang/function_exported :loom.gl :render! 4)
+      (let [m (try (ec.gl/metrics) (catch _ {:width 360.0 :height 780.0}))
+            vw (double (or (:width m) 360.0))
+            vh (double (or (:height m) 780.0))]
+        (erlang/apply :loom.gl :render! (list tree vw vh (double (or scroll-y 0.0))))))
+    (catch _ nil)))
+
 (defn- render-and-push! [entry transition]
   (let [ns-str (:ns entry)
         assigns (or (:assigns (:socket entry)) {})
         tree (or (call-screen ns-str :render (list assigns))
                  {:type :column :props {} :children (list)})
         {:keys [json-map handles]} (serialize-tree tree)
-        json (ec.json/encode json-map)]
+        json (ec.json/encode json-map)
+        sy (:scroll-y @gl-touch-state)
+        gl-res (gl-render-if-loaded! tree sy)]
     (ec.android/set-root! json (or transition "none"))
-    (assoc entry :handles handles :last-tree tree :last-json json)))
+    (assoc entry
+           :handles handles
+           :gl-hits (or (:hits gl-res) [])
+           :last-tree tree
+           :last-json json)))
 
 (defn- mount-entry! [ns-str params]
   (let [me (ec.proc/self)
@@ -170,6 +187,63 @@
             (swap! host-state assoc :stack st)
             (ec.proc/send from (tuple :host-reply tag :ok))
             st)
+
+          [:gl_touch act x y]
+          (if (empty? stack)
+            stack
+            (let [top (last stack)]
+              (cond
+                (= act :down)
+                (do (swap! gl-touch-state assoc :down-y y :start-scroll (:scroll-y @gl-touch-state) :dragged? false)
+                    stack)
+
+                (= act :move)
+                (let [ts @gl-touch-state
+                      dy (- (double (or (:down-y ts) y)) (double y))]
+                  (if (> (abs dy) 10.0)
+                    (let [nsy (max 0.0 (+ (double (or (:start-scroll ts) 0.0)) dy))
+                          _ (swap! gl-touch-state assoc :scroll-y nsy :dragged? true)
+                          gl-res (gl-render-if-loaded! (:last-tree top) nsy)
+                          top' (assoc top :gl-hits (or (:hits gl-res) (:gl-hits top)))
+                          st' (conj (vec (butlast stack)) top')]
+                      (swap! host-state assoc :stack st')
+                      st')
+                    stack))
+
+                (= act :up)
+                (let [ts @gl-touch-state]
+                  (if (:dragged? ts)
+                    (do (swap! gl-touch-state assoc :dragged? false) stack)
+                    (let [hit (try
+                                (when (erlang/function_exported :loom.gl :find-hit 3)
+                                  (erlang/apply :loom.gl :find-hit (list (or (:gl-hits top) []) (double x) (double y))))
+                                (catch _ nil))]
+                      (cond
+                        (nil? hit) stack
+
+                        (:input? hit)
+                        (let [ch-h (first (keep (fn [[id [p tg]]] (when (= tg :query-change) id)) (seq (:handles top))))
+                              sb-h (first (keep (fn [[id [p tg]]] (when (= tg :submit-query) id)) (seq (:handles top))))]
+                          (try
+                            (ec.android/ui-call "show_keyboard"
+                              (ec.json/encode {"change_handle" (or ch-h 0)
+                                               "submit_handle" (or sb-h 0)
+                                               "text" ""}))
+                            (catch _ nil))
+                          stack)
+
+                        (some? (:on-tap hit))
+                        (let [ot (:on-tap hit)
+                              tag (cond
+                                    (and (tuple? ot) (>= (erlang/tuple_size ot) 2)) (elem ot 1)
+                                    (and (vector? ot) (>= (count ot) 2)) (nth ot 1)
+                                    :else ot)]
+                          (swap! gl-touch-state assoc :scroll-y 0.0)
+                          (handle-screen-msg stack (tuple :tap tag)))
+
+                        :else stack))))
+
+                :else stack)))
 
           [:ui_tap handle]
           (dispatch-handle stack handle (fn [tag] (tuple :tap tag)))

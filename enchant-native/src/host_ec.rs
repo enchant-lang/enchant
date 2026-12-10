@@ -4370,6 +4370,9 @@ pub fn dispatch_ec_native(
         }
         return crate::os_ec::dispatch(name, args);
     }
+    if name.starts_with("ec.gl/") {
+        if let Some(res) = crate::gl_ec::eval_gl_prim(name, args) { return res.map(Some); }
+    }
     if name.starts_with("ec.wl/") || name.starts_with("ec.gfx/") || name.starts_with("ec.rfb/") || name.starts_with("ec.ws/") {
         if rt.world.read().unwrap().caps.is_some() {
             return Err(format!(":capability-denied {}", name));

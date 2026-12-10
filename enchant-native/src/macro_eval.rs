@@ -6474,7 +6474,10 @@ impl EvalRuntime {
                 let active_kw = args[1].as_atom().ok_or("bench-mono-shape-jit: arg 1 must be keyword")?;
                 let price_kw = args[2].as_atom().ok_or("bench-mono-shape-jit: arg 2 must be keyword")?;
                 let iters = args[3].as_int().ok_or("bench-mono-shape-jit: arg 3 must be int")? as usize;
+                #[cfg(target_arch = "x86_64")]
                 let (sum, ms) = crate::frontiers::bench_monomorphic_shape_jit(&args[0], active_kw, price_kw, iters)?;
+                #[cfg(not(target_arch = "x86_64"))]
+                let (sum, ms): (i64, f64) = { let _ = (&args[0], active_kw, price_kw, iters); return Err("bench-mono-shape-jit: x86_64 only".into()); };
                 let mut m = Value::empty_map();
                 m = m.map_assoc(Value::keyword("sum"), Value::int(sum));
                 m = m.map_assoc(Value::keyword("ms"), Value::float(ms));
