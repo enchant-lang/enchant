@@ -2593,6 +2593,62 @@ mod gen_pinned_tests {
 
     #[test]
     #[cfg(target_arch = "x86_64")]
+    fn proof_carrying_jit_elides_guards_and_shrinks_machine_code() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).expect("boot");
+        rt.eval_source(br#"
+            (ns jit.proof.demo)
+            (defn certified-hash [x y]
+              (let [a (bit-and x 65535)
+                    b (bit-and y 255)
+                    q (quot (+ a b) 7)
+                    r (rem (+ a b) 7)]
+                (+ (* q 10) r)))
+        "#).expect("def");
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("jit.proof.demo").unwrap().get(&crate::value::intern_atom("certified-hash")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                crate::value::HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = crate::ec_vm::compile_user_fn(&mut rt, &uf).expect("compile");
+        let ch = &bc.arities[0];
+        assert_ne!(ch.proof_flags & crate::ec_vm::PROOF_NO_DIV_ZERO, 0, "expected PROOF_NO_DIV_ZERO");
+        assert_ne!(ch.proof_flags & crate::ec_vm::PROOF_NO_OVERFLOW_I48, 0, "expected PROOF_NO_OVERFLOW_I48");
+
+        let certified_jit = compile_bc_value_x64(ch, 0).expect("certified JIT");
+        let mut uncertified = ch.clone();
+        uncertified.proof_flags = 0;
+        let guarded_jit = compile_bc_value_x64(&uncertified, 0).expect("guarded JIT");
+
+        eprintln!("[proof-carrying JIT] certified={} B vs guarded={} B (saved {} B / {:.1}%)", certified_jit.code_bytes, guarded_jit.code_bytes, guarded_jit.code_bytes - certified_jit.code_bytes, 100.0 * (guarded_jit.code_bytes - certified_jit.code_bytes) as f64 / guarded_jit.code_bytes as f64);
+        assert!(
+            certified_jit.code_bytes < guarded_jit.code_bytes,
+            "proof-carrying JIT ({} B) must emit smaller, guardless x86-64 code than guarded JIT ({} B)",
+            certified_jit.code_bytes,
+            guarded_jit.code_bytes
+        );
+
+        for (x, y) in [(0i64, 0i64), (12345, 99), (-500, 1024), (999999, 777)] {
+            let args = [
+                crate::value::Value::int(x).raw_bits() as i64,
+                crate::value::Value::int(y).raw_bits() as i64,
+            ];
+            let (mut st1, mut st2) = (0u64, 0u64);
+            let epoch = 0u64;
+            let r_cert = (certified_jit.fn_ptr)(args.as_ptr(), &mut st1, &epoch);
+            let r_guard = (guarded_jit.fn_ptr)(args.as_ptr(), &mut st2, &epoch);
+            assert_eq!(st1, 0);
+            assert_eq!(st2, 0);
+            assert_eq!(r_cert, r_guard, "mismatch at ({}, {})", x, y);
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
     fn jit_compiles_linear_buf_ops_in_value_mode_with_deopt_guards() {
         let mut rt = crate::macro_eval::EvalRuntime::new(false);
         let core_p = std::path::Path::new("priv/boot/core.bl");
@@ -3682,6 +3738,8 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     }
 
     let t0 = Instant::now();
+    let proof_no_div_zero = (chunk.proof_flags & crate::ec_vm::PROOF_NO_DIV_ZERO) != 0;
+    let proof_no_overflow_i48 = (chunk.proof_flags & crate::ec_vm::PROOF_NO_OVERFLOW_I48) != 0;
     let heap_layout = crate::frontiers::probe_heap_layout();
     let mut ic_slots: Vec<Box<GetKwIcSlot>> = Vec::new();
     let nregs = (chunk.num_regs as usize).max(chunk.arity as usize).max(1);
@@ -4284,9 +4342,11 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 } else {
                     b.code.extend_from_slice(&[0x48, 0x29, 0xC8]); // sub rax, rcx
                 }
-                b.code.extend_from_slice(&[0x0F, 0x80]); // jo deopt (hardware 48-bit signed overflow!)
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x0F, 0x80]); // jo deopt (hardware 48-bit signed overflow!)
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 16]); // shr rax, 16 (logical)
                 b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]);     // or rax, r11 (VJIT_TAG_INT)
                 emit_store_rax(&mut b.code, dst);
@@ -4297,10 +4357,15 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
                 emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
                 b.code.extend_from_slice(&[0x48, 0x0F, 0xAF, 0xC1]); // imul rax, rcx
-                b.code.extend_from_slice(&[0x0F, 0x80]);             // jo deopt
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
-                emit_box_i48_rax(&mut b.code, &mut deopt_patches);
+                if proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x4C, 0x21, 0xD0]); // and rax, r10
+                    b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]); // or  rax, r11
+                } else {
+                    b.code.extend_from_slice(&[0x0F, 0x80]); // jo deopt
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    emit_box_i48_rax(&mut b.code, &mut deopt_patches);
+                }
                 emit_store_rax(&mut b.code, dst);
             }
             Op::BitAnd(dst, a, c) | Op::BitOr(dst, a, c) | Op::BitXor(dst, a, c) => {
@@ -4344,19 +4409,22 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 emit_load(&mut b.code, c, 1);
                 emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
                 emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
-                // Guard divisor == 0 -> deopt (rax is signed i48 so rax != i64::MIN)
-                b.code.extend_from_slice(&[0x48, 0x85, 0xC9]); // test rcx, rcx
-                b.code.extend_from_slice(&[0x0F, 0x84]);       // je deopt
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_div_zero {
+                    b.code.extend_from_slice(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+                    b.code.extend_from_slice(&[0x0F, 0x84]);       // je deopt
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 b.code.extend_from_slice(&[0x48, 0x99]);       // cqo
                 b.code.extend_from_slice(&[0x48, 0xF7, 0xF9]); // idiv rcx
                 if matches!(op, Op::Rem(..)) {
                     b.code.extend_from_slice(&[0x48, 0x89, 0xD0]); // mov rax, rdx
                     b.code.extend_from_slice(&[0x4C, 0x21, 0xD0]); // and rax, r10
                     b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]); // or  rax, r11
+                } else if proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x4C, 0x21, 0xD0]); // and rax, r10
+                    b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]); // or  rax, r11
                 } else {
-                    // Handles -2^47 / -1 = +2^47 cleanly via i48 range check
                     emit_box_i48_rax(&mut b.code, &mut deopt_patches);
                 }
                 emit_store_rax(&mut b.code, dst);

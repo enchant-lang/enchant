@@ -1118,6 +1118,7 @@ fn try_run_embedded_standalone(raw_args: &[String]) {
             std::process::exit(1);
         }
     };
+    let _ = ec_vm::pre_jit_loaded_world(&mut rt);
     let entry_fn = match rt.resolve_symbol(value::intern_atom(entry_sym)) {
         Some(v) => v,
         None => {
