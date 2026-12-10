@@ -145,7 +145,7 @@ class EnchantGlView(context: Context) : FrameLayout(context) {
             val gy = i / cols
             val advPx = paint.measureText(s)
             if (i > 0) advs.append(',')
-            advs.append(String.format(java.util.Locale.US, "%.4f", (advPx / ch.toFloat()).coerceIn(0.18f, 1.1f)))
+            advs.append(String.format(java.util.Locale.US, "%.4f", (advPx / 46f).coerceIn(0.22f, 1.15f)))
             canvas.drawText(s, gx * cw + 3f, gy * ch + baselineOff, paint)
         }
         val buf = java.nio.ByteBuffer.allocate(w * h)

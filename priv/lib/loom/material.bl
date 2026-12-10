@@ -8,12 +8,12 @@
 
 (def materials
   "Named optical material presets consumed by `loom.gl` -> `gl_ec.rs`."
-  {:frosted-glass {:glass 0.88 :specular 0.28 :blur 2.6 :border_width 1.0 :corner_radius 22.0}
-   :liquid-aero   {:glass 0.96 :specular 0.44 :blur 3.2 :border_width 1.2 :corner_radius 26.0}
-   :tactile-paper {:glass 0.00 :specular 0.08 :blur 0.0 :border_width 1.0 :corner_radius 16.0}
-   :braun-matte   {:glass 0.00 :specular 0.12 :blur 0.0 :border_width 1.0 :corner_radius 12.0}
-   :obsidian-veil {:glass 0.92 :specular 0.20 :blur 3.4 :border_width 1.0 :corner_radius 28.0}
-   :pill-glass    {:glass 0.82 :specular 0.34 :blur 2.2 :border_width 1.0 :corner_radius 999.0}})
+  {:frosted-glass {:glass 0.86 :specular 0.24 :blur 2.8 :border_width 0.5 :corner_radius 22.0}
+   :liquid-aero   {:glass 0.94 :specular 0.36 :blur 3.2 :border_width 0.6 :corner_radius 24.0}
+   :tactile-paper {:glass 0.00 :specular 0.06 :blur 0.0 :border_width 0.5 :corner_radius 16.0}
+   :braun-matte   {:glass 0.00 :specular 0.10 :blur 0.0 :border_width 0.5 :corner_radius 12.0}
+   :obsidian-veil {:glass 0.90 :specular 0.18 :blur 3.4 :border_width 0.5 :corner_radius 26.0}
+   :pill-glass    {:glass 0.84 :specular 0.28 :blur 2.4 :border_width 0.5 :corner_radius 999.0}})
 
 (defn resolve-material
   "Resolve a material keyword or map into optical surface parameters, or `nil`."

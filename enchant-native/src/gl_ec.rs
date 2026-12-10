@@ -485,22 +485,25 @@ const RRECT_VS: &str = "\
 in vec2 a_pos;
 uniform vec4 u_rect;
 uniform vec2 u_viewport;
+uniform vec4 u_style;
 out vec2 v_local;
 out vec2 v_screen_uv;
 out vec2 v_px;
 void main() {
+  float pad = (u_style.x > 6.0 && u_style.z > 0.15) ? 18.0 : 2.0;
+  vec2 expRect = u_rect.zw + vec2(pad * 2.0);
   vec2 uv01 = a_pos * 0.5 + 0.5;
-  vec2 px = u_rect.xy + uv01 * u_rect.zw;
+  vec2 px = (u_rect.xy - vec2(pad)) + uv01 * expRect;
   vec2 ndc = vec2((px.x / u_viewport.x) * 2.0 - 1.0,
                   1.0 - (px.y / u_viewport.y) * 2.0);
   gl_Position = vec4(ndc, 0.0, 1.0);
-  v_local = (uv01 - 0.5) * u_rect.zw;
+  v_local = px - (u_rect.xy + u_rect.zw * 0.5);
   v_screen_uv = vec2(px.x / u_viewport.x, 1.0 - (px.y / u_viewport.y));
   v_px = px;
 }\0";
 
-/// SDF Rounded-Rect Uber-Shader with Dual-Kawase Frosted Glass, CARI Specular Rim,
-/// and Live Interactive Fingertip Touch Glow (`u_touch`).
+/// SDF Rounded-Rect Uber-Shader with Dual-Kawase Frosted Glass, Soft Ambient Elevation Shadow,
+/// Silky CARI Top-Rim Catchlight, Crisp Retina Hairline Borders, and Live Touch Glow.
 const RRECT_FS: &str = "\
 #version 300 es
 precision highp float;
@@ -528,35 +531,49 @@ void main() {
   float spec = u_style.w;
 
   float d = sdRoundedBox(v_local, halfSize, r);
-  float aa = 1.0;
+  float aa = 0.85;
   float alphaMask = 1.0 - smoothstep(-aa, aa, d);
-  if (alphaMask <= 0.002) discard;
+
+  // Soft ambient elevation shadow behind elevated glass cards & pills
+  float shadowA = 0.0;
+  if (r > 6.0 && glass > 0.15 && d > -1.0) {
+    float ds = sdRoundedBox(v_local - vec2(0.0, 5.0), halfSize - vec2(1.0), r);
+    shadowA = exp(-max(ds, 0.0) * 0.14) * 0.28 * (1.0 - alphaMask);
+  }
+  if (alphaMask <= 0.002 && shadowA <= 0.002) discard;
 
   vec3 blurred = texture(u_blur_tex, clamp(v_screen_uv, 0.002, 0.998)).rgb;
-  vec3 fillRgb = mix(u_bg.rgb, mix(blurred, u_bg.rgb, u_bg.a), glass);
-  float fillA = mix(u_bg.a, max(u_bg.a, 0.90), glass);
+  // Blend frosted backdrop with tinted glass surface
+  vec3 fillRgb = mix(u_bg.rgb, mix(blurred * 1.06, u_bg.rgb, clamp(u_bg.a * 0.88, 0.0, 1.0)), glass);
+  float fillA = mix(u_bg.a, max(u_bg.a, 0.92), glass);
 
-  // CARI Frutiger Aero top-edge specular glass sheen
+  // Subtle vertical luminous depth + silky top-rim catchlight (no harsh white bar)
   float topY = clamp(1.0 - (v_local.y + halfSize.y) / max(1.0, u_rect.w), 0.0, 1.0);
-  fillRgb += vec3(pow(topY, 6.0) * spec * 0.34);
+  fillRgb += vec3(pow(topY, 10.0) * spec * 0.14 + topY * spec * 0.03);
 
   // Live fingertip specular bloom when touching near/inside this glass surface
   if (u_touch.z > 0.01) {
     float dist = length(v_px - u_touch.xy) / max(120.0, min(u_rect.z, u_rect.w) * 1.4);
-    float touchGlow = exp(-dist * dist * 2.2) * u_touch.z * 0.20;
+    float touchGlow = exp(-dist * dist * 2.2) * u_touch.z * 0.18;
     fillRgb += vec3(touchGlow);
   }
 
   vec3 outRgb = fillRgb;
   float outA = fillA;
   if (bw > 0.0 && u_border.a > 0.001) {
-    float borderMask = smoothstep(-bw - aa, -bw + aa, d) * alphaMask;
-    float topBoost = 1.0 + pow(topY, 3.0) * spec * 0.9;
+    float effBw = max(bw, 1.0);
+    float borderMask = smoothstep(-effBw - aa, -effBw + aa, d) * alphaMask;
+    // Delicate top-edge specular rim highlight along the border itself
+    float topBoost = 1.0 + pow(topY, 4.0) * spec * 1.1;
     vec3 bCol = min(u_border.rgb * topBoost, vec3(1.0));
     outRgb = mix(outRgb, bCol, borderMask * u_border.a);
     outA = max(outA, borderMask * u_border.a);
   }
-  fragColor = vec4(outRgb, outA * alphaMask);
+
+  // Composite card over soft ambient drop shadow
+  float finalA = outA * alphaMask + shadowA * (1.0 - outA * alphaMask);
+  vec3 finalRgb = (finalA > 0.001) ? (outRgb * (outA * alphaMask) / finalA) : vec3(0.0);
+  fragColor = vec4(finalRgb, finalA);
 }\0";
 
 const TEXT_VS: &str = "\
@@ -1242,13 +1259,23 @@ pub fn eval_gl_prim(name: &str, args: &[Value]) -> Option<Result<Value, String>>
         "ec.gl/measure-text" => {
             if args.len() < 2 { return Some(Err("ec.gl/measure-text expects (text size)".into())); }
             let s = args[0].as_str_owned().unwrap_or_default();
-            let sz = val_f32(Some(&args[1]), 15.0) * 1.18;
+            let sz = val_f32(Some(&args[1]), 15.0);
             let st = state().lock().unwrap();
             let mut w = 0.0f32;
             for ch in s.chars() {
                 let code = ch as u32;
-                let idx = if (32..=127).contains(&code) { (code - 32) as usize } else { 0 };
-                w += sz * st.atlas.advances[idx];
+                let adv = if (32..=127).contains(&code) {
+                    st.atlas.advances[(code - 32) as usize] * 1.05
+                } else if code >= 0x1F000 {
+                    1.15
+                } else if ch == '·' || ch == '›' || ch == '‹' {
+                    0.38
+                } else if ch == '…' {
+                    0.88
+                } else {
+                    0.82
+                };
+                w += sz * adv;
             }
             Some(Ok(Value::float(w as f64)))
         }

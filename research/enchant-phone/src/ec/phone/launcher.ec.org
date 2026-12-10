@@ -104,9 +104,9 @@
       (when (nil? (:sheet st))
         (ui/column {:fill-width true
                     :fill-height true
-                    :padding-left 26 :padding-right 26
-                    :padding-top 52 :padding-bottom 48
-                    :gap 16}
+                    :padding-left 22 :padding-right 22
+                    :padding-top 56 :padding-bottom 58
+                    :gap 14}
           (parts/editorial-header pal
                                   (:clock st)
                                   (:battery st)
