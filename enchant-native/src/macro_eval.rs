@@ -5410,17 +5410,7 @@ impl EvalRuntime {
                     (&args[0], &args[1], init_v, &args[2])
                 };
                 let step_fn = self.apply_value(xform, &[rf.clone()])?;
-                let xs = self.seq_to_vec_forced(coll)?;
-                let mut acc = init;
-                for x in xs {
-                    acc = self.apply_value(&step_fn, &[acc, x])?;
-                    if let Some(h) = acc.as_heap() {
-                        if let HeapPayload::Reduced(inner) = &h.payload {
-                            acc = inner.clone();
-                            break;
-                        }
-                    }
-                }
+                let acc = self.call_builtin("reduce", &[step_fn.clone(), init, coll.clone()])?;
                 self.apply_value(&step_fn, &[acc])
             }
             "into" => {
