@@ -1859,6 +1859,79 @@ fn try_inline_leaf_calls(rt: &mut EvalRuntime, ch: &ArityChunk) -> Option<(Arity
 
 #[inline]
 #[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+fn try_hot_jit_call_borrowed(
+    rt: &mut EvalRuntime,
+    fid: usize,
+    arg_start: usize,
+    argc: usize,
+) -> Option<Value> {
+    use std::sync::atomic::Ordering;
+    if argc > 8 {
+        return None;
+    }
+    let (callee_bc, vm_regs) = rt.peek_bc_and_regs(fid)?;
+    let callee_ai = callee_bc.select_index(argc)?;
+    let ch = &callee_bc.arities[callee_ai];
+    if ch.is_variadic {
+        return None;
+    }
+    let slot = &ch.jit_slot;
+    if slot.state.load(Ordering::Acquire) != 1 {
+        return None;
+    }
+    let Some(Some(ref jit)) = slot.compiled.get() else {
+        return None;
+    };
+    let mut raw_args = [0i64; 8];
+    let args = &vm_regs[arg_start..arg_start + argc];
+    if jit.is_value_mode {
+        for (i, v) in args.iter().enumerate() {
+            raw_args[i] = v.raw_bits() as i64;
+        }
+    } else {
+        for (i, v) in args.iter().enumerate() {
+            if let Some(n) = v.as_int() {
+                raw_args[i] = n;
+            } else {
+                return None;
+            }
+        }
+    }
+    let mut deopt_flag = 0u64;
+    let epoch_ptr = crate::macro_eval::REDEF_EPOCH.as_ptr() as *const u64;
+    let out = (jit.fn_ptr)(raw_args.as_ptr(), &mut deopt_flag, epoch_ptr);
+    if deopt_flag == 0 {
+        crate::jit_cnp::AUTO_TIER_CALLS.fetch_add(1, Ordering::Relaxed);
+        if jit.is_value_mode {
+            let borrowed = unsafe { Value::from_raw_bits_borrowed(out as u64) };
+            return Some((*borrowed).clone());
+        }
+        return Some(if jit.returns_bool {
+            Value::bool(out != 0)
+        } else {
+            Value::int(out)
+        });
+    }
+    crate::jit_cnp::AUTO_TIER_DEOPTS.fetch_add(1, Ordering::Relaxed);
+    if slot.deopts.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
+        slot.state.store(2, Ordering::Release);
+    }
+    None
+}
+
+#[inline]
+#[cfg(not(all(not(target_arch = "wasm32"), target_arch = "x86_64")))]
+fn try_hot_jit_call_borrowed(
+    _rt: &mut EvalRuntime,
+    _fid: usize,
+    _arg_start: usize,
+    _argc: usize,
+) -> Option<Value> {
+    None
+}
+
+#[inline]
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
 fn try_auto_tier_call_inner(
     rt: &mut EvalRuntime,
     ch: &ArityChunk,
@@ -3079,6 +3152,12 @@ fn exec_bc_loop(
             Op::CallUserFn(fid, dst, base, argc) => {
                 let arg_start = bp + base as usize;
                 let argc_u = argc as usize;
+                // Zero-Arc-clone, zero-Vec-alloc fast path for already-tiered x86-64 JIT callees!
+                if let Some(val) = try_hot_jit_call_borrowed(rt, fid as usize, arg_start, argc_u) {
+                    rt.vm_regs[bp + dst as usize] = val;
+                    pc += 1;
+                    continue;
+                }
                 let callee_bc_opt = rt
                     .get_bc_fn_cached(fid as usize)
                     .or_else(|| rt.maybe_promote_bc_fn(fid as usize));
