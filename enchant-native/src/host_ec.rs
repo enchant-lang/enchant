@@ -4713,12 +4713,7 @@ pub fn dispatch_ec_native(
         }
         "ec.fs/ls" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
-            let mut names: Vec<String> = fs::read_dir(&p)
-                .map_err(|e| format!("ec.fs/ls({}): {}", p, e))?
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
+            let names = fast_ls_names(&p).map_err(|e| format!("ec.fs/ls({}): {}", p, e))?;
             Value::vec(names.into_iter().map(|s| Value::string(&s)).collect())
         }
         "ec.fs/ls-stat" => {
@@ -7684,6 +7679,284 @@ fn raw_ls_entry_to_value(
     )
 }
 
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod linux_dir_fast {
+    use super::RawLsEntry;
+    use std::ffi::{c_char, c_int, c_long, c_void};
+    use std::os::unix::io::RawFd;
+
+    #[cfg(target_arch = "x86_64")]
+    const SYS_GETDENTS64: c_long = 217;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_READLINKAT: c_long = 267;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_STATX: c_long = 332;
+
+    #[cfg(target_arch = "aarch64")]
+    const SYS_GETDENTS64: c_long = 61;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_READLINKAT: c_long = 78;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_STATX: c_long = 291;
+
+    const AT_SYMLINK_NOFOLLOW: c_int = 0x100;
+    const STATX_BASIC_STATS: u32 = 0x7ff;
+    const S_IFMT: u16 = 0xf000;
+    const S_IFDIR: u16 = 0x4000;
+    const S_IFREG: u16 = 0x8000;
+    const S_IFLNK: u16 = 0xa000;
+    pub(super) const ENOSYS: i32 = 38;
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Default)]
+    pub(super) struct StatxTimestamp {
+        tv_sec: i64,
+        tv_nsec: u32,
+        __reserved: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub(super) struct Statx {
+        stx_mask: u32,
+        stx_blksize: u32,
+        stx_attributes: u64,
+        stx_nlink: u32,
+        pub(super) stx_uid: u32,
+        pub(super) stx_gid: u32,
+        pub(super) stx_mode: u16,
+        __spare0: [u16; 1],
+        stx_ino: u64,
+        pub(super) stx_size: u64,
+        stx_blocks: u64,
+        stx_attributes_mask: u64,
+        stx_atime: StatxTimestamp,
+        stx_btime: StatxTimestamp,
+        pub(super) stx_ctime: StatxTimestamp,
+        pub(super) stx_mtime: StatxTimestamp,
+        stx_rdev_major: u32,
+        stx_rdev_minor: u32,
+        stx_dev_major: u32,
+        stx_dev_minor: u32,
+        stx_mnt_id: u64,
+        stx_dio_mem_align: u32,
+        stx_dio_offset_align: u32,
+        __spare3: [u64; 12],
+    }
+
+    extern "C" {
+        fn syscall(num: c_long, ...) -> c_long;
+    }
+
+    #[inline]
+    fn with_cstr<R>(name: &str, f: impl FnOnce(*const c_char) -> R) -> Option<R> {
+        let bytes = name.as_bytes();
+        if bytes.contains(&0) {
+            return None;
+        }
+        if bytes.len() < 256 {
+            let mut stack = [0u8; 256];
+            stack[..bytes.len()].copy_from_slice(bytes);
+            stack[bytes.len()] = 0;
+            Some(f(stack.as_ptr() as *const c_char))
+        } else {
+            let mut heap = Vec::with_capacity(bytes.len() + 1);
+            heap.extend_from_slice(bytes);
+            heap.push(0);
+            Some(f(heap.as_ptr() as *const c_char))
+        }
+    }
+
+    pub(super) fn read_dir_names_fd(dir_fd: RawFd, all: bool) -> std::io::Result<Vec<String>> {
+        let mut names: Vec<String> = Vec::new();
+        let mut buf = vec![0u8; 32 * 1024];
+        loop {
+            let n = unsafe {
+                syscall(
+                    SYS_GETDENTS64,
+                    dir_fd as c_long,
+                    buf.as_mut_ptr() as *mut c_void,
+                    buf.len(),
+                )
+            };
+            if n < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let n = n as usize;
+            if n == 0 {
+                break;
+            }
+            let mut pos = 0usize;
+            while pos + 19 <= n {
+                let reclen = u16::from_ne_bytes([buf[pos + 16], buf[pos + 17]]) as usize;
+                if reclen < 19 || pos + reclen > n {
+                    break;
+                }
+                let name_slice = &buf[pos + 19..pos + reclen];
+                let nul_idx = name_slice
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(name_slice.len());
+                let raw = &name_slice[..nul_idx];
+                pos += reclen;
+                if raw.is_empty() || raw == b"." || raw == b".." {
+                    continue;
+                }
+                if !all && raw[0] == b'.' {
+                    continue;
+                }
+                let s = match std::str::from_utf8(raw) {
+                    Ok(valid) => valid.to_owned(),
+                    Err(_) => String::from_utf8_lossy(raw).into_owned(),
+                };
+                names.push(s);
+            }
+        }
+        Ok(names)
+    }
+
+    #[inline]
+    fn statx_at(dir_fd: RawFd, name: &str, follow: bool) -> Result<Statx, i32> {
+        let flags = if follow { 0 } else { AT_SYMLINK_NOFOLLOW };
+        let mut stx = std::mem::MaybeUninit::<Statx>::zeroed();
+        let rc = with_cstr(name, |c_name| unsafe {
+            syscall(
+                SYS_STATX,
+                dir_fd as c_long,
+                c_name,
+                flags as c_long,
+                STATX_BASIC_STATS as c_long,
+                stx.as_mut_ptr(),
+            )
+        })
+        .ok_or(22)?; // EINVAL
+        if rc == 0 {
+            Ok(unsafe { stx.assume_init() })
+        } else {
+            Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(2))
+        }
+    }
+
+    fn readlink_at(dir_fd: RawFd, name: &str) -> Option<String> {
+        with_cstr(name, |c_name| {
+            let mut stack = [0u8; 512];
+            let n = unsafe {
+                syscall(
+                    SYS_READLINKAT,
+                    dir_fd as c_long,
+                    c_name,
+                    stack.as_mut_ptr() as *mut c_char,
+                    stack.len(),
+                )
+            };
+            if n < 0 {
+                return None;
+            }
+            let n = n as usize;
+            if n < stack.len() {
+                return Some(match std::str::from_utf8(&stack[..n]) {
+                    Ok(valid) => valid.to_owned(),
+                    Err(_) => String::from_utf8_lossy(&stack[..n]).into_owned(),
+                });
+            }
+            // Fallback for symlinks >= 512 bytes
+            let mut cap = 4096usize;
+            loop {
+                let mut heap = vec![0u8; cap];
+                let m = unsafe {
+                    syscall(
+                        SYS_READLINKAT,
+                        dir_fd as c_long,
+                        c_name,
+                        heap.as_mut_ptr() as *mut c_char,
+                        heap.len(),
+                    )
+                };
+                if m < 0 {
+                    return None;
+                }
+                let m = m as usize;
+                if m < cap || cap >= 65536 {
+                    heap.truncate(m);
+                    return Some(match String::from_utf8(heap) {
+                        Ok(s) => s,
+                        Err(e) => String::from_utf8_lossy(&e.into_bytes()).into_owned(),
+                    });
+                }
+                cap *= 2;
+            }
+        })?
+    }
+
+    pub(super) fn stat_single_ls_entry_fd(
+        dir_fd: RawFd,
+        name: String,
+        follow: bool,
+        read_links: bool,
+        check_links: bool,
+    ) -> Result<Option<RawLsEntry>, i32> {
+        let stx = match statx_at(dir_fd, &name, follow) {
+            Ok(s) => s,
+            Err(e) if e == ENOSYS => return Err(ENOSYS),
+            Err(_) => return Ok(None),
+        };
+        let fmt = stx.stx_mode & S_IFMT;
+        let is_symlink = fmt == S_IFLNK;
+        let ftype_idx = match fmt {
+            S_IFDIR => 0,
+            S_IFLNK => 1,
+            S_IFREG => 2,
+            _ => 3,
+        };
+        let link_target = if is_symlink && read_links {
+            readlink_at(dir_fd, &name)
+        } else {
+            None
+        };
+        let (broken_link, link_is_dir) = if is_symlink && check_links {
+            match statx_at(dir_fd, &name, true) {
+                Ok(tm) => (false, (tm.stx_mode & S_IFMT) == S_IFDIR),
+                Err(_) => (true, false),
+            }
+        } else {
+            (false, false)
+        };
+        Ok(Some(RawLsEntry {
+            name,
+            size: stx.stx_size as i64,
+            ftype_idx,
+            mode: stx.stx_mode as i64,
+            mtime: stx.stx_mtime.tv_sec,
+            ctime: stx.stx_ctime.tv_sec,
+            uid: stx.stx_uid as i64,
+            gid: stx.stx_gid as i64,
+            link_target,
+            broken_link,
+            link_is_dir,
+        }))
+    }
+}
+
+fn fast_ls_names(dir: &str) -> std::io::Result<Vec<String>> {
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        use std::os::unix::io::AsRawFd;
+        let dir_file = fs::File::open(dir)?;
+        let mut names = linux_dir_fast::read_dir_names_fd(dir_file.as_raw_fd(), true)?;
+        names.sort_unstable();
+        return Ok(names);
+    }
+    #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    {
+        let mut names: Vec<String> = fs::read_dir(dir)?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort_unstable();
+        Ok(names)
+    }
+}
+
 fn fs_ls_stat(
     dir: &str,
     follow: bool,
@@ -7693,75 +7966,196 @@ fn fs_ls_stat(
     include_dots: bool,
     resolve_names: bool,
 ) -> Value {
-    let rd = match fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
-    };
-    let mut names: Vec<String> = Vec::new();
-    for entry in rd.flatten() {
-        let nm = entry.file_name().to_string_lossy().into_owned();
-        if !all && nm.starts_with('.') {
-            continue;
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        use std::os::unix::io::AsRawFd;
+        let dir_file = match fs::File::open(dir) {
+            Ok(f) => f,
+            Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+        };
+        let dir_fd = dir_file.as_raw_fd();
+        let mut names = match linux_dir_fast::read_dir_names_fd(dir_fd, all) {
+            Ok(n) => n,
+            Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+        };
+        names.sort_unstable();
+        if include_dots {
+            let mut with_dots = Vec::with_capacity(names.len() + 2);
+            with_dots.push(".".to_string());
+            with_dots.push("..".to_string());
+            with_dots.extend(names);
+            names = with_dots;
         }
-        names.push(nm);
-    }
-    names.sort();
-    if include_dots {
-        let mut with_dots = Vec::with_capacity(names.len() + 2);
-        with_dots.push(".".to_string());
-        with_dots.push("..".to_string());
-        with_dots.extend(names);
-        names = with_dots;
-    }
-
-    let base = Path::new(dir);
-    let raw_entries: Vec<RawLsEntry> = if names.len() >= 512 {
-        let n_threads = std::thread::available_parallelism()
-            .map(|n| n.get().min(4))
-            .unwrap_or(2)
-            .max(1);
-        let chunk_size = (names.len() + n_threads - 1) / n_threads;
-        let mut out = Vec::with_capacity(names.len());
-        std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(n_threads);
-            for chunk in names.chunks(chunk_size) {
-                handles.push(s.spawn(move || {
-                    let mut part = Vec::with_capacity(chunk.len());
-                    for nm in chunk {
-                        if let Some(e) =
-                            stat_single_ls_entry(base, nm.clone(), follow, read_links, check_links)
-                        {
-                            part.push(e);
+        let base = Path::new(dir);
+        let raw_entries: Vec<RawLsEntry> = if names.len() >= 512 {
+            let n_threads = std::thread::available_parallelism()
+                .map(|n| n.get().min(4))
+                .unwrap_or(2)
+                .max(1);
+            let chunk_size = (names.len() + n_threads - 1) / n_threads;
+            let mut out = Vec::with_capacity(names.len());
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(n_threads);
+                for chunk in names.chunks_mut(chunk_size) {
+                    handles.push(s.spawn(move || {
+                        let mut part = Vec::with_capacity(chunk.len());
+                        let mut use_fallback = false;
+                        for nm_slot in chunk.iter_mut() {
+                            let nm = std::mem::take(nm_slot);
+                            if use_fallback {
+                                if let Some(e) =
+                                    stat_single_ls_entry(base, nm, follow, read_links, check_links)
+                                {
+                                    part.push(e);
+                                }
+                                continue;
+                            }
+                            match linux_dir_fast::stat_single_ls_entry_fd(
+                                dir_fd,
+                                nm,
+                                follow,
+                                read_links,
+                                check_links,
+                            ) {
+                                Ok(Some(e)) => part.push(e),
+                                Ok(None) => {}
+                                Err(linux_dir_fast::ENOSYS) => {
+                                    // Re-stat via portable fallback
+                                    use_fallback = true;
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        part
+                    }));
+                }
+                for h in handles {
+                    if let Ok(part) = h.join() {
+                        out.extend(part);
+                    }
+                }
+            });
+            out
+        } else {
+            let mut out = Vec::with_capacity(names.len());
+            let mut use_fallback = false;
+            for nm in names {
+                if use_fallback {
+                    if let Some(e) = stat_single_ls_entry(base, nm, follow, read_links, check_links)
+                    {
+                        out.push(e);
+                    }
+                    continue;
+                }
+                let nm_backup = if out.is_empty() { Some(nm.clone()) } else { None };
+                match linux_dir_fast::stat_single_ls_entry_fd(
+                    dir_fd,
+                    nm,
+                    follow,
+                    read_links,
+                    check_links,
+                ) {
+                    Ok(Some(e)) => out.push(e),
+                    Ok(None) => {}
+                    Err(linux_dir_fast::ENOSYS) => {
+                        use_fallback = true;
+                        if let Some(b_nm) = nm_backup {
+                            if let Some(e) =
+                                stat_single_ls_entry(base, b_nm, follow, read_links, check_links)
+                            {
+                                out.push(e);
+                            }
                         }
                     }
-                    part
-                }));
-            }
-            for h in handles {
-                if let Ok(part) = h.join() {
-                    out.extend(part);
+                    Err(_) => {}
                 }
             }
-        });
-        out
-    } else {
-        let mut out = Vec::with_capacity(names.len());
-        for nm in names {
-            if let Some(e) = stat_single_ls_entry(base, nm, follow, read_links, check_links) {
-                out.push(e);
-            }
-        }
-        out
-    };
+            out
+        };
+        drop(dir_file);
+        let cache = ls_stat_shape_cache();
+        let mut uid_cache: std::collections::HashMap<u32, Value> = std::collections::HashMap::new();
+        let mut gid_cache: std::collections::HashMap<u32, Value> = std::collections::HashMap::new();
+        let vals: Vec<Value> = raw_entries
+            .into_iter()
+            .map(|e| raw_ls_entry_to_value(e, cache, resolve_names, &mut uid_cache, &mut gid_cache))
+            .collect();
+        return Value::vec(vec![Value::keyword("ok"), Value::vec(vals)]);
+    }
 
-    let cache = ls_stat_shape_cache();
-    let mut uid_cache: std::collections::HashMap<u32, Value> = std::collections::HashMap::new();
-    let mut gid_cache: std::collections::HashMap<u32, Value> = std::collections::HashMap::new();
-    let vals: Vec<Value> = raw_entries
-        .into_iter()
-        .map(|e| raw_ls_entry_to_value(e, cache, resolve_names, &mut uid_cache, &mut gid_cache))
-        .collect();
-    Value::vec(vec![Value::keyword("ok"), Value::vec(vals)])
+    #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    {
+        let rd = match fs::read_dir(dir) {
+            Ok(r) => r,
+            Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+        };
+        let mut names: Vec<String> = Vec::new();
+        for entry in rd.flatten() {
+            let nm = entry.file_name().to_string_lossy().into_owned();
+            if !all && nm.starts_with('.') {
+                continue;
+            }
+            names.push(nm);
+        }
+        names.sort_unstable();
+        if include_dots {
+            let mut with_dots = Vec::with_capacity(names.len() + 2);
+            with_dots.push(".".to_string());
+            with_dots.push("..".to_string());
+            with_dots.extend(names);
+            names = with_dots;
+        }
+
+        let base = Path::new(dir);
+        let raw_entries: Vec<RawLsEntry> = if names.len() >= 512 {
+            let n_threads = std::thread::available_parallelism()
+                .map(|n| n.get().min(4))
+                .unwrap_or(2)
+                .max(1);
+            let chunk_size = (names.len() + n_threads - 1) / n_threads;
+            let mut out = Vec::with_capacity(names.len());
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(n_threads);
+                for chunk in names.chunks_mut(chunk_size) {
+                    handles.push(s.spawn(move || {
+                        let mut part = Vec::with_capacity(chunk.len());
+                        for nm_slot in chunk.iter_mut() {
+                            let nm = std::mem::take(nm_slot);
+                            if let Some(e) =
+                                stat_single_ls_entry(base, nm, follow, read_links, check_links)
+                            {
+                                part.push(e);
+                            }
+                        }
+                        part
+                    }));
+                }
+                for h in handles {
+                    if let Ok(part) = h.join() {
+                        out.extend(part);
+                    }
+                }
+            });
+            out
+        } else {
+            let mut out = Vec::with_capacity(names.len());
+            for nm in names {
+                if let Some(e) = stat_single_ls_entry(base, nm, follow, read_links, check_links) {
+                    out.push(e);
+                }
+            }
+            out
+        };
+
+        let cache = ls_stat_shape_cache();
+        let mut uid_cache: std::collections::HashMap<u32, Value> = std::collections::HashMap::new();
+        let mut gid_cache: std::collections::HashMap<u32, Value> = std::collections::HashMap::new();
+        let vals: Vec<Value> = raw_entries
+            .into_iter()
+            .map(|e| raw_ls_entry_to_value(e, cache, resolve_names, &mut uid_cache, &mut gid_cache))
+            .collect();
+        Value::vec(vec![Value::keyword("ok"), Value::vec(vals)])
+    }
 }
 
 #[inline]
@@ -8022,5 +8416,124 @@ mod byte_buf_tests {
         assert_eq!(frozen, b"hi enchant world");
         // Linear consumption: second freeze must fail
         assert!(tl_buf_take(id).is_err());
+    }
+
+    fn as_vec_slice(v: &Value) -> &[Value] {
+        match &v.as_heap().expect("heap vec").payload {
+            HeapPayload::Vec(xs) => xs,
+            _ => panic!("expected Vec"),
+        }
+    }
+
+    #[test]
+    fn fast_ls_and_ls_stat_match_std_metadata_across_types_symlinks_and_errors() {
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().join(format!("ec_fstatat_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("subdir")).unwrap();
+        fs::write(tmp.join("alpha.txt"), b"hello world").unwrap();
+        fs::write(tmp.join(".hidden"), b"secret").unwrap();
+        let long_name = "l".repeat(200) + ".txt";
+        fs::write(tmp.join(&long_name), b"long").unwrap();
+        symlink("alpha.txt", tmp.join("link_file")).unwrap();
+        symlink("subdir", tmp.join("link_dir")).unwrap();
+        symlink("nonexistent_target", tmp.join("link_broken")).unwrap();
+
+        let dir_str = tmp.to_string_lossy().to_string();
+
+        // 1. fast_ls_names: sorted, includes dotfiles, excludes "." and ".."
+        let ls_names = fast_ls_names(&dir_str).unwrap();
+        let mut expected_names = vec![
+            ".hidden".to_string(),
+            "alpha.txt".to_string(),
+            long_name.clone(),
+            "link_broken".to_string(),
+            "link_dir".to_string(),
+            "link_file".to_string(),
+            "subdir".to_string(),
+        ];
+        expected_names.sort();
+        assert_eq!(ls_names, expected_names);
+
+        // Error on non-existent path and on regular file (ENOTDIR)
+        assert!(fast_ls_names(&format!("{}/does_not_exist", dir_str)).is_err());
+        assert!(fast_ls_names(&tmp.join("alpha.txt").to_string_lossy()).is_err());
+
+        // 2. fs_ls_stat with all=true, include_dots=true, read_links=true, check_links=true
+        let res = fs_ls_stat(&dir_str, false, true, true, true, true);
+        let top = as_vec_slice(&res);
+        assert_eq!(top[0], Value::keyword("ok"));
+        let items = as_vec_slice(&top[1]);
+        assert_eq!(items.len(), expected_names.len() + 2);
+        assert_eq!(items[0].map_get(&Value::keyword("name")).as_str_owned().as_deref(), Some("."));
+        assert_eq!(items[1].map_get(&Value::keyword("name")).as_str_owned().as_deref(), Some(".."));
+
+        for item in &items[2..] {
+            let nm = item.map_get(&Value::keyword("name")).as_str_owned().unwrap();
+            let std_meta = fs::symlink_metadata(tmp.join(&nm)).unwrap();
+            assert_eq!(item.map_get(&Value::keyword("size")).as_int(), Some(std_meta.len() as i64), "size mismatch for {}", nm);
+            assert_eq!(item.map_get(&Value::keyword("mode")).as_int(), Some(std_meta.mode() as i64), "mode mismatch for {}", nm);
+            assert_eq!(item.map_get(&Value::keyword("mtime")).as_int(), Some(std_meta.mtime()), "mtime mismatch for {}", nm);
+            assert_eq!(item.map_get(&Value::keyword("ctime")).as_int(), Some(std_meta.ctime()), "ctime mismatch for {}", nm);
+            assert_eq!(item.map_get(&Value::keyword("uid")).as_int(), Some(std_meta.uid() as i64), "uid mismatch for {}", nm);
+            assert_eq!(item.map_get(&Value::keyword("gid")).as_int(), Some(std_meta.gid() as i64), "gid mismatch for {}", nm);
+            if nm == "link_file" {
+                assert_eq!(item.map_get(&Value::keyword("type")), Value::keyword("symlink"));
+                assert_eq!(item.map_get(&Value::keyword("link-target")).as_str_owned().as_deref(), Some("alpha.txt"));
+                assert_eq!(item.map_get(&Value::keyword("broken-link")), Value::bool(false));
+                assert_eq!(item.map_get(&Value::keyword("link-is-dir")), Value::bool(false));
+            } else if nm == "link_dir" {
+                assert_eq!(item.map_get(&Value::keyword("type")), Value::keyword("symlink"));
+                assert_eq!(item.map_get(&Value::keyword("link-target")).as_str_owned().as_deref(), Some("subdir"));
+                assert_eq!(item.map_get(&Value::keyword("broken-link")), Value::bool(false));
+                assert_eq!(item.map_get(&Value::keyword("link-is-dir")), Value::bool(true));
+            } else if nm == "link_broken" {
+                assert_eq!(item.map_get(&Value::keyword("type")), Value::keyword("symlink"));
+                assert_eq!(item.map_get(&Value::keyword("link-target")).as_str_owned().as_deref(), Some("nonexistent_target"));
+                assert_eq!(item.map_get(&Value::keyword("broken-link")), Value::bool(true));
+                assert_eq!(item.map_get(&Value::keyword("link-is-dir")), Value::bool(false));
+            }
+        }
+
+        // 3. follow=true dereferences link_file -> regular (size 11) and link_dir -> directory, skips broken link
+        let follow_res = fs_ls_stat(&dir_str, true, false, false, false, false);
+        let f_items = as_vec_slice(&as_vec_slice(&follow_res)[1]);
+        let f_map: std::collections::HashMap<String, &Value> = f_items
+            .iter()
+            .map(|v| (v.map_get(&Value::keyword("name")).as_str_owned().unwrap(), v))
+            .collect();
+        assert!(!f_map.contains_key(".hidden"));
+        assert!(!f_map.contains_key("link_broken"));
+        assert_eq!(f_map["link_file"].map_get(&Value::keyword("type")), Value::keyword("regular"));
+        assert_eq!(f_map["link_file"].map_get(&Value::keyword("size")).as_int(), Some(11));
+        assert_eq!(f_map["link_dir"].map_get(&Value::keyword("type")), Value::keyword("directory"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn fs_ls_stat_parallel_dirfd_path_handles_over_512_entries() {
+        let tmp = std::env::temp_dir().join(format!("ec_fstatat_par_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        for i in 0..600usize {
+            let nm = format!("f_{:04}.txt", i);
+            fs::write(tmp.join(nm), vec![b'x'; i % 17]).unwrap();
+        }
+        let dir_str = tmp.to_string_lossy().to_string();
+        let res = fs_ls_stat(&dir_str, false, false, false, false, false);
+        let top = as_vec_slice(&res);
+        assert_eq!(top[0], Value::keyword("ok"));
+        let items = as_vec_slice(&top[1]);
+        assert_eq!(items.len(), 600);
+        for (i, item) in items.iter().enumerate() {
+            assert_eq!(
+                item.map_get(&Value::keyword("name")).as_str_owned().as_deref(),
+                Some(format!("f_{:04}.txt", i).as_str())
+            );
+            assert_eq!(item.map_get(&Value::keyword("size")).as_int(), Some((i % 17) as i64));
+            assert_eq!(item.map_get(&Value::keyword("type")), Value::keyword("regular"));
+        }
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
