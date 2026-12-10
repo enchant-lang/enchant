@@ -1919,6 +1919,50 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146097 + (doe as i64) - 719468
 }
 
+struct DateTimeShapeCache {
+    shape_id: ShapeId,
+    kw_datetime: Value,
+    kw_ok: Value,
+    kw_year: Value,
+    kw_month: Value,
+    kw_day: Value,
+    kw_hour: Value,
+    kw_minute: Value,
+    kw_second: Value,
+    kw_microsecond: Value,
+    kw_unix_s: Value,
+}
+
+fn datetime_shape_cache() -> &'static DateTimeShapeCache {
+    static CACHE: OnceLock<DateTimeShapeCache> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let keys = [
+            intern_atom("__type"),
+            intern_atom("year"),
+            intern_atom("month"),
+            intern_atom("day"),
+            intern_atom("hour"),
+            intern_atom("minute"),
+            intern_atom("second"),
+            intern_atom("microsecond"),
+            intern_atom("unix_s"),
+        ];
+        DateTimeShapeCache {
+            shape_id: register_shape(&keys),
+            kw_datetime: Value::keyword("datetime"),
+            kw_ok: Value::keyword("ok"),
+            kw_year: Value::keyword("year"),
+            kw_month: Value::keyword("month"),
+            kw_day: Value::keyword("day"),
+            kw_hour: Value::keyword("hour"),
+            kw_minute: Value::keyword("minute"),
+            kw_second: Value::keyword("second"),
+            kw_microsecond: Value::keyword("microsecond"),
+            kw_unix_s: Value::keyword("unix_s"),
+        }
+    })
+}
+
 pub fn datetime_map_from_unix(val: i64, unit: &str) -> Value {
     let (secs, micros) = match unit {
         "second" | "seconds" => (val, 0i64),
@@ -1935,32 +1979,37 @@ pub fn datetime_map_from_unix(val: i64, unit: &str) -> Value {
     let hour = rem / 3600;
     let minute = (rem % 3600) / 60;
     let second = rem % 60;
-    let mut m = Value::empty_map();
-    m = m.map_assoc(Value::keyword("__type"), Value::keyword("datetime"));
-    m = m.map_assoc(Value::keyword("year"), Value::int(year));
-    m = m.map_assoc(Value::keyword("month"), Value::int(month as i64));
-    m = m.map_assoc(Value::keyword("day"), Value::int(day as i64));
-    m = m.map_assoc(Value::keyword("hour"), Value::int(hour));
-    m = m.map_assoc(Value::keyword("minute"), Value::int(minute));
-    m = m.map_assoc(Value::keyword("second"), Value::int(second));
-    m = m.map_assoc(Value::keyword("microsecond"), Value::int(micros));
-    m = m.map_assoc(Value::keyword("unix_s"), Value::int(secs));
-    m
+    let c = datetime_shape_cache();
+    Value::shape_map(
+        c.shape_id,
+        vec![
+            c.kw_datetime.clone(),
+            Value::int(year),
+            Value::int(month as i64),
+            Value::int(day as i64),
+            Value::int(hour),
+            Value::int(minute),
+            Value::int(second),
+            Value::int(micros),
+            Value::int(secs),
+        ],
+    )
 }
 
 pub fn datetime_to_unix(dt: &Value, unit: &str) -> i64 {
-    let secs = if let Some(s) = dt.map_get(&Value::keyword("unix_s")).as_int() {
+    let c = datetime_shape_cache();
+    let secs = if let Some(s) = dt.map_get(&c.kw_unix_s).as_int() {
         s
     } else {
-        let y = dt.map_get(&Value::keyword("year")).as_int().unwrap_or(1970);
-        let mo = dt.map_get(&Value::keyword("month")).as_int().unwrap_or(1) as u32;
-        let d = dt.map_get(&Value::keyword("day")).as_int().unwrap_or(1) as u32;
-        let h = dt.map_get(&Value::keyword("hour")).as_int().unwrap_or(0);
-        let mi = dt.map_get(&Value::keyword("minute")).as_int().unwrap_or(0);
-        let s = dt.map_get(&Value::keyword("second")).as_int().unwrap_or(0);
+        let y = dt.map_get(&c.kw_year).as_int().unwrap_or(1970);
+        let mo = dt.map_get(&c.kw_month).as_int().unwrap_or(1) as u32;
+        let d = dt.map_get(&c.kw_day).as_int().unwrap_or(1) as u32;
+        let h = dt.map_get(&c.kw_hour).as_int().unwrap_or(0);
+        let mi = dt.map_get(&c.kw_minute).as_int().unwrap_or(0);
+        let s = dt.map_get(&c.kw_second).as_int().unwrap_or(0);
         days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s
     };
-    let micros = dt.map_get(&Value::keyword("microsecond")).as_int().unwrap_or(0);
+    let micros = dt.map_get(&c.kw_microsecond).as_int().unwrap_or(0);
     match unit {
         "millisecond" | "milliseconds" => secs * 1000 + micros / 1000,
         "microsecond" | "microseconds" => secs * 1_000_000 + micros,
@@ -2009,28 +2058,30 @@ pub fn parse_iso8601(s: &str) -> Result<(Value, i64), String> {
 }
 
 pub fn strftime(dt: &Value, fmt: &str) -> String {
-    let y = dt.map_get(&Value::keyword("year")).as_int().unwrap_or(1970);
-    let mo = dt.map_get(&Value::keyword("month")).as_int().unwrap_or(1);
-    let d = dt.map_get(&Value::keyword("day")).as_int().unwrap_or(1);
-    let h = dt.map_get(&Value::keyword("hour")).as_int().unwrap_or(0);
-    let mi = dt.map_get(&Value::keyword("minute")).as_int().unwrap_or(0);
-    let s = dt.map_get(&Value::keyword("second")).as_int().unwrap_or(0);
+    use std::fmt::Write as _;
+    let c = datetime_shape_cache();
+    let y = dt.map_get(&c.kw_year).as_int().unwrap_or(1970);
+    let mo = dt.map_get(&c.kw_month).as_int().unwrap_or(1);
+    let d = dt.map_get(&c.kw_day).as_int().unwrap_or(1);
+    let h = dt.map_get(&c.kw_hour).as_int().unwrap_or(0);
+    let mi = dt.map_get(&c.kw_minute).as_int().unwrap_or(0);
+    let s = dt.map_get(&c.kw_second).as_int().unwrap_or(0);
     const MON_SHORT: [&str; 12] = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
     const MON_LONG: [&str; 12] = ["January","February","March","April","May","June","July","August","September","October","November","December"];
-    let mut out = String::new();
+    let mut out = String::with_capacity(fmt.len() + 16);
     let mut chars = fmt.chars();
-    while let Some(c) = chars.next() {
-        if c == '%' {
+    while let Some(ch) = chars.next() {
+        if ch == '%' {
             match chars.next() {
-                Some('Y') => out.push_str(&format!("{:04}", y)),
-                Some('y') => out.push_str(&format!("{:02}", y.rem_euclid(100))),
-                Some('m') => out.push_str(&format!("{:02}", mo)),
-                Some('d') => out.push_str(&format!("{:02}", d)),
-                Some('H') => out.push_str(&format!("{:02}", h)),
-                Some('M') => out.push_str(&format!("{:02}", mi)),
-                Some('S') => out.push_str(&format!("{:02}", s)),
-                Some('F') => out.push_str(&format!("{:04}-{:02}-{:02}", y, mo, d)),
-                Some('T') => out.push_str(&format!("{:02}:{:02}:{:02}", h, mi, s)),
+                Some('Y') => { let _ = write!(out, "{:04}", y); }
+                Some('y') => { let _ = write!(out, "{:02}", y.rem_euclid(100)); }
+                Some('m') => { let _ = write!(out, "{:02}", mo); }
+                Some('d') => { let _ = write!(out, "{:02}", d); }
+                Some('H') => { let _ = write!(out, "{:02}", h); }
+                Some('M') => { let _ = write!(out, "{:02}", mi); }
+                Some('S') => { let _ = write!(out, "{:02}", s); }
+                Some('F') => { let _ = write!(out, "{:04}-{:02}-{:02}", y, mo, d); }
+                Some('T') => { let _ = write!(out, "{:02}:{:02}:{:02}", h, mi, s); }
                 Some('b') => out.push_str(MON_SHORT.get((mo - 1).clamp(0, 11) as usize).unwrap_or(&"Jan")),
                 Some('B') => out.push_str(MON_LONG.get((mo - 1).clamp(0, 11) as usize).unwrap_or(&"January")),
                 Some('Z') => out.push_str("UTC"),
@@ -2039,7 +2090,7 @@ pub fn strftime(dt: &Value, fmt: &str) -> String {
                 None => out.push('%'),
             }
         } else {
-            out.push(c);
+            out.push(ch);
         }
     }
     out
@@ -5411,40 +5462,32 @@ pub fn dispatch_ec_native(
 
         // ── ec.time/* ────────────────────────────────────────────────
         "ec.time/unix-now" => {
-            let unit = args
-                .first()
-                .and_then(|v| v.as_atom())
-                .map(atom_name)
-                .unwrap_or_else(|| "second".into());
-            Value::int(scale_ns(system_ns(), &unit))
+            let unit_owned = args.first().and_then(|v| v.as_atom()).map(atom_name);
+            let unit = unit_owned.as_deref().unwrap_or("second");
+            Value::int(scale_ns(system_ns(), unit))
         }
         "ec.time/monotonic" => {
-            let unit = args
-                .first()
-                .and_then(|v| v.as_atom())
-                .map(atom_name)
-                .unwrap_or_else(|| "millisecond".into());
-            Value::int(scale_ns(monotonic_ns(), &unit))
+            let unit_owned = args.first().and_then(|v| v.as_atom()).map(atom_name);
+            let unit = unit_owned.as_deref().unwrap_or("millisecond");
+            Value::int(scale_ns(monotonic_ns(), unit))
         }
         "ec.time/from-unix" => {
             let n = args[0].as_int().unwrap_or(0);
-            let unit = args
-                .get(1)
-                .and_then(|v| v.as_atom())
-                .map(atom_name)
-                .unwrap_or_else(|| "second".into());
-            Value::vec(vec![Value::keyword("ok"), datetime_map_from_unix(n, &unit)])
+            let unit_owned = args.get(1).and_then(|v| v.as_atom()).map(atom_name);
+            let unit = unit_owned.as_deref().unwrap_or("second");
+            let c = datetime_shape_cache();
+            Value::vec(vec![c.kw_ok.clone(), datetime_map_from_unix(n, unit)])
         }
         "ec.time/to-unix" => {
-            let unit = args
-                .get(1)
-                .and_then(|v| v.as_atom())
-                .map(atom_name)
-                .unwrap_or_else(|| "second".into());
-            Value::int(datetime_to_unix(&args[0], &unit))
+            let unit_owned = args.get(1).and_then(|v| v.as_atom()).map(atom_name);
+            let unit = unit_owned.as_deref().unwrap_or("second");
+            Value::int(datetime_to_unix(&args[0], unit))
         }
         "ec.time/from-iso8601" => match parse_iso8601(&value_to_string_loose(&args[0])) {
-            Ok((dt, off)) => Value::vec(vec![Value::keyword("ok"), dt, Value::int(off)]),
+            Ok((dt, off)) => {
+                let c = datetime_shape_cache();
+                Value::vec(vec![c.kw_ok.clone(), dt, Value::int(off)])
+            }
             Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e)]),
         },
         "ec.time/strftime" => {
@@ -7107,6 +7150,25 @@ mod host_perf_tests {
         write_value_bytes(&Value::string(" world from heap"), &mut out).unwrap();
         write_value_bytes(&Value::bytes(b"\xff\x00!"), &mut out).unwrap();
         assert_eq!(out, b"hi world from heap\xff\x00!");
+    }
+
+    #[test]
+    fn datetime_from_unix_uses_cached_shape_and_roundtrips() {
+        // 2024-02-29 12:34:56 UTC (leap day)
+        let ts = 1709210096i64;
+        let dt = datetime_map_from_unix(ts, "second");
+        assert_eq!(dt.map_len(), 9);
+        assert_eq!(dt.map_get(&Value::keyword("__type")), Value::keyword("datetime"));
+        assert_eq!(dt.map_get(&Value::keyword("year")).as_int(), Some(2024));
+        assert_eq!(dt.map_get(&Value::keyword("month")).as_int(), Some(2));
+        assert_eq!(dt.map_get(&Value::keyword("day")).as_int(), Some(29));
+        assert_eq!(dt.map_get(&Value::keyword("hour")).as_int(), Some(12));
+        assert_eq!(dt.map_get(&Value::keyword("minute")).as_int(), Some(34));
+        assert_eq!(dt.map_get(&Value::keyword("second")).as_int(), Some(56));
+        assert_eq!(dt.map_get(&Value::keyword("microsecond")).as_int(), Some(0));
+        assert_eq!(dt.map_get(&Value::keyword("unix_s")).as_int(), Some(ts));
+        assert_eq!(datetime_to_unix(&dt, "second"), ts);
+        assert_eq!(strftime(&dt, "%Y-%m-%d %H:%M:%S %b %Z"), "2024-02-29 12:34:56 Feb UTC");
     }
 }
 
