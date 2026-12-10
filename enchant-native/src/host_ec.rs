@@ -318,8 +318,47 @@ pub fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn iolist_size_hint(v: &Value) -> usize {
+    if v.is_nil() || v.is_empty_list() {
+        return 0;
+    }
+    if v.is_short_str() {
+        return v.short_str_bytes().1;
+    }
+    if v.as_int().is_some() {
+        return 1;
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Str { len, .. } | HeapPayload::Bytes { len, .. } => return *len as usize,
+            HeapPayload::Vec(xs) => return xs.iter().map(iolist_size_hint).sum(),
+            HeapPayload::Cons(hd, tl) => {
+                let mut total = iolist_size_hint(hd);
+                let mut cur = tl.clone();
+                while let Some(ch) = cur.as_heap() {
+                    if let HeapPayload::Cons(h2, t2) = &ch.payload {
+                        total += iolist_size_hint(h2);
+                        cur = t2.clone();
+                    } else {
+                        total += iolist_size_hint(&cur);
+                        break;
+                    }
+                }
+                return total;
+            }
+            _ => {}
+        }
+    }
+    8
+}
+
 fn flatten_iolist(v: &Value, out: &mut Vec<u8>) {
     if v.is_nil() || v.is_empty_list() {
+        return;
+    }
+    if v.is_short_str() {
+        let (buf, len) = v.short_str_bytes();
+        out.extend_from_slice(&buf[..len]);
         return;
     }
     if let Some(i) = v.as_int() {
@@ -4868,7 +4907,7 @@ pub fn dispatch_ec_native(
             Value::string(&out)
         }
         "ec.bytes/from-iolist" => {
-            let mut out = Vec::new();
+            let mut out = Vec::with_capacity(iolist_size_hint(&args[0]));
             flatten_iolist(&args[0], &mut out);
             raw_bytes_to_value(out)
         }
@@ -7472,5 +7511,24 @@ mod str_join_and_ls_stat_tests {
         assert_eq!(items[2].map_get(&Value::keyword("type")), Value::keyword("directory"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn flatten_iolist_handles_short_str_heap_str_ints_and_nested_vecs() {
+        let iolist = Value::vec(vec![
+            Value::string("hi"),
+            Value::string(" "),
+            Value::vec(vec![
+                Value::string("from heap"),
+                Value::int(b'!' as i64),
+                Value::nil(),
+            ]),
+            Value::string("\n"),
+        ]);
+        let hint = iolist_size_hint(&iolist);
+        assert_eq!(hint, 14);
+        let mut out = Vec::with_capacity(hint);
+        flatten_iolist(&iolist, &mut out);
+        assert_eq!(out, b"hi from heap!\n");
     }
 }
