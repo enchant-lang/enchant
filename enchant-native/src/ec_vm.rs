@@ -44,6 +44,13 @@ pub enum Op {
     Add(u16, u16, u16),                 // dst, lhs, rhs
     Sub(u16, u16, u16),                 // dst, lhs, rhs
     Mul(u16, u16, u16),                 // dst, lhs, rhs
+    BitAnd(u16, u16, u16),              // dst, lhs, rhs
+    BitOr(u16, u16, u16),               // dst, lhs, rhs
+    BitXor(u16, u16, u16),              // dst, lhs, rhs
+    BitShl(u16, u16, u16),              // dst, lhs, rhs
+    BitShr(u16, u16, u16),              // dst, lhs, rhs
+    Quot(u16, u16, u16),                // dst, lhs, rhs
+    Rem(u16, u16, u16),                 // dst, lhs, rhs
     Lt(u16, u16, u16),                  // dst, lhs, rhs
     Le(u16, u16, u16),                  // dst, lhs, rhs
     Gt(u16, u16, u16),                  // dst, lhs, rhs
@@ -766,8 +773,8 @@ impl<'a> BcCompiler<'a> {
                 "vec" if args.len() == 1 => return self.emit_unary(args, dst, Op::ToVec),
                 "name" if args.len() == 1 => return self.emit_unary(args, dst, Op::Name),
                 "String/length" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrLen),
-                "String/downcase" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrDowncase),
-                "String/upcase" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrUpcase),
+                "String/downcase" | "ec.str/downcase" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrDowncase),
+                "String/upcase" | "ec.str/upcase" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrUpcase),
 
                 "inc" if args.len() == 1 => return self.emit_unary(args, dst, Op::Inc),
                 "dec" if args.len() == 1 => return self.emit_unary(args, dst, Op::Dec),
@@ -950,6 +957,13 @@ impl<'a> BcCompiler<'a> {
                     }
                 }
                 "*" if args.len() == 2 => return self.emit_binary(args, dst, Op::Mul),
+                "bit-and" if args.len() == 2 => return self.emit_binary(args, dst, Op::BitAnd),
+                "bit-or" if args.len() == 2 => return self.emit_binary(args, dst, Op::BitOr),
+                "bit-xor" if args.len() == 2 => return self.emit_binary(args, dst, Op::BitXor),
+                "bit-shift-left" if args.len() == 2 => return self.emit_binary(args, dst, Op::BitShl),
+                "bit-shift-right" if args.len() == 2 => return self.emit_binary(args, dst, Op::BitShr),
+                "quot" if args.len() == 2 => return self.emit_binary(args, dst, Op::Quot),
+                "rem" if args.len() == 2 => return self.emit_binary(args, dst, Op::Rem),
                 "<" if args.len() == 2 => return self.emit_binary(args, dst, Op::Lt),
                 "<=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Le),
                 ">" if args.len() == 2 => return self.emit_binary(args, dst, Op::Gt),
@@ -991,7 +1005,7 @@ impl<'a> BcCompiler<'a> {
                 "min" if args.len() == 2 => return self.emit_binary(args, dst, Op::Min),
                 "conj" if args.len() == 2 => return self.emit_binary(args, dst, Op::ConjMove),
                 "nth" if args.len() == 2 => return self.emit_binary(args, dst, Op::Nth),
-                "starts-with?" | "String/starts_with?" if args.len() == 2 => {
+                "starts-with?" | "String/starts_with?" | "ec.str/starts-with?" if args.len() == 2 => {
                     return self.emit_binary(args, dst, Op::StrStartsWith)
                 }
                 "String/split" if args.len() == 2 => {
@@ -1326,6 +1340,8 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         | Op::IsReduced(_, s) | Op::UnwrapReduced(_, s)
         | Op::Inc(_, s) | Op::Dec(_, s) | Op::MakeVecWithCap(_, s) => s == reg,
         Op::Add(_, a, b) | Op::Sub(_, a, b) | Op::Mul(_, a, b)
+        | Op::BitAnd(_, a, b) | Op::BitOr(_, a, b) | Op::BitXor(_, a, b)
+        | Op::BitShl(_, a, b) | Op::BitShr(_, a, b) | Op::Quot(_, a, b) | Op::Rem(_, a, b)
         | Op::Max(_, a, b) | Op::Min(_, a, b)
         | Op::Lt(_, a, b) | Op::Le(_, a, b) | Op::Gt(_, a, b) | Op::Ge(_, a, b)
         | Op::Eq(_, a, b) | Op::Neq(_, a, b) | Op::Identical(_, a, b) | Op::MapGet(_, a, b)
@@ -1685,6 +1701,13 @@ fn shift_op_regs(op: &Op, ro: u16, co: u16) -> Option<Op> {
         Op::Add(d, a, b) => Op::Add(d + ro, a + ro, b + ro),
         Op::Sub(d, a, b) => Op::Sub(d + ro, a + ro, b + ro),
         Op::Mul(d, a, b) => Op::Mul(d + ro, a + ro, b + ro),
+        Op::BitAnd(d, a, b) => Op::BitAnd(d + ro, a + ro, b + ro),
+        Op::BitOr(d, a, b) => Op::BitOr(d + ro, a + ro, b + ro),
+        Op::BitXor(d, a, b) => Op::BitXor(d + ro, a + ro, b + ro),
+        Op::BitShl(d, a, b) => Op::BitShl(d + ro, a + ro, b + ro),
+        Op::BitShr(d, a, b) => Op::BitShr(d + ro, a + ro, b + ro),
+        Op::Quot(d, a, b) => Op::Quot(d + ro, a + ro, b + ro),
+        Op::Rem(d, a, b) => Op::Rem(d + ro, a + ro, b + ro),
         Op::Max(d, a, b) => Op::Max(d + ro, a + ro, b + ro),
         Op::Min(d, a, b) => Op::Min(d + ro, a + ro, b + ro),
         Op::Lt(d, a, b) => Op::Lt(d + ro, a + ro, b + ro),
@@ -2255,6 +2278,81 @@ fn exec_bc_loop(
                     }
                     _ => Value::float(num_as_f64(va) * num_as_f64(vb)),
                 };
+                pc += 1;
+            }
+            Op::BitAnd(dst, a, b) => {
+                let x = rt.vm_regs[bp + a as usize].as_int().unwrap_or(0);
+                let y = rt.vm_regs[bp + b as usize].as_int().unwrap_or(0);
+                rt.vm_regs[bp + dst as usize] = Value::int(x & y);
+                pc += 1;
+            }
+            Op::BitOr(dst, a, b) => {
+                let x = rt.vm_regs[bp + a as usize].as_int().unwrap_or(0);
+                let y = rt.vm_regs[bp + b as usize].as_int().unwrap_or(0);
+                rt.vm_regs[bp + dst as usize] = Value::int(x | y);
+                pc += 1;
+            }
+            Op::BitXor(dst, a, b) => {
+                let x = rt.vm_regs[bp + a as usize].as_int().unwrap_or(0);
+                let y = rt.vm_regs[bp + b as usize].as_int().unwrap_or(0);
+                rt.vm_regs[bp + dst as usize] = Value::int(x ^ y);
+                pc += 1;
+            }
+            Op::BitShl(dst, a, b) => {
+                let x = rt.vm_regs[bp + a as usize].as_int().unwrap_or(0);
+                let y = rt.vm_regs[bp + b as usize].as_int().unwrap_or(0);
+                rt.vm_regs[bp + dst as usize] = Value::int(x.wrapping_shl(y as u32));
+                pc += 1;
+            }
+            Op::BitShr(dst, a, b) => {
+                let x = rt.vm_regs[bp + a as usize].as_int().unwrap_or(0);
+                let y = rt.vm_regs[bp + b as usize].as_int().unwrap_or(0);
+                rt.vm_regs[bp + dst as usize] = Value::int(x.wrapping_shr(y as u32));
+                pc += 1;
+            }
+            Op::Quot(dst, a, b) => {
+                let va = &rt.vm_regs[bp + a as usize];
+                let vb = &rt.vm_regs[bp + b as usize];
+                match (va.as_int(), vb.as_int()) {
+                    (Some(x), Some(y)) => {
+                        if y == 0 {
+                            break Err("division by zero".into());
+                        }
+                        rt.vm_regs[bp + dst as usize] = match x.checked_div(y) {
+                            Some(q) => Value::int(q),
+                            None => Value::bigint(
+                                crate::numeric::BigInt::parse_decimal(&(-(x as i128)).to_string()).unwrap(),
+                            ),
+                        };
+                    }
+                    _ => {
+                        let y = num_as_f64(vb);
+                        if y == 0.0 {
+                            break Err("division by zero".into());
+                        }
+                        rt.vm_regs[bp + dst as usize] = Value::int((num_as_f64(va) / y).trunc() as i64);
+                    }
+                }
+                pc += 1;
+            }
+            Op::Rem(dst, a, b) => {
+                let va = &rt.vm_regs[bp + a as usize];
+                let vb = &rt.vm_regs[bp + b as usize];
+                match (va.as_int(), vb.as_int()) {
+                    (Some(x), Some(y)) => {
+                        if y == 0 {
+                            break Err("division by zero".into());
+                        }
+                        rt.vm_regs[bp + dst as usize] = Value::int(x.wrapping_rem(y));
+                    }
+                    _ => {
+                        let y = num_as_f64(vb);
+                        if y == 0.0 {
+                            break Err("division by zero".into());
+                        }
+                        rt.vm_regs[bp + dst as usize] = Value::float(num_as_f64(va) % y);
+                    }
+                }
                 pc += 1;
             }
             Op::Lt(dst, a, b) => {
@@ -3361,5 +3459,59 @@ mod call_builtin_tests {
             res,
             rt2.eval_source(b"[{:id 1 :pair [1 2]} {:id 2 :pair [2 3]} {:id 3 :pair [3 4]}]").unwrap()
         );
+    }
+
+    #[test]
+    fn inline_bitwise_quot_rem_and_ec_str_ops_compile_and_roundtrip() {
+        let mut rt = EvalRuntime::new(true);
+        let src = br#"
+            (ns vm.bitops.demo)
+            (defn calc [m s]
+              [(bit-and m 511)
+               (bit-or (bit-shift-left 3 4) 5)
+               (bit-xor 15 6)
+               (bit-shift-right m 12)
+               (quot -17 5)
+               (rem -17 5)
+               (ec.str/downcase s)
+               (ec.str/upcase s)
+               (ec.str/starts-with? s "El")])
+            (defn divz [x] (quot x 0))
+        "#;
+        rt.eval_source(src).expect("eval source");
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("vm.bitops.demo").unwrap().get(&intern_atom("calc")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = compile_user_fn(&mut rt, &uf).expect("compile calc");
+        assert!(bc.arities[0].code.iter().any(|op| matches!(op, Op::BitAnd(..))));
+        assert!(bc.arities[0].code.iter().any(|op| matches!(op, Op::Quot(..))));
+        assert!(bc.arities[0].code.iter().any(|op| matches!(op, Op::Rem(..))));
+        assert!(bc.arities[0].code.iter().any(|op| matches!(op, Op::StrStartsWith(..))));
+
+        let opts = ImageOptions {
+            shake: true,
+            roots: vec!["vm.bitops.demo/calc".to_string(), "vm.bitops.demo/divz".to_string()],
+            compile_bytecode: true,
+            strip_bytecode_ast: true,
+            keep_macros: false,
+            optimize_ast: false,
+            prune_pt_prefixes: Vec::new(),
+        };
+        let (bytes, _) = save_ecimg_with_options(&mut rt, &opts).expect("save ecimg");
+        let mut rt2 = load_ecimg(&bytes).expect("load ecimg");
+        let res = rt2
+            .eval_source(b"(vm.bitops.demo/calc 16877 \"Els\")")
+            .expect("eval calc");
+        assert_eq!(
+            res,
+            rt2.eval_source(b"[493 53 9 4 -3 -2 \"els\" \"ELS\" true]").unwrap()
+        );
+        assert!(rt2.eval_source(b"(vm.bitops.demo/divz 10)").is_err());
     }
 }
