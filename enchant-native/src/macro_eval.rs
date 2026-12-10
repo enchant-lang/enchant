@@ -605,6 +605,21 @@ impl EvalRuntime {
         self.bc_cache.get(idx).and_then(|o| o.clone())
     }
 
+    /// Borrow a cached `BytecodeFn` reference alongside `vm_regs` without bumping
+    /// `Arc` refcounts (used by the hot x86-64 JIT fast path in `Op::CallUserFn`).
+    #[inline]
+    pub fn peek_bc_and_regs(
+        &mut self,
+        idx: usize,
+    ) -> Option<(&crate::ec_vm::BytecodeFn, &[Value])> {
+        if cfg!(target_os = "android") || self.fuel_limit.is_some() {
+            return None;
+        }
+        self.sync_cache();
+        let bc = self.bc_cache.get(idx)?.as_deref()?;
+        Some((bc, &self.vm_regs))
+    }
+
     /// Lazy Tier-0 promotion: compile hot user fns to register bytecode on call #4,
     /// which then auto-tiers to Option C x86_64 machine code on call #64!
     pub fn maybe_promote_bc_fn(&mut self, fid: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
