@@ -27,12 +27,12 @@ Exact repository URLs, branches, commit SHAs, and file counts are recorded in
 
 | Suite | Upstream source | Runner (`test/ec/compat/`) | Vendored | Wired & locked baseline |
 |---|---|---|---:|---|
-| **Clojure (full `test_clojure/`)** | `clojure/clojure` (`test/clojure/test_clojure/`) | `clojure_upstream_test.ec` | **88 files (entire tree)** | 25 files, **137 passing deftests** (`math.clj` 41/41, `parse.clj` 6/6, `clojure_set.clj` 12/12 full-green, 3,847 assertions); all 88 classified in `MANIFEST.edn` |
-| **ClojureScript** | `clojure/clojurescript` (`src/test/cljs/cljs/`) | `clojurescript_upstream_test.ec` | 9 `.cljs`/`.cljc` files | 6 files, **12 passing deftests** (413 assertions) |
-| **SCI** | `babashka/sci` (`test/sci/`) | `sci_upstream_test.ec` | 6 `.cljc` files | 4 files, **6 passing deftests** (124 assertions) |
-| **jank (`clojure-test-suite`)** | `jank-lang/clojure-test-suite` (`test/clojure/core_test/`) | `jank_cts_upstream_test.ec` | 93 `.cljc` files | 45 files, **18 full-green core files** + 27 tracked (904 assertions) |
+| **Clojure (full `test_clojure/`)** | `clojure/clojure` (`test/clojure/test_clojure/`) | `clojure_upstream_test.ec` | **88 files (entire tree)** | 33 files, **248 passing deftests** (`math.clj` 41/41, `string.clj` 24/24, `for.clj` 17/17, `clojure_set.clj` 12/12, `clojure_walk.clj` 9/9, `reducers.clj` 8/8, `metadata.clj` 6/6, `parse.clj` 6/6, `tap.clj` 2/2, `volatiles.clj` 2/2, `data.clj` 1/1 full-green; `reader.cljc` 21/39, `transducers.clj` 18/19, `multimethods.clj` 8/11, `vars.clj` 5/9; 12,042 assertions); all 88 classified in `MANIFEST.edn` |
+| **ClojureScript** | `clojure/clojurescript` (`src/test/cljs/cljs/`) | `clojurescript_upstream_test.ec` | 9 `.cljs`/`.cljc` files | 6 files, **13 passing deftests** (412 assertions) |
+| **SCI** | `babashka/sci` (`test/sci/`) | `sci_upstream_test.ec` | 6 `.cljc` files | 5 files, **24 passing deftests** (`multimethods_test` full-green, `defrecords_and_deftype_test` 16 pass, `protocols_test` 2 pass) |
+| **jank (`clojure-test-suite`)** | `jank-lang/clojure-test-suite` (`test/clojure/core_test/`) | `jank_cts_upstream_test.ec` | 93 `.cljc` files | 45 files, **22 full-green core files** + 23 tracked (957 assertions) |
 | **Jolt** | `jolt-lang/jolt` (`test/chez/corpus.edn` `:common` rows) | `jolt_corpus_test.ec` | 5,229 `:common` rows | 45 suites, **268 passing JVM-certified assertions** |
-| **Harness** | Enchant-native compat primitives | `harness_test.ec` | — | **8 passing deftests** (128 assertions) |
+| **Harness** | Enchant-native compat primitives | `harness_test.ec` | — | **17 passing deftests** (239 assertions) |
 
 ## Full JVM Clojure (`test_clojure/`) classification
 
@@ -87,7 +87,4 @@ Remove the test name from `:xfail` (or add the label to `:required` in `jolt_cor
 
 ## Highest-leverage next gaps to close
 
-- **Lazy `zipmap` / `map` / `filter` / `remove` / `concat`** on infinite sequences without eager vector realization + missing transducers (`distinct/0`, `dedupe/0`, `partition-by/1`, `partition-all/1`, `halt-when`, `cat`, `eduction`, `completing`) — unlocks the remaining `jank-cts`, `sequences.clj`, and `for.clj` suites.
-- **Pure-Enchant Clojure stdlib namespaces**: `clojure.data`, `clojure.zip`, `clojure.edn`, `clojure.stacktrace`, `clojure.inspector`, `clojure.core.reducers`, `clojure.pprint`.
-- **Protocols, `deftype`/`defrecord`/`reify`, full multimethods, and fiber-local `binding`/`with-redefs`**.
-- **Clojure 1.11 trailing kwargs & Clojure 1.13 destructuring** (`:keys!`, `:missing`, `:excess`, key-based `:or`, `selector`).
+- **Clojure 1.11 trailing kwargs & Clojure 1.13 destructuring** (`:keys!`, `:syms!`, `:strs!`, `:ns/keys!`, `:missing`, `:excess`, key-based `:or`, `selector`) + remaining core polish & Jolt ratchet.

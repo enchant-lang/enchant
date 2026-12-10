@@ -9,7 +9,7 @@
   [
    {:path "test/fixtures/clojure-compat/sci/multimethods_test.cljc"
     :ns "sci.multimethods-test"
-    :xfail #{"remove-method-test" "prefer-method-test"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/sci/hierarchies_test.cljc"
     :ns "sci.hierarchies-test"
     :xfail #{"derive-test" "descendants-test" "ancestors-test" "parents-test" "hierarchy-lookups-work-for-sci-defrecord" "hierarchy-lookups-work-for-sci-deftype" "hierarchy-lookups-work-transitively-for-sci-types"}}
@@ -18,11 +18,14 @@
     :xfail #{"clojure-destructure-test"}}
    {:path "test/fixtures/clojure-compat/sci/defrecords_and_deftype_test.cljc"
     :ns "sci.defrecords-and-deftype-test"
-    :xfail #{"protocol-test" "destructuring-protocol-fn-test" "shadow-record-field-protocol-fn-test" "extends?-test" "multiple-functions-test" "instance-test" "record?-test" "import-test" "field-access-test" "constructor-test" "repr-test" "type-test" "derive-test" "to-string-test" "roundtrip-test" "deftype-test" "with-meta-preserves-type-test" "syntax-quote-test" "map-constructor-nil-test" "dissoc-test" "deftype-macro-expanding-to-deftype-test" "deftype-via-defcache-like-macro-test" "deftype-macroexpand-1-produces-deftype*-test" "ns-map-includes-types-test" "deftype-resolve-test" "constructor-metadata-test" "deftype-macroexpand-constructor-visible-test" "deftype*-uses-flat-methods-not-metadata-test" "syntax-quote-type-produces-dotted-form-test" "use-does-not-bring-constructor-test" "re-eval-deftype-test" "constructor-self-reference-test" "ns-with-special-chars-test" "ifn-on-defrecord-test"}}
+    :xfail #{"field-access-test" "constructor-test" "repr-test" "type-test" "to-string-test" "roundtrip-test" "deftype-test" "with-meta-preserves-type-test" "syntax-quote-test" "dissoc-test" "deftype-macroexpand-1-produces-deftype*-test" "ns-map-includes-types-test" "deftype-resolve-test" "constructor-metadata-test" "deftype-macroexpand-constructor-visible-test" "deftype*-uses-flat-methods-not-metadata-test" "syntax-quote-type-produces-dotted-form-test" "use-does-not-bring-constructor-test" "re-eval-deftype-test" "ifn-on-defrecord-test"}}
+   {:path "test/fixtures/clojure-compat/sci/protocols_test.cljc"
+    :ns "sci.protocols-test"
+    :xfail #{"protocol-test" "docstring-test" "fn-docstring-test" "extends-test" "extend-via-metadata-test" "multi-arity-test" "satisfies-default" "order-test" "fallback-on-reified-object-test" "fallback-on-record" "sigs-test" "marker-protocol-test" "return-value-test" "instance-test" "issue-975-protocol-meta" "protocol-satisfies-nil-and-boolean-test"}}
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 6)
+  (assert (>= (:passed summary) 24)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok

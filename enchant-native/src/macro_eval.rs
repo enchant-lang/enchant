@@ -240,8 +240,8 @@ impl SpecialAtoms {
                 "syntax-quote", "do", "if", "when", "when-not", "and", "or",
                 "cond", "case", "let", "let*", "if-let", "when-let", "loop",
                 "recur", "lazy-seq", "try", "throw", "deref", "fn", "fn*",
-                "def", "defn", "defn-", "defmacro", "defmulti", "defmethod",
-                "defprotocol", "defrecord", "extend-type", "extend-protocol",
+                "def", "defn", "defn-", "defmacro",
+                "defprotocol", "defrecord", "deftype", "reify", "extend-type", "extend-protocol",
                 "require", "use", "import", "set!", "var", "->", "->>",
             ];
             let mut ids: Vec<AtomId> = names.iter().map(|s| intern_atom(s)).collect();
@@ -361,6 +361,7 @@ impl TenantCaps {
 
 pub struct SharedWorld {
     pub globals: HashMap<AtomId, Value>,
+    pub var_meta: HashMap<AtomId, Value>,
     pub ns_vars: HashMap<String, HashMap<AtomId, Value>>,
     pub ns_aliases: HashMap<String, HashMap<String, String>>,
     pub ns_refers: HashMap<String, HashMap<AtomId, String>>,
@@ -408,6 +409,7 @@ pub struct EvalRuntime {
     bc_cache: Vec<Option<Arc<crate::ec_vm::BytecodeFn>>>,
     fn_hot_calls: Vec<u32>,
     pub vm_regs: Vec<Value>,
+    pub dynamic_bindings: Vec<HashMap<AtomId, Value>>,
 }
 
 impl EvalRuntime {
@@ -415,6 +417,7 @@ impl EvalRuntime {
         crate::host_ec::init_process_clock();
         let world = SharedWorld {
             globals: HashMap::with_capacity(512),
+            var_meta: HashMap::with_capacity(64),
             ns_vars: HashMap::with_capacity(64),
             ns_aliases: HashMap::with_capacity(64),
             ns_refers: HashMap::with_capacity(64),
@@ -467,6 +470,7 @@ impl EvalRuntime {
             bc_cache: Vec::new(),
             fn_hot_calls: Vec::new(),
             vm_regs: Vec::with_capacity(64),
+            dynamic_bindings: Vec::new(),
         }
     }
 
@@ -503,17 +507,20 @@ impl EvalRuntime {
             bc_cache: Vec::new(),
             fn_hot_calls: Vec::new(),
             vm_regs: Vec::with_capacity(64),
+            dynamic_bindings: Vec::new(),
         }
     }
 
     pub fn spawn_child(&self, pid: u64) -> Self {
-        Self::from_shared(
+        let mut child = Self::from_shared(
             Arc::clone(&self.world),
             Arc::clone(&self.world_ver),
             self.current_ns.clone(),
             pid,
             self.silent,
-        )
+        );
+        child.dynamic_bindings = self.dynamic_bindings.clone();
+        child
     }
 
     #[inline]
@@ -548,8 +555,153 @@ impl EvalRuntime {
         }
     }
 
+    fn canonical_var_sym(&self, sym: AtomId) -> AtomId {
+        let name = atom_name(sym);
+        let w = self.world.read().unwrap();
+        if let Some((raw_prefix, short)) = name.split_once('/') {
+            let prefix = raw_prefix.strip_prefix("Elixir.").unwrap_or(raw_prefix);
+            if matches!(prefix, "core" | "ec.core" | "bl.core" | "clojure.core" | "cljs.core") {
+                return intern_atom(short);
+            }
+            let target_ns = w
+                .ns_aliases
+                .get(&self.current_ns)
+                .and_then(|al| al.get(prefix))
+                .map(|s| s.as_str())
+                .unwrap_or(prefix);
+            return intern_atom(&format!("{}/{}", target_ns, short));
+        }
+        if w.ns_vars.get(&self.current_ns).and_then(|m| m.get(&sym)).is_some() {
+            return if Self::is_root_ns(&self.current_ns) {
+                sym
+            } else {
+                intern_atom(&format!("{}/{}", self.current_ns, name))
+            };
+        }
+        if let Some(target_ns) = w.ns_refers.get(&self.current_ns).and_then(|r| r.get(&sym)) {
+            return if Self::is_root_ns(target_ns) {
+                sym
+            } else {
+                intern_atom(&format!("{}/{}", target_ns, name))
+            };
+        }
+        if w.globals.contains_key(&sym) || self.is_known_builtin(&name) {
+            return sym;
+        }
+        if Self::is_root_ns(&self.current_ns) {
+            sym
+        } else {
+            intern_atom(&format!("{}/{}", self.current_ns, name))
+        }
+    }
+
+    fn lookup_dynamic(&self, ns_name: &str, sym: AtomId) -> Option<Value> {
+        let name = atom_name(sym);
+        let alt_q = if name.contains('/') {
+            let (raw_prefix, short) = name.split_once('/').unwrap();
+            if matches!(raw_prefix, "core" | "ec.core" | "bl.core" | "clojure.core" | "cljs.core") {
+                Some(intern_atom(short))
+            } else {
+                let w = self.world.read().unwrap();
+                let target_ns = w
+                    .ns_aliases
+                    .get(ns_name)
+                    .and_then(|al| al.get(raw_prefix))
+                    .map(|s| s.as_str())
+                    .unwrap_or(raw_prefix);
+                Some(intern_atom(&format!("{}/{}", target_ns, short)))
+            }
+        } else {
+            Some(intern_atom(&format!("{}/{}", ns_name, name)))
+        };
+        for frame in self.dynamic_bindings.iter().rev() {
+            if let Some(v) = frame.get(&sym) {
+                return Some(v.clone());
+            }
+            if let Some(q) = alt_q {
+                if let Some(v) = frame.get(&q) {
+                    return Some(v.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn deref_value_flow(&mut self, v: &Value, timeout: Option<(i64, Value)>) -> Result<EvalFlow, String> {
+        let rm = v.raw_meta();
+        if rm.is_map_like() {
+            if rm.map_get(&Value::keyword("__ec_delay")).is_truthy() {
+                if let Some(f) = self.resolve_symbol(intern_atom("ec.core/force")) {
+                    return self.apply_value_flow(&f, &[v.clone()]);
+                }
+            }
+            if rm.map_get(&Value::keyword("__ec_promise")).is_truthy() {
+                if let Some(f) = self.resolve_symbol(intern_atom("ec.core/deref-promise")) {
+                    return match timeout {
+                        Some((ms, tv)) => self.apply_value_flow(&f, &[v.clone(), Value::int(ms), tv]),
+                        None => self.apply_value_flow(&f, &[v.clone()]),
+                    };
+                }
+            }
+            if rm.map_get(&Value::keyword("__ec_var")).is_truthy() {
+                if let Some(sym) = v.as_symbol() {
+                    return Ok(EvalFlow::Val(self.resolve_symbol(sym).unwrap_or_else(Value::nil)));
+                }
+            }
+            if rm.map_get(&Value::keyword("__ec_reify")).is_truthy()
+                || rm.map_get(&Value::keyword("__ec_deftype")).is_truthy()
+            {
+                let impls = rm.map_get(&Value::keyword("__ec_impls"));
+                if impls.is_map_like() {
+                    let df = impls.map_get(&Value::keyword("deref"));
+                    if !df.is_nil() {
+                        return self.apply_value_flow(&df, &[v.clone()]);
+                    }
+                }
+                let dsym = intern_atom("deref");
+                let proto_map = self.world.read().unwrap().protocols.get(&dsym).cloned();
+                if let Some(proto_map) = proto_map {
+                    let ttag = Self::value_type_tag(v);
+                    if let Some(mfn) = proto_map.get(&ttag) {
+                        return self.apply_value_flow(mfn, &[v.clone()]);
+                    }
+                }
+            }
+        }
+        if v.is_atom_ref() {
+            return Ok(EvalFlow::Val(crate::value::atom_deref(v)?));
+        }
+        if let Some(p) = v.payload_ref() {
+            match p {
+                HeapPayload::Reduced(inner) => return Ok(EvalFlow::Val(inner.clone())),
+                HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                    let df = v.map_get(&Value::keyword("__ec_derived_fn__"));
+                    if !df.is_nil() {
+                        return self.apply_value_flow(&df, &[]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(EvalFlow::Val(v.clone()))
+    }
+
+    pub fn deref_value(&mut self, v: &Value, timeout: Option<(i64, Value)>) -> Result<Value, String> {
+        match self.deref_value_flow(v, timeout)? {
+            EvalFlow::Val(x) => Ok(x),
+            EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
+            EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
+            EvalFlow::Recur(_) => Err("recur outside loop/fn".into()),
+        }
+    }
+
     #[inline]
     pub fn resolve_symbol_cached(&mut self, sym: AtomId) -> Option<Value> {
+        if !self.dynamic_bindings.is_empty() {
+            if let Some(v) = self.lookup_dynamic(&self.current_ns, sym) {
+                return Some(v);
+            }
+        }
         self.sync_cache();
         let key = ((self.current_ns_id.0 as u64) << 32) | (sym.0 as u64);
         if let Some(cached) = self.var_cache.get(&key) {
@@ -566,6 +718,16 @@ impl EvalRuntime {
     /// on a cold cache miss.
     #[inline]
     pub fn resolve_symbol_in_ns_cached(&mut self, ns_id: AtomId, sym: AtomId) -> Option<Value> {
+        if !self.dynamic_bindings.is_empty() {
+            let ns_name = if ns_id == self.current_ns_id {
+                self.current_ns.clone()
+            } else {
+                atom_name(ns_id)
+            };
+            if let Some(v) = self.lookup_dynamic(&ns_name, sym) {
+                return Some(v);
+            }
+        }
         self.sync_cache();
         let key = ((ns_id.0 as u64) << 32) | (sym.0 as u64);
         if let Some(cached) = self.var_cache.get(&key) {
@@ -814,6 +976,11 @@ impl EvalRuntime {
     }
 
     pub fn resolve_symbol(&self, sym: AtomId) -> Option<Value> {
+        if !self.dynamic_bindings.is_empty() {
+            if let Some(v) = self.lookup_dynamic(&self.current_ns, sym) {
+                return Some(v);
+            }
+        }
         let w = self.world.read().unwrap();
         let name = atom_name(sym);
         match name.as_str() {
@@ -1081,7 +1248,33 @@ impl EvalRuntime {
         Ok(())
     }
 
+    pub fn normalize_proto_type_tag(raw: &str) -> String {
+        let s = raw.trim_start_matches(':');
+        let short = s.rsplit('.').next().unwrap_or(s);
+        match short {
+            "String" | "string" | "CharSequence" => "string".into(),
+            "Long" | "Integer" | "Short" | "Byte" | "BigInt" | "BigInteger" | "int" => "int".into(),
+            "Double" | "Float" | "float" => "float".into(),
+            "Number" | "number" => "Number".into(),
+            "Ratio" | "ratio" => "ratio".into(),
+            "BigDecimal" | "decimal" => "decimal".into(),
+            "Boolean" | "boolean" => "boolean".into(),
+            "Keyword" | "keyword" => "keyword".into(),
+            "Symbol" | "symbol" => "symbol".into(),
+            "PersistentVector" | "APersistentVector" | "vector" => "vector".into(),
+            "PersistentList" | "Cons" | "ISeq" | "ASeq" | "list" => "list".into(),
+            "PersistentHashMap" | "PersistentArrayMap" | "APersistentMap" | "IPersistentMap" | "map" => "map".into(),
+            "PersistentHashSet" | "APersistentSet" | "IPersistentSet" | "set" => "set".into(),
+            "Object" | "default" => "default".into(),
+            "nil" => "nil".into(),
+            other => other.to_string(),
+        }
+    }
+
     pub fn value_type_tag(v: &Value) -> String {
+        if let Some(kw) = v.internal_type_tag() {
+            return atom_name(kw);
+        }
         if v.is_nil() { return "nil".into(); }
         if v.as_bool().is_some() { return "boolean".into(); }
         if v.as_int().is_some() { return "int".into(); }
@@ -1911,6 +2104,13 @@ impl EvalRuntime {
                     HeapPayload::ChampMap(_)
                     | HeapPayload::ShapeMap { .. }
                     | HeapPayload::SortedMap { .. } => {
+                        if forced.map_get(&Value::keyword("__type")) == Value::keyword("eduction") {
+                            if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                                let eseq = self.apply_value(&f, &[forced])?;
+                                out.extend(self.seq_to_vec_forced(&eseq)?);
+                                break;
+                            }
+                        }
                         for (k, v) in forced.map_entries() {
                             out.push(Value::vec(vec![k, v]));
                         }
@@ -2128,7 +2328,55 @@ impl EvalRuntime {
                 "comment" | "declare" | "import" => return Ok(EvalFlow::Val(Value::nil())),
                 "set!" => {
                     if let Some(val_form) = args.last() {
-                        return self.eval_flow_tail(val_form, env, tail);
+                        let v = match self.eval_flow(val_form, env)? {
+                            EvalFlow::Val(v) => v,
+                            other => return Ok(other),
+                        };
+                        if args.len() == 2 {
+                            if let Some(sym) = args[0].as_symbol() {
+                                let name = atom_name(sym);
+                                // Check active dynamic binding frames first!
+                                if !self.dynamic_bindings.is_empty() {
+                                    let qsym = self.canonical_var_sym(sym);
+                                    for frame in self.dynamic_bindings.iter_mut().rev() {
+                                        if frame.contains_key(&sym) {
+                                            frame.insert(sym, v.clone());
+                                            return Ok(EvalFlow::Val(v));
+                                        }
+                                        if frame.contains_key(&qsym) {
+                                            frame.insert(qsym, v.clone());
+                                            return Ok(EvalFlow::Val(v));
+                                        }
+                                    }
+                                }
+                                let mut w = self.world.write().unwrap();
+                                if let Some((ns_part, short)) = name.split_once('/') {
+                                    w.globals.insert(sym, v.clone());
+                                    if matches!(ns_part, "core" | "ec.core" | "clojure.core" | "bl.core") {
+                                        w.globals.insert(intern_atom(short), v.clone());
+                                    } else {
+                                        w.ns_vars
+                                            .entry(ns_part.to_string())
+                                            .or_default()
+                                            .insert(intern_atom(short), v.clone());
+                                    }
+                                } else {
+                                    let qsym = intern_atom(&format!("{}/{}", self.current_ns, name));
+                                    if w.globals.contains_key(&qsym) {
+                                        w.globals.insert(qsym, v.clone());
+                                        w.ns_vars
+                                            .entry(self.current_ns.clone())
+                                            .or_default()
+                                            .insert(sym, v.clone());
+                                    } else {
+                                        w.globals.insert(sym, v.clone());
+                                    }
+                                }
+                                drop(w);
+                                self.bump_world_ver();
+                            }
+                        }
+                        return Ok(EvalFlow::Val(v));
                     }
                     return Ok(EvalFlow::Val(Value::nil()));
                 }
@@ -2138,10 +2386,10 @@ impl EvalRuntime {
                 "var" => {
                     if let Some(target) = args.first() {
                         if let Some(sym) = target.as_symbol() {
-                            if let Some(v) = self.resolve_symbol(sym) {
-                                return Ok(EvalFlow::Val(v));
-                            }
-                            return Ok(EvalFlow::Val(target.clone()));
+                            let qsym = self.canonical_var_sym(sym);
+                            let mut vm = Value::empty_map();
+                            vm = vm.map_assoc(Value::keyword("__ec_var"), Value::bool(true));
+                            return Ok(EvalFlow::Val(Value::sym_id(qsym).with_raw_meta(vm)));
                         }
                         return Ok(EvalFlow::Val(target.clone()));
                     }
@@ -2428,24 +2676,20 @@ impl EvalRuntime {
                         EvalFlow::Val(x) => x,
                         other => return Ok(other),
                     };
-                    if v.is_atom_ref() {
-                        return Ok(EvalFlow::Val(crate::value::atom_deref(&v)?));
-                    }
-                    if let Some(h) = v.as_heap() {
-                        match &h.payload {
-                            HeapPayload::Reduced(inner) => {
-                                return Ok(EvalFlow::Val(inner.clone()));
-                            }
-                            HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
-                                let df = v.map_get(&Value::keyword("__ec_derived_fn__"));
-                                if !df.is_nil() {
-                                    return self.apply_value_flow(&df, &[]);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    return Ok(EvalFlow::Val(v));
+                    let timeout = if args.len() >= 3 {
+                        let ms = match self.eval_flow(&args[1], env)? {
+                            EvalFlow::Val(x) => x.as_int().unwrap_or(0),
+                            other => return Ok(other),
+                        };
+                        let tv = match self.eval_flow(&args[2], env)? {
+                            EvalFlow::Val(x) => x,
+                            other => return Ok(other),
+                        };
+                        Some((ms, tv))
+                    } else {
+                        None
+                    };
+                    return self.deref_value_flow(&v, timeout);
                 }
                 "fn" | "fn*" => {
                     let uf = self.make_user_fn(None, args, env, false)?;
@@ -2453,7 +2697,21 @@ impl EvalRuntime {
                 }
                 "def" => {
                     let n = args[0].as_symbol().ok_or("def expects symbol")?;
-                    let v = if args.len() >= 3 && args[1].as_str_owned().is_some() {
+                    let meta_ast = args[0].raw_meta();
+                    let eval_meta = if !meta_ast.is_nil() {
+                        self.eval_val(&meta_ast, env)?
+                    } else {
+                        Value::nil()
+                    };
+                    let has_doc = args.len() >= 3 && args[1].as_str_owned().is_some();
+                    let final_meta = if has_doc {
+                        let doc = args[1].clone();
+                        let base = if eval_meta.is_map_like() { eval_meta } else { Value::empty_map() };
+                        base.map_assoc(Value::keyword("doc"), doc)
+                    } else {
+                        eval_meta
+                    };
+                    let v = if has_doc {
                         self.eval_val(&args[2], env)?
                     } else if args.len() >= 2 {
                         self.eval_val(&args[1], env)?
@@ -2461,6 +2719,21 @@ impl EvalRuntime {
                         Value::nil()
                     };
                     self.define_var(n, v.clone());
+                    let qsym = self.canonical_var_sym(n);
+                    {
+                        let mut w = self.world.write().unwrap();
+                        if final_meta.is_map_like() {
+                            w.var_meta.insert(qsym, final_meta.clone());
+                            if Self::is_root_ns(&self.current_ns) {
+                                w.var_meta.insert(n, final_meta);
+                            }
+                        } else if args.len() >= 2 {
+                            w.var_meta.remove(&qsym);
+                            if Self::is_root_ns(&self.current_ns) {
+                                w.var_meta.remove(&n);
+                            }
+                        }
+                    }
                     return Ok(EvalFlow::Val(v));
                 }
                 "defn" | "defn-" | "defmacro" => {
@@ -2486,28 +2759,6 @@ impl EvalRuntime {
                         self.define_macro(n, fid);
                     }
                     return Ok(EvalFlow::Val(clos));
-                }
-                "defmulti" => {
-                    let n = args[0].as_symbol().ok_or("defmulti expects symbol")?;
-                    let mut idx = 1;
-                    if idx < args.len() && args[idx].as_str_owned().is_some() {
-                        idx += 1;
-                    }
-                    let dispatch = self.eval_val(&args[idx], env)?;
-                    { self.world.write().unwrap().multimethods.insert(n, (dispatch, Vec::new())); self.bump_world_ver(); }
-                    self.define_var(n, Value::sym_id(n));
-                    return Ok(EvalFlow::Val(Value::nil()));
-                }
-                "defmethod" => {
-                    let n = args[0].as_symbol().ok_or("defmethod expects symbol")?;
-                    let dval = self.eval_val(&args[1], env)?;
-                    let uf = self.make_user_fn(None, &args[2..], env, false)?;
-                    let fid = self.push_user_fn(uf);
-                    let clos = Value::closure(fid as u32, 0, vec![]);
-                    if let Some(entry) = self.world.write().unwrap().multimethods.get_mut(&n) {
-                        entry.1.push((dval, clos));
-                    }
-                    return Ok(EvalFlow::Val(Value::nil()));
                 }
                 "defprotocol" => {
                     let psym_opt = args.first().and_then(|v| v.as_symbol());
@@ -2543,13 +2794,26 @@ impl EvalRuntime {
                         .filter_map(|v| v.as_symbol().map(atom_name))
                         .collect();
                     let type_kw = Value::keyword(&rname);
+                    let mut raw_meta = Value::empty_map();
+                    raw_meta = raw_meta.map_assoc(Value::keyword("__ec_type"), type_kw.clone());
+                    raw_meta = raw_meta.map_assoc(Value::keyword("__ec_record"), Value::bool(true));
+
                     let params: Vec<Value> = fields.iter().map(|f| Value::symbol(f)).collect();
-                    let mut assoc_args = vec![Value::symbol("assoc"), Value::empty_map(), Value::keyword("__type"), type_kw.clone()];
+                    let mut assoc_args = vec![Value::symbol("assoc"), Value::empty_map()];
                     for f in &fields {
                         assoc_args.push(Value::keyword(f));
                         assoc_args.push(Value::symbol(f));
                     }
-                    let ctor_body = vec![Value::list_from_slice(&assoc_args)];
+                    let base_map_expr = if fields.is_empty() {
+                        Value::empty_map()
+                    } else {
+                        Value::list_from_slice(&assoc_args)
+                    };
+                    let ctor_body = vec![Value::list_from_slice(&[
+                        Value::symbol("ec.val/with-raw-meta"),
+                        base_map_expr,
+                        raw_meta.clone(),
+                    ])];
                     let ctor_uf = UserFn {
                         name: Some(intern_atom(&format!("->{}", rname))),
                         def_ns: self.current_ns.clone(),
@@ -2559,10 +2823,24 @@ impl EvalRuntime {
                         is_macro: false,
                     };
                     let cfid = self.push_user_fn(ctor_uf);
-                    self.define_var(intern_atom(&format!("->{}", rname)), Value::closure(cfid as u32, fields.len() as u8, vec![]));
+                    let ctor_clos = Value::closure(cfid as u32, fields.len() as u8, vec![]);
+                    self.define_var(intern_atom(&format!("->{}", rname)), ctor_clos.clone());
+                    self.define_var(intern_atom(&format!("{}.", rname)), ctor_clos);
+                    self.define_var(intern_atom(&rname), type_kw.clone());
 
                     let m_sym = Value::symbol("m__rec");
-                    let m_body = vec![Value::list_from_slice(&[Value::symbol("assoc"), m_sym.clone(), Value::keyword("__type"), type_kw])];
+                    let mut m_defaults = vec![Value::symbol("merge"), Value::empty_map()];
+                    let mut def_map = Value::empty_map();
+                    for f in &fields {
+                        def_map = def_map.map_assoc(Value::keyword(f), Value::nil());
+                    }
+                    m_defaults[1] = def_map;
+                    m_defaults.push(m_sym.clone());
+                    let m_body = vec![Value::list_from_slice(&[
+                        Value::symbol("ec.val/with-raw-meta"),
+                        Value::list_from_slice(&m_defaults),
+                        raw_meta,
+                    ])];
                     let m_uf = UserFn {
                         name: Some(intern_atom(&format!("map->{}", rname))),
                         def_ns: self.current_ns.clone(),
@@ -2579,39 +2857,174 @@ impl EvalRuntime {
                             if mforms.len() >= 3 {
                                 if let Some(msym) = mforms[0].as_symbol() {
                                     let pvec = as_vec_items(&mforms[1]).unwrap_or_default();
-                                    let this_sym = pvec.first().cloned().unwrap_or_else(|| Value::symbol("this"));
+                                    let real_this = Value::symbol("__ec_rec_this__");
+                                    let mut outer_params = vec![real_this.clone()];
+                                    let mut extra_syms = Vec::new();
+                                    for i in 1..pvec.len() {
+                                        let s = Value::symbol(&format!("__ec_rec_arg_{}__", i));
+                                        outer_params.push(s.clone());
+                                        extra_syms.push(s);
+                                    }
                                     let mut let_binds = Vec::new();
                                     for f in &fields {
                                         let_binds.push(Value::symbol(f));
-                                        let_binds.push(Value::list_from_slice(&[Value::symbol("get"), this_sym.clone(), Value::keyword(f)]));
+                                        let_binds.push(Value::list_from_slice(&[Value::symbol("get"), real_this.clone(), Value::keyword(f)]));
+                                    }
+                                    if let Some(p0) = pvec.first() {
+                                        let_binds.push(p0.clone());
+                                        let_binds.push(real_this.clone());
+                                    }
+                                    for (pat, arg_s) in pvec.iter().skip(1).zip(extra_syms.into_iter()) {
+                                        let_binds.push(pat.clone());
+                                        let_binds.push(arg_s);
                                     }
                                     let mut wrapped_list = vec![Value::symbol("let"), Value::vec(let_binds)];
                                     wrapped_list.extend_from_slice(&mforms[2..]);
                                     let wrapped = Value::list_from_slice(&wrapped_list);
-                                    let uf = self.make_user_fn(None, &[mforms[1].clone(), wrapped], env, false)?;
+                                    let uf = self.make_user_fn(None, &[Value::vec(outer_params), wrapped], env, false)?;
                                     let fid = self.push_user_fn(uf);
-                                    self.bump_world_ver(); self.world.write().unwrap().protocols.entry(msym).or_default().insert(rname.clone(), Value::closure(fid as u32, 0, vec![]));
+                                    self.bump_world_ver();
+                                    self.world.write().unwrap().protocols.entry(msym).or_default().insert(rname.clone(), Value::closure(fid as u32, 0, vec![]));
                                 }
                             }
                         }
                     }
-                    return Ok(EvalFlow::Val(Value::keyword(&rname)));
+                    return Ok(EvalFlow::Val(type_kw));
+                }
+                "deftype" => {
+                    let tname = args[0].as_symbol().map(atom_name).ok_or("deftype expects name")?;
+                    let fields: Vec<String> = as_vec_items(&args[1])
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|v| v.as_symbol().map(atom_name))
+                        .collect();
+                    let type_kw = Value::keyword(&tname);
+                    let mut raw_meta = Value::empty_map();
+                    raw_meta = raw_meta.map_assoc(Value::keyword("__ec_type"), type_kw.clone());
+                    raw_meta = raw_meta.map_assoc(Value::keyword("__ec_deftype"), Value::bool(true));
+
+                    let params: Vec<Value> = fields.iter().map(|f| Value::symbol(f)).collect();
+                    let mut assoc_args = vec![Value::symbol("assoc"), Value::empty_map()];
+                    for f in &fields {
+                        assoc_args.push(Value::keyword(f));
+                        assoc_args.push(Value::symbol(f));
+                    }
+                    let fmap_expr = if fields.is_empty() {
+                        Value::empty_map()
+                    } else {
+                        Value::list_from_slice(&assoc_args)
+                    };
+                    let ctor_body = vec![Value::list_from_slice(&[
+                        Value::symbol("ec.val/with-raw-meta"),
+                        Value::list_from_slice(&[Value::symbol("tuple"), fmap_expr]),
+                        raw_meta,
+                    ])];
+                    let ctor_uf = UserFn {
+                        name: Some(intern_atom(&format!("->{}", tname))),
+                        def_ns: self.current_ns.clone(),
+                        def_ns_id: self.current_ns_id,
+                        clauses: vec![FnClause { params, variadic: None, guard: None, body: ctor_body }],
+                        env: env.freeze(),
+                        is_macro: false,
+                    };
+                    let cfid = self.push_user_fn(ctor_uf);
+                    let ctor_clos = Value::closure(cfid as u32, fields.len() as u8, vec![]);
+                    self.define_var(intern_atom(&format!("->{}", tname)), ctor_clos.clone());
+                    self.define_var(intern_atom(&format!("{}.", tname)), ctor_clos);
+                    self.define_var(intern_atom(&tname), type_kw.clone());
+
+                    for spec in &args[2..] {
+                        if let Some(mforms) = as_list_items(spec) {
+                            if mforms.len() >= 3 {
+                                if let Some(msym) = mforms[0].as_symbol() {
+                                    let pvec = as_vec_items(&mforms[1]).unwrap_or_default();
+                                    let real_this = Value::symbol("__ec_dt_this__");
+                                    let mut outer_params = vec![real_this.clone()];
+                                    let mut extra_syms = Vec::new();
+                                    for i in 1..pvec.len() {
+                                        let s = Value::symbol(&format!("__ec_dt_arg_{}__", i));
+                                        outer_params.push(s.clone());
+                                        extra_syms.push(s);
+                                    }
+                                    let mut let_binds = Vec::new();
+                                    let fmap_sym = Value::symbol("__ec_dt_fmap__");
+                                    let_binds.push(fmap_sym.clone());
+                                    let_binds.push(Value::list_from_slice(&[Value::symbol("nth"), real_this.clone(), Value::int(0)]));
+                                    for f in &fields {
+                                        let_binds.push(Value::symbol(f));
+                                        let_binds.push(Value::list_from_slice(&[Value::symbol("get"), fmap_sym.clone(), Value::keyword(f)]));
+                                    }
+                                    if let Some(p0) = pvec.first() {
+                                        let_binds.push(p0.clone());
+                                        let_binds.push(real_this.clone());
+                                    }
+                                    for (pat, arg_s) in pvec.iter().skip(1).zip(extra_syms.into_iter()) {
+                                        let_binds.push(pat.clone());
+                                        let_binds.push(arg_s);
+                                    }
+                                    let mut wrapped_list = vec![Value::symbol("let"), Value::vec(let_binds)];
+                                    wrapped_list.extend_from_slice(&mforms[2..]);
+                                    let wrapped = Value::list_from_slice(&wrapped_list);
+                                    let uf = self.make_user_fn(None, &[Value::vec(outer_params), wrapped], env, false)?;
+                                    let fid = self.push_user_fn(uf);
+                                    self.bump_world_ver();
+                                    self.world.write().unwrap().protocols.entry(msym).or_default().insert(tname.clone(), Value::closure(fid as u32, 0, vec![]));
+                                }
+                            }
+                        }
+                    }
+                    return Ok(EvalFlow::Val(type_kw));
+                }
+                "reify" => {
+                    self.gensym_id = self.gensym_id.wrapping_add(1);
+                    let rtag = format!("__reify_{}", self.gensym_id);
+                    let mut impl_map = Value::empty_map();
+                    let mut proto_set = Value::set(vec![]);
+                    for spec in args {
+                        if let Some(mforms) = as_list_items(spec) {
+                            if mforms.len() >= 3 {
+                                if let Some(msym) = mforms[0].as_symbol() {
+                                    let uf = self.make_user_fn(None, &mforms[1..], env, false)?;
+                                    let fid = self.push_user_fn(uf);
+                                    let clos = Value::closure(fid as u32, 0, vec![]);
+                                    impl_map = impl_map.map_assoc(Value::keyword(&atom_name(msym)), clos);
+                                }
+                            }
+                        } else if let Some(psym) = spec.as_symbol() {
+                            let pname = atom_name(psym);
+                            proto_set = proto_set.set_conj(Value::keyword(&pname));
+                            if let Some(pval) = self.resolve_symbol(psym) {
+                                proto_set = proto_set.set_conj(pval);
+                            }
+                        }
+                    }
+                    let mut raw_meta = Value::empty_map();
+                    raw_meta = raw_meta.map_assoc(Value::keyword("__ec_type"), Value::keyword(&rtag));
+                    raw_meta = raw_meta.map_assoc(Value::keyword("__ec_reify"), Value::bool(true));
+                    raw_meta = raw_meta.map_assoc(Value::keyword("__ec_impls"), impl_map.clone());
+                    raw_meta = raw_meta.map_assoc(Value::keyword("__ec_protocols"), proto_set);
+                    let inst = Value::tuple(vec![impl_map]).with_raw_meta(raw_meta);
+                    return Ok(EvalFlow::Val(inst));
                 }
                 "extend-type" => {
-                    let ttag = if let Some(s) = args[0].as_symbol() {
+                    let raw_tag = if let Some(s) = args[0].as_symbol() {
                         atom_name(s)
                     } else if let Some(k) = args[0].as_atom() {
                         atom_name(k)
+                    } else if args[0].is_nil() {
+                        "nil".into()
                     } else {
                         "default".into()
                     };
+                    let ttag = Self::normalize_proto_type_tag(&raw_tag);
                     for spec in &args[1..] {
                         if let Some(mforms) = as_list_items(spec) {
                             if mforms.len() >= 3 {
                                 if let Some(msym) = mforms[0].as_symbol() {
                                     let uf = self.make_user_fn(None, &mforms[1..], env, false)?;
                                     let fid = self.push_user_fn(uf);
-                                    self.bump_world_ver(); self.world.write().unwrap().protocols.entry(msym).or_default().insert(ttag.clone(), Value::closure(fid as u32, 0, vec![]));
+                                    self.bump_world_ver();
+                                    self.world.write().unwrap().protocols.entry(msym).or_default().insert(ttag.clone(), Value::closure(fid as u32, 0, vec![]));
                                 }
                             }
                         }
@@ -2626,13 +3039,16 @@ impl EvalRuntime {
                                 if let Some(msym) = mforms[0].as_symbol() {
                                     let uf = self.make_user_fn(None, &mforms[1..], env, false)?;
                                     let fid = self.push_user_fn(uf);
-                                    self.bump_world_ver(); self.world.write().unwrap().protocols.entry(msym).or_default().insert(cur_type.clone(), Value::closure(fid as u32, 0, vec![]));
+                                    self.bump_world_ver();
+                                    self.world.write().unwrap().protocols.entry(msym).or_default().insert(cur_type.clone(), Value::closure(fid as u32, 0, vec![]));
                                 }
                             }
+                        } else if spec.is_nil() {
+                            cur_type = "nil".into();
                         } else if let Some(s) = spec.as_symbol() {
-                            cur_type = atom_name(s);
+                            cur_type = Self::normalize_proto_type_tag(&atom_name(s));
                         } else if let Some(k) = spec.as_atom() {
-                            cur_type = atom_name(k);
+                            cur_type = Self::normalize_proto_type_tag(&atom_name(k));
                         }
                     }
                     return Ok(EvalFlow::Val(Value::nil()));
@@ -2739,6 +3155,10 @@ impl EvalRuntime {
     fn accepts_arity(&self, v: &Value, argc: usize) -> bool {
         if v.as_atom().is_some() {
             return argc == 1 || argc == 2;
+        }
+        if let Some(s) = v.as_symbol() {
+            let nm = atom_name(s);
+            return self.is_known_builtin(&nm);
         }
         if let Some(p) = v.payload_ref() {
             match p {
@@ -3403,7 +3823,15 @@ impl EvalRuntime {
             }
         }
         if let Some(sym) = callee.as_symbol() {
-            // Check protocol dispatch (`defprotocol` / `defrecord` / `extend-type`) via lock-free cache!
+            // If callee is a Var (`#'foo`), deref dynamically and apply the target!
+            if callee.raw_meta().map_get(&Value::keyword("__ec_var")).is_truthy() {
+                if let Some(resolved) = self.resolve_symbol(sym) {
+                    if resolved.as_symbol() != Some(sym) {
+                        return self.apply_value_flow(&resolved, args);
+                    }
+                }
+            }
+            // Check protocol dispatch (`defprotocol` / `defrecord` / `deftype` / `reify` / `extend-type`)!
             let impls_opt = if self.is_protocol_sym_cached(sym) {
                 self.world.read().unwrap().protocols.get(&sym).cloned()
             } else {
@@ -3411,8 +3839,30 @@ impl EvalRuntime {
             };
             if let Some(impls) = impls_opt {
                 if let Some(target) = args.first() {
+                    // 1. Reify inline method map
+                    let rm = target.raw_meta();
+                    if rm.is_map_like() {
+                        let rimpls = rm.map_get(&Value::keyword("__ec_impls"));
+                        if rimpls.is_map_like() {
+                            let mfn = rimpls.map_get(&Value::keyword(&atom_name(sym)));
+                            if !mfn.is_nil() {
+                                return self.apply_value_flow(&mfn, args);
+                            }
+                        }
+                    }
+                    // 2. Global protocol dispatch with Number & Object/default hierarchy
                     let ttag = Self::value_type_tag(target);
-                    if let Some(mfn) = impls.get(&ttag).or_else(|| impls.get("default")) {
+                    let mfn = impls
+                        .get(&ttag)
+                        .or_else(|| {
+                            if matches!(ttag.as_str(), "int" | "float" | "ratio" | "decimal") {
+                                impls.get("Number")
+                            } else {
+                                None
+                            }
+                        })
+                        .or_else(|| impls.get("default"));
+                    if let Some(mfn) = mfn {
                         return self.apply_value_flow(mfn, args);
                     }
                     return Err(format!("no protocol impl of `{}` for type `{}`", atom_name(sym), ttag));
@@ -3464,13 +3914,159 @@ impl EvalRuntime {
 
 
     #[inline]
+    fn is_eduction_val(v: &Value) -> bool {
+        v.is_map_like()
+            && v.map_len() == 3
+            && v.map_get(&Value::keyword("__type")) == Value::keyword("eduction")
+    }
+
+    #[inline]
+    fn is_seq_like_for_eq(v: &Value) -> bool {
+        v.is_empty_list()
+            || matches!(
+                v.payload_ref(),
+                Some(HeapPayload::Cons(_, _) | HeapPayload::Vec(_) | HeapPayload::LazySeq(_))
+            )
+            || Self::is_eduction_val(v)
+    }
+
+    #[inline]
+    pub(crate) fn needs_lazy_eq(a: &Value, b: &Value) -> bool {
+        matches!(
+            a.payload_ref(),
+            Some(HeapPayload::LazySeq(_) | HeapPayload::Cons(_, _))
+        ) || matches!(
+            b.payload_ref(),
+            Some(HeapPayload::LazySeq(_) | HeapPayload::Cons(_, _))
+        ) || Self::is_eduction_val(a)
+            || Self::is_eduction_val(b)
+    }
+
+    /// Clojure structural equality with streaming `LazySeq` support (short-circuits
+    /// on first mismatch, never treats empty `LazySeq` as equal to `nil`).
+    pub(crate) fn values_eq(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
+        if a.raw_bits() == b.raw_bits() {
+            return Ok(!a.is_nan_float());
+        }
+        if !a.is_heap_ref() && !b.is_heap_ref() {
+            return Ok(a == b);
+        }
+        if a.is_nil() || b.is_nil() {
+            return Ok(a.is_nil() && b.is_nil());
+        }
+        let a_seq = Self::is_seq_like_for_eq(a);
+        let b_seq = Self::is_seq_like_for_eq(b);
+        if a_seq || b_seq {
+            if !(a_seq && b_seq) {
+                return Ok(false);
+            }
+            if !Self::needs_lazy_eq(a, b) {
+                if let (Some(HeapPayload::Vec(xa)), Some(HeapPayload::Vec(xb))) =
+                    (a.payload_ref(), b.payload_ref())
+                {
+                    if xa.len() != xb.len() {
+                        return Ok(false);
+                    }
+                    let xa = xa.clone();
+                    let xb = xb.clone();
+                    for (ea, eb) in xa.iter().zip(xb.iter()) {
+                        if !self.values_eq(ea, eb)? {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+                return Ok(a == b);
+            }
+            let mut ca = if Self::is_eduction_val(a) {
+                if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                    self.apply_value(&f, &[a.clone()])?
+                } else {
+                    a.clone()
+                }
+            } else {
+                a.clone()
+            };
+            let mut cb = if Self::is_eduction_val(b) {
+                if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                    self.apply_value(&f, &[b.clone()])?
+                } else {
+                    b.clone()
+                }
+            } else {
+                b.clone()
+            };
+            let mut ia: usize = 0;
+            let mut ib: usize = 0;
+            loop {
+                let fa = self.force_lazy(&ca)?;
+                let fb = self.force_lazy(&cb)?;
+                let (ea, next_a) = match fa.payload_ref() {
+                    Some(HeapPayload::Vec(xs)) => {
+                        if ia < xs.len() {
+                            let elem = xs[ia].clone();
+                            ia += 1;
+                            (Some(elem), None)
+                        } else {
+                            (None, None)
+                        }
+                    }
+                    Some(HeapPayload::Cons(hd, tl)) => (Some(hd.clone()), Some(tl.clone())),
+                    _ => (None, None),
+                };
+                let (eb, next_b) = match fb.payload_ref() {
+                    Some(HeapPayload::Vec(xs)) => {
+                        if ib < xs.len() {
+                            let elem = xs[ib].clone();
+                            ib += 1;
+                            (Some(elem), None)
+                        } else {
+                            (None, None)
+                        }
+                    }
+                    Some(HeapPayload::Cons(hd, tl)) => (Some(hd.clone()), Some(tl.clone())),
+                    _ => (None, None),
+                };
+                match (ea, eb) {
+                    (None, None) => return Ok(true),
+                    (Some(ha), Some(hb)) => {
+                        if !self.values_eq(&ha, &hb)? {
+                            return Ok(false);
+                        }
+                        if let Some(na) = next_a {
+                            ca = na;
+                        }
+                        if let Some(nb) = next_b {
+                            cb = nb;
+                        }
+                    }
+                    _ => return Ok(false),
+                }
+            }
+        }
+        Ok(a == b)
+    }
+
+    #[inline]
     fn try_fast_op(&mut self, op: FastOp, args: &[Value]) -> Result<Option<Value>, String> {
         match op {
             FastOp::NilP => Ok(Some(Value::bool(args.first().map(|v| v.is_nil()).unwrap_or(true)))),
             FastOp::SomeP => Ok(Some(Value::bool(args.first().map(|v| !v.is_nil()).unwrap_or(false)))),
             FastOp::Not => Ok(Some(Value::bool(args.first().map(|v| !v.is_truthy()).unwrap_or(true)))),
-            FastOp::Eq if args.len() == 2 => Ok(Some(Value::bool(args[0] == args[1]))),
-            FastOp::NotEq if args.len() == 2 => Ok(Some(Value::bool(args[0] != args[1]))),
+            FastOp::Eq if args.len() == 2 => {
+                if Self::needs_lazy_eq(&args[0], &args[1]) {
+                    Ok(Some(Value::bool(self.values_eq(&args[0], &args[1])?)))
+                } else {
+                    Ok(Some(Value::bool(args[0] == args[1])))
+                }
+            }
+            FastOp::NotEq if args.len() == 2 => {
+                if Self::needs_lazy_eq(&args[0], &args[1]) {
+                    Ok(Some(Value::bool(!self.values_eq(&args[0], &args[1])?)))
+                } else {
+                    Ok(Some(Value::bool(args[0] != args[1])))
+                }
+            }
             FastOp::Add if args.len() == 2 => {
                 if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
                     if let Some(s) = a.checked_add(b) {
@@ -4226,7 +4822,17 @@ impl EvalRuntime {
             "=" | "erlang/==" | "erlang/=:=" => {
                 if args.is_empty() { return Err("= requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
-                Ok(Value::bool(args.windows(2).all(|w| w[0] == w[1])))
+                for w in args.windows(2) {
+                    let eq = if Self::needs_lazy_eq(&w[0], &w[1]) {
+                        self.values_eq(&w[0], &w[1])?
+                    } else {
+                        w[0] == w[1]
+                    };
+                    if !eq {
+                        return Ok(Value::bool(false));
+                    }
+                }
+                Ok(Value::bool(true))
             }
             "==" => {
                 if args.is_empty() { return Err("== requires at least 1 arg".into()); }
@@ -4239,7 +4845,17 @@ impl EvalRuntime {
             }
             "not=" | "erlang/=/=" | "erlang//=" => {
                 if args.len() < 2 { return Err("not= requires at least 2 args".into()); }
-                Ok(Value::bool(!args.windows(2).all(|w| w[0] == w[1])))
+                for w in args.windows(2) {
+                    let eq = if Self::needs_lazy_eq(&w[0], &w[1]) {
+                        self.values_eq(&w[0], &w[1])?
+                    } else {
+                        w[0] == w[1]
+                    };
+                    if !eq {
+                        return Ok(Value::bool(true));
+                    }
+                }
+                Ok(Value::bool(false))
             }
             "not" | "erlang/not" => {
                 if args.is_empty() { return Err("not requires 1 arg".into()); }
@@ -4249,18 +4865,81 @@ impl EvalRuntime {
                 if args.len() < 2 { return Err("satisfies? requires 2 args".into()); }
                 let pname = crate::host_ec::value_to_string_loose(&args[0]);
                 let clean = pname.trim_start_matches(':');
-                let ttag = Self::value_type_tag(&args[1]);
+                let target = &args[1];
+                let rm = target.raw_meta();
+                if rm.is_map_like() && rm.map_get(&Value::keyword("__ec_reify")).is_truthy() {
+                    let protos = rm.map_get(&Value::keyword("__ec_protocols"));
+                    if protos.is_set_like() {
+                        let short = clean.rsplit('/').next().unwrap_or(clean);
+                        if protos.set_contains(&args[0])
+                            || protos.set_contains(&Value::keyword(clean))
+                            || protos.set_contains(&Value::keyword(short))
+                        {
+                            return Ok(Value::bool(true));
+                        }
+                    }
+                }
+                let ttag = Self::value_type_tag(target);
+                let is_num = matches!(ttag.as_str(), "int" | "float" | "ratio" | "decimal");
                 let w = self.world.read().unwrap();
                 let methods = w.protocol_methods.get(clean)
                     .or_else(|| clean.split_once('/').and_then(|(_, s)| w.protocol_methods.get(s)));
                 let ok = if let Some(ms) = methods {
                     !ms.is_empty() && ms.iter().all(|m| {
-                        w.protocols.get(m).map(|imp| imp.contains_key(&ttag) || imp.contains_key("default")).unwrap_or(false)
+                        w.protocols.get(m).map(|imp| {
+                            imp.contains_key(&ttag)
+                                || (is_num && imp.contains_key("Number"))
+                                || imp.contains_key("default")
+                        }).unwrap_or(false)
                     })
                 } else {
                     false
                 };
                 Ok(Value::bool(ok))
+            }
+            "extends?" => {
+                if args.len() < 2 { return Err("extends? requires 2 args".into()); }
+                let pname = crate::host_ec::value_to_string_loose(&args[0]);
+                let clean = pname.trim_start_matches(':');
+                let raw_t = if args[1].is_nil() {
+                    "nil".to_string()
+                } else {
+                    crate::host_ec::value_to_string_loose(&args[1])
+                };
+                let ttag = Self::normalize_proto_type_tag(&raw_t);
+                let is_num = matches!(ttag.as_str(), "int" | "float" | "ratio" | "decimal");
+                let w = self.world.read().unwrap();
+                let methods = w.protocol_methods.get(clean)
+                    .or_else(|| clean.split_once('/').and_then(|(_, s)| w.protocol_methods.get(s)));
+                let ok = if let Some(ms) = methods {
+                    !ms.is_empty() && ms.iter().any(|m| {
+                        w.protocols.get(m).map(|imp| {
+                            imp.contains_key(&ttag)
+                                || (is_num && imp.contains_key("Number"))
+                        }).unwrap_or(false)
+                    })
+                } else {
+                    false
+                };
+                Ok(Value::bool(ok))
+            }
+            "record?" => {
+                let ok = args
+                    .first()
+                    .map(|v| v.raw_meta().map_get(&Value::keyword("__ec_record")).is_truthy())
+                    .unwrap_or(false);
+                Ok(Value::bool(ok))
+            }
+            "deref" => {
+                if args.is_empty() {
+                    return Err("deref requires at least 1 arg".into());
+                }
+                let timeout = if args.len() >= 3 {
+                    Some((args[1].as_int().unwrap_or(0), args[2].clone()))
+                } else {
+                    None
+                };
+                self.deref_value(&args[0], timeout)
             }
             "nil?" => Ok(Value::bool(args.first().map(|v| v.is_nil()).unwrap_or(true))),
             "some?" => Ok(Value::bool(args.first().map(|v| !v.is_nil()).unwrap_or(false))),
@@ -4408,7 +5087,26 @@ impl EvalRuntime {
                 }
                 Ok(Value::atom_cell_in_realm(args[0].clone(), self.realm_id))
             }
-            "atom?" => Ok(Value::bool(args.first().map(|v| v.is_atom_ref()).unwrap_or(false))),
+            "atom?" => Ok(Value::bool(
+                args.first()
+                    .map(|v| {
+                        if !v.is_atom_ref() {
+                            return false;
+                        }
+                        let rm = v.raw_meta();
+                        if rm.is_map_like() {
+                            if rm.map_get(&Value::keyword("__ec_volatile")).is_truthy()
+                                || rm.map_get(&Value::keyword("__ec_delay")).is_truthy()
+                                || rm.map_get(&Value::keyword("__ec_promise")).is_truthy()
+                                || rm.map_get(&Value::keyword("__ec_local_var")).is_truthy()
+                            {
+                                return false;
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false),
+            )),
             "reset!" => {
                 if args.len() != 2 {
                     return Err("reset! expects 2 arguments".into());
@@ -4577,6 +5275,11 @@ impl EvalRuntime {
                         HeapPayload::ChampMap(_)
                         | HeapPayload::ShapeMap { .. }
                         | HeapPayload::SortedMap { .. } => {
+                            if forced.map_get(&Value::keyword("__type")) == Value::keyword("eduction") {
+                                if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                                    return self.apply_value(&f, &[forced]);
+                                }
+                            }
                             let entries = forced.map_entries();
                             if entries.is_empty() { return Ok(Value::nil()); }
                             let pairs: Vec<Value> = entries
@@ -4599,6 +5302,11 @@ impl EvalRuntime {
                 Ok(acc)
             }
             "concat" => {
+                if args.iter().any(|a| matches!(a.payload_ref(), Some(HeapPayload::LazySeq(_)))) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/concat")) {
+                        return self.apply_value(&f, args);
+                    }
+                }
                 let mut out = Vec::new();
                 for a in args {
                     out.extend(self.seq_to_vec_forced(a)?);
@@ -4682,8 +5390,16 @@ impl EvalRuntime {
                     let mut xenv = EnvFrame::default();
                     xenv.insert(intern_atom("__xf_n"), args[0].clone());
                     return self.eval_val(&self.parse_single_form(
-                        b"(fn [rf] (let [rem (atom __xf_n)] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [r @rem] (if (<= r 0) (reduced acc) (do (reset! rem (- r 1)) (let [res (rf acc x)] (if (<= @rem 0) (reduced res) res)))))))))"
+                        b"(fn [rf] (let [rem (atom __xf_n)] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [r @rem] (if (<= r 0) (ensure-reduced acc) (do (reset! rem (- r 1)) (let [res (rf acc x)] (if (<= @rem 0) (ensure-reduced res) res)))))))))"
                     )?, &xenv);
+                }
+                if !args[0].is_number() {
+                    return Err("take requires a numeric count".into());
+                }
+                if args[0].as_int().is_none() || matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/take")) {
+                        return self.apply_value(&f, args);
+                    }
                 }
                 let n = args[0].as_int().unwrap_or(0).max(0) as usize;
                 let mut out = Vec::with_capacity(n.min(1024));
@@ -4709,6 +5425,14 @@ impl EvalRuntime {
                     return self.eval_val(&self.parse_single_form(
                         b"(fn [rf] (let [rem (atom __xf_n)] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [r @rem] (if (> r 0) (do (reset! rem (- r 1)) acc) (rf acc x)))))))"
                     )?, &xenv);
+                }
+                if !args[0].is_number() {
+                    return Err("drop requires a numeric count".into());
+                }
+                if args[0].as_int().is_none() || matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/drop")) {
+                        return self.apply_value(&f, args);
+                    }
                 }
                 let n = args[0].as_int().unwrap_or(0).max(0) as usize;
                 let mut cur = args[1].clone();
@@ -4779,6 +5503,15 @@ impl EvalRuntime {
                         &[Value::boxed_closure(Arc::new(inc_fn)), Value::int(0)],
                     );
                 }
+                if args.iter().any(|a| !a.is_number()) {
+                    return Err("range requires numeric arguments".into());
+                }
+                let all_i64 = args.iter().all(|a| a.as_int().is_some());
+                if !all_i64 {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/range")) {
+                        return self.apply_value(&f, args);
+                    }
+                }
                 let (start, end, step) = match args.len() {
                     1 => (0i64, args[0].as_int().unwrap_or(0), 1i64),
                     2 => (
@@ -4792,7 +5525,21 @@ impl EvalRuntime {
                         args[2].as_int().unwrap_or(1),
                     ),
                 };
-                let mut out = Vec::new();
+                let est_len: i128 = if step == 0 {
+                    if start == end { 0 } else { i128::MAX }
+                } else if (step > 0 && start >= end) || (step < 0 && start <= end) {
+                    0
+                } else {
+                    let span = (end as i128 - start as i128).abs();
+                    let st = (step as i128).abs();
+                    (span + st - 1) / st
+                };
+                if est_len > 256 {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/range")) {
+                        return self.apply_value(&f, args);
+                    }
+                }
+                let mut out = Vec::with_capacity(est_len as usize);
                 let mut i = start;
                 while (step > 0 && i < end) || (step < 0 && i > end) {
                     out.push(Value::int(i));
@@ -4802,7 +5549,16 @@ impl EvalRuntime {
             }
             "transientable?" => Ok(Value::bool(false)),
             "transient" | "persistent!" => Ok(args.first().cloned().unwrap_or_else(Value::nil)),
-            "meta" => Ok(args.first().map(|v| v.meta()).unwrap_or_else(Value::nil)),
+            "meta" => {
+                let v = args.first().cloned().unwrap_or_else(Value::nil);
+                if v.raw_meta().map_get(&Value::keyword("__ec_var")).is_truthy() {
+                    if let Some(sym) = v.as_symbol() {
+                        let w = self.world.read().unwrap();
+                        return Ok(w.var_meta.get(&sym).cloned().unwrap_or_else(Value::nil));
+                    }
+                }
+                Ok(v.meta())
+            }
             "with-meta" => {
                 if args.len() != 2 {
                     return Err("with-meta expects 2 arguments".into());
@@ -5596,12 +6352,16 @@ impl EvalRuntime {
             }
             "map" | "mapv" | "lists/map" if !(name == "mapv" && args.len() == 2) => {
                 if args.len() == 1 && name == "map" {
-                    // 1-arity transducer factory: (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (f x)))))
                     let mut xenv = EnvFrame::default();
                     xenv.insert(intern_atom("__xf_f"), args[0].clone());
                     return self.eval_val(&self.parse_single_form(
-                        b"(fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (__xf_f x)))))"
+                        b"(fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (__xf_f x))) ([acc x y] (rf acc (__xf_f x y))) ([acc x y z & more] (rf acc (apply __xf_f x y z more)))))"
                     )?, &xenv);
+                }
+                if name == "map" && args.len() >= 2 && args[1..].iter().any(|a| matches!(a.payload_ref(), Some(HeapPayload::LazySeq(_)))) {
+                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lazy/map")) {
+                        return self.apply_value(&lf, args);
+                    }
                 }
                 let f = &args[0];
                 let out = if args.len() <= 2 {
@@ -5725,6 +6485,11 @@ impl EvalRuntime {
                         b"(fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (if (__xf_p x) (rf acc x) acc))))"
                     )?, &xenv);
                 }
+                if name == "filter" && args.len() >= 2 && matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lazy/filter")) {
+                        return self.apply_value(&lf, args);
+                    }
+                }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 let mut out = Vec::with_capacity(xs.len() / 2);
@@ -5808,6 +6573,11 @@ impl EvalRuntime {
                 )?, &xenv)
             }
             "keep" if args.len() == 2 => {
+                if matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lazy/keep")) {
+                        return self.apply_value(&lf, args);
+                    }
+                }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 let mut out = Vec::with_capacity(xs.len() / 2);
@@ -5850,6 +6620,21 @@ impl EvalRuntime {
             }
             "some" if args.len() == 2 => {
                 let f = &args[0];
+                if matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    let mut cur = args[1].clone();
+                    loop {
+                        let forced = self.force_lazy(&cur)?;
+                        if Self::is_forced_empty(&forced) {
+                            return Ok(Value::nil());
+                        }
+                        let hd = self.seq_first(&forced)?;
+                        let v = self.apply_value(f, &[hd])?;
+                        if v.is_truthy() {
+                            return Ok(v);
+                        }
+                        cur = self.seq_rest(&forced)?;
+                    }
+                }
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 if f.as_atom().is_some() {
                     for x in xs {
@@ -5890,6 +6675,20 @@ impl EvalRuntime {
             }
             "every?" | "ec.core/every?" if args.len() == 2 => {
                 let f = &args[0];
+                if matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    let mut cur = args[1].clone();
+                    loop {
+                        let forced = self.force_lazy(&cur)?;
+                        if Self::is_forced_empty(&forced) {
+                            return Ok(Value::bool(true));
+                        }
+                        let hd = self.seq_first(&forced)?;
+                        if !self.apply_value(f, &[hd])?.is_truthy() {
+                            return Ok(Value::bool(false));
+                        }
+                        cur = self.seq_rest(&forced)?;
+                    }
+                }
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 if f.as_atom().is_some() {
                     for x in xs {
@@ -6114,6 +6913,12 @@ impl EvalRuntime {
             }
             "reduce" | "BeamLisp.Ns.Rt/k-reduce" => {
                 let f = &args[0];
+                let coll_arg = if args.len() >= 3 { &args[2] } else { &args[1] };
+                if coll_arg.is_map_like() && coll_arg.map_get(&Value::keyword("__type")) == Value::keyword("eduction") {
+                    if let Some(er) = self.resolve_symbol(intern_atom("ec.lazy/eduction-reduce")) {
+                        return self.apply_value(&er, args);
+                    }
+                }
                 let (mut acc, coll) = if args.len() >= 3 {
                     (args[1].clone(), args[2].clone())
                 } else {
@@ -6230,6 +7035,64 @@ impl EvalRuntime {
             }
             "apply" | "BeamLisp.Ns.Rt/invoke" => {
                 let f = &args[0];
+                if args.len() >= 2
+                    && matches!(args[args.len() - 1].payload_ref(), Some(HeapPayload::LazySeq(_)))
+                {
+                    let resolved_f = if f.raw_meta().map_get(&Value::keyword("__ec_var")).is_truthy() {
+                        f.as_symbol()
+                            .and_then(|s| self.resolve_symbol(s))
+                            .unwrap_or_else(|| f.clone())
+                    } else {
+                        f.clone()
+                    };
+                    let uf_opt: Option<Arc<UserFn>> = match resolved_f.payload_ref() {
+                        Some(HeapPayload::Closure { func_id, .. }) => {
+                            Some(self.get_user_fn_cached(*func_id as usize))
+                        }
+                        Some(HeapPayload::BoxedClosure(arc)) => {
+                            arc.clone().downcast::<UserFn>().ok()
+                        }
+                        _ => None,
+                    };
+                    if let Some(uf) = uf_opt {
+                        let prefix = &args[1..args.len() - 1];
+                        if let Some(vclause) = uf.clauses.iter().find(|c| c.variadic.is_some()) {
+                            let mut fixed: Vec<Value> = prefix.to_vec();
+                            let mut tail = args[args.len() - 1].clone();
+                            while fixed.len() < vclause.params.len() {
+                                let forced = self.force_lazy(&tail)?;
+                                if Self::is_forced_empty(&forced) {
+                                    break;
+                                }
+                                fixed.push(self.seq_first(&forced)?);
+                                tail = self.seq_rest(&forced)?;
+                            }
+                            if fixed.len() == vclause.params.len() {
+                                let mut env = EnvFrame::from_parent_arc(uf.env.clone(), fixed.len() + 2);
+                                if let Some(nm) = uf.name {
+                                    env.insert(nm, resolved_f.clone());
+                                }
+                                for (pat, val) in vclause.params.iter().zip(fixed.into_iter()) {
+                                    self.bind_pattern_val(pat, val, &mut env)?;
+                                }
+                                if let Some(ref vpat) = vclause.variadic {
+                                    self.bind_pattern_val(vpat, tail, &mut env)?;
+                                }
+                                let saved_ns = std::mem::replace(&mut self.current_ns, uf.def_ns.clone());
+                                let saved_id = std::mem::replace(&mut self.current_ns_id, uf.def_ns_id);
+                                let res = self.eval_do_tail(&vclause.body, &env, false);
+                                self.current_ns = saved_ns;
+                                self.current_ns_id = saved_id;
+                                return match res? {
+                                    EvalFlow::Val(v) => Ok(v),
+                                    EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
+                                    EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
+                                    EvalFlow::Recur(_) => Err("recur outside loop/fn".into()),
+                                };
+                            }
+                        }
+                    }
+                }
                 let mut call_args = Vec::new();
                 if args.len() >= 2 {
                     for a in &args[1..args.len() - 1] {
@@ -6375,6 +7238,7 @@ impl EvalRuntime {
                     let parent = self.world.read().unwrap();
                     SharedWorld {
                         globals: parent.globals.clone(),
+                        var_meta: parent.var_meta.clone(),
                         ns_vars: parent.ns_vars.clone(),
                         ns_aliases: parent.ns_aliases.clone(),
                         ns_refers: parent.ns_refers.clone(),
@@ -6731,6 +7595,182 @@ impl EvalRuntime {
                 } else {
                     Ok(Value::nil())
                 }
+            }
+            "ec.val/raw-meta" => Ok(args.first().map(|v| v.raw_meta()).unwrap_or_else(Value::nil)),
+            "ec.val/with-raw-meta" => {
+                if args.len() != 2 {
+                    return Err("ec.val/with-raw-meta expects 2 args".into());
+                }
+                Ok(args[0].with_raw_meta(args[1].clone()))
+            }
+            "ec.val/realized?" => {
+                let realized = if let Some(v) = args.first() {
+                    let rm = v.raw_meta();
+                    if rm.is_map_like() && rm.map_get(&Value::keyword("__ec_delay")).is_truthy() {
+                        let st = crate::value::atom_deref(v).unwrap_or_else(|_| Value::nil());
+                        st.map_get(&Value::keyword("status")) != Value::keyword("pending")
+                    } else if rm.is_map_like() && rm.map_get(&Value::keyword("__ec_promise")).is_truthy() {
+                        let st = crate::value::atom_deref(v).unwrap_or_else(|_| Value::nil());
+                        st.map_get(&Value::keyword("delivered?")).is_truthy()
+                    } else if let Some(HeapPayload::LazySeq(cell)) = v.payload_ref() {
+                        matches!(&*cell.lock().unwrap(), LazyState::Realized(_))
+                    } else {
+                        true
+                    }
+                } else {
+                    true
+                };
+                Ok(Value::bool(realized))
+            }
+            "ec.proto/extend-type-map" => {
+                if args.len() < 3 {
+                    return Err("ec.proto/extend-type-map expects 3 args".into());
+                }
+                let raw_t = if args[0].is_nil() {
+                    "nil".to_string()
+                } else {
+                    crate::host_ec::value_to_string_loose(&args[0])
+                };
+                let ttag = Self::normalize_proto_type_tag(&raw_t);
+                let mmap = &args[2];
+                if mmap.is_map_like() {
+                    let mut w = self.world.write().unwrap();
+                    for (k, f) in mmap.map_entries() {
+                        let mname = crate::host_ec::value_to_string_loose(&k);
+                        let clean = mname.trim_start_matches(':');
+                        let msym = intern_atom(clean);
+                        w.protocols.entry(msym).or_default().insert(ttag.clone(), f);
+                    }
+                    drop(w);
+                    self.bump_world_ver();
+                }
+                Ok(Value::nil())
+            }
+            "ec.var/push-bindings" => {
+                let mut frame = HashMap::new();
+                if let Some(m) = args.first() {
+                    if m.is_map_like() {
+                        for (k, v) in m.map_entries() {
+                            if let Some(sym) = k.as_symbol() {
+                                let qsym = self.canonical_var_sym(sym);
+                                frame.insert(qsym, v.clone());
+                                frame.insert(sym, v);
+                            }
+                        }
+                    }
+                }
+                self.dynamic_bindings.push(frame);
+                Ok(Value::nil())
+            }
+            "ec.var/pop-bindings" => {
+                self.dynamic_bindings.pop();
+                Ok(Value::nil())
+            }
+            "ec.var/get-root" => {
+                if args.is_empty() {
+                    return Err("ec.var/get-root requires a var".into());
+                }
+                let sym = args[0].as_symbol().ok_or("ec.var/get-root requires a var")?;
+                let qsym = self.canonical_var_sym(sym);
+                let w = self.world.read().unwrap();
+                let name = atom_name(qsym);
+                let val = if let Some((ns_p, sh)) = name.split_once('/') {
+                    w.ns_vars
+                        .get(ns_p)
+                        .and_then(|m| m.get(&intern_atom(sh)))
+                        .or_else(|| w.globals.get(&qsym))
+                        .cloned()
+                        .unwrap_or_else(Value::nil)
+                } else {
+                    w.globals
+                        .get(&qsym)
+                        .or_else(|| w.ns_vars.get("ec.core").and_then(|m| m.get(&qsym)))
+                        .or_else(|| w.ns_vars.get("core").and_then(|m| m.get(&qsym)))
+                        .cloned()
+                        .unwrap_or_else(Value::nil)
+                };
+                Ok(val)
+            }
+            "ec.var/alter-root" => {
+                if args.len() < 2 {
+                    return Err("ec.var/alter-root requires var and fn".into());
+                }
+                let sym = args[0].as_symbol().ok_or("ec.var/alter-root requires a var")?;
+                let qsym = self.canonical_var_sym(sym);
+                let cur = {
+                    let w = self.world.read().unwrap();
+                    let name = atom_name(qsym);
+                    if let Some((ns_p, sh)) = name.split_once('/') {
+                        w.ns_vars
+                            .get(ns_p)
+                            .and_then(|m| m.get(&intern_atom(sh)))
+                            .or_else(|| w.globals.get(&qsym))
+                            .cloned()
+                            .unwrap_or_else(Value::nil)
+                    } else {
+                        w.globals
+                            .get(&qsym)
+                            .or_else(|| w.ns_vars.get("ec.core").and_then(|m| m.get(&qsym)))
+                            .or_else(|| w.ns_vars.get("core").and_then(|m| m.get(&qsym)))
+                            .cloned()
+                            .unwrap_or_else(Value::nil)
+                    }
+                };
+                let mut call_args = vec![cur];
+                call_args.extend_from_slice(&args[2..]);
+                let new_val = self.apply_value(&args[1], &call_args)?;
+                {
+                    let mut w = self.world.write().unwrap();
+                    let name = atom_name(qsym);
+                    if let Some((ns_p, sh)) = name.split_once('/') {
+                        let sh_id = intern_atom(sh);
+                        w.ns_vars
+                            .entry(ns_p.to_string())
+                            .or_default()
+                            .insert(sh_id, new_val.clone());
+                        w.globals.insert(qsym, new_val.clone());
+                        if Self::is_root_ns(ns_p) {
+                            w.globals.insert(sh_id, new_val.clone());
+                        }
+                    } else {
+                        w.globals.insert(qsym, new_val.clone());
+                        for root_ns in ["ec.core", "core", "user"] {
+                            if let Some(m) = w.ns_vars.get_mut(root_ns) {
+                                if m.contains_key(&qsym) {
+                                    m.insert(qsym, new_val.clone());
+                                }
+                            }
+                            let rq = intern_atom(&format!("{}/{}", root_ns, name));
+                            if w.globals.contains_key(&rq) {
+                                w.globals.insert(rq, new_val.clone());
+                            }
+                        }
+                    }
+                    for slot in &mut w.bc_fns {
+                        *slot = None;
+                    }
+                }
+                self.bump_world_ver();
+                Ok(new_val)
+            }
+            "ec.var/ns-publics" => {
+                let ns_str = args
+                    .first()
+                    .map(|v| crate::host_ec::value_to_string_loose(v))
+                    .unwrap_or_else(|| self.current_ns.clone());
+                let w = self.world.read().unwrap();
+                let mut out = Value::empty_map();
+                if let Some(vars) = w.ns_vars.get(&ns_str) {
+                    for (&sym_id, _) in vars {
+                        let short = atom_name(sym_id);
+                        let qsym = intern_atom(&format!("{}/{}", ns_str, short));
+                        let mut vm = Value::empty_map();
+                        vm = vm.map_assoc(Value::keyword("__ec_var"), Value::bool(true));
+                        let var_val = Value::sym_id(qsym).with_raw_meta(vm);
+                        out = out.map_assoc(Value::sym_id(sym_id), var_val);
+                    }
+                }
+                Ok(out)
             }
             "ec.val/lazy-seq?" => {
                 let is_lazy = args
@@ -7177,12 +8217,19 @@ impl EvalRuntime {
                 for (k, v) in pairs {
                     if let Some(ka) = k.as_atom() {
                         let kn = atom_name(ka);
-                        if kn == "keys" {
+                        if kn == "keys" || kn == "strs" || kn == "syms" {
                             if let Some(ks) = as_vec_items(&v) {
                                 for ks_sym in ks {
                                     if let Some(sid) = ks_sym.as_symbol() {
                                         let sname = atom_name(sid);
-                                        let mut found = val.map_get(&Value::keyword(&sname));
+                                        let lookup_key = if kn == "keys" {
+                                            Value::keyword(&sname)
+                                        } else if kn == "strs" {
+                                            Value::string(&sname)
+                                        } else {
+                                            Value::sym_id(sid)
+                                        };
+                                        let mut found = val.map_get(&lookup_key);
                                         if found.is_nil() {
                                             found = defaults.map_get(&ks_sym);
                                         }
