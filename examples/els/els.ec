@@ -1194,7 +1194,8 @@
     :else (ec.str/length (str n))))
 
 (defn render-long [entries opts color? ctx]
-  (let [n (count entries)
+  (let [entries (if (vector? entries) entries (vec entries))
+        n (count entries)
         header? (:header opts)
         show-git? (:git opts)
         human? (:human opts)
