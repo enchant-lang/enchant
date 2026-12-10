@@ -162,6 +162,21 @@ fn scan_anf_guarantees(
                         });
                     }
                 }
+                // Rule 1a2: Static Totality — IEEE-754 NaN equality/comparison (always false under Clojure/IEEE-754)
+                if matches!(cname, "=" | "==" | "<" | "<=" | ">" | ">=") && args.len() >= 2 {
+                    let has_nan = args.iter().any(|&a| matches!(arena.node(a), AnfNode::Lit(LitVal::Float(f)) if f.is_nan()));
+                    if has_nan {
+                        findings.push(VerifyFinding {
+                            severity: "WARN",
+                            rule: "TOTALITY_NAN_EQUALITY",
+                            fn_name: fn_name.to_string(),
+                            message: format!(
+                                "`{}` with literal `##NaN` is always false under IEEE-754 semantics; use `(NaN? x)` instead",
+                                cname
+                            ),
+                        });
+                    }
+                }
                 // Rule 1b: Static Totality — Division/Modulo by literal zero
                 if matches!(cname, "quot" | "rem" | "mod" | "/") && args.len() >= 2 {
                     let has_zero_div = args[1..].iter().any(|&a| match arena.node(a) {
@@ -330,6 +345,18 @@ fn scan_anf_guarantees(
             }
         }
         AnfNode::Arith { op, lhs, rhs } => {
+            if matches!(op, crate::anf::ArithOp::Eq | crate::anf::ArithOp::Lt | crate::anf::ArithOp::Le | crate::anf::ArithOp::Gt | crate::anf::ArithOp::Ge) {
+                let lhs_nan = matches!(arena.node(lhs), AnfNode::Lit(LitVal::Float(f)) if f.is_nan());
+                let rhs_nan = matches!(arena.node(rhs), AnfNode::Lit(LitVal::Float(f)) if f.is_nan());
+                if lhs_nan || rhs_nan {
+                    findings.push(VerifyFinding {
+                        severity: "WARN",
+                        rule: "TOTALITY_NAN_EQUALITY",
+                        fn_name: fn_name.to_string(),
+                        message: "comparison with literal `##NaN` is always false under IEEE-754 semantics; use `(NaN? x)` instead".into(),
+                    });
+                }
+            }
             if matches!(op, crate::anf::ArithOp::Div | crate::anf::ArithOp::Quot | crate::anf::ArithOp::Rem) {
                 let is_zero = match arena.node(rhs) {
                     AnfNode::Lit(LitVal::Int(0)) => true,
@@ -715,6 +742,21 @@ mod totality_verify_tests {
         assert!(rules.contains(&"TOTALITY_DIV_BY_ZERO"), "missing div-by-zero: {:?}", rules);
         assert!(rules.iter().filter(|&&r| r == "TOTALITY_ARITY_MISMATCH").count() >= 2, "missing arity: {:?}", rules);
         assert!(rules.contains(&"TOTALITY_NEGATIVE_INDEX"), "missing neg-index: {:?}", rules);
+    }
+
+    #[test]
+    fn static_totality_catches_nan_equality_and_comparison() {
+        let src = r#"
+            (ns verify.nan.test)
+            (defn bad-nan-eq [x] (= x ##NaN))
+            (defn bad-nan-lt [x] (< x ##NaN))
+            (defn good-nan-check [x] (NaN? x))
+        "#;
+        let rep = verify_src(src);
+        let rules: Vec<(&str, &str)> = rep.findings.iter().map(|f| (f.rule, f.fn_name.as_str())).collect();
+        assert!(rules.contains(&("TOTALITY_NAN_EQUALITY", "bad-nan-eq")), "expected TOTALITY_NAN_EQUALITY on bad-nan-eq, got {:?}", rules);
+        assert!(rules.contains(&("TOTALITY_NAN_EQUALITY", "bad-nan-lt")), "expected TOTALITY_NAN_EQUALITY on bad-nan-lt, got {:?}", rules);
+        assert!(!rules.iter().any(|(_, fn_nm)| *fn_nm == "good-nan-check"), "good-nan-check should have 0 warnings, got {:?}", rules);
     }
 
     #[test]

@@ -8347,25 +8347,13 @@ pub(crate) fn tl_buf_push(id: i64, v: &Value) -> Result<(), String> {
             .get_mut(id as usize)
             .and_then(|o| o.as_mut())
             .ok_or_else(|| format!("ec.buf/push!: invalid or frozen buffer id {}", id))?;
-        if v.is_nil() {
-            return Ok(());
-        }
-        if v.is_short_str() {
-            let (b, len) = v.short_str_bytes();
-            slot.extend_from_slice(&b[..len]);
-            return Ok(());
-        }
         if let Some(h) = v.as_heap() {
-            match &h.payload {
-                HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
-                    slot.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
-                    return Ok(());
-                }
-                _ => {}
+            if let HeapPayload::Bytes { buf, start, len } = &h.payload {
+                slot.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+                return Ok(());
             }
         }
-        let s = value_to_string_loose(v);
-        slot.extend_from_slice(s.as_bytes());
+        crate::ec_vm::push_value_str_bytes(v, slot);
         Ok(())
     })
 }
