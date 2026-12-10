@@ -11,101 +11,115 @@
    {:id :loom
     :name "Loom"
     :mode :dark
-    :surfaces {:frame    [16 19 25]
-               :base     [20 23 29]
-               :sunken   [14 17 22]
-               :inset    [24 28 36]
-               :surface  [30 35 44]
-               :card     [30 35 44]
-               :subtle   [25 29 37]
-               :raised   [38 44 55]
-               :overlay  [44 51 64]
-               :field    [17 20 27]
-               :hover    [42 49 62]
-               :selected [47 58 84]
+    ;; shadcn/ui New York (Zinc Dark) surface ladder: deep neutral charcoal + crisp 1px zinc-800 hairlines
+    :surfaces {:frame    [9 9 11]
+               :base     [9 9 11]
+               :sunken   [24 24 27]
+               :inset    [28 28 32]
+               :surface  [13 13 16]
+               :card     [13 13 16]
+               :subtle   [18 18 21]
+               :raised   [24 24 27]
+               :overlay  [14 14 17]
+               :field    [9 9 11]
+               :hover    [39 39 42]
+               :selected [39 39 42]
                :plain    nil}
-    :inks {:text    [236 240 246]
-           :text-2  [168 176 190]
-           :text-3  [114 122 138]
-           :muted   [146 154 170]
-           :accent  [136 168 255]
-           :success [92 214 134]
-           :warning [242 190 78]
-           :danger  [248 118 118]
-           :info    [110 198 255]}
-    :lines {:subtle [46 53 66]
-            :normal [64 74 92]
-            :strong [96 110 136]
-            :focus  [124 158 255]}
-    :paints {:neutral {:solid {:bg [74 84 102]  :fg [242 245 250] :border [96 108 130]}
-                       :soft  {:bg [36 42 54]   :fg [214 220 232] :border [58 67 84]}
-                       :plain {:bg nil          :fg [208 214 226] :border nil}}
-             :accent  {:solid {:bg [98 114 238] :fg [255 255 255] :border [132 146 255]}
-                       :soft  {:bg [40 46 82]   :fg [182 196 255] :border [76 88 156]}
-                       :plain {:bg nil          :fg [146 172 255] :border nil}}
-             :success {:solid {:bg [38 138 78]  :fg [255 255 255] :border [66 176 108]}
-                       :soft  {:bg [26 56 40]   :fg [126 232 162] :border [48 106 72]}
-                       :plain {:bg nil          :fg [102 220 144] :border nil}}
-             :warning {:solid {:bg [184 128 24] :fg [20 18 14]    :border [222 166 54]}
-                       :soft  {:bg [62 48 22]   :fg [248 206 108] :border [124 94 40]}
-                       :plain {:bg nil          :fg [242 194 86]  :border nil}}
-             :danger  {:solid {:bg [196 62 62]  :fg [255 255 255] :border [230 92 92]}
-                       :soft  {:bg [68 30 34]   :fg [255 154 154] :border [136 58 64]}
-                       :plain {:bg nil          :fg [248 124 124] :border nil}}
-             :info    {:solid {:bg [42 122 196] :fg [255 255 255] :border [78 156 228]}
-                       :soft  {:bg [26 48 74]   :fg [142 212 255] :border [54 96 144]}
-                       :plain {:bg nil          :fg [116 200 255] :border nil}}}
-    :radius {:none 0 :control 6 :surface 10 :editorial 14 :pill 999 :round 999}}
+    :inks {:text    [250 250 250]
+           :text-2  [161 161 170]
+           :text-3  [113 113 122]
+           :muted   [161 161 170]
+           :accent  [250 250 250]
+           :success [110 231 183]
+           :warning [252 211 77]
+           :danger  [252 165 165]
+           :info    [125 211 252]}
+    :lines {:subtle [39 39 42]
+            :normal [54 54 60]
+            :strong [82 82 91]
+            :focus  [212 212 216]}
+    :paints {:neutral {:solid   {:bg [250 250 250] :fg [9 9 11]      :border [250 250 250]}
+                       :soft    {:bg [39 39 42]    :fg [250 250 250] :border [54 54 60]}
+                       :outline {:bg [9 9 11]      :fg [244 244 245] :border [39 39 42]}
+                       :plain   {:bg nil           :fg [161 161 170] :border nil}}
+             :accent  {:solid   {:bg [250 250 250] :fg [9 9 11]      :border [228 228 231]}
+                       :soft    {:bg [39 39 42]    :fg [250 250 250] :border [63 63 70]}
+                       :outline {:bg [9 9 11]      :fg [250 250 250] :border [63 63 70]}
+                       :plain   {:bg nil           :fg [250 250 250] :border nil}}
+             :success {:solid   {:bg [16 185 129]  :fg [9 9 11]      :border [52 211 153]}
+                       :soft    {:bg [10 38 28]    :fg [110 231 183] :border [20 83 60]}
+                       :outline {:bg [9 9 11]      :fg [110 231 183] :border [20 83 60]}
+                       :plain   {:bg nil           :fg [110 231 183] :border nil}}
+             :warning {:solid   {:bg [245 158 11]  :fg [9 9 11]      :border [251 191 36]}
+                       :soft    {:bg [42 29 10]    :fg [252 211 77]  :border [88 60 18]}
+                       :outline {:bg [9 9 11]      :fg [252 211 77]  :border [88 60 18]}
+                       :plain   {:bg nil           :fg [252 211 77]  :border nil}}
+             :danger  {:solid   {:bg [220 38 38]   :fg [250 250 250] :border [239 68 68]}
+                       :soft    {:bg [48 16 20]    :fg [252 165 165] :border [104 30 36]}
+                       :outline {:bg [9 9 11]      :fg [252 165 165] :border [104 30 36]}
+                       :plain   {:bg nil           :fg [252 165 165] :border nil}}
+             :info    {:solid   {:bg [56 189 248]  :fg [9 9 11]      :border [125 211 252]}
+                       :soft    {:bg [14 34 50]    :fg [125 211 252] :border [28 68 100]}
+                       :outline {:bg [9 9 11]      :fg [125 211 252] :border [28 68 100]}
+                       :plain   {:bg nil           :fg [125 211 252] :border nil}}}
+    :radius {:none 0 :control 6 :surface 8 :editorial 12 :pill 999 :round 999}}
 
    :ledger
    {:id :ledger
     :name "Ledger"
     :mode :light
-    :surfaces {:frame    [238 234 226]
-               :base     [248 245 239]
-               :sunken   [236 231 222]
-               :inset    [242 238 230]
-               :surface  [255 253 249]
-               :card     [255 253 249]
-               :subtle   [244 240 232]
-               :raised   [255 255 252]
+    ;; shadcn/ui New York (Zinc Light): crisp pure white + zinc-100 muted + zinc-200 1px borders + zinc-900 primary
+    :surfaces {:frame    [250 250 250]
+               :base     [250 250 250]
+               :sunken   [244 244 245]
+               :inset    [244 244 245]
+               :surface  [255 255 255]
+               :card     [255 255 255]
+               :subtle   [250 250 250]
+               :raised   [255 255 255]
                :overlay  [255 255 255]
-               :field    [255 254 250]
-               :hover    [235 229 218]
-               :selected [224 233 248]
+               :field    [255 255 255]
+               :hover    [244 244 245]
+               :selected [255 255 255]
                :plain    nil}
-    :inks {:text    [28 25 22]
-           :text-2  [84 78 70]
-           :text-3  [128 120 110]
-           :muted   [108 100 92]
-           :accent  [176 68 32]
-           :success [34 118 64]
-           :warning [156 96 14]
-           :danger  [184 36 44]
-           :info    [38 96 168]}
-    :lines {:subtle [222 216 205]
-            :normal [186 178 164]
-            :strong [96 90 82]
-            :focus  [176 68 32]}
-    :paints {:neutral {:solid {:bg [42 38 34]   :fg [250 247 242] :border [42 38 34]}
-                       :soft  {:bg [236 231 222] :fg [42 38 34]   :border [196 188 176]}
-                       :plain {:bg nil           :fg [64 58 52]   :border nil}}
-             :accent  {:solid {:bg [176 68 32]  :fg [255 252 248] :border [144 52 22]}
-                       :soft  {:bg [248 228 218] :fg [142 48 18]  :border [222 172 150]}
-                       :plain {:bg nil           :fg [176 68 32]  :border nil}}
-             :success {:solid {:bg [36 120 66]  :fg [255 255 255] :border [28 96 52]}
-                       :soft  {:bg [222 244 228] :fg [26 92 48]   :border [166 212 180]}
-                       :plain {:bg nil           :fg [34 118 64]  :border nil}}
-             :warning {:solid {:bg [178 110 14] :fg [255 255 255] :border [144 86 10]}
-                       :soft  {:bg [250 238 206] :fg [128 76 8]   :border [222 192 126]}
-                       :plain {:bg nil           :fg [156 96 14]  :border nil}}
-             :danger  {:solid {:bg [184 36 44]  :fg [255 255 255] :border [148 26 32]}
-                       :soft  {:bg [252 224 226] :fg [148 24 32]  :border [226 168 172]}
-                       :plain {:bg nil           :fg [184 36 44]  :border nil}}
-             :info    {:solid {:bg [38 96 168]  :fg [255 255 255] :border [28 76 138]}
-                       :soft  {:bg [224 236 250] :fg [28 74 138]  :border [168 198 232]}
-                       :plain {:bg nil           :fg [38 96 168]  :border nil}}}
-    :radius {:none 0 :control 2 :surface 2 :editorial 4 :pill 4 :round 999}}
+    :inks {:text    [9 9 11]
+           :text-2  [82 82 91]
+           :text-3  [113 113 122]
+           :muted   [113 113 122]
+           :accent  [24 24 27]
+           :success [5 122 85]
+           :warning [161 98 7]
+           :danger  [220 38 38]
+           :info    [3 105 161]}
+    :lines {:subtle [228 228 231]
+            :normal [212 212 216]
+            :strong [161 161 170]
+            :focus  [24 24 27]}
+    :paints {:neutral {:solid   {:bg [24 24 27]    :fg [250 250 250] :border [24 24 27]}
+                       :soft    {:bg [244 244 245] :fg [24 24 27]    :border [228 228 231]}
+                       :outline {:bg [255 255 255] :fg [24 24 27]    :border [228 228 231]}
+                       :plain   {:bg nil           :fg [113 113 122] :border nil}}
+             :accent  {:solid   {:bg [24 24 27]    :fg [250 250 250] :border [24 24 27]}
+                       :soft    {:bg [244 244 245] :fg [9 9 11]      :border [212 212 216]}
+                       :outline {:bg [255 255 255] :fg [9 9 11]      :border [212 212 216]}
+                       :plain   {:bg nil           :fg [24 24 27]    :border nil}}
+             :success {:solid   {:bg [5 150 105]   :fg [255 255 255] :border [4 120 87]}
+                       :soft    {:bg [236 253 245] :fg [6 95 70]     :border [167 243 208]}
+                       :outline {:bg [255 255 255] :fg [6 95 70]     :border [167 243 208]}
+                       :plain   {:bg nil           :fg [5 122 85]    :border nil}}
+             :warning {:solid   {:bg [217 119 6]   :fg [255 255 255] :border [180 83 9]}
+                       :soft    {:bg [255 251 235] :fg [146 64 14]   :border [253 230 138]}
+                       :outline {:bg [255 255 255] :fg [146 64 14]   :border [253 230 138]}
+                       :plain   {:bg nil           :fg [161 98 7]    :border nil}}
+             :danger  {:solid   {:bg [220 38 38]   :fg [250 250 250] :border [185 28 28]}
+                       :soft    {:bg [254 242 242] :fg [153 27 27]   :border [254 202 202]}
+                       :outline {:bg [255 255 255] :fg [185 28 28]   :border [254 202 202]}
+                       :plain   {:bg nil           :fg [220 38 38]   :border nil}}
+             :info    {:solid   {:bg [2 132 199]   :fg [255 255 255] :border [3 105 161]}
+                       :soft    {:bg [240 249 255] :fg [7 89 133]    :border [186 230 253]}
+                       :outline {:bg [255 255 255] :fg [7 89 133]    :border [186 230 253]}
+                       :plain   {:bg nil           :fg [3 105 161]   :border nil}}}
+    :radius {:none 0 :control 6 :surface 8 :editorial 12 :pill 999 :round 999}}
 
    :reactor
    {:id :reactor
@@ -137,24 +151,30 @@
             :normal [42 78 90]
             :strong [72 132 142]
             :focus  [72 248 164]}
-    :paints {:neutral {:solid {:bg [38 68 78]   :fg [230 250 245] :border [66 112 124]}
-                       :soft  {:bg [20 36 44]   :fg [190 226 220] :border [38 68 78]}
-                       :plain {:bg nil          :fg [176 218 210] :border nil}}
-             :accent  {:solid {:bg [26 168 108] :fg [8 16 14]     :border [72 248 164]}
-                       :soft  {:bg [16 54 44]   :fg [108 252 182] :border [36 118 88]}
-                       :plain {:bg nil          :fg [72 248 164]  :border nil}}
-             :success {:solid {:bg [34 162 82]  :fg [8 16 12]     :border [98 246 136]}
-                       :soft  {:bg [18 52 34]   :fg [124 250 156] :border [40 112 66]}
-                       :plain {:bg nil          :fg [98 246 136]  :border nil}}
-             :warning {:solid {:bg [198 152 24] :fg [14 14 10]    :border [255 212 88]}
-                       :soft  {:bg [56 46 16]   :fg [255 220 112] :border [124 98 34]}
-                       :plain {:bg nil          :fg [255 212 88]  :border nil}}
-             :danger  {:solid {:bg [196 48 68]  :fg [255 245 246] :border [255 102 118]}
-                       :soft  {:bg [62 22 30]   :fg [255 142 154] :border [134 46 60]}
-                       :plain {:bg nil          :fg [255 102 118] :border nil}}
-             :info    {:solid {:bg [24 134 182] :fg [242 252 255] :border [90 218 255]}
-                       :soft  {:bg [16 48 68]   :fg [132 226 255] :border [38 102 138]}
-                       :plain {:bg nil          :fg [90 218 255]  :border nil}}}
+    :paints {:neutral {:solid   {:bg [38 68 78]   :fg [230 250 245] :border [66 112 124]}
+                       :soft    {:bg [20 36 44]   :fg [190 226 220] :border [38 68 78]}
+                       :outline {:bg [10 17 22]   :fg [190 226 220] :border [38 68 78]}
+                       :plain   {:bg nil          :fg [176 218 210] :border nil}}
+             :accent  {:solid   {:bg [26 168 108] :fg [8 16 14]     :border [72 248 164]}
+                       :soft    {:bg [16 54 44]   :fg [108 252 182] :border [36 118 88]}
+                       :outline {:bg [10 17 22]   :fg [72 248 164]  :border [36 118 88]}
+                       :plain   {:bg nil          :fg [72 248 164]  :border nil}}
+             :success {:solid   {:bg [34 162 82]  :fg [8 16 12]     :border [98 246 136]}
+                       :soft    {:bg [18 52 34]   :fg [124 250 156] :border [40 112 66]}
+                       :outline {:bg [10 17 22]   :fg [98 246 136]  :border [40 112 66]}
+                       :plain   {:bg nil          :fg [98 246 136]  :border nil}}
+             :warning {:solid   {:bg [198 152 24] :fg [14 14 10]    :border [255 212 88]}
+                       :soft    {:bg [56 46 16]   :fg [255 220 112] :border [124 98 34]}
+                       :outline {:bg [10 17 22]   :fg [255 212 88]  :border [124 98 34]}
+                       :plain   {:bg nil          :fg [255 212 88]  :border nil}}
+             :danger  {:solid   {:bg [196 48 68]  :fg [255 245 246] :border [255 102 118]}
+                       :soft    {:bg [62 22 30]   :fg [255 142 154] :border [134 46 60]}
+                       :outline {:bg [10 17 22]   :fg [255 102 118] :border [134 46 60]}
+                       :plain   {:bg nil          :fg [255 102 118] :border nil}}
+             :info    {:solid   {:bg [24 134 182] :fg [242 252 255] :border [90 218 255]}
+                       :soft    {:bg [16 48 68]   :fg [132 226 255] :border [38 102 138]}
+                       :outline {:bg [10 17 22]   :fg [90 218 255]  :border [38 102 138]}
+                       :plain   {:bg nil          :fg [90 218 255]  :border nil}}}
     :radius {:none 0 :control 4 :surface 6 :editorial 8 :pill 999 :round 999}}})
 
 (defn get-theme [id]
@@ -222,10 +242,13 @@
                   surf (get-in theme [:surfaces surf])
                   :else nil)
         bg      (cond
-                  (and hovered? base-bg) (get-in theme [:surfaces :hover] base-bg)
+                  (and hovered? (not= (second (or paint [])) :solid))
+                  (get-in theme [:surfaces :hover] base-bg)
                   :else base-bg)
         ink-k   (:ink ir)
         fg      (cond
+                  (and hovered? (nil? base-bg) (= (second (or paint [])) :plain))
+                  (get-in theme [:inks :text])
                   (and p-spec (:fg p-spec)) (:fg p-spec)
                   ink-k (or (get-in theme [:inks ink-k]) (get-in theme [:inks :text]))
                   tone  (or (get-in theme [:inks tone]) (get-in theme [:inks :text]))
@@ -236,11 +259,11 @@
                   (= line-k :none) nil
                   (and p-spec (:border p-spec)) (:border p-spec)
                   line-k (or (get-in theme [:lines line-k]) (get-in theme [:lines :subtle]))
-                  (contains? #{:card :raised :subtle :field :surface} surf)
+                  (contains? #{:card :raised :subtle :field :surface :selected} surf)
                   (get-in theme [:lines :subtle])
                   :else nil)
         border-w (cond
-                   focused? 2
+                   focused? 1
                    border 1
                    :else 0)
         rad-k   (:radius ir)
@@ -327,4 +350,7 @@
       "[data-ec-paint=neutral-soft]{background:" (rgb->hex (get-in p [:neutral :soft :bg])) "!important;"
       "color:" (rgb->hex (get-in p [:neutral :soft :fg])) "!important;"
       "border-color:" (rgb->hex (get-in p [:neutral :soft :border])) "!important;}"
+      "[data-ec-paint=neutral-outline]{background:" (rgb->hex (get-in p [:neutral :outline :bg])) "!important;"
+      "color:" (rgb->hex (get-in p [:neutral :outline :fg])) "!important;"
+      "border-color:" (rgb->hex (get-in p [:neutral :outline :border])) "!important;}"
       "[data-ec-scroll]{overflow:auto;min-height:0;min-width:0;}")))

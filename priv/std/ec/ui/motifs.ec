@@ -52,21 +52,22 @@
           cur      (if (pos? n) (max 0 (min (dec n) (or (:cursor opts) 0))) 0)]
       [:dialog {:key :palette-dialog
                 :data-part "dialog"
-                :max-w 560
-                :look [:stack {:gap :related :pad :group :surface :overlay :border :normal :radius :editorial}]}
+                :max-w 540
+                :look [:stack {:gap :tight :pad :related :surface :overlay :border :normal :radius :editorial}]}
         (p/spread
-          (p/cluster
-            (p/badge {:tone :accent :weight :solid} "CMD")
+          (p/cluster {:gap :tight}
+            (p/icon {:name :search :size 14 :tone :text-3})
             [:span {:look {:type :heading :ink :text :inline true}} "Command Palette"])
-          (p/button {:key :palette-close :tone :neutral :weight :plain :on-click (:on-close opts)}
+          (p/button {:key :palette-close :variant :outline :on-click (:on-close opts)}
                     "Esc"))
         [:input {:key :palette-input
                  :id "palette-input"
                  :value query
-                 :placeholder "Type to filter commands..."
+                 :placeholder "Type a command or search..."
                  :on-input (or (:on-query opts) [:palette/query])}]
+        (p/divider)
         (if (zero? n)
-          [:span {:look {:type :small :ink :text-3 :pad :tight}} "No matching commands."]
+          [:span {:look {:type :small :ink :text-3 :pad :tight}} "No results found."]
           (into [:div {:look [:stack {:gap :hair}]}]
                 (mapv (fn [idx]
                         (let [c    (nth filtered idx)
@@ -74,15 +75,15 @@
                           [:button {:key (keyword (str "cmd-" (name (:key c))))
                                     :data-part "command"
                                     :border :none
-                                    :paint (if sel? [:accent :soft] [:neutral :plain])
-                                    :data-ec-paint (if sel? "accent-soft" "neutral-plain")
+                                    :paint (if sel? [:neutral :soft] [:neutral :plain])
+                                    :data-ec-paint (if sel? "neutral-soft" "neutral-plain")
                                     :on-click (if (:on-run opts)
                                                 ((:on-run opts) c)
                                                 (:term c))
                                     :look [:row :between :align-center :clickable
                                            {:gap :related :pad [:tight :related] :radius :control :inline false}]}
                            (str (:label c)
-                                (when (:hint c) (str "  - " (:hint c))))]))
+                                (when (:hint c) (str "  ·  " (:hint c))))]))
                       (range (min 8 n)))))])))
 
 ;; ── Split / Peek Motif (loom.motif.browse/peek) ─────────────────────────────
@@ -107,16 +108,17 @@
   (when (seq headings)
     (into [:row {:data-part "outline"
                  :look [:row :align-center {:gap :tight :pad [:hair :related]
-                                            :surface :sunken :border :subtle :radius :control}]}
-           [:span {:look {:type :mono-label :ink :text-3 :inline true}} "OUTLINE:"]]
+                                            :surface :surface :border :subtle :radius :surface}]}
+           [:span {:look {:type :mono-label :ink :text-3 :inline true}} "OUTLINE"]]
           (mapv (fn [h]
                   (let [todo (:todo h)
                         tone (cond (= todo "TODO") :warning
                                    (= todo "DONE") :success
-                                   :else :neutral)]
+                                   :else :neutral)
+                        wt   (if todo :soft :outline)]
                     (p/button {:key (keyword (str "out-" (:line h)))
                                :tone tone
-                               :weight :soft
+                               :weight wt
                                :on-click [:editor/goto-line (:line h)]}
                               (str (apply str (repeat (min 3 (:level h)) "*")) " " (:title h)))))
                 (take 6 headings)))))
@@ -136,16 +138,16 @@
         last-r (:last-result opts)]
     [:row {:data-part "repl-bar"
            :look [:row :align-center {:gap :tight :pad [:tight :related]
-                                      :surface :sunken :border :subtle}]}
-     (p/badge {:tone :accent :weight :solid} "REPL")
+                                      :surface :surface :border :subtle :radius :surface}]}
+     (p/badge {:tone :neutral :weight :outline} "REPL")
      [:input {:key :repl-input
               :id "repl-input"
               :value expr
-              :placeholder "(gui/theme! :reactor)"
+              :placeholder "(gui/theme! :ledger)"
               :look {:grow true}
               :on-input [:repl/set-expr]
               :on-keydown.enter [:repl/eval]}]
-     (p/button {:key :repl-run :tone :accent :weight :solid :on-click [:repl/eval]}
+     (p/button {:key :repl-run :variant :primary :on-click [:repl/eval]}
                "Eval")
      (when (some? last-r)
        (p/badge {:tone (if (:ok last-r) :success :danger) :weight :soft}
@@ -161,7 +163,7 @@
         can-u (> idx 0)
         can-r (< idx (dec tot))]
     (p/cluster {:gap :hair}
-      (p/button {:key :hist-undo :tone :neutral :weight :soft
+      (p/button {:key :hist-undo :variant :outline
                  :disabled? (not can-u) :on-click [:history/undo]} "Undo")
-      (p/button {:key :hist-redo :tone :neutral :weight :soft
+      (p/button {:key :hist-redo :variant :outline
                  :disabled? (not can-r) :on-click [:history/redo]} "Redo"))))

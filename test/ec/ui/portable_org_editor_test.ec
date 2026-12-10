@@ -118,7 +118,7 @@
     (assert! "Redo reapplies appended Org section"
              (str/includes? (:src @(:state sess)) "Extra Section"))))
 
-(println "=== 4. Pure-Enchant SPIR-V 1.3 Vulkan GPU + Modern FreeType GPUI + Retro Styles ===")
+(println "=== 4. Pure-Enchant SPIR-V 1.3 Vulkan GPU + Modern (shadcn) + Retro Styles ===")
 (let [sh   (gpu-sh/emit-ui-quad-shader 64)
       comp (ec.gpu/compile-spirv (:bytes sh))
       ft   (ec.gfx/font-info)
@@ -156,16 +156,16 @@
            (get-in sh [:validation :ok]))
   (assert! "SPIR-V UI shader compiles on Vulkan (if GPU available)"
            (or (not (:available comp)) (:shader-ok comp)))
-  (assert! "Modern GPUI style renders & exports valid native PNG via gui/screenshot"
+  (assert! "Modern (shadcn) style renders & exports valid native PNG via gui/screenshot"
            (and (:ok out-m) (= :png (:format out-m)) (ec.fs/exists? "/tmp/enchant_org_modern.png")))
-  (assert! "HiDPI 2.0x Modern GPUI renders native 2160x1440 physical PNG with scaled hit-testing"
+  (assert! "HiDPI 2.0x Modern style renders native 2160x1440 physical PNG with scaled hit-testing"
            (and (= [2160 1440] [(:w out-hi2) (:h out-hi2)])
                 (= [1080 720] [(:logical-w out-hi2) (:logical-h out-hi2)])
                 (ec.fs/exists? "/tmp/enchant_org_hidpi_2x.png")
                 (some? cmd-2x)
                 (> (first (:rect cmd-2x)) 1500)
                 (= :btn-cmd (:key hit-2x))))
-  (assert! "HiDPI 1.5x fractional Modern GPUI renders native 1620x1080 physical PNG"
+  (assert! "HiDPI 1.5x fractional Modern style renders native 1620x1080 physical PNG"
            (and (= [1620 1080] [(:w out-hi15) (:h out-hi15)])
                 (ec.fs/exists? "/tmp/enchant_org_hidpi_15x.png")))
   (assert! "HiDPI 2.0x Retro GPU scales bitmap text & quads to native 2160x1440"

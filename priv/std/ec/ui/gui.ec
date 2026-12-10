@@ -255,7 +255,7 @@
   {:ok true :mode m})
 
 (defn style!
-  "Switch rendering style live (`:modern` GPUI/TrueType or `:retro` 8x8 pixel art)."
+  "Switch rendering style live (`:modern` shadcn/TrueType or `:retro` 8x8 pixel art)."
   [st]
   (let [sess (active-session!)]
     (swap! (:ui sess) assoc :style st)

@@ -239,10 +239,10 @@
    {:key :mode-split :group "View"   :label "Layout: Split View"        :hint "Editor + Preview" :term [:mode/set :split]}
    {:key :mode-edit  :group "View"   :label "Layout: Editor Only"       :hint "Focus writing"    :term [:mode/set :edit]}
    {:key :mode-prev  :group "View"   :label "Layout: Preview Only"      :hint "Reading mode"     :term [:mode/set :preview]}
-   {:key :th-loom    :group "Theme"  :label "Theme: Loom (Dark)"        :hint "Quiet violet"     :term [:theme/set :loom]}
-   {:key :th-ledger  :group "Theme"  :label "Theme: Ledger (Light)"     :hint "Ink & paper"      :term [:theme/set :ledger]}
+   {:key :th-loom    :group "Theme"  :label "Theme: Loom (Dark)"        :hint "Zinc dark"        :term [:theme/set :loom]}
+   {:key :th-ledger  :group "Theme"  :label "Theme: Ledger (Light)"     :hint "Zinc light"       :term [:theme/set :ledger]}
    {:key :th-reactor :group "Theme"  :label "Theme: Reactor (Cyber)"    :hint "Neon phosphor"    :term [:theme/set :reactor]}
-   {:key :st-modern  :group "Style"  :label "Style: Modern (GPUI)"      :hint "TrueType + SDF"   :term [:style/set :modern]}
+   {:key :st-modern  :group "Style"  :label "Style: Modern"             :hint "shadcn + TrueType" :term [:style/set :modern]}
    {:key :st-retro   :group "Style"  :label "Style: Retro (8x8 Pixel)"  :hint "Bitmap + SPIR-V"  :term [:style/set :retro]}
    {:key :done-all   :group "Org"    :label "Mark All TODOs Done"       :hint "Complete all"     :term [:org/done-all]}
    {:key :unfold-all :group "Org"    :label "Expand All Folded Sections" :hint "Unfold headings" :term [:org/unfold-all]}
@@ -388,7 +388,7 @@
                     :tone tone :weight :soft
                     :on-click [:org/toggle-todo (:line b)]}
                    todo))
-       [:span {:look {:type ty :ink (if (= lvl 1) :accent :text) :grow true}}
+       [:span {:look {:type ty :ink :text :grow true}}
         (str (when (> lvl 1) (str (apply str (repeat lvl "*")) " "))
              (:title b)
              (when folded? " ..."))]])
@@ -442,19 +442,19 @@
         (p/panel {:key :editor-panel}
           (p/spread
             (p/cluster {:gap :tight}
-              (p/badge {:tone :info :weight :soft} "ORG")
+              (p/badge {:tone :neutral :weight :outline} "ORG")
               [:span {:look {:type :heading :ink :text :inline true}}
                (or (:file-path state) "Source")]
               (when dirty?
                 (p/badge {:tone :warning :weight :soft} "*")))
             (p/cluster {:gap :hair}
-              (p/button {:key :btn-h1 :tone :neutral :weight :soft
+              (p/button {:key :btn-h1 :variant :outline
                          :on-click [:editor/append "\n* New Heading\n"]} "+*")
-              (p/button {:key :btn-todo :tone :warning :weight :soft
+              (p/button {:key :btn-todo :variant :outline
                          :on-click [:editor/append "\n* TODO Task\n- [ ] Step 1\n"]} "+TODO")
-              (p/button {:key :btn-src :tone :accent :weight :soft
+              (p/button {:key :btn-src :variant :outline
                          :on-click [:editor/append "\n#+begin_src enchant\n(+ 1 2)\n#+end_src\n"]} "+Src")
-              (p/button {:key :btn-save :tone (if dirty? :success :neutral) :weight :soft
+              (p/button {:key :btn-save :variant (if dirty? :primary :outline)
                          :on-click [:file/save]} "Save")))
           [:textarea {:key :org-editor
                       :id "org-editor"
@@ -473,7 +473,7 @@
         (p/panel {:key :preview-panel}
           (p/spread
             (p/cluster {:gap :tight}
-              (p/badge {:tone :success :weight :soft} "PREVIEW")
+              (p/badge {:tone :neutral :weight :outline} "PREVIEW")
               [:span {:look {:type :heading :ink :text :inline true}}
                (or (:title meta-doc) "Untitled")])
             (p/cluster {:gap :tight}
@@ -482,7 +482,7 @@
                             :options [[:all "All"] [:todo "TODO"] [:done "DONE"]]
                             :on-pick (fn [v] [:filter/set v])})
               (when (pos? tot-work)
-                (p/progress {:value done-wk :max tot-work :width 8 :bar-w 56 :tone :success
+                (p/progress {:value done-wk :max tot-work :width 8 :bar-w 48 :tone :accent
                              :caption (str done-wk "/" tot-work)}))))
           (when (:author meta-doc)
             [:span {:look {:type :small :ink :text-3}} (:author meta-doc)])
@@ -500,7 +500,7 @@
      ;; 1. Top Loom Bar
      (p/bar
        (p/cluster {:gap :tight}
-         (p/badge {:tone :accent :weight :solid} target-s)
+         (p/badge {:tone :neutral :weight :soft} target-s)
          [:span {:look {:type :heading :ink :text :inline true}} (brand-title)]
          (p/segmented {:key :doc
                        :value (:doc-id state)
@@ -517,10 +517,10 @@
                        :on-pick (fn [v] [:theme/set v])})
          (p/segmented {:key :style
                        :value (or (:style state) :modern)
-                       :options [[:modern "GPUI"] [:retro "Retro"]]
+                       :options [[:modern "Modern"] [:retro "Retro"]]
                        :on-pick (fn [v] [:style/set v])})
          (motifs/history-bar {:cursor (:history/cursor state) :count (:history/count state)})
-         (p/button {:key :btn-cmd :tone :accent :weight :soft :on-click [:palette/toggle]}
+         (p/button {:key :btn-cmd :variant :outline :on-click [:palette/toggle]}
                    "Cmds")))
 
      ;; 2. Heading Outline Strip (Loom Browse Motif)

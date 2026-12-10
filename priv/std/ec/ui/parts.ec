@@ -1,9 +1,10 @@
-;; Enchant Portable UI — Loom & GPUI/CUI Parts (`ec.ui.parts`).
+;; Enchant Portable UI — Loom & Modern (shadcn) Parts (`ec.ui.parts`).
 ;;
 ;; Portable, pure-Enchant implementation of Loom's component vocabulary
-;; (`loom.kit` + `loom.parts`) using TRUE semantic graphical primitives
-;; (`:progress`, `:checkbox`, `:disclosure`, `:icon`, `:dialog`) so:
-;;   - Modern GPU GUI renders real smooth vector UI (TrueType + SDF icons + pill tracks)
+;; (`loom.kit` + `loom.parts`) styled with shadcn/ui-inspired Modern defaults
+;; and semantic graphical primitives (`:progress`, `:checkbox`, `:disclosure`,
+;; `:icon`, `:dialog`) so:
+;;   - Modern GPU GUI renders clean shadcn-style vector UI (TrueType + SDF icons + focus rings)
 ;;   - Retro GPU GUI renders classic 8x8 pixel-art / ASCII heritage style
 ;;   - TUI renders crisp terminal Unicode glyphs
 ;;   - Web renders real styled HTML/CSS/SVG components
@@ -30,7 +31,7 @@
   [& args]
   (let [opts (opts-of args)
         base (merge {:look [:row :between :align-center {:gap :related :pad [:tight :related]
-                                                         :surface :surface :border :subtle}]}
+                                                         :surface :surface :border :subtle :radius :surface}]}
                     (dissoc opts :look))
         base (if (:look opts) (assoc base :look (:look opts)) base)]
     (into [:header base] (body-of args))))
@@ -84,7 +85,7 @@
 (defn divider []
   [:hr {:look {:border :subtle}}])
 
-;; ── Interactive & Graphical Primitives (GPUI / CUI / Loom) ──────────────────
+;; ── Interactive & Graphical Primitives (Modern shadcn / Loom) ───────────────
 
 (defn icon
   "Semantic vector icon (`:check`, `:chevron-down`, `:chevron-right`, `:search`,
@@ -99,16 +100,27 @@
                        :open? (boolean (:open? opts))}
                       (dissoc opts :open?))])
 
+(defn- variant->paint [opts]
+  (case (:variant opts)
+    :default     [:accent :solid]
+    :primary     [:accent :solid]
+    :secondary   [:neutral :soft]
+    :outline     [:neutral :outline]
+    :ghost       [:neutral :plain]
+    :destructive [:danger :solid]
+    [(get opts :tone :neutral) (get opts :weight :outline)]))
+
 (defn button
-  "Loom button: `(button {:tone :accent :weight :solid :on-click [:save]} \"Save\")`."
+  "Modern shadcn / Loom button.
+   Supports either shadcn `:variant` (`:primary`, `:secondary`, `:outline`, `:ghost`, `:destructive`)
+   or Loom `:tone` + `:weight` (`:solid`, `:soft`, `:outline`, `:plain`)."
   [& args]
   (let [opts   (opts-of args)
-        tone   (get opts :tone :neutral)
-        weight (get opts :weight :soft)
+        [tone weight] (variant->paint opts)
         off?   (boolean (:disabled? opts))
         p-map  (paint-attr tone weight)
         bdr    (if (= weight :plain) :none :subtle)
-        base   (merge (dissoc opts :tone :weight :disabled? :look)
+        base   (merge (dissoc opts :variant :tone :weight :disabled? :look)
                       p-map
                       {:data-part "button"
                        :type "button"
@@ -120,11 +132,11 @@
     (into [:button base] (body-of args))))
 
 (defn badge
-  "Loom status pill: `(badge {:tone :warning :weight :soft} \"TODO\")`."
+  "Modern shadcn / Loom status pill: `(badge {:tone :warning :weight :soft} \"TODO\")`."
   [& args]
   (let [opts   (opts-of args)
         tone   (get opts :tone :neutral)
-        weight (get opts :weight :soft)
+        weight (get opts :weight :outline)
         p-map  (paint-attr tone weight)
         base   (merge (dissoc opts :tone :weight :look)
                       p-map
@@ -142,8 +154,8 @@
         body))
 
 (defn check
-  "Semantic clickable Loom/GPUI checkbox (`:checked?`, `:label`, `:on-click`).
-   Renders as a real antialiased checkbox + vector checkmark on Modern GUI/Web,
+  "Semantic clickable checkbox (`:checked?`, `:label`, `:on-click`).
+   Renders as a crisp shadcn checkbox + SDF checkmark on Modern GUI/Web,
    and `[x]`/`[ ]` on Retro/TUI."
   [opts]
   (let [checked? (boolean (:checked? opts))
@@ -156,7 +168,8 @@
                        :aria-checked (if checked? "true" "false")})]))
 
 (defn segmented
-  "Loom segmented control: `{:key :mode :value cur :options [[v label] ...] :on-pick (fn [v] ...)}`."
+  "Modern shadcn TabsList / segmented control:
+   `{:key :mode :value cur :options [[v label] ...] :on-pick (fn [v] ...)}`."
   [opts]
   (let [cur     (:value opts)
         options (or (:options opts) [])
@@ -170,24 +183,29 @@
                   (let [v    (nth opt 0)
                         lbl  (nth opt 1)
                         sel? (= v cur)]
-                    (button {:key (keyword (str (name base-k) "-" (name (if (keyword? v) v (keyword (str v))))))
-                             :tone (if sel? :accent :neutral)
-                             :weight (if sel? :solid :plain)
-                             :look [:row :align-center :clickable
-                                    {:gap :hair :pad [:hair :tight] :radius :control :inline true}]
-                             :aria-selected (if sel? "true" "false")
-                             :on-click (when on-pick (on-pick v))}
-                            lbl)))
+                    [:button {:key (keyword (str (name base-k) "-" (name (if (keyword? v) v (keyword (str v))))))
+                              :data-part "tab-trigger"
+                              :type "button"
+                              :aria-selected (if sel? "true" "false")
+                              :border (if sel? :normal :none)
+                              :on-click (when on-pick (on-pick v))
+                              :look [:row :align-center :clickable
+                                     {:gap :hair :pad [:hair :tight] :radius :control :inline true
+                                      :surface (if sel? :selected :plain)
+                                      :ink     (if sel? :text :text-3)
+                                      :type    (if sel? :label :body)}]}
+                     lbl]))
                 options))))
 
 (defn progress
-  "Semantic Loom/GPUI progress bar (`:value`, `:max`, `:tone`, `:caption`).
-   Renders as a smooth pill track + filled bar on Modern GUI/Web, and `[#####---]` on Retro/TUI."
+  "Semantic progress bar (`:value`, `:max`, `:tone`, `:caption`).
+   Renders as a smooth shadcn pill track + filled indicator on Modern GUI/Web,
+   and `[#####---]` on Retro/TUI."
   [opts]
   [:progress (merge {:data-part "progress"
                      :value (max 0 (or (:value opts) 0))
                      :max (max 1 (or (:max opts) 100))
-                     :tone (or (:tone opts) :success)
+                     :tone (or (:tone opts) :accent)
                      :width (max 6 (or (:width opts) 10))
                      :bar-w (or (:bar-w opts) 84)}
                     (select-keys opts [:key :caption :label]))])
@@ -201,16 +219,16 @@
     [:div {:data-part "code-block"
            :look [:stack {:gap :tight :surface :sunken :border :subtle :radius :surface :pad :related}]}
      [:row {:look [:row :between :align-center {:gap :tight}]}
-      (badge {:tone (if (= lang "enchant") :accent :info) :weight :soft} lang)
+      (badge {:tone :neutral :weight :outline} lang)
       (when on-run
         (button {:key (or (:run-key opts) :run-code)
-                 :tone :accent :weight :solid
+                 :variant :primary
                  :on-click on-run}
                 "Eval Live"))]
      [:pre {:look {:type :mono :ink :text :surface :plain :border :none :pad [:hair :none]}}
       code-text]
      (when (some? result)
-       [:row {:look [:row :align-center {:gap :tight :surface :inset :pad [:hair :tight] :radius :control}]}
+       [:row {:look [:row :align-center {:gap :tight :surface :inset :border :subtle :pad [:hair :tight] :radius :control}]}
         (badge {:tone (if (:ok result) :success :danger) :weight :soft}
                (if (:ok result) "=>" "ERR"))
         [:span {:look {:type :mono :ink (if (:ok result) :success :danger) :grow true}}

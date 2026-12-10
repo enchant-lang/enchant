@@ -2,12 +2,12 @@
 ;; & Portable Interaction / Focus / Text-Editor Controller (`ec.ui.layout`).
 ;;
 ;; Parameterized by target `metrics` so the EXACT SAME Hiccup + `:look` +
-;; GPUI/CUI semantic primitives (`:progress`, `:checkbox`, `:disclosure`,
+;; semantic UI primitives (`:progress`, `:checkbox`, `:disclosure`,
 ;; `:icon`, `:dialog`) lay out cleanly across:
-;;   - Interactive TUI       (`tui-metrics`, `:unit :cell`)
-;;   - Modern GPUI/TrueType  (`gui-modern-metrics`, `:unit :px`, proportional FreeType)
-;;   - Retro Pixel Art GUI   (`gui-retro-metrics`, `:unit :px`, 8x8 bitmap)
-;;   - Web                   (native CSS via `ec.surface/compile-tree`)
+;;   - Interactive TUI        (`tui-metrics`, `:unit :cell`)
+;;   - Modern (shadcn) GUI    (`gui-modern-metrics`, `:unit :px`, proportional FreeType)
+;;   - Retro Pixel Art GUI    (`gui-retro-metrics`, `:unit :px`, 8x8 bitmap)
+;;   - Web                    (native CSS via `ec.surface/compile-tree`)
 (ns ec.ui.layout
   (:require [clojure.string :as str]
             [ec.surface :as surface]))
@@ -47,6 +47,7 @@
    :font-spec {:display    ["sans-bold" 22 28]
                :title      ["sans-bold" 19 25]
                :heading    ["sans-bold" 15 22]
+               :label      ["sans-bold" 13 20]
                :body       ["sans"      14 21]
                :small      ["sans"      12 18]
                :mono       ["mono"      13 20]
@@ -329,7 +330,7 @@
       plain-paint? false
       (= (:unit metrics) :cell)
       (contains? #{:section :textarea :pre :dialog} tag)
-      ;; In modern GPUI style, keep plain buttons & inactive segments borderless;
+      ;; In modern (shadcn) style, keep plain buttons & inactive segments borderless;
       ;; draw clean 1px hairlines on panels, cards, inputs, dialogs, and soft/bordered controls.
       (= (:style metrics) :modern)
       (and (not (contains? #{:progress :checkbox :disclosure :icon} tag))

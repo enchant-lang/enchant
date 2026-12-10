@@ -1,12 +1,12 @@
 ;; Enchant Portable UI — Dual-Style GPU GUI Renderer (`ec.ui.gpu-gui`).
 ;;
-;; Renders the EXACT SAME Hiccup + `:look` + Loom Parts/Motifs + GPUI/CUI
-;; semantic primitives (`:progress`, `:checkbox`, `:disclosure`, `:icon`, `:dialog`)
+;; Renders the EXACT SAME Hiccup + `:look` + Loom Parts/Motifs + semantic
+;; primitives (`:progress`, `:checkbox`, `:disclosure`, `:icon`, `:dialog`)
 ;; in TWO live-selectable rendering styles:
-;;   - `:modern` (default, GPUI/Loom):
+;;   - `:modern` (default, shadcn/ui-inspired):
 ;;       * Antialiased FreeType 2 TrueType typography (Adwaita/Open Sans + JetBrains Mono)
-;;       * Silky antialiased SDF rounded quads, subtle elevation shadows, floating modal scrims
-;;       * Real graphical progress pill tracks, rounded checkboxes + SDF checkmarks, vector chevrons
+;;       * Crisp 1px hairlines, shadcn Zinc dark/light contrast, translucent focus rings, elevation shadows
+;;       * Real smooth pill progress tracks, high-contrast rounded checkboxes + SDF checkmarks, vector chevrons
 ;;   - `:retro` (8x8 pixel-art heritage):
 ;;       * Pure-Enchant SPIR-V 1.3 Vulkan compute shader (`ec.ui.gpu-shader`)
 ;;       * Crisp 8x8 bitmap font & classic ASCII-style controls
@@ -233,7 +233,7 @@
       :cpu-quads  @cpu-quads
       :texts      @texts})))
 
-;; ── Modern GPUI/Loom Antialiased TrueType + Vector SDF Painter ──────────────
+;; ── Modern (shadcn) Antialiased TrueType + Vector SDF Painter ───────────────
 
 (defn- draw-text-modern! [fb-id x y text argb metrics ir [cx cy cw ch]]
   (when (not (empty? (str (or text ""))))
@@ -241,9 +241,10 @@
       (ec.gfx/draw-text-aa fb-id x y (str text) argb fk px cx cy cw ch))))
 
 (defn paint-modern-to-fb!
-  "Render laid-out nodes with silky antialiased SDF rounded quads, FreeType 2
-   TrueType fonts, soft drop shadows, floating modal scrims, and real graphical
-   GPUI/CUI primitives scaled cleanly to native HiDPI `scale`."
+  "Render laid-out nodes in the default shadcn/ui-inspired `:modern` style:
+   crisp 1px borders, translucent focus rings, FreeType 2 TrueType fonts,
+   soft drop shadows, floating modal scrims, and vector controls scaled cleanly
+   to native HiDPI `scale`."
   ([fb-id w h nodes th ui-state gpu-ctx]
    (paint-modern-to-fb! fb-id w h nodes th ui-state gpu-ctx 1.0))
   ([fb-id w h nodes th ui-state gpu-ctx scale]
@@ -285,66 +286,75 @@
              fg-u32     (theme/rgb->argb (:fg c))
              lh         (:line-h nd)]
 
-         ;; 1. Floating :dialog scrim + soft drop shadow
+         ;; 1. Floating :dialog scrim + soft shadcn CommandDialog drop shadow
          (when (= tag :dialog)
-           (ec.gfx/fill-rect fb-id 0 0 w h (if light? 0x55000000 0x99000000))
-           (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 6 sc)) rw rh (max (sc-px 10 sc) rad)
-                               (sc-px 26 sc) (if light? 64 140) 0 0 w h))
+           (ec.gfx/fill-rect fb-id 0 0 w h (if light? 0x44000000 0x99000000))
+           (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 8 sc)) rw rh (max (sc-px 10 sc) rad)
+                               (sc-px 28 sc) (if light? 48 150) 0 0 w h))
 
-         ;; 2. Subtle card/panel elevation shadow on light theme
-         (when (and light? (contains? #{:section} tag))
-           (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 2 sc)) rw rh (max (sc-px 8 sc) rad)
-                               (sc-px 10 sc) 20 cx cy cw ch))
+         ;; 2. Subtle shadcn card / active-tab elevation shadow on light theme
+         (when (and light? (or (contains? #{:section :header} tag)
+                               (and (= (:data-part attrs) "tab-trigger")
+                                    (= (:surface ir) :selected))))
+           (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 1 sc)) rw rh (max (sc-px 6 sc) rad)
+                               (sc-px 6 sc) 16 cx cy cw ch))
+
+         ;; 2b. Subtle shadcn translucent outer focus ring (ring-2 ring-ring/25)
+         (when (and focused? (contains? #{:input :textarea :button} tag))
+           (let [rg-w   (sc-px 2 sc)
+                 rg-col (theme/rgb->argb (get-in th [:lines :focus]) (if light? 44 58))]
+             (ec.gfx/rounded-rect fb-id (- rx rg-w) (- ry rg-w)
+                                  (+ rw (* 2 rg-w)) (+ rh (* 2 rg-w))
+                                  (+ rad rg-w) 0 rg-col rg-w 0 0 w h)))
 
          ;; 3. Antialiased SDF rounded surface quad
          (when (and (not (contains? #{:progress :checkbox :disclosure :icon} kind))
                     (or (pos? fill-u32) (and (pos? bw) (pos? border-u32))))
            (ec.gfx/rounded-rect fb-id rx ry rw rh rad fill-u32 border-u32 bw cx cy cw ch))
 
-         ;; 4. Content & Semantic GPUI/CUI Primitives
+         ;; 4. Content & Semantic Modern (shadcn) Primitives
          (cond
            (= kind :hr)
            (let [lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))]
              (ec.gfx/fill-rect fb-id rx ry rw (sc-px 1 sc) lcol))
 
-           ;; ── Real Smooth Pill Progress Bar ───────────────────────────────
+           ;; ── Smooth shadcn Pill Progress Bar ─────────────────────────────
            (= kind :progress)
            (let [v      (max 0 (or (:value attrs) 0))
                  mx     (max 1 (or (:max attrs) 100))
                  ratio  (min 1.0 (/ (* 1.0 v) mx))
                  bar-w  (sc-px (or (:bar-w attrs) 84) sc)
-                 bar-h  (sc-px 7 sc)
+                 bar-h  (sc-px 6 sc)
                  bar-r  (max 3 (quot bar-h 2))
                  bar-y  (+ ry (quot (max 0 (- rh bar-h)) 2))
                  fill-w (max (if (pos? v) (sc-px 6 sc) 0) (int (+ 0.5 (* ratio bar-w))))
-                 track  (theme/rgb->argb (get-in th [:surfaces :sunken]))
-                 tr-bd  (theme/rgb->argb (get-in th [:lines :subtle]))
-                 ps     (theme/resolve-paint th (or (:tone attrs) :success) :solid)
+                 track  (theme/rgb->argb (get-in th [:surfaces :hover]))
+                 ps     (theme/resolve-paint th (or (:tone attrs) :accent) :solid)
                  fcol   (theme/rgb->argb (:bg ps))
                  cap    (str (or (:caption attrs) ""))]
-             (ec.gfx/rounded-rect fb-id rx bar-y bar-w bar-h bar-r track tr-bd (sc-px 1 sc) cx cy cw ch)
+             (ec.gfx/rounded-rect fb-id rx bar-y bar-w bar-h bar-r track 0 0 cx cy cw ch)
              (when (pos? fill-w)
                (ec.gfx/rounded-rect fb-id rx bar-y fill-w bar-h bar-r fcol 0 0 cx cy cw ch))
              (when (not (empty? cap))
-               (let [cap-fg (theme/rgb->argb (get-in th [:inks :text-2]))
+               (let [cap-fg (theme/rgb->argb (get-in th [:inks :text-3]))
                      [fk px _] (layout/font-spec-for metrics {:type :mono-label})
                      tm     (try (ec.gfx/measure-text "0/0" fk px) (catch _ {:h px}))
                      ty     (+ ry (quot (max 0 (- rh (or (:h tm) px))) 2))]
                  (ec.gfx/draw-text-aa fb-id (+ rx bar-w (sc-px 8 sc)) ty cap cap-fg fk px cx cy cw ch)
                  (swap! texts-log conj {:text cap}))))
 
-           ;; ── Real Rounded Checkbox + Antialiased SDF Checkmark ───────────
+           ;; ── Crisp shadcn Rounded Checkbox + SDF Checkmark ───────────────
            (= kind :checkbox)
            (let [chk?  (boolean (:checked? attrs))
                  box   (sc-px 16 sc)
                  bx    ix
                  by    (+ iy (quot (max 0 (- ih box)) 2))
-                 ps    (theme/resolve-paint th :success :solid)
+                 ps    (theme/resolve-paint th (or (:tone attrs) :accent) :solid)
                  bg    (if chk? (theme/rgb->argb (:bg ps)) (theme/rgb->argb (get-in th [:surfaces :field])))
-                 bd    (if chk? (theme/rgb->argb (:border ps)) (theme/rgb->argb (get-in th [:lines :normal])))
+                 bd    (if chk? (theme/rgb->argb (:border ps)) (theme/rgb->argb (get-in th [:lines :strong])))
                  ck-fg (theme/rgb->argb (:fg ps))
                  lbl   (str (or (:text nd) ""))
-                 l-fg  (theme/rgb->argb (get-in th [:inks (if chk? :text-2 :text)]))
+                 l-fg  (theme/rgb->argb (get-in th [:inks (if chk? :text-3 :text)]))
                  [fk px _] (layout/font-spec-for metrics {:type :body})
                  tm    (try (ec.gfx/measure-text "Ag" fk px) (catch _ {:h px}))
                  ty    (+ iy (quot (max 0 (- ih (or (:h tm) px))) 2))
