@@ -1781,6 +1781,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         "ec.tty/raw-enter" => Value::bool(tty_raw_enter()?),
         "ec.tty/raw-exit" => Value::bool(tty_raw_exit()),
         "ec.tty/isatty?" => Value::bool(unsafe { isatty(0) != 0 && isatty(1) != 0 }),
+        "ec.tty/stdout-tty?" => Value::bool(unsafe { isatty(1) != 0 }),
         "ec.tty/size" => {
             let (rows, cols) = tty_size();
             let mut m = Value::empty_map();

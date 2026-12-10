@@ -167,6 +167,257 @@
         preview (render-tui-preview box (or (:label opts) "Surface"))]
     {:target :tui :ir ir :box box :preview preview}))
 
+;; ── 3b. Loom Hiccup -> Terminal ANSI Renderer (`render-tui`) ────────────────
+
+(def ^:private tui-ansi-fg
+  {:default      nil
+   :black        "30"
+   :red          "31"
+   :green        "32"
+   :yellow       "33"
+   :blue         "34"
+   :magenta      "35"
+   :cyan         "36"
+   :white        "37"
+   :bright-black "90"})
+
+;; Perceptually contrast-proved terminal palettes upstreamed from Loom Workstation
+;; (workstation, loom, ledger, reactor). Used as 24-bit truecolor ANSI when
+;; COLORTERM=truecolor|24bit and `:palette` is selected, falling back to 16-color SGR.
+(def tui-palettes
+  {:workstation {:accent  [77 208 208]
+                 :info    [122 162 247]
+                 :success [105 219 156]
+                 :warning [235 190 96]
+                 :danger  [244 114 114]
+                 :muted   [138 148 166]}
+   :loom        {:accent  [187 154 247]
+                 :info    [125 207 255]
+                 :success [158 206 106]
+                 :warning [224 175 104]
+                 :danger  [247 118 142]
+                 :muted   [136 140 160]}
+   :ledger      {:accent  [168 85 45]
+                 :info    [52 101 164]
+                 :success [46 125 50]
+                 :warning [154 103 0]
+                 :danger  [183 28 28]
+                 :muted   [110 106 98]}
+   :reactor     {:accent  [80 250 160]
+                 :info    [96 220 255]
+                 :success [110 245 140]
+                 :warning [255 215 95]
+                 :danger  [255 105 115]
+                 :muted   [120 140 145]}})
+
+(defn tui-truecolor?
+  "True when the terminal advertises 24-bit truecolor support via COLORTERM."
+  []
+  (let [ct (try (ec.sys/env "COLORTERM") (catch e nil))]
+    (or (= ct "truecolor") (= ct "24bit"))))
+
+(def ^:private ansi-esc "\u001b")
+(def ^:private ansi-reset "\u001b[0m")
+
+(defn strip-ansi
+  "Remove ANSI SGR escape sequences from a string."
+  [s]
+  (let [src (str s)
+        n (count src)]
+    (loop [i 0
+           in-esc? false
+           out (transient [])]
+      (if (>= i n)
+        (apply str (persistent! out))
+        (let [ch (subs src i (inc i))]
+          (cond
+            in-esc?
+            (if (= ch "m")
+              (recur (inc i) false out)
+              (recur (inc i) true out))
+
+            (= ch ansi-esc)
+            (recur (inc i) true out)
+
+            :else
+            (recur (inc i) false (conj! out ch))))))))
+
+(defn visible-len
+  "Character width of a string excluding ANSI escape sequences."
+  [s]
+  (count (strip-ansi s)))
+
+(defn pad-visible
+  "Pad `s` to visible width `w` (default left-aligned; pass `:right` for right-aligned)."
+  [s w & [align]]
+  (let [src (str s)
+        vis (visible-len src)
+        diff (- w vis)]
+    (if (<= diff 0)
+      src
+      (let [sp (apply str (repeat diff " "))]
+        (if (= align :right)
+          (str sp src)
+          (str src sp))))))
+
+(defn tui-color?
+  "True when ANSI color should be emitted on stdout (honors NO_COLOR, TERM=dumb, and TTY)."
+  []
+  (let [no-color (try (ec.sys/env "NO_COLOR") (catch e nil))
+        term     (try (ec.sys/env "TERM") (catch e nil))
+        tty?     (try (ec.tty/stdout-tty?) (catch e false))]
+    (and (nil? no-color)
+         (not= term "dumb")
+         (boolean tty?))))
+
+(defn- tui-rgb-code [pal-key tone dim?]
+  (when-let [pal (get tui-palettes pal-key)]
+    (when-let [[r g b] (get pal (if dim? :muted tone))]
+      (str "38;2;" r ";" g ";" b))))
+
+(defn- tui-sgr [box ir opts]
+  (if-not (:color? opts)
+    ""
+    (let [pal-key (when (:truecolor? opts) (:palette opts))
+          fg-code (or (and pal-key (tui-rgb-code pal-key (:tone ir) (:dim? box)))
+                      (get tui-ansi-fg (:fg box)))
+          codes (cond-> []
+                  (:bold? box) (conj "1")
+                  (:dim? box)  (conj "2")
+                  fg-code      (conj fg-code))]
+      (if (seq codes)
+        (str ansi-esc "[" (str/join ";" codes) "m")
+        ""))))
+
+(defn- tui-wrap-ansi [s box ir opts]
+  (let [prefix (tui-sgr box ir opts)]
+    (if (or (empty? prefix) (empty? s))
+      s
+      (str prefix s ansi-reset))))
+
+(defn- tui-box-border [ir]
+  (cond
+    (= :none (:border ir)) :none
+    (= :plain (:surface ir)) :none
+    (or (contains? #{:card :raised :subtle} (:surface ir))
+        (and (:border ir) (not= :none (:border ir))))
+    (if (contains? #{:pill :editorial :surface} (:radius ir)) :rounded :single)
+    :else :none))
+
+(defn- render-tui-box-line [edge pad-s ln max-w]
+  (str edge pad-s (pad-visible ln max-w) pad-s edge))
+
+(defn- render-tui-boxed [border-style content px color? fg]
+  (let [lines (str/split (str content) "\n")
+        max-w (reduce max 0 (map visible-len lines))
+        pad-s (apply str (repeat (max 1 px) " "))
+        inner-w (+ max-w (* 2 (count pad-s)))
+        [tl tr bl br h v] (if (= border-style :rounded)
+                            ["╭" "╮" "╰" "╯" "─" "│"]
+                            ["┌" "┐" "└" "┘" "─" "│"])
+        hbar (apply str (repeat inner-w h))
+        b-open (if (and color? (get tui-ansi-fg fg))
+                 (str ansi-esc "[" (get tui-ansi-fg fg) "m")
+                 "")
+        b-close (if (empty? b-open) "" ansi-reset)
+        edge (str b-open v b-close)
+        top (str b-open tl hbar tr b-close)
+        bot (str b-open bl hbar br b-close)
+        mid (mapv #(render-tui-box-line edge pad-s % max-w) lines)]
+    (str/join "\n" (concat [top] mid [bot]))))
+
+(defn- flatten-hiccup-children [children]
+  (reduce
+    (fn [acc c]
+      (cond
+        (nil? c) acc
+        (and (sequential? c) (not (vector? c)))
+        (into acc (flatten-hiccup-children c))
+        :else (conj acc c)))
+    []
+    children))
+
+(defn- tui-row-gap [ir tag]
+  (cond
+    (:gap ir) (get {:none 0 :hair 1 :tight 1 :related 2 :group 3 :section 4} (:gap ir) 1)
+    (= tag :span) 0
+    :else 1))
+
+(defn- tui-stack-sep [ir]
+  (if (contains? #{:group :section} (:gap ir)) "\n\n" "\n"))
+
+(defn- indent-lines [s n]
+  (if (or (<= n 0) (empty? s))
+    s
+    (let [pad-s (apply str (repeat n " "))]
+      (str pad-s (str/replace s "\n" (str "\n" pad-s))))))
+
+(defn- render-tui-node [node opts depth]
+  (let [color? (boolean (:color? opts))]
+    (cond
+      (nil? node) ""
+      (string? node) node
+      (number? node) (str node)
+      (keyword? node) (name node)
+
+      (and (vector? node) (keyword? (first node)))
+      (let [tag (first node)
+            has-attrs? (map? (second node))
+            attrs (if has-attrs? (second node) {})
+            raw-children (if has-attrs? (subvec node 2) (subvec node 1))
+            children (flatten-hiccup-children raw-children)
+            look0 (:look attrs)
+            ir0 (if look0 (normalize-ir look0 {:depth depth}) {})
+            ir (if-let [dt (:data-tui-tone attrs)]
+                 (assoc ir0 :tone dt)
+                 ir0)
+            box (:box (emit-tui ir))
+            border (tui-box-border ir)
+            next-depth (if (not= border :none) (inc depth) depth)
+            rendered (mapv #(render-tui-node % opts next-depth) children)
+            row? (or (= :row (:layout ir)) (= tag :row) (= tag :span))
+            joined0 (if row?
+                      (let [sep (apply str (repeat (tui-row-gap ir tag) " "))]
+                        (str/join sep (filter #(not (empty? %)) rendered)))
+                      (str/join (tui-stack-sep ir) rendered))
+            joined (if-let [k (:data-tui-key attrs)]
+                     (str "[" k "] " joined0)
+                     joined0)
+            cased (if (:uppercase? box) (str/upper-case joined) joined)
+            sized (if-let [w (:width attrs)]
+                    (pad-visible cased w (:align attrs))
+                    cased)
+            styled (if (and (not= border :none) (some? (:tone ir)))
+                     sized
+                     (tui-wrap-ansi sized box ir opts))
+            [py px] (:pad box)
+            boxed (if (not= border :none)
+                    (render-tui-boxed border styled px color? (:fg box))
+                    (let [indented (if (and (not row?) (pos? px))
+                                     (indent-lines styled px)
+                                     styled)]
+                      (if (and (not row?) (pos? py))
+                        (let [blank (apply str (repeat py "\n"))]
+                          (str blank indented blank))
+                        indented)))]
+        boxed)
+
+      (sequential? node)
+      (str/join "\n" (map #(render-tui-node % opts depth) (flatten-hiccup-children node)))
+
+      :else (str node))))
+
+(defn render-tui
+  "Render a Loom Hiccup tree with `:look` specs into ANSI (or plain) terminal text.
+   Options: `{:color? bool, :palette :workstation|:loom|:ledger|:reactor, :truecolor? bool}`."
+  [tree & [opts]]
+  (let [m (if (map? opts) opts {})
+        color? (if (contains? m :color?) (:color? m) (tui-color?))
+        truecolor? (if (contains? m :truecolor?) (:truecolor? m) (tui-truecolor?))]
+    (render-tui-node tree {:color? color?
+                           :palette (:palette m)
+                           :truecolor? truecolor?} 0)))
+
 ;; ── 4. QML Target ───────────────────────────────────────────────────────────
 
 (def ^:private qml-space-px
