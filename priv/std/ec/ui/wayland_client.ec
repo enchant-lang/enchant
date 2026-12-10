@@ -196,12 +196,20 @@
         (wl-send! c (:wp-cursor-mgr st) 1 [dev (:wl-pointer st)])
         (swap! c assoc :wp-cursor-dev dev)))))
 
+;; Exact values from /usr/share/wayland-protocols/staging/cursor-shape/cursor-shape-v1.xml
 (def ^:private cursor-shape-ids
-  {:default  1
-   :pointer  9
-   :text     10
-   :grab     12
-   :grabbing 13})
+  {:default       1
+   :context-menu  2
+   :help          3
+   :pointer       4
+   :progress      5
+   :wait          6
+   :cell          7
+   :crosshair     8
+   :text          9
+   :vertical-text 10
+   :grab          16
+   :grabbing      17})
 
 (defn set-cursor-shape!
   "Set native Wayland hover cursor shape (`:default`, `:pointer`, `:text`, `:grab`, `:grabbing`)

@@ -438,8 +438,8 @@
            (and (= :mouse (:type pmov))
                 (= :move (:action pmov))
                 (= [150 300] [(:x pmov) (:y pmov)])))
-  (assert! "Wayland wp_cursor_shape_device_v1 sends native I-Beam (:text = 10) cursor shape with enter serial"
-           (and (some? cset) (= [42 10] (:words cset))))
+  (assert! "Wayland wp_cursor_shape_device_v1 sends native I-Beam (:text = 9) cursor shape with enter serial"
+           (and (some? cset) (= [42 9] (:words cset))))
   (assert! "Wayland wl_keyboard.repeat_info drives OS-cadence key repeat on hold and stops cleanly on release"
            (and (= 50 (:repeat-rate @c))
                 (= 100 (:repeat-delay @c))
