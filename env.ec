@@ -17,4 +17,7 @@
    :shell "./bin/ec test compat core"}
   :hooks
   {:doc "Install Enchant git hooks (.githooks) for this repository"
-   :shell "git config --local core.hooksPath .githooks"}}}
+   :shell "git config --local core.hooksPath .githooks"}
+  :install
+  {:doc "Build latest Enchant (enchant-native) and install standalone ec locally"
+   :shell "cargo build --release --bin enchant-native --manifest-path enchant-native/Cargo.toml && ./bin/ec install --self --no-build"}}}
