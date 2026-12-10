@@ -654,6 +654,57 @@ Examples:
   ec image exec app.ecimg '(main)' \-\- \-\-port 8080
 .fi
 .RE
+.TP
+.B ec install [OPTIONS] [entry.ec|dir]
+Compiles an Enchant source file or project directory into a tree\-shaken standalone native executable (Call\-#1 Pre\-JIT, zero external dependencies) and atomically installs it into ~/.local/bin/<name> (or \-\-dir / \-\-prefix / \-o). Run without arguments inside the Enchant repository (or with \-\-self) to compile and install standalone `ec` and its manual page locally.
+.RS
+.TP
+.B \-n, \-\-name <NAME>
+Installed binary name (default: file stem, or `ec` with \-\-self)
+.TP
+.B \-\-root <NS/FN>
+Entry function symbol (auto\-detected `<ns>/main` or `<ns>/\-main`)
+.TP
+.B \-\-dir <DIR>
+Install bin directory (default: $ENCHANT_INSTALL_DIR, $XDG_BIN_HOME, or ~/.local/bin)
+.TP
+.B \-\-prefix <DIR>
+Install prefix (<DIR>/bin and <DIR>/share/man/man1/ec.1)
+.TP
+.B \-o, \-\-out <FILE>
+Install directly to exact output path FILE
+.TP
+.B \-I, \-\-path <DIR>
+Add a module load path (repeatable)
+.TP
+.B \-\-prewarm <NS/FN>
+Invoke a function before snapshotting
+.TP
+.B \-\-no\-shake
+Retain full REPL and macros in the standalone binary
+.TP
+.B \-\-self
+Compile and install standalone `ec` itself (+ man page)
+.TP
+.B \-\-no\-build
+(\-\-self) Install current binary without running cargo build
+.TP
+.B \-\-no\-man
+(\-\-self) Skip installing the ec(1) manual page
+.TP
+.B \-\-json
+Emit structured JSON installation summary
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec install examples/els/els.ec
+  ec install examples/els \-\-name els
+  ec install \-\-self
+  ec install \-\-dir /usr/local/bin app.ec
+.fi
+.RE
 .SS SERVERS & AGENTS
 .TP
 .B ec socket\-repl [OPTIONS] [[HOST:]PORT | SOCKET_PATH]
@@ -877,6 +928,12 @@ Display name shown in help and usage output (set to `ec` by bin/ec).
 .TP
 .B ENCHANT_NATIVE_BIN
 Override path to the compiled enchant\-native binary used by bin/ec.
+.TP
+.B ENCHANT_INSTALL_DIR
+Default target directory for `ec install` (overrides $XDG_BIN_HOME and ~/.local/bin).
+.TP
+.B ENCHANT_BUILD_IMAGE
+Set to `1` during `ec image build` and `ec install` so scripts can skip top\-level `(main)`.
 .TP
 .B NO_COLOR
 When set, disables ANSI colors in terminal help output.

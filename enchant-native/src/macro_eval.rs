@@ -541,6 +541,7 @@ impl EvalRuntime {
         if self.cache_ver != ver {
             self.var_cache.clear();
             self.macro_cache.clear();
+            self.fn_cache.clear();
             let w = self.world.read().unwrap();
             self.proto_syms.clear();
             for &k in w.protocols.keys() {

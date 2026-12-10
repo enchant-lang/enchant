@@ -373,6 +373,31 @@
                "{cli} image exec app.ecimg '(main)' -- --port 8080"]
     :aliases ["run-image" "exec-image"]}
 
+   {:name "install"
+    :group :images
+    :summary "Compile and install a standalone native binary locally"
+    :description "Compiles an Enchant source file or project directory into a tree-shaken standalone native executable (Call-#1 Pre-JIT, zero external dependencies) and atomically installs it into ~/.local/bin/<name> (or --dir / --prefix / -o). Run without arguments inside the Enchant repository (or with --self) to compile and install standalone `ec` and its manual page locally."
+    :usage "{cli} install [OPTIONS] [entry.ec|dir]"
+    :supports-json true
+    :options [{:short "-n" :long "--name"      :arg "NAME"  :description "Installed binary name (default: file stem, or `ec` with --self)"}
+              {:short nil  :long "--root"      :arg "NS/FN" :description "Entry function symbol (auto-detected `<ns>/main` or `<ns>/-main`)"}
+              {:short nil  :long "--dir"       :arg "DIR"   :description "Install bin directory (default: $ENCHANT_INSTALL_DIR, $XDG_BIN_HOME, or ~/.local/bin)"}
+              {:short nil  :long "--prefix"    :arg "DIR"   :description "Install prefix (<DIR>/bin and <DIR>/share/man/man1/ec.1)"}
+              {:short "-o" :long "--out"       :arg "FILE"  :description "Install directly to exact output path FILE"}
+              {:short "-I" :long "--path"      :arg "DIR"   :description "Add a module load path (repeatable)"}
+              {:short nil  :long "--prewarm"   :arg "NS/FN" :description "Invoke a function before snapshotting"}
+              {:short nil  :long "--no-shake"  :arg nil     :description "Retain full REPL and macros in the standalone binary"}
+              {:short nil  :long "--self"      :arg nil     :description "Compile and install standalone `ec` itself (+ man page)"}
+              {:short nil  :long "--no-build"  :arg nil     :description "(--self) Install current binary without running cargo build"}
+              {:short nil  :long "--no-man"    :arg nil     :description "(--self) Skip installing the ec(1) manual page"}
+              {:short nil  :long "--json"      :arg nil     :description "Emit structured JSON installation summary"}]
+    :subcommands []
+    :examples ["{cli} install examples/els/els.ec"
+               "{cli} install examples/els --name els"
+               "{cli} install --self"
+               "{cli} install --dir /usr/local/bin app.ec"]
+    :aliases []}
+
    ;; ── SERVERS & AGENTS ───────────────────────────────────────────────────
    {:name "socket-repl"
     :group :servers
@@ -501,8 +526,10 @@
   [["ENCHANT_CORE_BL"    "Override path to priv/boot/core.bl (optional; a copy is embedded in the binary)."]
    ["ENCHANT_COMPAT_EC"  "Override path to priv/std/ec/compat.ec (optional; embedded in the binary)."]
    ["ENCHANT_CLI_NAME"   "Display name shown in help and usage output (set to `ec` by bin/ec)."]
-   ["ENCHANT_NATIVE_BIN" "Override path to the compiled enchant-native binary used by bin/ec."]
-   ["NO_COLOR"           "When set, disables ANSI colors in terminal help output."]
+   ["ENCHANT_NATIVE_BIN"  "Override path to the compiled enchant-native binary used by bin/ec."]
+   ["ENCHANT_INSTALL_DIR" "Default target directory for `ec install` (overrides $XDG_BIN_HOME and ~/.local/bin)."]
+   ["ENCHANT_BUILD_IMAGE" "Set to `1` during `ec image build` and `ec install` so scripts can skip top-level `(main)`."]
+   ["NO_COLOR"            "When set, disables ANSI colors in terminal help output."]
    ["PORT"               "Default HTTP port used by `serve`."]])
 
 (def files-info
