@@ -611,7 +611,14 @@
                         :headers   {"content-type" "text/html; charset=utf-8"}
                         :resp-body doc})))))
              handler (if around-fn (fn [conn] (around-fn core-handler conn)) core-handler)
-             srv     (ec.http/serve! host port handler)]
+             wrapped (if (and (not= "release" (ec.sys/env "BEAM_LISP_IMAGE"))
+                              (not= "0" (ec.sys/env "BL_DEV_PIN")))
+                       (try
+                         (ec.sys/ensure-loaded "live.dev-pin")
+                         ((ec.ns/fetch "live.dev-pin" "wrap-plug") handler)
+                         (catch _ handler))
+                       handler)
+             srv     (ec.http/serve! host port wrapped)]
          {:server  srv
           :port    (:port srv)
           :reactor (:reactor srv)
