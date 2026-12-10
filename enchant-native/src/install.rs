@@ -1,0 +1,827 @@
+//! `ec install` — compile and atomically install standalone native binaries to the local machine.
+//!
+//! Two modes:
+//!   1. **App mode** (`ec install <entry.ec|entry.ec.org|dir> [OPTIONS]`):
+//!      Compiles an Enchant source file or project directory into a tree-shaken standalone
+//!      native executable (`ECSTND01` trailer with Call-#1 Pre-JIT) and installs it atomically
+//!      into `~/.local/bin/<name>` (or `--dir` / `--prefix` / `-o`).
+//!   2. **Self-install mode** (`ec install` inside the Enchant repo, or `ec install --self`):
+//!      Builds `enchant-native` in release mode (`cargo build --release --bin enchant-native`)
+//!      and installs standalone `ec` atomically into `~/.local/bin/ec` along with the `ec(1)`
+//!      manual page into `~/.local/share/man/man1/ec.1`.
+
+use crate::{cli, ecimg, literate, macro_eval, reader, value};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+struct EnvGuard {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl EnvGuard {
+    fn set(key: &'static str, val: &str) -> Self {
+        let prev = env::var_os(key);
+        env::set_var(key, val);
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => env::set_var(self.key, v),
+            None => env::remove_var(self.key),
+        }
+    }
+}
+
+#[derive(Default)]
+struct InstallArgs {
+    target: Option<String>,
+    self_install: bool,
+    no_build: bool,
+    no_man: bool,
+    out_path: Option<PathBuf>,
+    bin_dir: Option<PathBuf>,
+    prefix: Option<PathBuf>,
+    name: Option<String>,
+    root: Option<String>,
+    prewarm: Option<String>,
+    core_path: Option<PathBuf>,
+    load_paths: Vec<PathBuf>,
+    shake: bool,
+    keep_macros: bool,
+    optimize_ast: bool,
+    compile_bytecode: bool,
+    strip_bytecode_ast: bool,
+    json: bool,
+}
+
+fn parse_install_args(args: &[String], extra_paths: &[PathBuf], core_override: Option<&Path>, global_json: bool) -> Result<InstallArgs, String> {
+    let mut cfg = InstallArgs {
+        core_path: core_override.map(Path::to_path_buf),
+        load_paths: extra_paths.to_vec(),
+        shake: true,
+        keep_macros: false,
+        optimize_ast: true,
+        compile_bytecode: true,
+        strip_bytecode_ast: true,
+        json: global_json,
+        ..InstallArgs::default()
+    };
+
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--self" => cfg.self_install = true,
+            "--no-build" => cfg.no_build = true,
+            "--no-man" => cfg.no_man = true,
+            "--json" => cfg.json = true,
+            "--shake" => {
+                cfg.shake = true;
+                cfg.keep_macros = false;
+            }
+            "--no-shake" | "--keep-repl" => {
+                cfg.shake = false;
+                cfg.keep_macros = true;
+            }
+            "--no-opt" => cfg.optimize_ast = false,
+            "--no-bytecode" => {
+                cfg.compile_bytecode = false;
+                cfg.strip_bytecode_ast = false;
+            }
+            "--keep-ast" => cfg.strip_bytecode_ast = false,
+            "-o" | "--out" => {
+                i += 1;
+                let v = args.get(i).ok_or("usage: ec install: --out requires a file path")?;
+                cfg.out_path = Some(PathBuf::from(v));
+            }
+            "--dir" | "--bin-dir" => {
+                i += 1;
+                let v = args.get(i).ok_or("usage: ec install: --dir requires a directory path")?;
+                cfg.bin_dir = Some(PathBuf::from(v));
+            }
+            "--prefix" => {
+                i += 1;
+                let v = args.get(i).ok_or("usage: ec install: --prefix requires a directory path")?;
+                cfg.prefix = Some(PathBuf::from(v));
+            }
+            "-n" | "--name" => {
+                i += 1;
+                let v = args.get(i).ok_or("usage: ec install: --name requires a binary name")?;
+                cfg.name = Some(v.clone());
+            }
+            "--root" => {
+                i += 1;
+                let v = args.get(i).ok_or("usage: ec install: --root requires an entry symbol (ns/fn)")?;
+                cfg.root = Some(v.clone());
+            }
+            "--prewarm" => {
+                i += 1;
+                let v = args.get(i).ok_or("usage: ec install: --prewarm requires a symbol (ns/fn)")?;
+                cfg.prewarm = Some(v.clone());
+            }
+            "--core" => {
+                i += 1;
+                let v = args.get(i).ok_or("usage: ec install: --core requires a file path")?;
+                cfg.core_path = Some(PathBuf::from(v));
+            }
+            "-I" | "-p" | "--path" => {
+                i += 1;
+                let v = args.get(i).ok_or("usage: ec install: -I/--path requires a directory path")?;
+                cfg.load_paths.push(PathBuf::from(v));
+            }
+            _ if a.starts_with("--out=") => cfg.out_path = Some(PathBuf::from(&a["--out=".len()..])),
+            _ if a.starts_with("--dir=") => cfg.bin_dir = Some(PathBuf::from(&a["--dir=".len()..])),
+            _ if a.starts_with("--bin-dir=") => cfg.bin_dir = Some(PathBuf::from(&a["--bin-dir=".len()..])),
+            _ if a.starts_with("--prefix=") => cfg.prefix = Some(PathBuf::from(&a["--prefix=".len()..])),
+            _ if a.starts_with("--name=") => cfg.name = Some(a["--name=".len()..].to_string()),
+            _ if a.starts_with("--root=") => cfg.root = Some(a["--root=".len()..].to_string()),
+            _ if a.starts_with("--prewarm=") => cfg.prewarm = Some(a["--prewarm=".len()..].to_string()),
+            _ if a.starts_with("--core=") => cfg.core_path = Some(PathBuf::from(&a["--core=".len()..])),
+            _ if a.starts_with('-') => {
+                return Err(format!("usage: ec install: unknown option '{}'", a));
+            }
+            _ => {
+                if cfg.target.is_none() {
+                    cfg.target = Some(a.to_string());
+                } else {
+                    return Err(format!(
+                        "usage: ec install: unexpected extra argument '{}' (already have target '{}')",
+                        a,
+                        cfg.target.as_deref().unwrap_or("")
+                    ));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    Ok(cfg)
+}
+
+/// Strip Enchant/Beam-Lisp source suffixes (`.ec.org`, `.bl.org`, `.bl.md`, `.ec`, `.bl`)
+/// to derive a clean executable name from a file path.
+pub(crate) fn strip_source_ext(path: &Path) -> Option<String> {
+    let fname = path.file_name()?.to_str()?;
+    for ext in [".ec.org", ".bl.org", ".bl.md", ".ec", ".bl"] {
+        if let Some(stem) = fname.strip_suffix(ext) {
+            if !stem.is_empty() {
+                return Some(stem.to_string());
+            }
+        }
+    }
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn validate_bin_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return Err(format!("install: invalid binary name '{}'", name));
+    }
+    Ok(())
+}
+
+/// Resolve destination bin directory (`--dir` > `--prefix`/bin > `$ENCHANT_INSTALL_DIR` > `$XDG_BIN_HOME` > `$HOME/.local/bin`).
+fn resolve_bin_dir(bin_dir: Option<&Path>, prefix: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(d) = bin_dir {
+        return Ok(d.to_path_buf());
+    }
+    if let Some(p) = prefix {
+        return Ok(p.join("bin"));
+    }
+    if let Ok(v) = env::var("ENCHANT_INSTALL_DIR") {
+        let t = v.trim();
+        if !t.is_empty() {
+            return Ok(PathBuf::from(t));
+        }
+    }
+    if let Ok(v) = env::var("XDG_BIN_HOME") {
+        let t = v.trim();
+        if !t.is_empty() {
+            return Ok(PathBuf::from(t));
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        if !home.is_empty() {
+            return Ok(PathBuf::from(home).join(".local").join("bin"));
+        }
+    }
+    Err("install: cannot determine install directory (set HOME, ENCHANT_INSTALL_DIR, or pass --dir)".into())
+}
+
+fn resolve_man_path(bin_dir: &Path, prefix: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = prefix {
+        return Some(p.join("share").join("man").join("man1").join("ec.1"));
+    }
+    if bin_dir.file_name().and_then(|s| s.to_str()) == Some("bin") {
+        if let Some(parent) = bin_dir.parent() {
+            if !parent.as_os_str().is_empty() {
+                return Some(parent.join("share").join("man").join("man1").join("ec.1"));
+            }
+        }
+    }
+    env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".local").join("share").join("man").join("man1").join("ec.1"))
+}
+
+fn dir_is_in_path(dir: &Path) -> bool {
+    let Ok(path_var) = env::var("PATH") else {
+        return false;
+    };
+    let canon_target = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    for entry in env::split_paths(&path_var) {
+        if entry == dir {
+            return true;
+        }
+        if let Ok(c) = fs::canonicalize(&entry) {
+            if c == canon_target {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Atomically write a file into `dest` via a sibling temporary file + `rename`
+/// so replacing a currently running executable never hits `ETXTBSY`.
+fn write_atomic(dest: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("create {}: {}", parent.display(), e))?;
+    let fname = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ec-install");
+    let tmp = parent.join(format!(".{}.ec-install.{}.tmp", fname, std::process::id()));
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write {}: {}", tmp.display(), e));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if executable { 0o755 } else { 0o644 };
+        if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("chmod {}: {}", tmp.display(), e));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    if let Err(e) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("install {}: {}", dest.display(), e));
+    }
+    Ok(())
+}
+
+/// Walk upward from `start` (and check `git rev-parse --show-toplevel`) to locate
+/// `enchant-native/Cargo.toml` for self-install builds.
+fn find_enchant_native_manifest(start: &Path) -> Option<PathBuf> {
+    let mut cur = fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    loop {
+        let direct = cur.join("Cargo.toml");
+        if direct.is_file()
+            && cur.file_name().and_then(|s| s.to_str()) == Some("enchant-native")
+        {
+            return Some(direct);
+        }
+        let nested = cur.join("enchant-native").join("Cargo.toml");
+        if nested.is_file() {
+            return Some(nested);
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    None
+}
+
+/// Extract the leading `(ns <name> ...)` symbol name from Enchant source bytes.
+pub(crate) fn extract_ns_name(src: &[u8]) -> Option<String> {
+    let mut arena = reader::ReaderArena::new();
+    let forms = reader::Reader::read_all(src, &mut arena).ok()?;
+    for &fid in &forms {
+        let form = arena.forms.get(fid.0 as usize)?;
+        if let reader::FormKind::List { start, len } = *form {
+            if len >= 2 {
+                let s = start as usize;
+                let head_id = arena.children[s];
+                let head_sym = match arena.forms.get(head_id.0 as usize)? {
+                    reader::FormKind::Symbol(sr) => arena.slice_str(src, *sr),
+                    _ => continue,
+                };
+                if head_sym == "ns" {
+                    let mut name_id = arena.children[s + 1];
+                    while let Some(reader::FormKind::Meta { target, .. }) =
+                        arena.forms.get(name_id.0 as usize).copied()
+                    {
+                        name_id = target;
+                    }
+                    if let Some(reader::FormKind::Symbol(sr)) = arena.forms.get(name_id.0 as usize) {
+                        return Some(arena.slice_str(src, *sr).to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extract optional `:name`, `:entry`, and `:main` fields from a project's `env.ec` / `env.bl`.
+fn read_manifest_install_meta(dir: &Path) -> (Option<String>, Option<String>, Option<String>) {
+    for fname in ["env.ec", "env.bl"] {
+        let p = dir.join(fname);
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&p) else { continue };
+        let mut ra = reader::ReaderArena::new();
+        let Ok(forms) = reader::Reader::read_all(&bytes, &mut ra) else { continue };
+        let Some(&fid) = forms.first() else { continue };
+        let val = macro_eval::EvalRuntime::form_to_value(&bytes, &ra, fid);
+        let get_str = |kw: &str| -> Option<String> {
+            let v = val.map_get(&value::Value::keyword(kw));
+            if v.is_nil() {
+                return None;
+            }
+            let mut scratch = [0u8; 5];
+            if let Some(s) = v.as_str(&mut scratch) {
+                return Some(s.to_string());
+            }
+            if let Some(id) = v.as_symbol() {
+                return Some(value::atom_name(id));
+            }
+            None
+        };
+        return (get_str("name"), get_str("entry"), get_str("main"));
+    }
+    (None, None, None)
+}
+
+/// Resolve an entry `.ec`/`.ec.org`/`.bl` file from a directory target.
+fn resolve_dir_entry(dir: &Path) -> Option<(PathBuf, Option<String>, Option<String>)> {
+    let (m_name, m_entry, m_main) = read_manifest_install_meta(dir);
+    if let Some(ref rel) = m_entry {
+        let p = dir.join(rel);
+        if p.is_file() {
+            return Some((p, m_name, m_main));
+        }
+    }
+    if let Some(stem) = dir.file_name().and_then(|s| s.to_str()) {
+        for ext in [".ec", ".ec.org", ".bl", ".bl.org"] {
+            let cand = dir.join(format!("{}{}", stem, ext));
+            if cand.is_file() {
+                return Some((cand, m_name, m_main));
+            }
+        }
+    }
+    for rel in ["main.ec", "src/main.ec", "main.ec.org", "main.bl"] {
+        let cand = dir.join(rel);
+        if cand.is_file() {
+            return Some((cand, m_name, m_main));
+        }
+    }
+    None
+}
+
+/// Strip an existing `ECSTND01` trailer from a host binary buffer if present so we
+/// always append cleanly to the pure runtime ELF.
+fn strip_existing_standalone_trailer(bytes: &mut Vec<u8>) {
+    if bytes.len() < 20 {
+        return;
+    }
+    let tail = &bytes[bytes.len() - 20..];
+    if &tail[12..20] != crate::STANDALONE_MAGIC {
+        return;
+    }
+    let entry_len = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]) as usize;
+    let img_len = u64::from_le_bytes([
+        tail[4], tail[5], tail[6], tail[7], tail[8], tail[9], tail[10], tail[11],
+    ]) as usize;
+    let total = img_len.saturating_add(entry_len).saturating_add(20);
+    if total <= bytes.len() && entry_len > 0 && entry_len <= 1024 {
+        let new_len = bytes.len() - total;
+        bytes.truncate(new_len);
+    }
+}
+
+fn install_self(cfg: &InstallArgs) -> Result<(), String> {
+    let t0 = Instant::now();
+    let name = cfg.name.as_deref().unwrap_or("ec");
+    validate_bin_name(name)?;
+
+    let cwd = env::current_dir().map_err(|e| format!("current_dir: {}", e))?;
+    let source_bin = if cfg.no_build {
+        env::current_exe().map_err(|e| format!("current_exe: {}", e))?
+    } else if let Some(manifest) = find_enchant_native_manifest(&cwd) {
+        let mut cmd = Command::new("cargo");
+        cmd.args(["build", "--release", "--bin", "enchant-native", "--manifest-path"])
+            .arg(&manifest);
+        if cfg.json {
+            // Keep stdout pure JSON while letting build progress stream to stderr.
+            cmd.stdout(Stdio::from(std::io::stderr()));
+        }
+        let status = cmd
+            .status()
+            .map_err(|e| format!("install: failed to run cargo: {}", e))?;
+        if !status.success() {
+            return Err(format!(
+                "install: cargo build failed (exit code {})",
+                status.code().unwrap_or(1)
+            ));
+        }
+        let crate_dir = manifest.parent().unwrap_or_else(|| Path::new("enchant-native"));
+        let target_dir = env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate_dir.join("target"));
+        let bin = target_dir.join("release").join("enchant-native");
+        if !bin.is_file() {
+            return Err(format!("install: built binary not found at {}", bin.display()));
+        }
+        bin
+    } else {
+        return Err(
+            "install: enchant-native/Cargo.toml not found (run inside the Enchant repository, or pass --no-build to install the running ec binary)"
+                .into(),
+        );
+    };
+
+    let mut exe_bytes =
+        fs::read(&source_bin).map_err(|e| format!("read {}: {}", source_bin.display(), e))?;
+    strip_existing_standalone_trailer(&mut exe_bytes);
+
+    let (dest_bin, dest_dir) = if let Some(ref out) = cfg.out_path {
+        let d = out
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        (out.clone(), d)
+    } else {
+        let d = resolve_bin_dir(cfg.bin_dir.as_deref(), cfg.prefix.as_deref())?;
+        (d.join(name), d)
+    };
+
+    write_atomic(&dest_bin, &exe_bytes, true)?;
+
+    let installed_man: Option<PathBuf> = if !cfg.no_man && name == "ec" && cfg.out_path.is_none() {
+        if let Some(man_path) = resolve_man_path(&dest_dir, cfg.prefix.as_deref()) {
+            let page = cli::render_man_page("ec");
+            write_atomic(&man_path, page.as_bytes(), false)?;
+            Some(man_path)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let in_path = dir_is_in_path(&dest_dir);
+
+    if cfg.json {
+        let man_json = match &installed_man {
+            Some(p) => format!("\"{}\"", cli::json_escape(&p.display().to_string())),
+            None => "null".to_string(),
+        };
+        println!(
+            "{{\"ok\":true,\"mode\":\"self\",\"name\":\"{}\",\"version\":\"{}\",\"bin\":\"{}\",\"man\":{},\"total_bytes\":{},\"in_path\":{},\"build_ms\":{:.2}}}",
+            cli::json_escape(name),
+            cli::json_escape(cli::VERSION),
+            cli::json_escape(&dest_bin.display().to_string()),
+            man_json,
+            exe_bytes.len(),
+            in_path,
+            build_ms
+        );
+    } else {
+        if let Some(ref man_p) = installed_man {
+            println!(
+                "installed standalone {} {} -> {} ({:.2} MB) | man -> {} | {:.2}s",
+                name,
+                cli::VERSION,
+                dest_bin.display(),
+                exe_bytes.len() as f64 / (1024.0 * 1024.0),
+                man_p.display(),
+                build_ms / 1000.0
+            );
+        } else {
+            println!(
+                "installed standalone {} {} -> {} ({:.2} MB) | {:.2}s",
+                name,
+                cli::VERSION,
+                dest_bin.display(),
+                exe_bytes.len() as f64 / (1024.0 * 1024.0),
+                build_ms / 1000.0
+            );
+        }
+        if !in_path {
+            eprintln!(
+                "note: {} is not on PATH; add `export PATH=\"{}:$PATH\"` to your shell profile",
+                dest_dir.display(),
+                dest_dir.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn install_app(cfg: &InstallArgs, target_str: &str) -> Result<(), String> {
+    let t0 = Instant::now();
+    let target_path = Path::new(target_str);
+
+    let (entry_path, manifest_name, manifest_main) = if target_path.is_dir() {
+        resolve_dir_entry(target_path).ok_or_else(|| {
+            format!(
+                "install: no Enchant entrypoint found in {} (expected env.ec :entry, <dir>.ec, or main.ec)",
+                target_path.display()
+            )
+        })?
+    } else if target_path.is_file() {
+        (target_path.to_path_buf(), None, None)
+    } else {
+        return Err(format!("install: target '{}' does not exist", target_str));
+    };
+
+    let bin_name = cfg
+        .name
+        .clone()
+        .or_else(|| if target_path.is_dir() { manifest_name } else { None })
+        .or_else(|| strip_source_ext(&entry_path))
+        .ok_or_else(|| format!("install: cannot infer binary name from {}", entry_path.display()))?;
+    validate_bin_name(&bin_name)?;
+
+    let src = literate::load_source_bytes(&entry_path)?;
+    let detected_ns = extract_ns_name(&src);
+
+    let mut rt = macro_eval::EvalRuntime::new(false);
+    let core_p = crate::discover_core_bl(cfg.core_path.as_deref());
+    rt.boot_standard_env(&core_p)?;
+    {
+        let mut w = rt.world.write().unwrap();
+        // Auto-discover priv/{std,lib,compat} alongside core.bl (works in repo and prefix installs).
+        if let Some(priv_dir) = core_p.parent().and_then(|p| p.parent()) {
+            for sub in ["std", "lib", "compat"] {
+                let d = priv_dir.join(sub);
+                if d.is_dir() && !w.load_paths.contains(&d) {
+                    w.load_paths.push(d);
+                }
+            }
+        }
+        if let Some(parent) = entry_path.parent() {
+            if !parent.as_os_str().is_empty() && parent.is_dir() {
+                let p = parent.to_path_buf();
+                if !w.load_paths.contains(&p) {
+                    w.load_paths.push(p);
+                }
+            }
+        }
+        for lp in &cfg.load_paths {
+            if !w.load_paths.contains(lp) {
+                w.load_paths.push(lp.clone());
+            }
+        }
+    }
+    let env_search_dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
+    if let Some(env_manifest) = crate::discover_env_bl(env_search_dir) {
+        crate::apply_env_bl(&mut rt, &env_manifest);
+    }
+
+    {
+        let _guard = EnvGuard::set("ENCHANT_BUILD_IMAGE", "1");
+        let _ = rt.eval_source(&src)?;
+    }
+
+    if let Some(ref pw) = cfg.prewarm {
+        let pw_fn = rt
+            .resolve_symbol(value::intern_atom(pw))
+            .ok_or_else(|| format!("install: prewarm symbol '{}' not found", pw))?;
+        let _ = rt.apply_value(&pw_fn, &[])?;
+    }
+
+    // Resolve entry symbol: explicit --root > env.ec :main > auto-detected <ns>/main or <ns>/-main.
+    let entry_sym = if let Some(ref explicit) = cfg.root {
+        if rt.resolve_symbol(value::intern_atom(explicit)).is_none() {
+            return Err(format!("install: entry symbol '{}' not found after loading {}", explicit, entry_path.display()));
+        }
+        explicit.clone()
+    } else if let Some(ref m) = manifest_main {
+        if rt.resolve_symbol(value::intern_atom(m)).is_none() {
+            return Err(format!("install: manifest :main symbol '{}' not found after loading {}", m, entry_path.display()));
+        }
+        m.clone()
+    } else {
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(ref ns) = detected_ns {
+            candidates.push(format!("{}/main", ns));
+            candidates.push(format!("{}/-main", ns));
+        }
+        candidates.push("user/main".to_string());
+        candidates.push("main".to_string());
+        candidates
+            .into_iter()
+            .find(|sym| rt.resolve_symbol(value::intern_atom(sym)).is_some())
+            .ok_or_else(|| match detected_ns {
+                Some(ref ns) => format!(
+                    "install: could not find `{}/main` or `{}/-main` in {} (pass --root=<ns/fn>)",
+                    ns,
+                    ns,
+                    entry_path.display()
+                ),
+                None => format!(
+                    "install: could not find a `main` entry function in {} (pass --root=<ns/fn>)",
+                    entry_path.display()
+                ),
+            })?
+    };
+
+    let mut opts = ecimg::ImageOptions::default();
+    opts.shake = cfg.shake;
+    opts.keep_macros = cfg.keep_macros;
+    opts.optimize_ast = cfg.optimize_ast;
+    opts.compile_bytecode = cfg.compile_bytecode;
+    opts.strip_bytecode_ast = cfg.strip_bytecode_ast;
+    opts.roots.push(entry_sym.clone());
+
+    let (img_bytes, _rep) = ecimg::save_ecimg_with_options(&mut rt, &opts)?;
+
+    let t_load = Instant::now();
+    let _verified_rt = ecimg::load_ecimg(&img_bytes)?;
+    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+
+    let exe_path = env::current_exe().map_err(|e| format!("current_exe: {}", e))?;
+    let mut exe_bytes =
+        fs::read(&exe_path).map_err(|e| format!("read {}: {}", exe_path.display(), e))?;
+    strip_existing_standalone_trailer(&mut exe_bytes);
+
+    let eb = entry_sym.as_bytes();
+    exe_bytes.extend_from_slice(&img_bytes);
+    exe_bytes.extend_from_slice(eb);
+    exe_bytes.extend_from_slice(&(eb.len() as u32).to_le_bytes());
+    exe_bytes.extend_from_slice(&(img_bytes.len() as u64).to_le_bytes());
+    exe_bytes.extend_from_slice(crate::STANDALONE_MAGIC);
+
+    let (dest_bin, dest_dir) = if let Some(ref out) = cfg.out_path {
+        let d = out
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        (out.clone(), d)
+    } else {
+        let d = resolve_bin_dir(cfg.bin_dir.as_deref(), cfg.prefix.as_deref())?;
+        (d.join(&bin_name), d)
+    };
+
+    write_atomic(&dest_bin, &exe_bytes, true)?;
+
+    let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let in_path = dir_is_in_path(&dest_dir);
+
+    if cfg.json {
+        println!(
+            "{{\"ok\":true,\"mode\":\"app\",\"name\":\"{}\",\"entry\":\"{}\",\"root\":\"{}\",\"bin\":\"{}\",\"total_bytes\":{},\"ecimg_bytes\":{},\"shake\":{},\"in_path\":{},\"build_ms\":{:.2},\"load_ms\":{:.2}}}",
+            cli::json_escape(&bin_name),
+            cli::json_escape(&entry_path.display().to_string()),
+            cli::json_escape(&entry_sym),
+            cli::json_escape(&dest_bin.display().to_string()),
+            exe_bytes.len(),
+            img_bytes.len(),
+            opts.shake,
+            in_path,
+            build_ms,
+            load_ms
+        );
+    } else {
+        println!(
+            "installed standalone binary: {} ({:.2} MB total, {:.1} KB {} .ecimg, entry={}) | build={:.1}ms load={:.2}ms",
+            dest_bin.display(),
+            exe_bytes.len() as f64 / (1024.0 * 1024.0),
+            img_bytes.len() as f64 / 1024.0,
+            if opts.shake { "shaken" } else { "full" },
+            entry_sym,
+            build_ms,
+            load_ms
+        );
+        if !in_path {
+            eprintln!(
+                "note: {} is not on PATH; add `export PATH=\"{}:$PATH\"` to your shell profile",
+                dest_dir.display(),
+                dest_dir.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn cmd_install(
+    args: &[String],
+    extra_paths: &[PathBuf],
+    core_override: Option<&Path>,
+    global_json: bool,
+) -> Result<(), String> {
+    let cfg = parse_install_args(args, extra_paths, core_override, global_json)?;
+
+    if cfg.self_install {
+        return install_self(&cfg);
+    }
+    if let Some(ref target) = cfg.target {
+        return install_app(&cfg, target);
+    }
+
+    // No explicit target: self-install if inside the Enchant repo, else install current app dir.
+    let cwd = env::current_dir().map_err(|e| format!("current_dir: {}", e))?;
+    if find_enchant_native_manifest(&cwd).is_some() {
+        return install_self(&cfg);
+    }
+    if resolve_dir_entry(&cwd).is_some() {
+        return install_app(&cfg, ".");
+    }
+    Err(
+        "usage: ec install [OPTIONS] <file.ec|dir> (or run `ec install` inside the Enchant repo / with --self)"
+            .into(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_source_ext_handles_plain_and_literate() {
+        assert_eq!(strip_source_ext(Path::new("examples/els/els.ec")).as_deref(), Some("els"));
+        assert_eq!(strip_source_ext(Path::new("tools/my-app.ec.org")).as_deref(), Some("my-app"));
+        assert_eq!(strip_source_ext(Path::new("legacy.bl.md")).as_deref(), Some("legacy"));
+        assert_eq!(strip_source_ext(Path::new("script.bl")).as_deref(), Some("script"));
+    }
+
+    #[test]
+    fn extract_ns_name_finds_namespace_with_or_without_meta() {
+        assert_eq!(
+            extract_ns_name(b";; comment\n(ns my.tool (:require [clojure.string :as s]))\n(defn main [] nil)"),
+            Some("my.tool".to_string())
+        );
+        assert_eq!(
+            extract_ns_name(b"(ns ^:no-doc demo.cli)\n(defn main [] nil)"),
+            Some("demo.cli".to_string())
+        );
+        assert_eq!(extract_ns_name(b"(defn main [] 42)"), None);
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file() {
+        let dir = env::temp_dir().join(format!("ec-install-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let target = dir.join("sample");
+        write_atomic(&target, b"first", true).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        write_atomic(&target, b"second", true).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_trailer_round_trips_cleanly() {
+        let mut buf = b"FAKEELF_PAYLOAD".to_vec();
+        let orig_len = buf.len();
+        let img = b"ECIMG_BYTES";
+        let entry = b"app/main";
+        buf.extend_from_slice(img);
+        buf.extend_from_slice(entry);
+        buf.extend_from_slice(&(entry.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(img.len() as u64).to_le_bytes());
+        buf.extend_from_slice(crate::STANDALONE_MAGIC);
+        strip_existing_standalone_trailer(&mut buf);
+        assert_eq!(buf.len(), orig_len);
+        assert_eq!(&buf, b"FAKEELF_PAYLOAD");
+    }
+
+    #[test]
+    fn validate_bin_name_rejects_traversal() {
+        assert!(validate_bin_name("els").is_ok());
+        assert!(validate_bin_name("my-tool_2").is_ok());
+        assert!(validate_bin_name("").is_err());
+        assert!(validate_bin_name("..").is_err());
+        assert!(validate_bin_name("../evil").is_err());
+        assert!(validate_bin_name("a/b").is_err());
+    }
+}

@@ -28,6 +28,7 @@ mod frontiers;
 mod gpu_ptx;
 mod horizons;
 mod image;
+mod install;
 mod jit_cnp;
 mod jit_cnp_arm64;
 mod jit_x64;
@@ -731,7 +732,7 @@ fn split_index_flag(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
 }
 
 
-fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
+pub(crate) fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
     if let Some(p) = explicit {
         if p.is_file() {
             return p.to_path_buf();
@@ -1052,7 +1053,7 @@ fn parse_intel_flags(args: &[String], default_k: usize) -> (Option<PathBuf>, boo
     (idx_p, pure_only, json_mode, top_k, rest)
 }
 
-const STANDALONE_MAGIC: &[u8; 8] = b"ECSTND01";
+pub(crate) const STANDALONE_MAGIC: &[u8; 8] = b"ECSTND01";
 
 /// If the running binary has an appended standalone `.ecimg` trailer (`ECSTND01`),
 /// load and invoke its entry function directly in ~0.2ms and exit.
@@ -1649,6 +1650,7 @@ fn main() {
         "radar" => ecidx::cmd_radar(&sub_args, Path::new(".")),
         "drift" => ecidx::cmd_drift(&sub_args, Path::new(".")),
         "image" => cmd_image_group(&cli_name, raw_sub_args),
+        "install" => install::cmd_install(&sub_args, &extra_paths, core_override.as_deref(), any_json),
         "run-image" => cmd_run_ecimg(raw_sub_args),
         "exec-image" => cmd_exec_ecimg(raw_sub_args),
         "lsp" => lsp::cmd_lsp(raw_sub_args),
@@ -1888,7 +1890,14 @@ fn cmd_build_ecimg(args: &[String]) -> Result<(), String> {
         }
     }
     let src = literate::load_source_bytes(Path::new(&entry))?;
-    let _ = rt.eval_source(&src)?;
+    let prev_build_img = env::var_os("ENCHANT_BUILD_IMAGE");
+    env::set_var("ENCHANT_BUILD_IMAGE", "1");
+    let eval_res = rt.eval_source(&src);
+    match prev_build_img {
+        Some(v) => env::set_var("ENCHANT_BUILD_IMAGE", v),
+        None => env::remove_var("ENCHANT_BUILD_IMAGE"),
+    }
+    let _ = eval_res?;
     let boot_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     if let Some(ref pw) = prewarm {
