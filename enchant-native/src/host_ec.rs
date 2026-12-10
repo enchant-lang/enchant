@@ -43,9 +43,13 @@ pub fn hiccup_source_map_enabled(pid: u64) -> bool {
     false
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // 1. Monotonic & Unique Counters + Process Global Registry
-// ============================================================================
+// =====================================================================    }
+}
+
 
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 static UNIQUE_COUNTER: AtomicI64 = AtomicI64::new(1);
@@ -94,9 +98,13 @@ pub fn next_unique_int() -> i64 {
     UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // 2. Zero-Dependency Pure-Rust SHA-256 + Base64 + Hex + Streaming Hasher
-// ============================================================================
+// =====================================================================    }
+}
+
 
 #[derive(Clone)]
 pub struct Sha256 {
@@ -449,9 +457,13 @@ pub fn value_to_string_loose(v: &Value) -> String {
     format!("{}", v)
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // 3. Zero-Dependency RFC 8259 JSON Encoder & Decoder (`ec.json/*`)
-// ============================================================================
+// =====================================================================    }
+}
+
 
 fn escape_json_str(s: &str, out: &mut String) {
     out.push('"');
@@ -865,9 +877,13 @@ pub fn json_decode(s: &str) -> Result<Value, String> {
     Ok(v)
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // 4. Zero-Dependency Regex Engine (`ec.re/*`)
-// ============================================================================
+// =====================================================================    }
+}
+
 
 #[derive(Clone, Debug)]
 enum ReClassItem {
@@ -1870,9 +1886,13 @@ pub fn get_or_compile_regex(pat: &str, opts: &str) -> Result<Arc<EcRegex>, Strin
     Ok(compiled)
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // 5. Civil Calendar Time (`ec.time/*`) — Howard Hinnant Algorithm (0 crates)
-// ============================================================================
+// =====================================================================    }
+}
+
 
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719468;
@@ -2025,9 +2045,13 @@ pub fn strftime(dt: &Value, fmt: &str) -> String {
     out
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // 6. Concurrent Named In-Memory Tables (`ec.table/*` -> ETS equivalent)
-// ============================================================================
+// =====================================================================    }
+}
+
 
 pub struct TableStore {
     tables: RwLock<HashMap<(u64, AtomId), Arc<RwLock<std::collections::BTreeMap<crate::value::OrdValue, Value>>>>>,
@@ -2255,9 +2279,13 @@ pub fn tables() -> &'static TableStore {
     TABLES.get_or_init(TableStore::new)
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // 7. Actors, Mailboxes, Monitors, Timers, OS Ports & AF_UNIX/TCP Sockets
-// ============================================================================
+// =====================================================================    }
+}
+
 
 /// Phase 1: Tag-Indexed FIFO Mailbox Queue (O(1) selective receive for tagged tuples/vecs,
 /// zero Vec-clone snapshots on receive, exact FIFO ordering preserved via monotonic seq_id!).
@@ -2995,9 +3023,13 @@ pub fn maybe_trim_heap() {
     }
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // 8. AF_UNIX, TCP & Server-TLS Socket Operations (`ec.net/*`, `ec.tls/*`)
-// ============================================================================
+// =====================================================================    }
+}
+
 
 unsafe extern "C" {
     fn getsockopt(
@@ -3606,9 +3638,13 @@ pub fn net_close(sock_id: u64) -> Value {
     Value::keyword("ok")
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // 9. Glob / Wildcard Matching (`ec.fs/glob`)
-// ============================================================================
+// =====================================================================    }
+}
+
 
 fn glob_match_seg(pat: &str, text: &str) -> bool {
     let p: Vec<char> = pat.chars().collect();
@@ -3731,17 +3767,25 @@ fn write_value_bytes<W: Write>(v: &Value, mut out: W) -> std::io::Result<()> {
     out.flush()
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // 10. Unified Enchant-Native Primitive Dispatcher (`ec.*`)
-// ============================================================================
+// =====================================================================    }
+}
+
 
 /// Execute any `ec.*` native capability primitive.
 /// Returns `Ok(Some(val))` if handled, `Ok(None)` if not an `ec.*` primitive,
 /// or `Err(msg)` on runtime error (convertible to Enchant exception by caller).
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // Native Multi-Tenant Realms (`ec.realm/*`)
-// ============================================================================
+// =====================================================================    }
+}
+
 
 #[derive(Clone)]
 struct RealmEntry {
@@ -4434,6 +4478,32 @@ pub fn dispatch_ec_native(
             names.sort();
             Value::vec(names.into_iter().map(|s| Value::string(&s)).collect())
         }
+        "ec.fs/ls-stat" => {
+            let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
+            let opts = args.get(1);
+            let follow = opts
+                .map(|o| {
+                    o.map_get(&Value::keyword("follow")).is_truthy()
+                        || o.map_get(&Value::keyword("dereference")).is_truthy()
+                })
+                .unwrap_or(false);
+            let read_links = opts
+                .map(|o| o.map_get(&Value::keyword("read-links")).is_truthy())
+                .unwrap_or(false);
+            let check_links = opts
+                .map(|o| o.map_get(&Value::keyword("check-links")).is_truthy())
+                .unwrap_or(false);
+            let all = opts
+                .map(|o| {
+                    let v = o.map_get(&Value::keyword("all"));
+                    if v.is_nil() { true } else { v.is_truthy() }
+                })
+                .unwrap_or(true);
+            let include_dots = opts
+                .map(|o| o.map_get(&Value::keyword("include-dots")).is_truthy())
+                .unwrap_or(false);
+            fs_ls_stat(&p, follow, read_links, check_links, all, include_dots)
+        }
         "ec.fs/mkdir" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             fs::create_dir(&p).map_err(|e| format!("ec.fs/mkdir({}): {}", p, e))?;
@@ -4615,6 +4685,16 @@ pub fn dispatch_ec_native(
                     .collect();
                 Value::vec(vals)
             }
+        }
+        "ec.str/join" => {
+            let (sep, coll) = if args.len() >= 2 {
+                (value_to_string_loose(&args[0]), &args[1])
+            } else if args.len() == 1 {
+                (String::new(), &args[0])
+            } else {
+                return Err("ec.str/join expects 1 or 2 args".into());
+            };
+            Value::string(&fast_str_join(&sep, coll))
         }
         "ec.str/replace" => {
             let s = value_to_string_loose(&args[0]);
@@ -7027,5 +7107,349 @@ mod host_perf_tests {
         write_value_bytes(&Value::string(" world from heap"), &mut out).unwrap();
         write_value_bytes(&Value::bytes(b"\xff\x00!"), &mut out).unwrap();
         assert_eq!(out, b"hi world from heap\xff\x00!");
+    }
+}
+
+struct LsStatShapeCache {
+    shape_id: ShapeId,
+    kw_directory: Value,
+    kw_symlink: Value,
+    kw_regular: Value,
+    kw_other: Value,
+}
+
+fn ls_stat_shape_cache() -> &'static LsStatShapeCache {
+    static CACHE: OnceLock<LsStatShapeCache> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let keys = [
+            intern_atom("name"),
+            intern_atom("size"),
+            intern_atom("type"),
+            intern_atom("mode"),
+            intern_atom("mtime"),
+            intern_atom("ctime"),
+            intern_atom("uid"),
+            intern_atom("gid"),
+            intern_atom("link-target"),
+            intern_atom("broken-link"),
+            intern_atom("link-is-dir"),
+        ];
+        LsStatShapeCache {
+            shape_id: register_shape(&keys),
+            kw_directory: Value::keyword("directory"),
+            kw_symlink: Value::keyword("symlink"),
+            kw_regular: Value::keyword("regular"),
+            kw_other: Value::keyword("other"),
+        }
+    })
+}
+
+struct RawLsEntry {
+    name: String,
+    size: i64,
+    ftype_idx: u8, // 0=dir, 1=symlink, 2=regular, 3=other
+    mode: i64,
+    mtime: i64,
+    ctime: i64,
+    uid: i64,
+    gid: i64,
+    link_target: Option<String>,
+    broken_link: bool,
+    link_is_dir: bool,
+}
+
+fn stat_single_ls_entry(
+    base: &Path,
+    name: String,
+    follow: bool,
+    read_links: bool,
+    check_links: bool,
+) -> Option<RawLsEntry> {
+    let full = base.join(&name);
+    let meta = if follow {
+        fs::metadata(&full).ok()?
+    } else {
+        fs::symlink_metadata(&full).ok()?
+    };
+    let is_symlink = meta.file_type().is_symlink();
+    let ftype_idx = if meta.is_dir() {
+        0
+    } else if is_symlink {
+        1
+    } else if meta.is_file() {
+        2
+    } else {
+        3
+    };
+    let link_target = if is_symlink && read_links {
+        fs::read_link(&full)
+            .ok()
+            .map(|t| t.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let (broken_link, link_is_dir) = if is_symlink && check_links {
+        match fs::metadata(&full) {
+            Ok(tm) => (false, tm.is_dir()),
+            Err(_) => (true, false),
+        }
+    } else {
+        (false, false)
+    };
+    Some(RawLsEntry {
+        name,
+        size: meta.len() as i64,
+        ftype_idx,
+        mode: meta.mode() as i64,
+        mtime: meta.mtime(),
+        ctime: meta.ctime(),
+        uid: meta.uid() as i64,
+        gid: meta.gid() as i64,
+        link_target,
+        broken_link,
+        link_is_dir,
+    })
+}
+
+fn raw_ls_entry_to_value(e: RawLsEntry, cache: &LsStatShapeCache) -> Value {
+    let ftype = match e.ftype_idx {
+        0 => cache.kw_directory.clone(),
+        1 => cache.kw_symlink.clone(),
+        2 => cache.kw_regular.clone(),
+        _ => cache.kw_other.clone(),
+    };
+    let lt = match e.link_target {
+        Some(ref s) => Value::string(s),
+        None => Value::nil(),
+    };
+    Value::shape_map(
+        cache.shape_id,
+        vec![
+            Value::string(&e.name),
+            Value::int(e.size),
+            ftype,
+            Value::int(e.mode),
+            Value::int(e.mtime),
+            Value::int(e.ctime),
+            Value::int(e.uid),
+            Value::int(e.gid),
+            lt,
+            Value::bool(e.broken_link),
+            Value::bool(e.link_is_dir),
+        ],
+    )
+}
+
+fn fs_ls_stat(
+    dir: &str,
+    follow: bool,
+    read_links: bool,
+    check_links: bool,
+    all: bool,
+    include_dots: bool,
+) -> Value {
+    let rd = match fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) => return Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
+    };
+    let mut names: Vec<String> = Vec::new();
+    for entry in rd.flatten() {
+        let nm = entry.file_name().to_string_lossy().into_owned();
+        if !all && nm.starts_with('.') {
+            continue;
+        }
+        names.push(nm);
+    }
+    names.sort();
+    if include_dots {
+        let mut with_dots = Vec::with_capacity(names.len() + 2);
+        with_dots.push(".".to_string());
+        with_dots.push("..".to_string());
+        with_dots.extend(names);
+        names = with_dots;
+    }
+
+    let base = Path::new(dir);
+    let raw_entries: Vec<RawLsEntry> = if names.len() >= 512 {
+        let n_threads = std::thread::available_parallelism()
+            .map(|n| n.get().min(4))
+            .unwrap_or(2)
+            .max(1);
+        let chunk_size = (names.len() + n_threads - 1) / n_threads;
+        let mut out = Vec::with_capacity(names.len());
+        std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(n_threads);
+            for chunk in names.chunks(chunk_size) {
+                handles.push(s.spawn(move || {
+                    let mut part = Vec::with_capacity(chunk.len());
+                    for nm in chunk {
+                        if let Some(e) =
+                            stat_single_ls_entry(base, nm.clone(), follow, read_links, check_links)
+                        {
+                            part.push(e);
+                        }
+                    }
+                    part
+                }));
+            }
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    out.extend(part);
+                }
+            }
+        });
+        out
+    } else {
+        let mut out = Vec::with_capacity(names.len());
+        for nm in names {
+            if let Some(e) = stat_single_ls_entry(base, nm, follow, read_links, check_links) {
+                out.push(e);
+            }
+        }
+        out
+    };
+
+    let cache = ls_stat_shape_cache();
+    let vals: Vec<Value> = raw_entries
+        .into_iter()
+        .map(|e| raw_ls_entry_to_value(e, cache))
+        .collect();
+    Value::vec(vec![Value::keyword("ok"), Value::vec(vals)])
+}
+
+#[inline]
+fn append_val_str_bytes(v: &Value, out: &mut Vec<u8>) {
+    if v.is_nil() {
+        return;
+    }
+    if v.is_short_str() {
+        let (buf, len) = v.short_str_bytes();
+        out.extend_from_slice(&buf[..len]);
+        return;
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
+                out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+                return;
+            }
+            _ => {}
+        }
+    }
+    out.extend_from_slice(value_to_string_loose(v).as_bytes());
+}
+
+fn fast_str_join(sep: &str, coll: &Value) -> String {
+    if coll.is_nil() || coll.is_empty_list() {
+        return String::new();
+    }
+    let sep_bytes = sep.as_bytes();
+    if let Some(h) = coll.as_heap() {
+        match &h.payload {
+            HeapPayload::Vec(xs) => {
+                if xs.is_empty() {
+                    return String::new();
+                }
+                let mut est = sep_bytes.len().saturating_mul(xs.len().saturating_sub(1));
+                for x in xs {
+                    if x.is_short_str() {
+                        est += x.short_str_bytes().1;
+                    } else if let Some(xh) = x.as_heap() {
+                        match &xh.payload {
+                            HeapPayload::Str { len, .. } | HeapPayload::Bytes { len, .. } => {
+                                est += *len as usize;
+                            }
+                            _ => est += 8,
+                        }
+                    } else {
+                        est += 8;
+                    }
+                }
+                let mut buf = Vec::with_capacity(est);
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 && !sep_bytes.is_empty() {
+                        buf.extend_from_slice(sep_bytes);
+                    }
+                    append_val_str_bytes(x, &mut buf);
+                }
+                return String::from_utf8(buf)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned());
+            }
+            HeapPayload::Cons(_, _) => {
+                let mut buf = Vec::with_capacity(64);
+                let mut cur = coll.clone();
+                let mut first = true;
+                while let Some(ch) = cur.as_heap() {
+                    if let HeapPayload::Cons(hd, tl) = &ch.payload {
+                        if !first && !sep_bytes.is_empty() {
+                            buf.extend_from_slice(sep_bytes);
+                        }
+                        first = false;
+                        append_val_str_bytes(hd, &mut buf);
+                        cur = tl.clone();
+                    } else {
+                        break;
+                    }
+                }
+                return String::from_utf8(buf)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned());
+            }
+            _ => {}
+        }
+    }
+    value_to_string_loose(coll)
+}
+
+#[cfg(test)]
+mod str_join_and_ls_stat_tests {
+    use super::*;
+
+    #[test]
+    fn fast_str_join_handles_vec_list_short_and_heap_strings() {
+        let v = Value::vec(vec![
+            Value::string("a"),
+            Value::string("hello world"),
+            Value::int(42),
+            Value::string("z"),
+        ]);
+        assert_eq!(fast_str_join("\n", &v), "a\nhello world\n42\nz");
+        assert_eq!(fast_str_join("", &v), "ahello world42z");
+        assert_eq!(fast_str_join(",", &Value::vec(vec![])), "");
+        let lst = Value::list_from_slice(&[Value::string("x"), Value::string("y")]);
+        assert_eq!(fast_str_join(":", &lst), "x:y");
+    }
+
+    #[test]
+    fn fs_ls_stat_returns_sorted_shaped_entries_and_filters_dotfiles() {
+        let tmp = std::env::temp_dir().join(format!("ec_ls_stat_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("sub")).unwrap();
+        fs::write(tmp.join("b.txt"), b"12345").unwrap();
+        fs::write(tmp.join(".hidden"), b"x").unwrap();
+        let _ = std::os::unix::fs::symlink("b.txt", tmp.join("lnk"));
+
+        let res = fs_ls_stat(tmp.to_str().unwrap(), false, true, true, false, false);
+        let items = match &res.as_heap().unwrap().payload {
+            HeapPayload::Vec(xs) => {
+                assert_eq!(xs[0], Value::keyword("ok"));
+                match &xs[1].as_heap().unwrap().payload {
+                    HeapPayload::Vec(es) => es.clone(),
+                    _ => panic!("expected vec of entries"),
+                }
+            }
+            _ => panic!("expected [:ok [...]]"),
+        };
+        let names: Vec<String> = items
+            .iter()
+            .map(|e| e.map_get(&Value::keyword("name")).as_str_owned().unwrap())
+            .collect();
+        assert_eq!(names, vec!["b.txt", "lnk", "sub"]);
+        assert_eq!(items[0].map_get(&Value::keyword("size")).as_int(), Some(5));
+        assert_eq!(items[1].map_get(&Value::keyword("type")), Value::keyword("symlink"));
+        assert_eq!(items[1].map_get(&Value::keyword("link-target")).as_str_owned().as_deref(), Some("b.txt"));
+        assert_eq!(items[1].map_get(&Value::keyword("broken-link")).as_bool(), Some(false));
+        assert_eq!(items[2].map_get(&Value::keyword("type")), Value::keyword("directory"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
