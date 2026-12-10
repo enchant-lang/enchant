@@ -211,20 +211,25 @@
    :grab          16
    :grabbing      17})
 
+(defonce ACTIVE-CLIENT (atom nil))
+(defonce CURSOR-OVERRIDE (atom nil))
+
 (defn set-cursor-shape!
   "Set native Wayland hover cursor shape (`:default`, `:pointer`, `:text`, `:grab`, `:grabbing`)
-   via `wp_cursor_shape_device_v1.set_shape` (op 1), deduplicated to avoid redundant wire traffic."
+   via `wp_cursor_shape_device_v1.set_shape` (op 1), deduplicated to avoid redundant wire traffic.
+   Respects `CURSOR-OVERRIDE` (e.g. `:default` while a floating context menu is open)."
   [c shape-kw]
-  (let [st  @c
-        sh  (or shape-kw :default)
-        dev (:wp-cursor-dev st)
-        ser (:pointer-serial st)]
-    (when (and dev ser (not= sh (:cursor-shape st)))
-      (when-let [sid (get cursor-shape-ids sh)]
-        ;; wp_cursor_shape_device_v1.set_shape (op 1): serial, shape
-        (wl-send! c dev 1 [ser sid])
-        (swap! c assoc :cursor-shape sh)
-        true))))
+  (when c
+    (let [st  @c
+          sh  (or @CURSOR-OVERRIDE shape-kw :default)
+          dev (:wp-cursor-dev st)
+          ser (:pointer-serial st)]
+      (when (and dev ser (not= sh (:cursor-shape st)))
+        (when-let [sid (get cursor-shape-ids sh)]
+          ;; wp_cursor_shape_device_v1.set_shape (op 1): serial, shape
+          (wl-send! c dev 1 [ser sid])
+          (swap! c assoc :cursor-shape sh)
+          true)))))
 
 (defn connect!
   "Connect to a Wayland compositor and request an xdg_toplevel window."
@@ -559,6 +564,7 @@
 (defn poll-events!
   "Drain all pending Wayland messages from the compositor + due OS key-repeat ticks."
   [c]
+  (reset! ACTIVE-CLIENT c)
   (let [res (ec.wl/recv (:fd @c))]
     (if (= res :eof)
       (do (swap! c assoc :closed? true :held-key nil) [{:type :close}])

@@ -310,10 +310,12 @@
         rad     (sc-px 8 sc)
         bg      (theme/rgb->argb (get-in th [:surfaces :overlay]))
         bd      (theme/rgb->argb (get-in th [:lines :normal]))
-        hov-bg  (theme/rgb->argb (get-in th [:surfaces :hover]))
+        hov-bg  (theme/rgb->argb (if light? [236 236 240] [48 48 55]))
+        hov-bd  (theme/rgb->argb (if light? [214 214 220] [72 72 82]))
         sep-col (theme/rgb->argb (get-in th [:lines :subtle]))
         fg      (theme/rgb->argb (get-in th [:inks :text]))
         kbd-fg  (theme/rgb->argb (get-in th [:inks :text-3]))
+        kbd-hov (theme/rgb->argb (get-in th [:inks :text-2]))
         lpx     (sc-px 13 sc)
         kpx     (sc-px 11 sc)
         l-fm    (ed/font-metrics "sans" lpx)
@@ -329,15 +331,16 @@
         (if (:sep? it)
           (ec.gfx/fill-rect fb-id (+ rx (sc-px 2 sc)) (+ ry (quot rh 2))
                             (max 1 (- rw (sc-px 4 sc))) (sc-px 1 sc) sep-col)
-          (do
-            (when (= (:idx r) hidx)
-              (ec.gfx/rounded-rect fb-id rx ry rw rh (sc-px 5 sc) hov-bg 0 0 mx my mw mh))
+          (let [hov? (and (some? hidx) (= (:idx r) hidx))]
+            (when hov?
+              (ec.gfx/rounded-rect fb-id rx ry rw rh (sc-px 5 sc) hov-bg hov-bd (sc-px 1 sc) mx my mw mh))
             (let [ty (+ ry (quot (max 0 (- rh (or (:h l-fm) lpx))) 2))]
               (ec.gfx/draw-text-aa fb-id (+ rx (sc-px 9 sc)) ty (:label it) fg "sans" lpx mx my mw mh))
             (when-let [ks (:kbd it)]
               (let [kw (:w (try (ec.gfx/measure-text ks "mono" kpx) (catch _ {:w (* (count ks) (sc-px 6 sc))})))
                     ky (+ ry (quot (max 0 (- rh (or (:h k-fm) kpx))) 2))]
-                (ec.gfx/draw-text-aa fb-id (- (+ rx rw) kw (sc-px 9 sc)) ky ks kbd-fg "mono" kpx mx my mw mh)))))))))
+                (ec.gfx/draw-text-aa fb-id (- (+ rx rw) kw (sc-px 9 sc)) ky ks
+                                     (if hov? kbd-hov kbd-fg) "mono" kpx mx my mw mh)))))))))
 
 (defn- run-context-menu-action! [session nodes act]
   (case act
@@ -762,8 +765,31 @@
                                                :syntax (:syntax (:attrs nd)) :wrap? true})]
         {:kind :textarea :layout dlay :text-x text-x :iy iy :ih ih :scroll-px 0}))))
 
+(defn sync-cursor!
+  "Update native Wayland hover cursor shape cleanly (top-level defn so live REPL
+   reloads take effect immediately!). Uses `:default` arrow over open context menus."
+  [wlc nodes ui-state w h sc mx my]
+  (when wlc
+    (if (:context-menu ui-state)
+      (wl/set-cursor-shape! wlc :default)
+      (let [nd (layout/hit-test nodes mx my)
+            sh (cond
+                 (nil? nd) :default
+                 (or (= (:kind nd) :textarea) (= (:kind nd) :input)) :text
+                 (or (:interactive? nd) (= (:tag nd) :button)) :pointer
+                 :else :default)]
+        (wl/set-cursor-shape! wlc sh)))))
+
+(defn- close-context-menu! [ui-atom wlc]
+  (reset! wl/CURSOR-OVERRIDE nil)
+  (swap! ui-atom dissoc :context-menu)
+  (when wlc
+    (swap! wlc assoc :cursor-shape nil)))
+
 (defn handle-gui-event! [session nodes ev]
-  (let [ui-atom (:ui session)]
+  (let [ui-atom (:ui session)
+        sf      (when-let [sa (:surface session)] @sa)
+        wlc     (or (:wlc sf) @wl/ACTIVE-CLIENT)]
     (cond
       (= (:type ev) :close) :quit
 
@@ -771,13 +797,12 @@
       (let [act (:action ev)
             mx  (:x ev)
             my  (:y ev)
-            sf  (when-let [sa (:surface session)] @sa)
             sc  (if-let [sca (:scale-atom sf)] @sca 1.0)
             vw  (if-let [wa (:w-atom sf)] @wa 1080)
             vh  (if-let [ha (:h-atom sf)] @ha 720)
             cm  (:context-menu @ui-atom)]
         (cond
-          ;; Right-click -> open floating shadcn ContextMenu at (mx, my)
+          ;; Right-click -> open floating shadcn ContextMenu at (mx, my) + switch cursor to :default
           (= act :right-down)
           (let [nd   (layout/hit-test nodes mx my)
                 k    (when nd (:key nd))
@@ -807,6 +832,8 @@
                            (-> u
                                (assoc-in [:selections k] (ed/collapse-sel off))
                                (assoc-in [:cursors k] off)))))))
+            (reset! wl/CURSOR-OVERRIDE :default)
+            (when wlc (wl/set-cursor-shape! wlc :default))
             (swap! ui-atom assoc :context-menu
                    {:x mx :y my :target-key k :target-kind kind :hover-idx nil
                     :items (build-context-menu-items kind)}))
@@ -821,6 +848,7 @@
                                            (layout/point-in-rect? mx my (:rect r)))
                                   (:idx r)))
                               rows)]
+              (when wlc (wl/set-cursor-shape! wlc :default))
               (when (not= hit-r (:hover-idx cm))
                 (swap! ui-atom assoc-in [:context-menu :hover-idx] hit-r)))
             (let [fk  (:focus @ui-atom)
@@ -876,7 +904,7 @@
                                               (layout/point-in-rect? mx my (:rect r)))
                                      (:item r)))
                                  rows)]
-              (swap! ui-atom dissoc :context-menu)
+              (close-context-menu! ui-atom wlc)
               (when hit-item
                 (run-context-menu-action! session nodes (:action hit-item))))
             (when-let [nd (layout/hit-test nodes mx my)]
@@ -947,7 +975,7 @@
 
           (or (= act :wheel-up) (= act :wheel-down))
           (do
-            (when cm (swap! ui-atom dissoc :context-menu))
+            (when cm (close-context-menu! ui-atom wlc))
             (when-let [sn (layout/hit-scroll nodes mx my)]
               (let [k (:key sn)]
                 (if (= (:kind sn) :textarea)
@@ -969,7 +997,7 @@
       (= (:type ev) :key)
       (if-let [_cm (:context-menu @ui-atom)]
         (do
-          (swap! ui-atom dissoc :context-menu)
+          (close-context-menu! ui-atom wlc)
           (if (= (:key ev) :esc)
             :ok
             (tui/handle-input-event! session nodes ev)))
@@ -1036,21 +1064,6 @@
                            (when-not @blink-on
                              (reset! blink-on true)
                              (swap! (:ui session) assoc :caret-on? true)))
-            sync-cursor! (fn [mx my]
-                           (if-let [cm (:context-menu @(:ui session))]
-                             (let [{:keys [rows]} (context-menu-layout cm @w-a @h-a @sc-a)
-                                   over? (some (fn [r]
-                                                 (and (not (:sep? (:item r)))
-                                                      (layout/point-in-rect? mx my (:rect r))))
-                                               rows)]
-                               (wl/set-cursor-shape! wlc (if over? :pointer :default)))
-                             (let [nd (layout/hit-test @nodes-a mx my)
-                                   sh (cond
-                                        (nil? nd) :default
-                                        (or (= (:kind nd) :textarea) (= (:kind nd) :input)) :text
-                                        (or (:interactive? nd) (= (:tag nd) :button)) :pointer
-                                        :else :default)]
-                               (wl/set-cursor-shape! wlc sh))))
             sync-fb! (fn [nlw nlh nsc]
                        (let [lw (max 320 (int nlw))
                              lh (max 240 (int nlh))
@@ -1138,7 +1151,7 @@
                                                    (and (= (:type e) :mouse) (= (:action e) :down)))
                                            (reset-blink!))
                                          (when (and (= (:type e) :mouse) (= (:action e) :move))
-                                           (sync-cursor! (:x e) (:y e)))
+                                           (sync-cursor! wlc @nodes-a @(:ui session) @w-a @h-a @sc-a (:x e) (:y e)))
                                          (let [r (= :quit (handle-gui-event! session @nodes-a e))]
                                            (when (and (not r)
                                                       (or (= (:type e) :key)
