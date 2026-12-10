@@ -2535,6 +2535,61 @@ mod gen_pinned_tests {
         drop(s1_hit);
         assert_eq!((s2.fn_ptr)(), 9001);
     }
+
+    #[test]
+    fn value_jit_compiles_map_get_contains_mul_max_min_and_string_ops() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl"))
+            .expect("boot_standard_env");
+        let src = br#"
+            (ns jit.valops.demo)
+            (def EXTS #{"ec" "rs"})
+            (defn score-entry [m k]
+              (let [base (:base m 10)
+                    mult (get m k 2)
+                    has (contains? EXTS (:ext m))
+                    nm (:name m)
+                    hidden (String/starts_with? nm ".")
+                    nlen (String/length nm)
+                    p (* (max base 5) (min mult 4))]
+                (if (and (boolean has) (not hidden) (string? nm) (not (empty? nm)))
+                  (+ p nlen)
+                  p)))
+            (defn run-many [n m k]
+              (loop [i 0 acc 0]
+                (if (>= i n) acc (recur (inc i) (+ acc (score-entry m k))))))
+        "#;
+        rt.eval_source(src).expect("eval source");
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("jit.valops.demo").unwrap().get(&crate::value::intern_atom("score-entry")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                crate::value::HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = crate::ec_vm::compile_user_fn(&mut rt, &uf).expect("compile score-entry");
+        let jit = compile_bc_value_x64(&bc.arities[0], 0).expect("score-entry must JIT-compile in Value mode");
+        assert!(jit.is_value_mode);
+
+        // Run 80 iterations to cross the 60-call auto-tier threshold and exercise live x86-64 code
+        let calls_before = AUTO_TIER_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        let res = rt
+            .eval_source(b"(jit.valops.demo/run-many 80 {:name \"els.ec\" :ext \"ec\" :w 3} :w)")
+            .expect("run-many");
+        // base=10 (default), mult=3, max(10,5)*min(3,4)=30, nlen=6, has=true, hidden=false => 36 * 80 = 2880
+        assert_eq!(res.as_int(), Some(2880));
+        let calls_after = AUTO_TIER_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(calls_after > calls_before, "expected live auto-tier JIT calls to increment");
+
+        // Hidden file branch + default mult
+        let res2 = rt
+            .eval_source(b"(jit.valops.demo/run-many 10 {:name \".git\" :ext \"ec\" :base 3} :missing)")
+            .expect("run-many hidden");
+        // max(3,5)*min(2,4)=10, hidden=true => 10 * 10 = 100
+        assert_eq!(res2.as_int(), Some(100));
+    }
 }
 
 // ============================================================================
@@ -3013,6 +3068,7 @@ const VJIT_TAG_MASK: u64 = 0xFFFF_0000_0000_0000;
 const VJIT_PAYLOAD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 const VJIT_TAG_INT: u64 = 0x7FF9_0000_0000_0000;
 const VJIT_TAG_ATOM: u64 = 0x7FFA_0000_0000_0000;
+const VJIT_TAG_SYM: u64 = 0x7FFC_0000_0000_0000;
 const VJIT_NIL: u64 = 0x7FF8_0000_0000_0000;
 const VJIT_FALSE: u64 = 0x7FF8_0000_0000_0001;
 const VJIT_TRUE: u64 = 0x7FF8_0000_0000_0002;
@@ -3168,6 +3224,174 @@ extern "C" fn ec_jit_is_map_borrowed(bits: u64) -> u64 {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_is_string_borrowed(bits: u64) -> u64 {
+    let v = unsafe { crate::value::Value::from_raw_bits_borrowed(bits) };
+    if v.is_short_str()
+        || matches!(v.as_heap().map(|h| &h.payload), Some(crate::value::HeapPayload::Str { .. }))
+    {
+        VJIT_TRUE
+    } else {
+        VJIT_FALSE
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_get_kw_default_borrowed(map_bits: u64, atom_id: u32, def_bits: u64) -> u64 {
+    let m = unsafe { crate::value::Value::from_raw_bits_borrowed(map_bits) };
+    let ka = crate::value::AtomId(atom_id);
+    if let Some(h) = m.as_heap() {
+        match &h.payload {
+            crate::value::HeapPayload::ShapeMap { shape, values } => {
+                if let Some(slot) = crate::value::shape_slot(*shape, ka) {
+                    return values[slot].raw_bits();
+                }
+            }
+            crate::value::HeapPayload::ChampMap(node) => {
+                let k = crate::value::Value::atom(ka);
+                if let Some(v) = node.get(&k) {
+                    return v.raw_bits();
+                }
+            }
+            _ => {}
+        }
+    }
+    def_bits
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_map_get_default_borrowed(m_bits: u64, k_bits: u64, def_bits: u64) -> u64 {
+    let m = unsafe { crate::value::Value::from_raw_bits_borrowed(m_bits) };
+    let k = unsafe { crate::value::Value::from_raw_bits_borrowed(k_bits) };
+    if let Some(h) = m.as_heap() {
+        match &h.payload {
+            crate::value::HeapPayload::ShapeMap { shape, values } => {
+                if let Some(ka) = k.as_atom() {
+                    if let Some(slot) = crate::value::shape_slot(*shape, ka) {
+                        return values[slot].raw_bits();
+                    }
+                }
+            }
+            crate::value::HeapPayload::ChampMap(node) => {
+                let ck = k.canonical_key();
+                if let Some(v) = node.get(&ck) {
+                    return v.raw_bits();
+                }
+            }
+            crate::value::HeapPayload::Vec(xs) => {
+                if let Some(i) = k.as_int() {
+                    if i >= 0 {
+                        if let Some(v) = xs.get(i as usize) {
+                            return v.raw_bits();
+                        }
+                    }
+                }
+            }
+            crate::value::HeapPayload::Tuple(xs) => {
+                if let Some(i) = k.as_int() {
+                    if i >= 0 {
+                        if let Some(v) = xs.get(i as usize) {
+                            return v.raw_bits();
+                        }
+                    }
+                }
+            }
+            crate::value::HeapPayload::Set(_) => {
+                if m.set_contains(&k) {
+                    return k_bits;
+                }
+            }
+            _ => {}
+        }
+    }
+    def_bits
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_map_get_borrowed(m_bits: u64, k_bits: u64) -> u64 {
+    ec_jit_map_get_default_borrowed(m_bits, k_bits, VJIT_NIL)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_contains_borrowed(m_bits: u64, k_bits: u64) -> u64 {
+    let m = unsafe { crate::value::Value::from_raw_bits_borrowed(m_bits) };
+    let k = unsafe { crate::value::Value::from_raw_bits_borrowed(k_bits) };
+    let has = if let Some(h) = m.as_heap() {
+        match &h.payload {
+            crate::value::HeapPayload::ShapeMap { shape, .. } => {
+                k.as_atom().and_then(|ka| crate::value::shape_slot(*shape, ka)).is_some()
+            }
+            crate::value::HeapPayload::ChampMap(node) => {
+                let ck = k.canonical_key();
+                node.get(&ck).is_some()
+            }
+            crate::value::HeapPayload::Set(_) => m.set_contains(&k),
+            crate::value::HeapPayload::Vec(xs) => {
+                k.as_int().map(|i| i >= 0 && (i as usize) < xs.len()).unwrap_or(false)
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+    if has { VJIT_TRUE } else { VJIT_FALSE }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_str_len_borrowed(bits: u64) -> u64 {
+    let v = unsafe { crate::value::Value::from_raw_bits_borrowed(bits) };
+    let cnt = if v.is_short_str() {
+        let (buf, len) = v.short_str_bytes();
+        let bs = &buf[..len];
+        if bs.is_ascii() {
+            len
+        } else {
+            std::str::from_utf8(bs).map(|s| s.chars().count()).unwrap_or(len)
+        }
+    } else if let Some(crate::value::HeapPayload::Str { buf, start, len }) = v.as_heap().map(|h| &h.payload) {
+        let bs = &buf[*start as usize..(*start + *len) as usize];
+        if bs.is_ascii() {
+            *len as usize
+        } else {
+            std::str::from_utf8(bs).map(|s| s.chars().count()).unwrap_or(*len as usize)
+        }
+    } else {
+        crate::host_ec::value_to_string_loose(&v).chars().count()
+    };
+    VJIT_TAG_INT | ((cnt as u64) & VJIT_PAYLOAD_MASK)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_str_starts_with_borrowed(s_bits: u64, p_bits: u64) -> u64 {
+    let sv = unsafe { crate::value::Value::from_raw_bits_borrowed(s_bits) };
+    let pv = unsafe { crate::value::Value::from_raw_bits_borrowed(p_bits) };
+    let s_short;
+    let p_short;
+    let s_owned;
+    let p_owned;
+    let sb: &[u8] = if sv.is_short_str() {
+        let (buf, len) = sv.short_str_bytes();
+        s_short = buf;
+        &s_short[..len]
+    } else if let Some(crate::value::HeapPayload::Str { buf, start, len }) = sv.as_heap().map(|h| &h.payload) {
+        &buf[*start as usize..(*start + *len) as usize]
+    } else {
+        s_owned = crate::host_ec::value_to_string_loose(&sv);
+        s_owned.as_bytes()
+    };
+    let pb: &[u8] = if pv.is_short_str() {
+        let (buf, len) = pv.short_str_bytes();
+        p_short = buf;
+        &p_short[..len]
+    } else if let Some(crate::value::HeapPayload::Str { buf, start, len }) = pv.as_heap().map(|h| &h.payload) {
+        &buf[*start as usize..(*start + *len) as usize]
+    } else {
+        p_owned = crate::host_ec::value_to_string_loose(&pv);
+        p_owned.as_bytes()
+    };
+    if sb.starts_with(pb) { VJIT_TRUE } else { VJIT_FALSE }
+}
+
 /// Compile a read-only / non-allocating `ec_vm::ArityChunk` operating on arbitrary
 /// 64-bit NaN-boxed `Value`s (`ShapeMap` `GetKw`, `Vec` `Count`/`Nth`/`First`/`Second`,
 /// `IsNil`/`IsSome`/`IsKeyword`/`IsVec`/`IsMap`/`Identical`/`Eq`, and 48-bit small-int
@@ -3204,11 +3428,16 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 if (ci as usize) >= chunk.consts.len() { return None; }
             }
             Op::Move(..) | Op::MoveConsume(..)
-            | Op::GetKw(..) | Op::Count(..) | Op::Nth(..) | Op::First(..) | Op::Second(..)
-            | Op::IsNil(..) | Op::IsSome(..) | Op::IsKeyword(..) | Op::IsVec(..) | Op::IsMap(..) | Op::IsInt(..)
+            | Op::GetKw(..) | Op::GetKwDefault(..)
+            | Op::MapGet(..) | Op::MapGetDefault(..) | Op::Contains(..)
+            | Op::Count(..) | Op::Nth(..) | Op::First(..) | Op::Second(..)
+            | Op::IsNil(..) | Op::IsSome(..) | Op::IsKeyword(..) | Op::IsVec(..) | Op::IsMap(..)
+            | Op::IsInt(..) | Op::IsString(..) | Op::IsSymbol(..) | Op::IsEmpty(..) | Op::ToBool(..)
+            | Op::StrLen(..) | Op::StrStartsWith(..)
             | Op::Identical(..) | Op::Eq(..) | Op::Neq(..) | Op::Not(..)
             | Op::Lt(..) | Op::Le(..) | Op::Gt(..) | Op::Ge(..)
-            | Op::Add(..) | Op::Sub(..) | Op::Inc(..) | Op::Dec(..) | Op::IsPos(..)
+            | Op::Add(..) | Op::Sub(..) | Op::Mul(..) | Op::Max(..) | Op::Min(..)
+            | Op::Inc(..) | Op::Dec(..) | Op::IsPos(..)
             | Op::Jump(..) | Op::JumpIfFalse(..) | Op::JumpIfTrue(..)
             | Op::Return(..) => {}
             _ => return None,
@@ -3234,13 +3463,21 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             | Op::Count(d, s) | Op::First(d, s) | Op::Second(d, s)
             | Op::IsNil(d, s) | Op::IsSome(d, s) | Op::IsKeyword(d, s)
             | Op::IsVec(d, s) | Op::IsMap(d, s) | Op::IsInt(d, s)
+            | Op::IsString(d, s) | Op::IsSymbol(d, s) | Op::IsEmpty(d, s) | Op::ToBool(d, s)
+            | Op::StrLen(d, s)
             | Op::Not(d, s) | Op::Inc(d, s) | Op::Dec(d, s) | Op::IsPos(d, s) => {
                 bump(d); bump(s);
             }
             Op::Nth(d, a, c) | Op::Identical(d, a, c) | Op::Eq(d, a, c) | Op::Neq(d, a, c)
             | Op::Lt(d, a, c) | Op::Le(d, a, c) | Op::Gt(d, a, c) | Op::Ge(d, a, c)
-            | Op::Add(d, a, c) | Op::Sub(d, a, c) => {
+            | Op::Add(d, a, c) | Op::Sub(d, a, c) | Op::Mul(d, a, c)
+            | Op::Max(d, a, c) | Op::Min(d, a, c)
+            | Op::MapGet(d, a, c) | Op::Contains(d, a, c) | Op::StrStartsWith(d, a, c)
+            | Op::GetKwDefault(d, a, _, c) => {
                 bump(d); bump(a); bump(c);
+            }
+            Op::MapGetDefault(d, m, k, def) => {
+                bump(d); bump(m); bump(k); bump(def);
             }
             Op::JumpIfFalse(r, _) | Op::JumpIfTrue(r, _) | Op::Return(r) => bump(r),
             _ => {}
@@ -3272,11 +3509,12 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             code.extend_from_slice(&[0x4C, 0x89, modrm]);
             return;
         }
-        // 0=rax, 1=rcx, 6=rsi, 7=rdi
+        // 0=rax, 1=rcx, 2=rdx, 6=rsi, 7=rdi
         let disp = (reg as i32) * 8;
         let modrm = match reg_id {
             0 => 0x84,
             1 => 0x8C,
+            2 => 0x94,
             6 => 0xB4,
             7 => 0xBC,
             _ => unreachable!(),
@@ -3585,7 +3823,81 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             }
             Op::IsMap(dst, sr) => {
                 emit_load(&mut b.code, sr, 7);
-                emit_call_abs(&mut b.code, ec_jit_is_map_borrowed as usize);
+                emit_call_abs(&mut b.code, ec_jit_is_map_borrowed as *const () as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::IsString(dst, sr) => {
+                emit_load(&mut b.code, sr, 7);
+                emit_call_abs(&mut b.code, ec_jit_is_string_borrowed as *const () as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::IsSymbol(dst, sr) => {
+                emit_load(&mut b.code, sr, 0);
+                b.code.extend_from_slice(&[0x48, 0xB9]);
+                b.code.extend_from_slice(&VJIT_TAG_MASK.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x21, 0xC8]);         // and rax, rcx
+                b.code.extend_from_slice(&[0x48, 0xB9]);
+                b.code.extend_from_slice(&VJIT_TAG_SYM.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);         // cmp rax, rcx
+                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);         // sete al
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::IsEmpty(dst, sr) => {
+                emit_load(&mut b.code, sr, 7);
+                emit_call_abs(&mut b.code, ec_jit_count_borrowed as *const () as usize);
+                // r11 holds VJIT_TAG_INT (which is boxed 0)
+                b.code.extend_from_slice(&[0x4C, 0x39, 0xD8]);         // cmp rax, r11
+                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);         // sete al
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::ToBool(dst, sr) => {
+                emit_load(&mut b.code, sr, 0);
+                b.code.extend_from_slice(&[0x48, 0x83, 0xC8, 0x01]);   // or rax, 1
+                b.code.extend_from_slice(&[0x48, 0xB9]);
+                b.code.extend_from_slice(&VJIT_FALSE.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);         // cmp rax, rcx
+                b.code.extend_from_slice(&[0x0F, 0x95, 0xC0]);         // setne al
+                emit_bool_al_to_rax(&mut b.code);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::GetKwDefault(dst, mr, aid, dr) => {
+                emit_load(&mut b.code, mr, 7);
+                b.code.push(0xBE);                                     // mov esi, imm32
+                b.code.extend_from_slice(&aid.to_le_bytes());
+                emit_load(&mut b.code, dr, 2);
+                emit_call_abs(&mut b.code, ec_jit_get_kw_default_borrowed as *const () as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::MapGet(dst, mr, kr) => {
+                emit_load(&mut b.code, mr, 7);
+                emit_load(&mut b.code, kr, 6);
+                emit_call_abs(&mut b.code, ec_jit_map_get_borrowed as *const () as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::MapGetDefault(dst, mr, kr, dr) => {
+                emit_load(&mut b.code, mr, 7);
+                emit_load(&mut b.code, kr, 6);
+                emit_load(&mut b.code, dr, 2);
+                emit_call_abs(&mut b.code, ec_jit_map_get_default_borrowed as *const () as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Contains(dst, mr, kr) => {
+                emit_load(&mut b.code, mr, 7);
+                emit_load(&mut b.code, kr, 6);
+                emit_call_abs(&mut b.code, ec_jit_contains_borrowed as *const () as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::StrLen(dst, sr) => {
+                emit_load(&mut b.code, sr, 7);
+                emit_call_abs(&mut b.code, ec_jit_str_len_borrowed as *const () as usize);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::StrStartsWith(dst, sr, pr) => {
+                emit_load(&mut b.code, sr, 7);
+                emit_load(&mut b.code, pr, 6);
+                emit_call_abs(&mut b.code, ec_jit_str_starts_with_borrowed as *const () as usize);
                 emit_store_rax(&mut b.code, dst);
             }
             Op::IsNil(dst, sr) => {
@@ -3708,6 +4020,33 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 b.code.extend_from_slice(&0i32.to_le_bytes());
                 b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 16]); // shr rax, 16 (logical)
                 b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]);     // or rax, r11 (VJIT_TAG_INT)
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Mul(dst, a, c) => {
+                emit_load(&mut b.code, a, 0);
+                emit_load(&mut b.code, c, 1);
+                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x48, 0x0F, 0xAF, 0xC1]); // imul rax, rcx
+                b.code.extend_from_slice(&[0x0F, 0x80]);             // jo deopt
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_box_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Max(dst, a, c) | Op::Min(dst, a, c) => {
+                emit_load(&mut b.code, a, 0);
+                emit_load(&mut b.code, c, 1);
+                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);       // cmp rax, rcx
+                if matches!(op, Op::Max(..)) {
+                    b.code.extend_from_slice(&[0x48, 0x0F, 0x4C, 0xC1]); // cmovl rax, rcx
+                } else {
+                    b.code.extend_from_slice(&[0x48, 0x0F, 0x4F, 0xC1]); // cmovg rax, rcx
+                }
+                b.code.extend_from_slice(&[0x4C, 0x21, 0xD0]);       // and rax, r10
+                b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]);       // or rax, r11
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Lt(d, a, c) | Op::Le(d, a, c) | Op::Gt(d, a, c) | Op::Ge(d, a, c) => {
