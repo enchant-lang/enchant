@@ -1257,7 +1257,36 @@ impl<'a> BcCompiler<'a> {
                             }
                         }
                     }
-                    // Direct call to an eager native builtin or `ec.*` host primitive?
+                    // Inline lock-free linear ByteBuf opcodes (`ec.buf/*`)
+                if full_name == "ec.buf/new" && args.len() == 1 {
+                    let r_cap = self.alloc_reg();
+                    self.emit_expr(&args[0], r_cap)?;
+                    self.code.push(Op::BufNew(dst, r_cap));
+                    return Ok(());
+                }
+                if full_name == "ec.buf/push!" && args.len() == 2 {
+                    let r_b = self.alloc_reg();
+                    let r_v = self.alloc_reg();
+                    self.emit_expr(&args[0], r_b)?;
+                    self.emit_expr(&args[1], r_v)?;
+                    self.code.push(Op::BufPush(dst, r_b, r_v));
+                    return Ok(());
+                }
+                if full_name == "ec.buf/push-u8!" && args.len() == 2 {
+                    let r_b = self.alloc_reg();
+                    let r_u = self.alloc_reg();
+                    self.emit_expr(&args[0], r_b)?;
+                    self.emit_expr(&args[1], r_u)?;
+                    self.code.push(Op::BufPushU8(dst, r_b, r_u));
+                    return Ok(());
+                }
+                if full_name == "ec.buf/freeze" && args.len() == 1 {
+                    let r_b = self.alloc_reg();
+                    self.emit_expr(&args[0], r_b)?;
+                    self.code.push(Op::BufFreeze(dst, r_b));
+                    return Ok(());
+                }
+                // Direct call to an eager native builtin or `ec.*` host primitive?
                     if self.lookup_local(sym).is_none()
                         && self.resolve_var_in_def_ns(sym).is_none()
                         && is_eager_vm_builtin(&full_name, short_name)
@@ -3361,6 +3390,59 @@ fn exec_bc_loop(
                     Err(e) => break Err(e),
                 };
                 rt.vm_regs[bp + dst as usize] = res;
+                pc += 1;
+            }
+            Op::BufNew(dst, cap_r) => {
+                let cap = rt.vm_regs[bp + cap_r as usize]
+                    .as_int()
+                    .unwrap_or(64)
+                    .clamp(0, 64 * 1024 * 1024) as usize;
+                rt.vm_regs[bp + dst as usize] = Value::int(crate::host_ec::tl_buf_new(cap));
+                pc += 1;
+            }
+            Op::BufPush(dst, buf_r, val_r) => {
+                let id = rt.vm_regs[bp + buf_r as usize]
+                    .as_int()
+                    .ok_or_else(|| "ec.buf/push!: invalid buf id".to_string());
+                let id = match id {
+                    Ok(i) => i,
+                    Err(e) => break Err(e),
+                };
+                if let Err(e) = crate::host_ec::tl_buf_push(id, &rt.vm_regs[bp + val_r as usize]) {
+                    break Err(e);
+                }
+                rt.vm_regs[bp + dst as usize] = Value::int(id);
+                pc += 1;
+            }
+            Op::BufPushU8(dst, buf_r, byte_r) => {
+                let id = match rt.vm_regs[bp + buf_r as usize].as_int() {
+                    Some(i) => i,
+                    None => break Err("ec.buf/push-u8!: invalid buf id".to_string()),
+                };
+                let b = match rt.vm_regs[bp + byte_r as usize].as_int() {
+                    Some(n) => (n & 0xff) as u8,
+                    None => break Err("ec.buf/push-u8!: invalid byte".to_string()),
+                };
+                if let Err(e) = crate::host_ec::tl_buf_push_u8(id, b) {
+                    break Err(e);
+                }
+                rt.vm_regs[bp + dst as usize] = Value::int(id);
+                pc += 1;
+            }
+            Op::BufFreeze(dst, buf_r) => {
+                let id = match rt.vm_regs[bp + buf_r as usize].as_int() {
+                    Some(i) => i,
+                    None => break Err("ec.buf/freeze: invalid buf id".to_string()),
+                };
+                let raw = match crate::host_ec::tl_buf_take(id) {
+                    Ok(r) => r,
+                    Err(e) => break Err(e),
+                };
+                let st = match String::from_utf8(raw) {
+                    Ok(s) => s,
+                    Err(e) => break Err(format!("ec.buf/freeze: invalid utf8: {}", e)),
+                };
+                rt.vm_regs[bp + dst as usize] = Value::string(&st);
                 pc += 1;
             }
             Op::Return(src) => {

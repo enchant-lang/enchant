@@ -7764,7 +7764,7 @@ thread_local! {
     static TL_BYTE_BUFS: std::cell::RefCell<Vec<Option<Vec<u8>>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn tl_buf_new(cap: usize) -> i64 {
+pub(crate) fn tl_buf_new(cap: usize) -> i64 {
     TL_BYTE_BUFS.with(|cell| {
         let mut slots = cell.borrow_mut();
         for (i, slot) in slots.iter_mut().enumerate() {
@@ -7779,7 +7779,7 @@ fn tl_buf_new(cap: usize) -> i64 {
     })
 }
 
-fn tl_buf_push(id: i64, v: &Value) -> Result<(), String> {
+pub(crate) fn tl_buf_push(id: i64, v: &Value) -> Result<(), String> {
     TL_BYTE_BUFS.with(|cell| {
         let mut slots = cell.borrow_mut();
         let slot = slots
@@ -7809,7 +7809,7 @@ fn tl_buf_push(id: i64, v: &Value) -> Result<(), String> {
     })
 }
 
-fn tl_buf_push_u8(id: i64, byte: u8) -> Result<(), String> {
+pub(crate) fn tl_buf_push_u8(id: i64, byte: u8) -> Result<(), String> {
     TL_BYTE_BUFS.with(|cell| {
         let mut slots = cell.borrow_mut();
         let slot = slots
@@ -7832,7 +7832,7 @@ fn tl_buf_len(id: i64) -> Result<usize, String> {
     })
 }
 
-fn tl_buf_take(id: i64) -> Result<Vec<u8>, String> {
+pub(crate) fn tl_buf_take(id: i64) -> Result<Vec<u8>, String> {
     TL_BYTE_BUFS.with(|cell| {
         let mut slots = cell.borrow_mut();
         slots
