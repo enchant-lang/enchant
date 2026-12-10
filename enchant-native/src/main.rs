@@ -58,6 +58,7 @@ mod reader;
 mod realm;
 mod repl;
 mod semantic;
+mod tasks;
 mod tools;
 mod track3a;
 mod track4;
@@ -765,19 +766,7 @@ fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
 }
 
 pub(crate) fn discover_env_bl(start: &Path) -> Option<PathBuf> {
-    let mut cur = if start.is_file() {
-        start.parent().map(|p| p.to_path_buf())
-    } else {
-        Some(start.to_path_buf())
-    };
-    while let Some(dir) = cur {
-        let cand = dir.join("env.bl");
-        if cand.is_file() {
-            return Some(cand);
-        }
-        cur = dir.parent().map(|p| p.to_path_buf());
-    }
-    None
+    tasks::discover_manifest(start)
 }
 
 pub(crate) fn apply_env_bl(rt: &mut macro_eval::EvalRuntime, env_bl: &Path) {
@@ -889,11 +878,13 @@ pub(crate) fn apply_env_bl(rt: &mut macro_eval::EvalRuntime, env_bl: &Path) {
             std::env::set_var(&ks, host_ec::value_to_string_loose(&v));
         }
     }
+    tasks::apply_aliases_and_deps(rt, env_bl, &[]);
 }
 
 fn cmd_run_source(
     script: &Path,
     extra_paths: &[PathBuf],
+    extra_aliases: &[String],
     core_override: Option<&Path>,
     script_args: Vec<String>,
 ) -> Result<(), String> {
@@ -921,6 +912,9 @@ fn cmd_run_source(
         });
     if let Some(eb) = env_bl_found {
         apply_env_bl(&mut rt, &eb);
+        if !extra_aliases.is_empty() {
+            tasks::apply_aliases_and_deps(&mut rt, &eb, extra_aliases);
+        }
     }
     if let Some(sp) = script.parent() {
         if !sp.as_os_str().is_empty() {
@@ -1083,6 +1077,7 @@ fn main() {
     let cli_name = cli::detect_cli_name(raw_args.first().map(|s| s.as_str()).unwrap_or("ec"));
 
     let mut extra_paths: Vec<PathBuf> = Vec::new();
+    let mut extra_aliases: Vec<String> = Vec::new();
     let mut core_override: Option<PathBuf> = None;
     let mut global_json = false;
     let mut want_help = false;
@@ -1121,6 +1116,22 @@ fn main() {
             }
             if (a == "-p" || a == "--path") && idx + 1 < raw_args.len() {
                 extra_paths.push(PathBuf::from(&raw_args[idx + 1]));
+                idx += 2;
+                continue;
+            }
+            if let Some(rest) = a.strip_prefix("-A") {
+                if !rest.is_empty() {
+                    extra_aliases.extend(tasks::parse_alias_spec_arg(rest));
+                    idx += 1;
+                    continue;
+                } else if idx + 1 < raw_args.len() {
+                    extra_aliases.extend(tasks::parse_alias_spec_arg(&raw_args[idx + 1]));
+                    idx += 2;
+                    continue;
+                }
+            }
+            if a == "--alias" && idx + 1 < raw_args.len() {
+                extra_aliases.extend(tasks::parse_alias_spec_arg(&raw_args[idx + 1]));
                 idx += 2;
                 continue;
             }
@@ -1205,6 +1216,24 @@ fn main() {
         return;
     }
 
+    if !extra_aliases.is_empty() {
+        if let Some(mpath) = std::env::current_dir().ok().and_then(|d| tasks::discover_manifest(&d)) {
+            if let Ok(m) = tasks::load_manifest(&mpath) {
+                let (apaths, aenv) = tasks::resolve_manifest_paths_and_env(&m, &extra_aliases);
+                for p in apaths {
+                    if !extra_paths.contains(&p) {
+                        extra_paths.push(p);
+                    }
+                }
+                for (k, v) in aenv {
+                    if std::env::var_os(&k).is_none() {
+                        std::env::set_var(&k, &v);
+                    }
+                }
+            }
+        }
+    }
+
     let sub_args = with_global_json(raw_sub_args, global_json);
     let any_json = global_json || cli::has_json_flag(raw_sub_args);
     let mut is_usage_err = false;
@@ -1257,7 +1286,7 @@ fn main() {
                             || tgt.ends_with(".ec.org")
                             || tgt.ends_with(".bl.md"))
                     {
-                        cmd_run_source(tp, &script_paths, core_override.as_deref(), script_args)
+                        cmd_run_source(tp, &script_paths, &extra_aliases, core_override.as_deref(), script_args)
                     } else {
                         cmd_run(None, &tgt)
                     }
@@ -1305,6 +1334,11 @@ fn main() {
             let core_p = discover_core_bl(core_override.as_deref());
             repl::cmd_nrepl_server(raw_sub_args, &extra_paths, &core_p)
         }
+        "tasks" => tasks::cmd_tasks(&sub_args),
+        "task" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            tasks::cmd_task(&sub_args, &extra_aliases, &extra_paths, &core_p)
+        }
         "test" => {
             let core_p = discover_core_bl(core_override.as_deref());
             workbench::cmd_test(&sub_args, &core_p)
@@ -1342,7 +1376,7 @@ fn main() {
                 }
             }
             if let Some(tgt) = target {
-                cmd_run_source(Path::new(&tgt), &script_paths, core_override.as_deref(), script_args)
+                cmd_run_source(Path::new(&tgt), &script_paths, &extra_aliases, core_override.as_deref(), script_args)
                     .map(|()| web_ec::wait_while_servers_active())
             } else {
                 is_usage_err = true;
@@ -1517,8 +1551,15 @@ fn main() {
             dispatch::cmd_track6(Path::new("."), no_gpu)
         }
         other => {
-            is_usage_err = true;
-            Err(cli::format_unknown_command(&cli_name, other))
+            if tasks::has_project_task(other) {
+                let core_p = discover_core_bl(core_override.as_deref());
+                let mut targs = vec![other.to_string()];
+                targs.extend_from_slice(&sub_args);
+                tasks::cmd_task(&targs, &extra_aliases, &extra_paths, &core_p)
+            } else {
+                is_usage_err = true;
+                Err(cli::format_unknown_command(&cli_name, other))
+            }
         }
     };
 
