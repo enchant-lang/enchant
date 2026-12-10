@@ -709,6 +709,15 @@
     {:ok true :text (tui/render-tui (command-help-view cli c) opts)}
     {:ok false :error (format-unknown-command cli cmd-name)}))
 
+(defn print-root-help! [cli & [opts]]
+  (tui/print-tui! (root-help-view cli) opts))
+
+(defn print-command-help! [cli cmd-name & [opts]]
+  (if-let [c (find-command cmd-name)]
+    (do (tui/print-tui! (command-help-view cli c) opts)
+        {:ok true :text ""})
+    {:ok false :error (format-unknown-command cli cmd-name)}))
+
 ;; ── Machine-Readable JSON Schema (via native ec.json/encode) ────────────────
 
 (defn- option->json-map [opt]

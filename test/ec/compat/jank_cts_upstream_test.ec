@@ -7,11 +7,17 @@
 
 (def ^:private specs
   [
+   {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/abs.cljc"
+    :ns "clojure.core-test.abs"
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/boolean_qmark.cljc"
     :ns "clojure.core-test.boolean-qmark"
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/comp.cljc"
     :ns "clojure.core-test.comp"
+    :xfail #{}}
+   {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/even_qmark.cljc"
+    :ns "clojure.core-test.even-qmark"
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/get_in.cljc"
     :ns "clojure.core-test.get-in"
@@ -22,17 +28,32 @@
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/list.cljc"
     :ns "clojure.core-test.list"
     :xfail #{}}
+   {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/max.cljc"
+    :ns "clojure.core-test.max"
+    :xfail #{}}
+   {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/min.cljc"
+    :ns "clojure.core-test.min"
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/nil_qmark.cljc"
     :ns "clojure.core-test.nil-qmark"
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/not.cljc"
     :ns "clojure.core-test.not"
     :xfail #{}}
+   {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/odd_qmark.cljc"
+    :ns "clojure.core-test.odd-qmark"
+    :xfail #{}}
+   {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/pos_qmark.cljc"
+    :ns "clojure.core-test.pos-qmark"
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/some_qmark.cljc"
     :ns "clojure.core-test.some-qmark"
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/vector.cljc"
     :ns "clojure.core-test.vector"
+    :xfail #{}}
+   {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/zero_qmark.cljc"
+    :ns "clojure.core-test.zero-qmark"
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/assoc.cljc"
     :ns "clojure.core-test.assoc"
@@ -124,7 +145,7 @@
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 9)
+  (assert (>= (:passed summary) 16)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok

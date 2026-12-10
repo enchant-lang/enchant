@@ -107,6 +107,10 @@ pub enum Op {
     CallUserFn(u32, u16, u16, u8),      // func_id, dst, base, argc
     CallBuiltin(u32, u16, u16, u8),     // sym_atom, dst, base, argc
     CallDynamic(u16, u16, u16, u8),     // callee_reg, dst, base, argc
+    BufNew(u16, u16),                   // dst, cap_reg (ec.buf/new)
+    BufPush(u16, u16, u16),             // dst, buf_reg, val_reg (ec.buf/push!)
+    BufPushU8(u16, u16, u16),           // dst, buf_reg, byte_reg (ec.buf/push-u8!)
+    BufFreeze(u16, u16),                // dst, buf_reg (ec.buf/freeze)
     Return(u16),                        // src
 }
 
@@ -132,6 +136,268 @@ impl AutoTierSlot {
     }
 }
 
+/// Proof-carrying compilation flags verified statically on `ArityChunk` bytecode
+/// and consumed by Tier-1 Copy-and-Patch JIT (`jit_cnp.rs`) to elide runtime guards.
+pub const PROOF_NO_DIV_ZERO: u32 = 1 << 0;
+pub const PROOF_NO_OVERFLOW_I48: u32 = 1 << 1;
+pub const PROOF_LINEAR_BUF_VALID: u32 = 1 << 2;
+
+/// Statically certify an `ArityChunk` in O(|code|) to emit proof flags for Tier-1 JIT guard elision.
+pub fn compute_arity_proof_flags(consts: &[Value], code: &[Op]) -> u32 {
+    let mut flags = 0u32;
+    // Pass 1: Collect jump targets (basic-block headers) & bounded loop counters.
+    let mut jump_targets = std::collections::HashSet::<usize>::new();
+    let mut bounded_loop_counters = std::collections::HashSet::<u16>::new();
+    let mut has_loop_backedge = false;
+
+    for (pc, op) in code.iter().enumerate() {
+        match *op {
+            Op::Jump(off) | Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) => {
+                let target = (pc as isize + off as isize).max(0) as usize;
+                jump_targets.insert(target);
+                if off < 0 {
+                    has_loop_backedge = true;
+                }
+            }
+            Op::Ge(_, lhs, rhs) | Op::Lt(_, lhs, rhs) | Op::Le(_, lhs, rhs) | Op::Gt(_, lhs, rhs) => {
+                // If rhs was just loaded from a small constant (<= 1_000_000), lhs (and any reg copied into lhs) is a bounded counter.
+                if pc > 0 {
+                    if let Op::LoadConst(r, ci) = code[pc - 1] {
+                        if r == rhs && consts.get(ci as usize).and_then(|v| v.as_int()).map(|n| (-1_000_000..=1_000_000).contains(&n)).unwrap_or(false) {
+                            bounded_loop_counters.insert(lhs);
+                            if pc >= 2 {
+                                if let Op::Move(d, orig) | Op::MoveConsume(d, orig) = code[pc - 2] {
+                                    if d == lhs {
+                                        bounded_loop_counters.insert(orig);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Also identify loop-carried masked accumulators (e.g. `(recur (inc i) (bit-and ... 65535))`):
+    // if a register is initialized from a small value / BitAnd and only ever assigned from small values, keep it in small_i48_regs across jump targets.
+    // A register is a certified loop-carried small i48 if it is a bounded loop counter
+    // OR every write to it across the entire chunk is a BitAnd(_, _, small_const), small LoadConst,
+    // or Move from a register written only by those ops.
+    let mut small_const_regs = std::collections::HashSet::<u16>::new();
+    let mut bitand_regs = std::collections::HashSet::<u16>::new();
+    for (pc, op) in code.iter().enumerate() {
+        match *op {
+            Op::LoadConst(d, ci) if consts.get(ci as usize).and_then(|v| v.as_int()).map(|n| (-1_000_000..=1_000_000).contains(&n)).unwrap_or(false) => {
+                small_const_regs.insert(d);
+            }
+            Op::BitAnd(d, a, b) => {
+                // Check if either operand was loaded as a small constant in the preceding 3 ops.
+                let mut masked_small = small_const_regs.contains(&a) || small_const_regs.contains(&b);
+                for prev in &code[pc.saturating_sub(3)..pc] {
+                    if let Op::LoadConst(r, ci) = *prev {
+                        if (r == a || r == b) && consts.get(ci as usize).and_then(|v| v.as_int()).map(|n| (0..=1_000_000).contains(&n)).unwrap_or(false) {
+                            masked_small = true;
+                        }
+                    }
+                }
+                if masked_small {
+                    bitand_regs.insert(d);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut loop_carried_small = bounded_loop_counters.clone();
+    // Any register whose EVERY write is a Move from a bitand_reg/bounded_counter, or BitAnd, or small LoadConst is loop-carried small!
+    let mut all_written_regs = std::collections::HashSet::<u16>::new();
+    for op in code {
+        if let Some(d) = op_written_reg(op) {
+            all_written_regs.insert(d);
+        }
+    }
+    for &r in &all_written_regs {
+        if loop_carried_small.contains(&r) {
+            continue;
+        }
+        let all_writes_small = code.iter().enumerate().all(|(pc, op)| {
+            if op_written_reg(op) != Some(r) {
+                return true;
+            }
+            match *op {
+                Op::BitAnd(_, _, _) => bitand_regs.contains(&r),
+                Op::LoadConst(_, ci) => consts.get(ci as usize).and_then(|v| v.as_int()).map(|n| (-1_000_000..=1_000_000).contains(&n)).unwrap_or(false),
+                Op::Move(_, src) | Op::MoveConsume(_, src) => {
+                    bitand_regs.contains(&src)
+                        || bounded_loop_counters.contains(&src)
+                        || (pc > 0 && matches!(code[pc - 1], Op::BitAnd(d, _, _) if d == src && bitand_regs.contains(&d)))
+                }
+                _ => false,
+            }
+        });
+        if all_writes_small {
+            loop_carried_small.insert(r);
+        }
+    }
+
+    // Pass 2: Forward basic-block interval / invariant certification.
+    let mut nonzero_const_regs = std::collections::HashSet::<u16>::new();
+    let mut small_i48_regs = loop_carried_small.clone();
+    let mut has_div_op = false;
+    let mut all_divs_nonzero = true;
+    let mut has_arith_op = false;
+    let mut all_arith_small = true;
+    let mut has_buf_new = false;
+    let mut has_buf_freeze = false;
+
+    for (pc, op) in code.iter().enumerate() {
+        if jump_targets.contains(&pc) {
+            // At basic-block join points, clear non-invariant facts; keep certified loop-carried small regs.
+            nonzero_const_regs.clear();
+            small_i48_regs.retain(|r| loop_carried_small.contains(r));
+        }
+        match *op {
+            Op::LoadConst(dst, ci) => {
+                nonzero_const_regs.remove(&dst);
+                if !loop_carried_small.contains(&dst) {
+                    small_i48_regs.remove(&dst);
+                }
+                if let Some(n) = consts.get(ci as usize).and_then(|v| v.as_int()) {
+                    if n != 0 {
+                        nonzero_const_regs.insert(dst);
+                    }
+                    if (-1_000_000..=1_000_000).contains(&n) {
+                        small_i48_regs.insert(dst);
+                    }
+                }
+            }
+            Op::BitAnd(dst, a, b) => {
+                nonzero_const_regs.remove(&dst);
+                if small_i48_regs.contains(&a) || small_i48_regs.contains(&b) {
+                    small_i48_regs.insert(dst);
+                } else {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::BitOr(dst, a, b) | Op::BitXor(dst, a, b) | Op::BitShr(dst, a, b) | Op::BitShl(dst, a, b) => {
+                nonzero_const_regs.remove(&dst);
+                if small_i48_regs.contains(&a) && small_i48_regs.contains(&b) {
+                    small_i48_regs.insert(dst);
+                } else {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::Quot(dst, a, c) | Op::Rem(dst, a, c) => {
+                has_div_op = true;
+                if !nonzero_const_regs.contains(&c) {
+                    all_divs_nonzero = false;
+                }
+                nonzero_const_regs.remove(&dst);
+                if small_i48_regs.contains(&a) {
+                    small_i48_regs.insert(dst);
+                } else {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::Add(dst, a, b) | Op::Sub(dst, a, b) | Op::Mul(dst, a, b) => {
+                has_arith_op = true;
+                if !(small_i48_regs.contains(&a) && small_i48_regs.contains(&b)) {
+                    all_arith_small = false;
+                }
+                nonzero_const_regs.remove(&dst);
+                // Inside a loop, only keep dst small if it is not self-accumulating unboundedly
+                // (bounded_loop_counters or straight-line small ops stay certified).
+                if small_i48_regs.contains(&a) && small_i48_regs.contains(&b) && (!has_loop_backedge || (dst != a && dst != b)) {
+                    small_i48_regs.insert(dst);
+                } else if !loop_carried_small.contains(&dst) {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::Inc(dst, a) | Op::Dec(dst, a) => {
+                has_arith_op = true;
+                if !small_i48_regs.contains(&a) {
+                    all_arith_small = false;
+                }
+                nonzero_const_regs.remove(&dst);
+                if small_i48_regs.contains(&a) {
+                    small_i48_regs.insert(dst);
+                } else if !loop_carried_small.contains(&dst) {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::Move(dst, src) | Op::MoveConsume(dst, src) => {
+                if nonzero_const_regs.contains(&src) {
+                    nonzero_const_regs.insert(dst);
+                } else {
+                    nonzero_const_regs.remove(&dst);
+                }
+                if small_i48_regs.contains(&src) {
+                    small_i48_regs.insert(dst);
+                } else if !loop_carried_small.contains(&dst) {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::BufNew(dst, _) => {
+                has_buf_new = true;
+                nonzero_const_regs.remove(&dst);
+                small_i48_regs.remove(&dst);
+            }
+            Op::BufFreeze(dst, _) => {
+                has_buf_freeze = true;
+                nonzero_const_regs.remove(&dst);
+                small_i48_regs.remove(&dst);
+            }
+            _ => {
+                if let Some(dst) = op_written_reg(op) {
+                    nonzero_const_regs.remove(&dst);
+                    if !loop_carried_small.contains(&dst) {
+                        small_i48_regs.remove(&dst);
+                    }
+                }
+            }
+        }
+    }
+
+    if has_div_op && all_divs_nonzero {
+        flags |= PROOF_NO_DIV_ZERO;
+    }
+    if has_arith_op && all_arith_small {
+        flags |= PROOF_NO_OVERFLOW_I48;
+    }
+    if has_buf_new && !has_buf_freeze {
+        flags |= PROOF_LINEAR_BUF_VALID;
+    }
+    flags
+}
+
+#[inline]
+fn op_written_reg(op: &Op) -> Option<u16> {
+    match *op {
+        Op::LoadConst(d, _) | Op::LoadVar(d, _, _) | Op::Move(d, _) | Op::MoveConsume(d, _)
+        | Op::Add(d, _, _) | Op::Sub(d, _, _) | Op::Mul(d, _, _)
+        | Op::Quot(d, _, _) | Op::Rem(d, _, _) | Op::BitAnd(d, _, _) | Op::BitOr(d, _, _)
+        | Op::BitXor(d, _, _) | Op::BitShl(d, _, _) | Op::BitShr(d, _, _)
+        | Op::Max(d, _, _) | Op::Min(d, _, _) | Op::Inc(d, _) | Op::Dec(d, _)
+        | Op::Lt(d, _, _) | Op::Le(d, _, _) | Op::Gt(d, _, _)
+        | Op::Ge(d, _, _) | Op::Eq(d, _, _) | Op::Neq(d, _, _) | Op::Identical(d, _, _)
+        | Op::Not(d, _) | Op::ToBool(d, _) | Op::IsNil(d, _) | Op::IsSome(d, _)
+        | Op::IsPos(d, _) | Op::IsEmpty(d, _) | Op::IsKeyword(d, _) | Op::IsVec(d, _)
+        | Op::IsMap(d, _) | Op::IsInt(d, _) | Op::IsString(d, _) | Op::IsSymbol(d, _)
+        | Op::Count(d, _) | Op::First(d, _) | Op::Second(d, _) | Op::Nth(d, _, _)
+        | Op::GetKw(d, _, _) | Op::GetKwDefault(d, _, _, _) | Op::MapGet(d, _, _)
+        | Op::MapGetDefault(d, _, _, _) | Op::Contains(d, _, _) | Op::Assoc(d, _, _, _)
+        | Op::Conj(d, _, _) | Op::MakeVec(d, _, _) | Op::MakeMap(d, _, _)
+        | Op::MakeClosure(d, _, _, _, _) | Op::CallBuiltin(_, d, _, _)
+        | Op::CallDynamic(d, _, _, _) | Op::CallUserFn(_, d, _, _)
+        | Op::Str(d, _, _) | Op::StrLen(d, _) | Op::StrStartsWith(d, _, _)
+        | Op::StrSlice2(d, _, _) | Op::StrSlice3(d, _, _, _)
+        | Op::StrDowncase(d, _) | Op::StrUpcase(d, _)
+        | Op::BufNew(d, _) | Op::BufPush(d, _, _) | Op::BufPushU8(d, _, _) | Op::BufFreeze(d, _) => Some(d),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ArityChunk {
     /// Fixed positional parameter count (excluding rest parameter if `is_variadic`).
@@ -142,6 +408,8 @@ pub struct ArityChunk {
     pub consts: Vec<Value>,
     pub code: Vec<Op>,
     pub jit_slot: Arc<AutoTierSlot>,
+    /// Statically verified proof certificate bits (`PROOF_*`) for Tier-1 JIT guard elision.
+    pub proof_flags: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1257,7 +1525,36 @@ impl<'a> BcCompiler<'a> {
                             }
                         }
                     }
-                    // Direct call to an eager native builtin or `ec.*` host primitive?
+                    // Inline lock-free linear ByteBuf opcodes (`ec.buf/*`)
+                if full_name == "ec.buf/new" && args.len() == 1 {
+                    let r_cap = self.alloc_reg();
+                    self.emit_expr(&args[0], r_cap)?;
+                    self.code.push(Op::BufNew(dst, r_cap));
+                    return Ok(());
+                }
+                if full_name == "ec.buf/push!" && args.len() == 2 {
+                    let r_b = self.alloc_reg();
+                    let r_v = self.alloc_reg();
+                    self.emit_expr(&args[0], r_b)?;
+                    self.emit_expr(&args[1], r_v)?;
+                    self.code.push(Op::BufPush(dst, r_b, r_v));
+                    return Ok(());
+                }
+                if full_name == "ec.buf/push-u8!" && args.len() == 2 {
+                    let r_b = self.alloc_reg();
+                    let r_u = self.alloc_reg();
+                    self.emit_expr(&args[0], r_b)?;
+                    self.emit_expr(&args[1], r_u)?;
+                    self.code.push(Op::BufPushU8(dst, r_b, r_u));
+                    return Ok(());
+                }
+                if full_name == "ec.buf/freeze" && args.len() == 1 {
+                    let r_b = self.alloc_reg();
+                    self.emit_expr(&args[0], r_b)?;
+                    self.code.push(Op::BufFreeze(dst, r_b));
+                    return Ok(());
+                }
+                // Direct call to an eager native builtin or `ec.*` host primitive?
                     if self.lookup_local(sym).is_none()
                         && self.resolve_var_in_def_ns(sym).is_none()
                         && is_eager_vm_builtin(&full_name, short_name)
@@ -1367,6 +1664,8 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         }
         Op::CallDynamic(f, _, base, n) => f == reg || (reg >= base && reg < base + n as u16),
         Op::MakeMap(_, base, pairs) => reg >= base && reg < base + (pairs as u16) * 2,
+        Op::BufNew(_, s) | Op::BufFreeze(_, s) => s == reg,
+        Op::BufPush(_, a, b) | Op::BufPushU8(_, a, b) => a == reg || b == reg,
         Op::LoadConst(..) | Op::LoadVar(..) | Op::DerefConst(..) | Op::Jump(..) => false,
     }
 }
@@ -1584,6 +1883,7 @@ fn compile_clause(
     compiler.code.push(Op::Return(ret));
     optimize_fbip_moves(&mut compiler.code);
 
+    let proof_flags = compute_arity_proof_flags(&compiler.consts, &compiler.code);
     Some(ArityChunk {
         arity: cl.params.len() as u8,
         is_variadic,
@@ -1591,6 +1891,7 @@ fn compile_clause(
         consts: compiler.consts,
         code: compiler.code,
         jit_slot: Arc::new(AutoTierSlot::new()),
+        proof_flags,
     })
 }
 
@@ -1614,15 +1915,7 @@ pub fn compile_user_fn(rt: &mut EvalRuntime, uf: &UserFn) -> Option<BytecodeFn> 
 
 #[inline]
 fn num_as_f64(v: &Value) -> f64 {
-    if let Some(i) = v.as_int() {
-        i as f64
-    } else if let Some(f) = v.as_float() {
-        f
-    } else if let Some(b) = v.as_bigint() {
-        format!("{}", b).parse::<f64>().unwrap_or(0.0)
-    } else {
-        0.0
-    }
+    crate::value::numeric_as_f64(v).unwrap_or(0.0)
 }
 
 #[inline]
@@ -1848,13 +2141,17 @@ fn try_inline_leaf_calls(rt: &mut EvalRuntime, ch: &ArityChunk) -> Option<(Arity
         }
     }
     Some((
-        ArityChunk {
-            arity: ch.arity,
-            is_variadic: false,
-            num_regs: next_reg,
-            consts: new_consts,
-            code: expanded_ops,
-            jit_slot: Arc::new(AutoTierSlot::new()),
+        {
+            let proof_flags = compute_arity_proof_flags(&new_consts, &expanded_ops);
+            ArityChunk {
+                arity: ch.arity,
+                is_variadic: false,
+                num_regs: next_reg,
+                consts: new_consts,
+                code: expanded_ops,
+                jit_slot: Arc::new(AutoTierSlot::new()),
+                proof_flags,
+            }
         },
         true,
     ))
@@ -2009,8 +2306,77 @@ fn try_auto_tier_call_inner(
     None
 }
 
-#[inline]
 #[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+
+/// Eagerly Tier-1 JIT-compile eligible shaken arities immediately after `.ecimg` load
+/// so standalone binaries execute at native x86-64 speed on call #1 (zero 60-call warmup).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PreJitStats {
+    pub compiled_arities: usize,
+    pub total_code_bytes: usize,
+    pub compile_us: u64,
+}
+
+static LAST_PREJIT_ARITIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LAST_PREJIT_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LAST_PREJIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn last_pre_jit_stats() -> PreJitStats {
+    use std::sync::atomic::Ordering;
+    PreJitStats {
+        compiled_arities: LAST_PREJIT_ARITIES.load(Ordering::Relaxed),
+        total_code_bytes: LAST_PREJIT_BYTES.load(Ordering::Relaxed),
+        compile_us: LAST_PREJIT_US.load(Ordering::Relaxed),
+    }
+}
+
+pub fn pre_jit_loaded_world(rt: &mut EvalRuntime) -> PreJitStats {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::sync::atomic::Ordering;
+        let t0 = std::time::Instant::now();
+        let bcs: Vec<Arc<BytecodeFn>> = {
+            let w = rt.world.read().unwrap();
+            w.bc_fns.iter().filter_map(|o| o.clone()).collect()
+        };
+        let mut stats = PreJitStats::default();
+        let epoch = crate::macro_eval::REDEF_EPOCH.load(Ordering::Acquire).max(1);
+        for bc in bcs {
+            for ch in &bc.arities {
+                if ch.is_variadic || ch.arity > 8 || ch.jit_slot.state.load(Ordering::Relaxed) != 0 {
+                    continue;
+                }
+                let compiled_opt = ch.jit_slot.compiled.get_or_init(|| {
+                    if let Some((inlined, true)) = try_inline_leaf_calls(rt, ch) {
+                        crate::jit_cnp::compile_bc_arity_x64(&inlined, epoch)
+                            .or_else(|| crate::jit_cnp::compile_bc_value_x64(&inlined, epoch))
+                    } else {
+                        crate::jit_cnp::compile_bc_arity_x64(ch, 0)
+                            .or_else(|| crate::jit_cnp::compile_bc_value_x64(ch, 0))
+                    }
+                });
+                if let Some(ref jit) = compiled_opt {
+                    ch.jit_slot.state.store(1, Ordering::Release);
+                    stats.compiled_arities += 1;
+                    stats.total_code_bytes += jit.code_bytes;
+                } else {
+                    ch.jit_slot.state.store(2, Ordering::Release);
+                }
+            }
+        }
+        stats.compile_us = t0.elapsed().as_micros() as u64;
+        LAST_PREJIT_ARITIES.store(stats.compiled_arities, Ordering::Relaxed);
+        LAST_PREJIT_BYTES.store(stats.total_code_bytes, Ordering::Relaxed);
+        LAST_PREJIT_US.store(stats.compile_us, Ordering::Relaxed);
+        stats
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = rt;
+        PreJitStats::default()
+    }
+}
+
 fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> Option<Value> {
     try_auto_tier_call_inner(rt, ch, Some(args), (0, 0))
 }
@@ -2285,8 +2651,10 @@ fn exec_bc_loop(
                     i > 0
                 } else if let Some(f) = v.as_float() {
                     f > 0.0
+                } else if v.is_number() {
+                    crate::value::numeric_partial_cmp(v, &Value::int(0)) == Some(std::cmp::Ordering::Greater)
                 } else {
-                    false
+                    break Err(format!("pos? requires a number: {}", v));
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(b);
                 pc += 1;
@@ -2311,14 +2679,12 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => match x.checked_add(y) {
                         Some(z) => Value::int(z),
-                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(x as i128 + y as i128).to_string()).unwrap()),
+                        None => Value::bigint(crate::numeric::BigInt::from_i128(x as i128 + y as i128)),
                     },
-                    _ if va.as_float().is_none() && vb.as_float().is_none() && (va.as_bigint().is_some() || vb.as_bigint().is_some()) => {
-                        let ba = va.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        let bb = vb.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        Value::bigint(ba.add(&bb))
-                    }
-                    _ => Value::float(num_as_f64(va) + num_as_f64(vb)),
+                    _ => match crate::value::numeric_add(va, vb) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    },
                 };
                 pc += 1;
             }
@@ -2328,14 +2694,12 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => match x.checked_sub(y) {
                         Some(z) => Value::int(z),
-                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(x as i128 - y as i128).to_string()).unwrap()),
+                        None => Value::bigint(crate::numeric::BigInt::from_i128(x as i128 - y as i128)),
                     },
-                    _ if va.as_float().is_none() && vb.as_float().is_none() && (va.as_bigint().is_some() || vb.as_bigint().is_some()) => {
-                        let ba = va.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        let bb = vb.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        Value::bigint(ba.sub(&bb))
-                    }
-                    _ => Value::float(num_as_f64(va) - num_as_f64(vb)),
+                    _ => match crate::value::numeric_sub(va, vb) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    },
                 };
                 pc += 1;
             }
@@ -2345,14 +2709,12 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => match x.checked_mul(y) {
                         Some(z) => Value::int(z),
-                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(x as i128 * y as i128).to_string()).unwrap()),
+                        None => Value::bigint(crate::numeric::BigInt::from_i128(x as i128 * y as i128)),
                     },
-                    _ if va.as_float().is_none() && vb.as_float().is_none() && (va.as_bigint().is_some() || vb.as_bigint().is_some()) => {
-                        let ba = va.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        let bb = vb.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        Value::bigint(ba.mul(&bb))
-                    }
-                    _ => Value::float(num_as_f64(va) * num_as_f64(vb)),
+                    _ => match crate::value::numeric_mul(va, vb) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    },
                 };
                 pc += 1;
             }
@@ -2436,6 +2798,9 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x < y,
+                    _ if va.is_number() && vb.is_number() => {
+                        crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Less)
+                    }
                     _ => crate::value::cmp_erlang_term(va, vb) == std::cmp::Ordering::Less,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
@@ -2446,6 +2811,12 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x <= y,
+                    _ if va.is_number() && vb.is_number() => {
+                        matches!(
+                            crate::value::numeric_partial_cmp(va, vb),
+                            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                        )
+                    }
                     _ => crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Greater,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
@@ -2456,6 +2827,9 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x > y,
+                    _ if va.is_number() && vb.is_number() => {
+                        crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Greater)
+                    }
                     _ => crate::value::cmp_erlang_term(va, vb) == std::cmp::Ordering::Greater,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
@@ -2466,6 +2840,12 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x >= y,
+                    _ if va.is_number() && vb.is_number() => {
+                        matches!(
+                            crate::value::numeric_partial_cmp(va, vb),
+                            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                        )
+                    }
                     _ => crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Less,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
@@ -2486,13 +2866,16 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => Value::int(x.max(y)),
-                    _ => {
-                        if crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Less {
+                    _ if va.is_number() && vb.is_number() => {
+                        if va.is_nan_float() || vb.is_nan_float() {
+                            Value::float(f64::NAN)
+                        } else if crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Greater) {
                             va.clone()
                         } else {
                             vb.clone()
                         }
                     }
+                    _ => break Err(format!("max requires numbers: {} and {}", va, vb)),
                 };
                 pc += 1;
             }
@@ -2501,13 +2884,16 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => Value::int(x.min(y)),
-                    _ => {
-                        if crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Greater {
+                    _ if va.is_number() && vb.is_number() => {
+                        if va.is_nan_float() || vb.is_nan_float() {
+                            Value::float(f64::NAN)
+                        } else if crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Less) {
                             va.clone()
                         } else {
                             vb.clone()
                         }
                     }
+                    _ => break Err(format!("min requires numbers: {} and {}", va, vb)),
                 };
                 pc += 1;
             }
@@ -2696,14 +3082,13 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = if let Some(i) = v.as_int() {
                     match i.checked_add(1) {
                         Some(n) => Value::int(n),
-                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(i as i128 + 1).to_string()).unwrap()),
+                        None => Value::bigint(crate::numeric::BigInt::from_i128(i as i128 + 1)),
                     }
-                } else if v.as_float().is_none() && v.as_bigint().is_some() {
-                    let ba = v.as_bigint().unwrap();
-                    let one = crate::numeric::BigInt::parse_decimal("1").unwrap();
-                    Value::bigint(ba.add(&one))
                 } else {
-                    Value::float(num_as_f64(v) + 1.0)
+                    match crate::value::numeric_add(v, &Value::int(1)) {
+                        Ok(res) => res,
+                        Err(e) => break Err(e),
+                    }
                 };
                 pc += 1;
             }
@@ -2712,14 +3097,13 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = if let Some(i) = v.as_int() {
                     match i.checked_sub(1) {
                         Some(n) => Value::int(n),
-                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(i as i128 - 1).to_string()).unwrap()),
+                        None => Value::bigint(crate::numeric::BigInt::from_i128(i as i128 - 1)),
                     }
-                } else if v.as_float().is_none() && v.as_bigint().is_some() {
-                    let ba = v.as_bigint().unwrap();
-                    let one = crate::numeric::BigInt::parse_decimal("1").unwrap();
-                    Value::bigint(ba.sub(&one))
                 } else {
-                    Value::float(num_as_f64(v) - 1.0)
+                    match crate::value::numeric_sub(v, &Value::int(1)) {
+                        Ok(res) => res,
+                        Err(e) => break Err(e),
+                    }
                 };
                 pc += 1;
             }
@@ -2972,65 +3356,16 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::Str(dst, base, argc) => {
-                use std::fmt::Write as _;
                 let start = bp + base as usize;
                 let argc_u = argc as usize;
                 if argc_u == 0 {
                     rt.vm_regs[bp + dst as usize] = Value::string("");
                 } else if argc_u == 1 {
                     let v = &rt.vm_regs[start];
-                    rt.vm_regs[bp + dst as usize] = if v.is_nil() {
-                        Value::string("")
-                    } else if v.is_short_str()
-                        || matches!(v.as_heap().map(|h| &h.payload), Some(HeapPayload::Str { .. }))
-                    {
-                        v.clone()
-                    } else {
-                        let mut out = String::with_capacity(24);
-                        if let Some(a) = v.as_atom() {
-                            out.push(':');
-                            out.push_str(&atom_name(a));
-                        } else if let Some(n) = v.as_int() {
-                            let _ = write!(out, "{}", n);
-                        } else if let Some(b) = v.as_bool() {
-                            out.push_str(if b { "true" } else { "false" });
-                        } else {
-                            let _ = write!(out, "{}", v);
-                        }
-                        Value::string(&out)
-                    };
+                    rt.vm_regs[bp + dst as usize] = value_to_str_single(v);
                 } else {
-                    let mut out = String::with_capacity(32);
-                    for i in 0..argc_u {
-                        let v = &rt.vm_regs[start + i];
-                        if v.is_nil() {
-                            continue;
-                        }
-                        if v.is_short_str() {
-                            let (buf, len) = v.short_str_bytes();
-                            if let Ok(st) = std::str::from_utf8(&buf[..len]) {
-                                out.push_str(st);
-                            }
-                        } else if let Some(h) = v.as_heap() {
-                            if let HeapPayload::Str { buf, start: s0, len } = &h.payload {
-                                if let Ok(st) = std::str::from_utf8(&buf[*s0 as usize..(*s0 + *len) as usize]) {
-                                    out.push_str(st);
-                                }
-                            } else {
-                                let _ = write!(out, "{}", v);
-                            }
-                        } else if let Some(a) = v.as_atom() {
-                            out.push(':');
-                            out.push_str(&atom_name(a));
-                        } else if let Some(n) = v.as_int() {
-                            let _ = write!(out, "{}", n);
-                        } else if let Some(b) = v.as_bool() {
-                            out.push_str(if b { "true" } else { "false" });
-                        } else {
-                            let _ = write!(out, "{}", v);
-                        }
-                    }
-                    rt.vm_regs[bp + dst as usize] = Value::string(&out);
+                    rt.vm_regs[bp + dst as usize] =
+                        concat_values_to_str(&rt.vm_regs[start..start + argc_u]);
                 }
                 pc += 1;
             }
@@ -3333,14 +3668,19 @@ fn exec_bc_loop(
             Op::CallBuiltin(sym_id, dst, base, argc) => {
                 let arg_start = bp + base as usize;
                 let n = argc as usize;
+                // Temp arg window [base..base+n] is dead after Op::CallBuiltin: move values out
+                // without bumping Arc refcounts.
                 let res = if n <= 8 {
                     let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
                     for i in 0..n {
-                        stack_args[i] = rt.vm_regs[arg_start + i].clone();
+                        stack_args[i] = std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil());
                     }
                     rt.call_symbol_builtin(AtomId(sym_id), &stack_args[..n])
                 } else {
-                    let heap_args: Vec<Value> = rt.vm_regs[arg_start..arg_start + n].to_vec();
+                    let mut heap_args: Vec<Value> = Vec::with_capacity(n);
+                    for i in 0..n {
+                        heap_args.push(std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil()));
+                    }
                     rt.call_symbol_builtin(AtomId(sym_id), &heap_args)
                 };
                 let val = match res {
@@ -3351,16 +3691,80 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::CallDynamic(fn_r, dst, base, argc) => {
-                let callee = rt.vm_regs[bp + fn_r as usize].clone();
-
+                let callee = std::mem::replace(&mut rt.vm_regs[bp + fn_r as usize], Value::nil());
                 let arg_start = bp + base as usize;
-                let call_args: Vec<Value> =
-                    rt.vm_regs[arg_start..arg_start + argc as usize].to_vec();
-                let res = match rt.apply_value(&callee, &call_args) {
+                let n = argc as usize;
+                let res = if n <= 8 {
+                    let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
+                    for i in 0..n {
+                        stack_args[i] = std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil());
+                    }
+                    rt.apply_value(&callee, &stack_args[..n])
+                } else {
+                    let mut heap_args: Vec<Value> = Vec::with_capacity(n);
+                    for i in 0..n {
+                        heap_args.push(std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil()));
+                    }
+                    rt.apply_value(&callee, &heap_args)
+                };
+                let res = match res {
                     Ok(v) => v,
                     Err(e) => break Err(e),
                 };
                 rt.vm_regs[bp + dst as usize] = res;
+                pc += 1;
+            }
+            Op::BufNew(dst, cap_r) => {
+                let cap = rt.vm_regs[bp + cap_r as usize]
+                    .as_int()
+                    .unwrap_or(64)
+                    .clamp(0, 64 * 1024 * 1024) as usize;
+                rt.vm_regs[bp + dst as usize] = Value::int(crate::host_ec::tl_buf_new(cap));
+                pc += 1;
+            }
+            Op::BufPush(dst, buf_r, val_r) => {
+                let id = rt.vm_regs[bp + buf_r as usize]
+                    .as_int()
+                    .ok_or_else(|| "ec.buf/push!: invalid buf id".to_string());
+                let id = match id {
+                    Ok(i) => i,
+                    Err(e) => break Err(e),
+                };
+                if let Err(e) = crate::host_ec::tl_buf_push(id, &rt.vm_regs[bp + val_r as usize]) {
+                    break Err(e);
+                }
+                rt.vm_regs[bp + dst as usize] = Value::int(id);
+                pc += 1;
+            }
+            Op::BufPushU8(dst, buf_r, byte_r) => {
+                let id = match rt.vm_regs[bp + buf_r as usize].as_int() {
+                    Some(i) => i,
+                    None => break Err("ec.buf/push-u8!: invalid buf id".to_string()),
+                };
+                let b = match rt.vm_regs[bp + byte_r as usize].as_int() {
+                    Some(n) => (n & 0xff) as u8,
+                    None => break Err("ec.buf/push-u8!: invalid byte".to_string()),
+                };
+                if let Err(e) = crate::host_ec::tl_buf_push_u8(id, b) {
+                    break Err(e);
+                }
+                rt.vm_regs[bp + dst as usize] = Value::int(id);
+                pc += 1;
+            }
+            Op::BufFreeze(dst, buf_r) => {
+                let id = match rt.vm_regs[bp + buf_r as usize].as_int() {
+                    Some(i) => i,
+                    None => break Err("ec.buf/freeze: invalid buf id".to_string()),
+                };
+                let raw = match crate::host_ec::tl_buf_take(id) {
+                    Ok(r) => r,
+                    Err(e) => break Err(e),
+                };
+                let st = match String::from_utf8(raw) {
+                    Ok(s) => s,
+                    Err(e) => break Err(format!("ec.buf/freeze: invalid utf8: {}", e)),
+                };
+                rt.vm_regs[bp + dst as usize] = Value::string(&st);
                 pc += 1;
             }
             Op::Return(src) => {
@@ -3383,7 +3787,150 @@ fn exec_bc_loop(
     result
 }
 
+/// Fast stack decimal formatter for signed `i64` (handles `i64::MIN` safely without `std::fmt`).
 #[inline]
+pub(crate) fn fmt_i64_stack(n: i64, buf: &mut [u8; 24]) -> &[u8] {
+    let mut u = n.unsigned_abs();
+    let mut i = 24usize;
+    if u == 0 {
+        i -= 1;
+        buf[i] = b'0';
+    } else {
+        while u >= 100 {
+            let rem = (u % 100) as usize;
+            u /= 100;
+            i -= 2;
+            buf[i] = b'0' + (rem / 10) as u8;
+            buf[i + 1] = b'0' + (rem % 10) as u8;
+        }
+        if u >= 10 {
+            i -= 2;
+            buf[i] = b'0' + (u / 10) as u8;
+            buf[i + 1] = b'0' + (u % 10) as u8;
+        } else {
+            i -= 1;
+            buf[i] = b'0' + u as u8;
+        }
+    }
+    if n < 0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    &buf[i..24]
+}
+
+#[inline]
+pub(crate) fn push_value_str_bytes(v: &Value, out: &mut Vec<u8>) {
+    use std::io::Write as _;
+    if v.is_nil() {
+        return;
+    }
+    if v.is_short_str() {
+        let (buf, len) = v.short_str_bytes();
+        out.extend_from_slice(&buf[..len]);
+        return;
+    }
+    if let Some(n) = v.as_int() {
+        let mut ibuf = [0u8; 24];
+        out.extend_from_slice(fmt_i64_stack(n, &mut ibuf));
+        return;
+    }
+    if let Some(b) = v.as_bool() {
+        out.extend_from_slice(if b { b"true" } else { b"false" });
+        return;
+    }
+    if let Some(a) = v.as_atom() {
+        out.push(b':');
+        out.extend_from_slice(atom_name(a).as_bytes());
+        return;
+    }
+    if let Some(sym) = v.as_symbol() {
+        out.extend_from_slice(atom_name(sym).as_bytes());
+        return;
+    }
+    if let Some(h) = v.as_heap() {
+        if let HeapPayload::Str { buf, start, len } = &h.payload {
+            out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+            return;
+        }
+    }
+    let _ = write!(out, "{}", v);
+}
+
+#[inline]
+pub(crate) fn value_to_str_single(v: &Value) -> Value {
+    if v.is_nil() {
+        return Value::string("");
+    }
+    if v.is_short_str()
+        || matches!(v.as_heap().map(|h| &h.payload), Some(HeapPayload::Str { .. }))
+    {
+        return v.clone();
+    }
+    if let Some(n) = v.as_int() {
+        let mut ibuf = [0u8; 24];
+        let s = fmt_i64_stack(n, &mut ibuf);
+        // SAFETY: fmt_i64_stack only writes ASCII '-' and '0'..='9'.
+        return Value::string(unsafe { std::str::from_utf8_unchecked(s) });
+    }
+    if let Some(b) = v.as_bool() {
+        return Value::string(if b { "true" } else { "false" });
+    }
+    if let Some(a) = v.as_atom() {
+        let nm = atom_name(a);
+        let nb = nm.as_bytes();
+        if nb.len() < 64 {
+            let mut stack = [0u8; 64];
+            stack[0] = b':';
+            stack[1..1 + nb.len()].copy_from_slice(nb);
+            return Value::string(unsafe { std::str::from_utf8_unchecked(&stack[..1 + nb.len()]) });
+        }
+        let mut out = String::with_capacity(1 + nb.len());
+        out.push(':');
+        out.push_str(&nm);
+        return Value::string(&out);
+    }
+    if let Some(sym) = v.as_symbol() {
+        return Value::string(&atom_name(sym));
+    }
+    let mut out = String::with_capacity(24);
+    let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{}", v));
+    Value::string(&out)
+}
+
+thread_local! {
+    static VM_STR_SCRATCH: std::cell::RefCell<Vec<u8>> =
+        std::cell::RefCell::new(Vec::with_capacity(128));
+}
+
+#[inline]
+pub(crate) fn concat_values_to_str(vals: &[Value]) -> Value {
+    VM_STR_SCRATCH.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            buf.clear();
+            for v in vals {
+                push_value_str_bytes(v, &mut buf);
+            }
+            debug_assert!(std::str::from_utf8(&buf).is_ok());
+            // SAFETY: every branch of push_value_str_bytes appends valid UTF-8 bytes.
+            let res = Value::string(unsafe { std::str::from_utf8_unchecked(&buf) });
+            if buf.capacity() > 4096 {
+                buf.clear();
+                buf.shrink_to(256);
+            }
+            res
+        } else {
+            let mut buf = Vec::with_capacity(64);
+            for v in vals {
+                push_value_str_bytes(v, &mut buf);
+            }
+            debug_assert!(std::str::from_utf8(&buf).is_ok());
+            Value::string(unsafe { std::str::from_utf8_unchecked(&buf) })
+        }
+    })
+}
+
+#[allow(dead_code)]
 fn push_value_str_loose(v: &Value, out: &mut String) {
     use std::fmt::Write as _;
     if v.is_nil() {
@@ -3785,6 +4332,17 @@ mod call_builtin_tests {
                 (if (>= i n) v (recur (inc i) (conj v (* i 2))))))
             (defn f-str-ops [s]
               [(ec.str/length s) (ec.str/downcase s) (ec.str/upcase s) (ec.str/starts-with? s "En")])
+            (defn f-numeric-tower [x y]
+              [(+ 1/2 1/3) (- 1/2 1/3) (* 2/3 3/2) (/ x y)
+               (= 1 1.0) (== 1 1.0) (== 1/2 0.5)
+               (= ##NaN ##NaN) (< ##NaN 0) (> ##NaN 0) (<= ##NaN 0) (>= ##NaN 0)
+               (= 1.0M 1.00M) (== 1.0M 1.00M)])
+            (defn f-buf-build [n]
+              (let [b (ec.buf/new 32)]
+                (loop [i 0]
+                  (if (>= i n)
+                    (ec.buf/freeze b)
+                    (do (ec.buf/push! b "x") (ec.buf/push-u8! b 45) (recur (inc i)))))))
         "#;
         rt.eval_source(src).expect("define oracle fns");
         let cases = [
@@ -3794,6 +4352,8 @@ mod call_builtin_tests {
             "(diff.oracle/f-map-shape 10 32)",
             "(diff.oracle/f-vec-conj 6)",
             r#"(diff.oracle/f-str-ops "Enchant")"#,
+            "(diff.oracle/f-numeric-tower 3 4)",
+            "(diff.oracle/f-buf-build 5)",
         ];
         for expr in cases {
             let v_ast = rt.eval_source(expr.as_bytes()).expect("tier-ast");
@@ -3808,5 +4368,90 @@ mod call_builtin_tests {
             }
             assert_eq!(v_ast, v_t1, "AST vs Tier-1 JIT mismatch for {}", expr);
         }
+    }
+
+    #[test]
+    fn fast_str_formatting_and_stack_call_dynamic_handle_edge_cases() {
+        // Direct stack int formatter edge cases (0, small, large, i64::MIN, i64::MAX)
+        for &n in &[0i64, 1, -1, 9, -9, 10, -10, 99, 100, 99999, -9999, 1234567890123, i64::MIN, i64::MAX] {
+            let mut b = [0u8; 24];
+            let s = std::str::from_utf8(fmt_i64_stack(n, &mut b)).unwrap();
+            assert_eq!(s, n.to_string());
+        }
+
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl"))
+            .expect("boot_standard_env");
+        let src = r#"
+            (ns vm.faststr.demo)
+            (defn fmt-all [n s]
+              [(str)
+               (str nil)
+               (str 0)
+               (str -42)
+               (str 123456789012)
+               (str true)
+               (str false)
+               (str :ok)
+               (str "hi")
+               (str s)
+               (str s "/" n ":" :tag "-" true nil " café")])
+            (defn call-dyn [f a b c]
+              (f a b c))
+            (defn call-dyn-9 [f a b c d e g h i j]
+              (f a b c d e g h i j))
+            (defn big-str [n]
+              (loop [i 0 s ""]
+                (if (>= i n) s (recur (inc i) (str s "abcdefghij")))))
+        "#;
+        rt.eval_source(src.as_bytes()).expect("eval source");
+
+        // Promote to Tier-0 bytecode and verify results match AST semantics
+        for _ in 0..6 {
+            let res = rt
+                .eval_source("(vm.faststr.demo/fmt-all 42 \"/usr/bin\")".as_bytes())
+                .expect("fmt-all");
+            assert_eq!(
+                res,
+                rt.eval_source(
+                    "[\"\" \"\" \"0\" \"-42\" \"123456789012\" \"true\" \"false\" \":ok\" \"hi\" \"/usr/bin\" \"/usr/bin/42::tag-true café\"]"
+                        .as_bytes()
+                )
+                .unwrap()
+            );
+        }
+
+        // Exercise >4096-byte TLS scratch buffer shrink & reuse
+        for _ in 0..6 {
+            let big = rt.eval_source(b"(vm.faststr.demo/big-str 500)").unwrap();
+            assert_eq!(big.as_str_owned().unwrap().len(), 5000);
+        }
+        // Subsequent short str after shrink must still work cleanly
+        assert_eq!(
+            rt.eval_source(b"(vm.faststr.demo/fmt-all 7 \"a\")").unwrap(),
+            rt.eval_source(
+                "[\"\" \"\" \"0\" \"-42\" \"123456789012\" \"true\" \"false\" \":ok\" \"hi\" \"a\" \"a/7::tag-true café\"]"
+                    .as_bytes()
+            )
+            .unwrap()
+        );
+
+        // Exercise Op::CallDynamic stack path (<=8 args) and heap path (9 args)
+        for _ in 0..6 {
+            let r3 = rt
+                .eval_source(b"(vm.faststr.demo/call-dyn (fn [x y z] (+ x (* y z))) 2 3 4)")
+                .unwrap();
+            assert_eq!(r3.as_int(), Some(14));
+            let r9 = rt
+                .eval_source(b"(vm.faststr.demo/call-dyn-9 (fn [a b c d e g h i j] (+ a b c d e g h i j)) 1 2 3 4 5 6 7 8 9)")
+                .unwrap();
+            assert_eq!(r9.as_int(), Some(45));
+        }
+
+        // Exercise macro_eval core `str` builtin via apply (both text and raw bytes)
+        let applied = rt
+            .eval_source(b"(apply str [\"p=\" 123 \" \" :kw \" \" false nil \"!\"])")
+            .unwrap();
+        assert_eq!(applied.as_str_owned().as_deref(), Some("p=123 :kw false!"));
     }
 }

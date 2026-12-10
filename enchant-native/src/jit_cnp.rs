@@ -2590,6 +2590,261 @@ mod gen_pinned_tests {
         // max(3,5)*min(2,4)=10, hidden=true => 10 * 10 = 100
         assert_eq!(res2.as_int(), Some(100));
     }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn proof_carrying_loop_jit_elides_guards_across_backedges() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).expect("boot");
+        rt.eval_source(br#"
+            (ns jit.proof.loop)
+            (defn certified-loop-hash [seed]
+              (loop [i 0 acc (bit-and seed 65535)]
+                (if (>= i 200000)
+                  acc
+                  (let [x (bit-and (+ acc i) 65535)
+                        q (quot x 7)
+                        r (rem x 7)]
+                    (recur (inc i) (bit-and (+ (* q 10) r) 65535))))))
+        "#).expect("def");
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("jit.proof.loop").unwrap().get(&crate::value::intern_atom("certified-loop-hash")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                crate::value::HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = crate::ec_vm::compile_user_fn(&mut rt, &uf).expect("compile");
+        let ch = &bc.arities[0];
+        assert_ne!(ch.proof_flags & crate::ec_vm::PROOF_NO_DIV_ZERO, 0, "loop must certify PROOF_NO_DIV_ZERO");
+        assert_ne!(ch.proof_flags & crate::ec_vm::PROOF_NO_OVERFLOW_I48, 0, "loop must certify PROOF_NO_OVERFLOW_I48");
+
+        let certified_jit = compile_bc_value_x64(ch, 0).expect("certified loop JIT");
+        let mut uncertified = ch.clone();
+        uncertified.proof_flags = 0;
+        let guarded_jit = compile_bc_value_x64(&uncertified, 0).expect("guarded loop JIT");
+        assert!(certified_jit.code_bytes < guarded_jit.code_bytes);
+
+        let args = [crate::value::Value::int(42).raw_bits() as i64];
+        let (mut st1, mut st2) = (0u64, 0u64);
+        let epoch = 0u64;
+        let t0 = std::time::Instant::now();
+        let r_guard = (guarded_jit.fn_ptr)(args.as_ptr(), &mut st2, &epoch);
+        let dt_guard = t0.elapsed().as_micros();
+        let t1 = std::time::Instant::now();
+        let r_cert = (certified_jit.fn_ptr)(args.as_ptr(), &mut st1, &epoch);
+        let dt_cert = t1.elapsed().as_micros();
+        assert_eq!(st1, 0);
+        assert_eq!(st2, 0);
+        assert_eq!(r_cert, r_guard);
+        eprintln!(
+            "[proof-carrying loop JIT 200k iters] certified={} B ({} us) vs guarded={} B ({} us) | saved {} B ({:.1}%)",
+            certified_jit.code_bytes, dt_cert, guarded_jit.code_bytes, dt_guard,
+            guarded_jit.code_bytes - certified_jit.code_bytes,
+            100.0 * (guarded_jit.code_bytes - certified_jit.code_bytes) as f64 / guarded_jit.code_bytes as f64
+        );
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn proof_carrying_jit_elides_guards_and_shrinks_machine_code() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).expect("boot");
+        rt.eval_source(br#"
+            (ns jit.proof.demo)
+            (defn certified-hash [x y]
+              (let [a (bit-and x 65535)
+                    b (bit-and y 255)
+                    q (quot (+ a b) 7)
+                    r (rem (+ a b) 7)]
+                (+ (* q 10) r)))
+        "#).expect("def");
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("jit.proof.demo").unwrap().get(&crate::value::intern_atom("certified-hash")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                crate::value::HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = crate::ec_vm::compile_user_fn(&mut rt, &uf).expect("compile");
+        let ch = &bc.arities[0];
+        assert_ne!(ch.proof_flags & crate::ec_vm::PROOF_NO_DIV_ZERO, 0, "expected PROOF_NO_DIV_ZERO");
+        assert_ne!(ch.proof_flags & crate::ec_vm::PROOF_NO_OVERFLOW_I48, 0, "expected PROOF_NO_OVERFLOW_I48");
+
+        let certified_jit = compile_bc_value_x64(ch, 0).expect("certified JIT");
+        let mut uncertified = ch.clone();
+        uncertified.proof_flags = 0;
+        let guarded_jit = compile_bc_value_x64(&uncertified, 0).expect("guarded JIT");
+
+        eprintln!("[proof-carrying JIT] certified={} B vs guarded={} B (saved {} B / {:.1}%)", certified_jit.code_bytes, guarded_jit.code_bytes, guarded_jit.code_bytes - certified_jit.code_bytes, 100.0 * (guarded_jit.code_bytes - certified_jit.code_bytes) as f64 / guarded_jit.code_bytes as f64);
+        assert!(
+            certified_jit.code_bytes < guarded_jit.code_bytes,
+            "proof-carrying JIT ({} B) must emit smaller, guardless x86-64 code than guarded JIT ({} B)",
+            certified_jit.code_bytes,
+            guarded_jit.code_bytes
+        );
+
+        for (x, y) in [(0i64, 0i64), (12345, 99), (-500, 1024), (999999, 777)] {
+            let args = [
+                crate::value::Value::int(x).raw_bits() as i64,
+                crate::value::Value::int(y).raw_bits() as i64,
+            ];
+            let (mut st1, mut st2) = (0u64, 0u64);
+            let epoch = 0u64;
+            let r_cert = (certified_jit.fn_ptr)(args.as_ptr(), &mut st1, &epoch);
+            let r_guard = (guarded_jit.fn_ptr)(args.as_ptr(), &mut st2, &epoch);
+            assert_eq!(st1, 0);
+            assert_eq!(st2, 0);
+            assert_eq!(r_cert, r_guard, "mismatch at ({}, {})", x, y);
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn jit_compiles_linear_buf_ops_in_value_mode_with_deopt_guards() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(false);
+        let core_p = std::path::Path::new("priv/boot/core.bl");
+        let core_p = if core_p.exists() { core_p } else { std::path::Path::new("../priv/boot/core.bl") };
+        rt.boot_standard_env(core_p).expect("boot");
+        rt.eval_source(br#"
+            (ns jit.buf.test)
+            (defn fill-buf! [b n]
+              (loop [i 0]
+                (if (>= i n)
+                  b
+                  (do
+                    (ec.buf/push! b "k")
+                    (ec.buf/push! b i)
+                    (ec.buf/push-u8! b 44)
+                    (recur (inc i))))))
+        "#).expect("def fill-buf!");
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("jit.buf.test").unwrap().get(&crate::value::intern_atom("fill-buf!")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                crate::value::HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = crate::ec_vm::compile_user_fn(&mut rt, &uf).expect("compile fill-buf!");
+        let jit = compile_bc_value_x64(&bc.arities[0], 0).expect("fill-buf! must compile to Tier-1 Value JIT");
+        assert!(jit.is_value_mode);
+        let mut scratch = [0u8; 5];
+        for _ in 0..75 {
+            let r = rt.eval_source(br#"(let [b (ec.buf/new 64)] (jit.buf.test/fill-buf! b 4) (ec.buf/freeze b))"#).expect("run");
+            assert_eq!(r.as_str(&mut scratch).unwrap(), "k0,k1,k2,k3,");
+        }
+        let err = rt.eval_source(br#"(let [b (ec.buf/new 8)] (ec.buf/freeze b) (jit.buf.test/fill-buf! b 1))"#);
+        assert!(err.is_err(), "pushing to frozen buffer must deopt and error");
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn jit_compiles_bitwise_quot_rem_in_both_i48_and_value_modes_with_deopt_guards() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl"))
+            .expect("boot_standard_env");
+        let src = br#"
+            (ns jit.bitops.demo)
+            (defn bit-hash [x y]
+              (let [a (bit-and x 65535)
+                    b (bit-or (bit-shift-left (bit-and y 255) 4) 5)
+                    c (bit-xor a b)
+                    d (bit-shift-right c 2)
+                    q (quot d 7)
+                    r (rem d 7)]
+                (+ (* q 10) r)))
+            (defn mode-kind [m]
+              (let [mode (:mode m 0)
+                    fmt (bit-and mode 61440)]
+                (cond
+                  (= fmt 32768) (if (not= 0 (bit-and mode 73)) :exec :reg)
+                  (= fmt 16384) :dir
+                  (= fmt 40960) :symlink
+                  :else :other)))
+            (defn div-safe [a b] (+ (quot a b) (rem a b)))
+            (defn shl-test [a s] (bit-shift-left a s))
+            (defn run-hash [n x y]
+              (loop [i 0 acc 0]
+                (if (>= i n) acc (recur (inc i) (+ acc (bit-hash (+ x i) y))))))
+            (defn run-kind [n m]
+              (loop [i 0 acc 0]
+                (if (>= i n) acc (recur (inc i) (+ acc (if (= (mode-kind m) :exec) 1 0))))))
+            (defn run-div [n a b]
+              (loop [i 0 acc 0]
+                (if (>= i n) acc (recur (inc i) (+ acc (div-safe a b))))))
+            (defn run-shl [n a s]
+              (loop [i 0 acc 0]
+                (if (>= i n) acc (recur (inc i) (+ acc (shl-test a s))))))
+        "#;
+        rt.eval_source(src).expect("eval source");
+
+        let get_fid = |rt: &crate::macro_eval::EvalRuntime, nm: &str| -> usize {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("jit.bitops.demo").unwrap().get(&crate::value::intern_atom(nm)).unwrap();
+            match &v.as_heap().unwrap().payload {
+                crate::value::HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+
+        // 1. Verify bit-hash compiles in raw i64 arity mode AND Value mode
+        let uf_hash = rt.get_user_fn_cached(get_fid(&rt, "bit-hash"));
+        let bc_hash = crate::ec_vm::compile_user_fn(&mut rt, &uf_hash).expect("compile bit-hash");
+        assert!(compile_bc_arity_x64(&bc_hash.arities[0], 0).is_some(), "bit-hash must JIT in i64 mode");
+        assert!(compile_bc_value_x64(&bc_hash.arities[0], 0).is_some(), "bit-hash must JIT in Value mode");
+
+        // 2. Verify mode-kind compiles in Value mode (uses GetKw + BitAnd + keyword constants)
+        let uf_kind = rt.get_user_fn_cached(get_fid(&rt, "mode-kind"));
+        let bc_kind = crate::ec_vm::compile_user_fn(&mut rt, &uf_kind).expect("compile mode-kind");
+        let jit_kind = compile_bc_value_x64(&bc_kind.arities[0], 0).expect("mode-kind must JIT in Value mode");
+        assert!(jit_kind.is_value_mode);
+
+        // 3. Exercise live auto-tier JIT (crossing 60-call threshold) and compare vs exact Rust reference
+        let calls_before = AUTO_TIER_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        let res_hash = rt.eval_source(b"(jit.bitops.demo/run-hash 80 -50 13)").expect("run-hash");
+        let mut expected_hash: i64 = 0;
+        for i in 0..80i64 {
+            let x = -50 + i;
+            let a = x & 65535;
+            let b = ((13 & 255) << 4) | 5;
+            let c = a ^ b;
+            let d = c >> 2;
+            expected_hash += (d / 7) * 10 + (d % 7);
+        }
+        assert_eq!(res_hash.as_int(), Some(expected_hash));
+
+        let res_kind = rt.eval_source(b"(jit.bitops.demo/run-kind 80 {:mode 33261})").expect("run-kind");
+        assert_eq!(res_kind.as_int(), Some(80));
+        assert_eq!(
+            rt.eval_source(b"(jit.bitops.demo/mode-kind {:mode 16877})").unwrap(),
+            crate::value::Value::keyword("dir")
+        );
+        assert_eq!(
+            rt.eval_source(b"(jit.bitops.demo/mode-kind {:mode 33188})").unwrap(),
+            crate::value::Value::keyword("reg")
+        );
+
+        // Negative quot/rem verification under live JIT
+        let res_div = rt.eval_source(b"(jit.bitops.demo/run-div 80 -17 5)").expect("run-div");
+        // (-17 / 5) + (-17 % 5) = -3 + (-2) = -5; 80 * -5 = -400
+        assert_eq!(res_div.as_int(), Some(-400));
+
+        let calls_after = AUTO_TIER_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(calls_after > calls_before, "expected live JIT calls to increment");
+
+        // Division by zero after tiering must cleanly deopt and return Err (never SIGFPE!)
+        assert!(rt.eval_source(b"(jit.bitops.demo/div-safe 17 0)").is_err());
+
+        // Large shift exceeding i48 must stay exact (never silently truncate!)
+        let res_shl = rt.eval_source(b"(jit.bitops.demo/run-shl 80 1 50)").expect("run-shl");
+        assert_eq!(res_shl.as_int(), Some(80 * (1i64 << 50)));
+    }
 }
 
 // ============================================================================
@@ -2753,7 +3008,10 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                     return None;
                 }
             }
-            Op::Add(d, a, b) | Op::Sub(d, a, b) | Op::Mul(d, a, b) | Op::Max(d, a, b) | Op::Min(d, a, b) => {
+            Op::Add(d, a, b) | Op::Sub(d, a, b) | Op::Mul(d, a, b)
+            | Op::BitAnd(d, a, b) | Op::BitOr(d, a, b) | Op::BitXor(d, a, b)
+            | Op::BitShl(d, a, b) | Op::BitShr(d, a, b) | Op::Quot(d, a, b) | Op::Rem(d, a, b)
+            | Op::Max(d, a, b) | Op::Min(d, a, b) => {
                 if st[a as usize] != 1 || st[b as usize] != 1 {
                     return None;
                 }
@@ -2939,6 +3197,49 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 b.code.extend_from_slice(&[0x0F, 0x80]);             // jo rel32
                 deopt_patches.push(b.code.len());
                 b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::BitAnd(dst, lhs, rhs) | Op::BitOr(dst, lhs, rhs) | Op::BitXor(dst, lhs, rhs) => {
+                emit_load_reg(&mut b.code, lhs, 0);
+                emit_load_reg(&mut b.code, rhs, 1);
+                let opc = match op {
+                    Op::BitAnd(..) => 0x21, // and rax, rcx
+                    Op::BitOr(..) => 0x09,  // or  rax, rcx
+                    Op::BitXor(..) => 0x31, // xor rax, rcx
+                    _ => unreachable!(),
+                };
+                b.code.extend_from_slice(&[0x48, opc, 0xC8]);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::BitShl(dst, lhs, rhs) | Op::BitShr(dst, lhs, rhs) => {
+                emit_load_reg(&mut b.code, lhs, 0);
+                emit_load_reg(&mut b.code, rhs, 1);
+                let modrm = if matches!(op, Op::BitShl(..)) { 0xE0 } else { 0xF8 }; // shl / sar rax, cl
+                b.code.extend_from_slice(&[0x48, 0xD3, modrm]);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Quot(dst, lhs, rhs) | Op::Rem(dst, lhs, rhs) => {
+                emit_load_reg(&mut b.code, lhs, 0);
+                emit_load_reg(&mut b.code, rhs, 1);
+                // Guard rcx == 0 -> deopt
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+                b.code.extend_from_slice(&[0x0F, 0x84]);       // je rel32
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                // Guard rax == i64::MIN && rcx == -1 -> deopt (prevents #DE)
+                b.code.extend_from_slice(&[0x48, 0x83, 0xF9, 0xFF]); // cmp rcx, -1
+                b.code.extend_from_slice(&[0x75, 0x13]);             // jne +19 (skip i64::MIN check)
+                b.code.extend_from_slice(&[0x48, 0xBA]);             // movabs rdx, i64::MIN (10 bytes)
+                b.code.extend_from_slice(&(i64::MIN as u64).to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x39, 0xD0]);       // cmp rax, rdx (3 bytes)
+                b.code.extend_from_slice(&[0x0F, 0x84]);             // je deopt (6 bytes)
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x99]);             // cqo
+                b.code.extend_from_slice(&[0x48, 0xF7, 0xF9]);       // idiv rcx
+                if matches!(op, Op::Rem(..)) {
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xD0]);   // mov rax, rdx
+                }
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Max(dst, lhs, rhs) | Op::Min(dst, lhs, rhs) => {
@@ -3361,6 +3662,50 @@ extern "C" fn ec_jit_str_len_borrowed(bits: u64) -> u64 {
     VJIT_TAG_INT | ((cnt as u64) & VJIT_PAYLOAD_MASK)
 }
 
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_buf_new_borrowed(cap_bits: u64) -> u64 {
+    let cv = unsafe { crate::value::Value::from_raw_bits_borrowed(cap_bits) };
+    let cap = match cv.as_int() {
+        Some(n) if n >= 0 => (n as usize).min(16 * 1024 * 1024),
+        _ => return 0,
+    };
+    let id = crate::host_ec::tl_buf_new(cap);
+    VJIT_TAG_INT | ((id as u64) & VJIT_PAYLOAD_MASK)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_buf_push_borrowed(buf_bits: u64, val_bits: u64) -> u64 {
+    let bv = unsafe { crate::value::Value::from_raw_bits_borrowed(buf_bits) };
+    let id = match bv.as_int() {
+        Some(n) => n,
+        None => return 0,
+    };
+    let vv = unsafe { crate::value::Value::from_raw_bits_borrowed(val_bits) };
+    match crate::host_ec::tl_buf_push(id, &vv) {
+        Ok(()) => buf_bits,
+        Err(_) => 0,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_buf_push_u8_borrowed(buf_bits: u64, byte_bits: u64) -> u64 {
+    let bv = unsafe { crate::value::Value::from_raw_bits_borrowed(buf_bits) };
+    let id = match bv.as_int() {
+        Some(n) => n,
+        None => return 0,
+    };
+    let iv = unsafe { crate::value::Value::from_raw_bits_borrowed(byte_bits) };
+    let byte = match iv.as_int() {
+        Some(n) => (n & 0xFF) as u8,
+        None => return 0,
+    };
+    match crate::host_ec::tl_buf_push_u8(id, byte) {
+        Ok(()) => buf_bits,
+        Err(_) => 0,
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_str_starts_with_borrowed(s_bits: u64, p_bits: u64) -> u64 {
     let sv = unsafe { crate::value::Value::from_raw_bits_borrowed(s_bits) };
@@ -3434,9 +3779,13 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             | Op::IsNil(..) | Op::IsSome(..) | Op::IsKeyword(..) | Op::IsVec(..) | Op::IsMap(..)
             | Op::IsInt(..) | Op::IsString(..) | Op::IsSymbol(..) | Op::IsEmpty(..) | Op::ToBool(..)
             | Op::StrLen(..) | Op::StrStartsWith(..)
+            | Op::BufNew(..) | Op::BufPush(..) | Op::BufPushU8(..)
             | Op::Identical(..) | Op::Eq(..) | Op::Neq(..) | Op::Not(..)
             | Op::Lt(..) | Op::Le(..) | Op::Gt(..) | Op::Ge(..)
-            | Op::Add(..) | Op::Sub(..) | Op::Mul(..) | Op::Max(..) | Op::Min(..)
+            | Op::Add(..) | Op::Sub(..) | Op::Mul(..)
+            | Op::BitAnd(..) | Op::BitOr(..) | Op::BitXor(..)
+            | Op::BitShl(..) | Op::BitShr(..) | Op::Quot(..) | Op::Rem(..)
+            | Op::Max(..) | Op::Min(..)
             | Op::Inc(..) | Op::Dec(..) | Op::IsPos(..)
             | Op::Jump(..) | Op::JumpIfFalse(..) | Op::JumpIfTrue(..)
             | Op::Return(..) => {}
@@ -3445,6 +3794,8 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     }
 
     let t0 = Instant::now();
+    let proof_no_div_zero = (chunk.proof_flags & crate::ec_vm::PROOF_NO_DIV_ZERO) != 0;
+    let proof_no_overflow_i48 = (chunk.proof_flags & crate::ec_vm::PROOF_NO_OVERFLOW_I48) != 0;
     let heap_layout = crate::frontiers::probe_heap_layout();
     let mut ic_slots: Vec<Box<GetKwIcSlot>> = Vec::new();
     let nregs = (chunk.num_regs as usize).max(chunk.arity as usize).max(1);
@@ -3464,15 +3815,18 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             | Op::IsNil(d, s) | Op::IsSome(d, s) | Op::IsKeyword(d, s)
             | Op::IsVec(d, s) | Op::IsMap(d, s) | Op::IsInt(d, s)
             | Op::IsString(d, s) | Op::IsSymbol(d, s) | Op::IsEmpty(d, s) | Op::ToBool(d, s)
-            | Op::StrLen(d, s)
+            | Op::StrLen(d, s) | Op::BufNew(d, s)
             | Op::Not(d, s) | Op::Inc(d, s) | Op::Dec(d, s) | Op::IsPos(d, s) => {
                 bump(d); bump(s);
             }
             Op::Nth(d, a, c) | Op::Identical(d, a, c) | Op::Eq(d, a, c) | Op::Neq(d, a, c)
             | Op::Lt(d, a, c) | Op::Le(d, a, c) | Op::Gt(d, a, c) | Op::Ge(d, a, c)
             | Op::Add(d, a, c) | Op::Sub(d, a, c) | Op::Mul(d, a, c)
+            | Op::BitAnd(d, a, c) | Op::BitOr(d, a, c) | Op::BitXor(d, a, c)
+            | Op::BitShl(d, a, c) | Op::BitShr(d, a, c) | Op::Quot(d, a, c) | Op::Rem(d, a, c)
             | Op::Max(d, a, c) | Op::Min(d, a, c)
             | Op::MapGet(d, a, c) | Op::Contains(d, a, c) | Op::StrStartsWith(d, a, c)
+            | Op::BufPush(d, a, c) | Op::BufPushU8(d, a, c)
             | Op::GetKwDefault(d, a, _, c) => {
                 bump(d); bump(a); bump(c);
             }
@@ -3900,6 +4254,35 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 emit_call_abs(&mut b.code, ec_jit_str_starts_with_borrowed as *const () as usize);
                 emit_store_rax(&mut b.code, dst);
             }
+            Op::BufNew(dst, cap_r) => {
+                emit_load(&mut b.code, cap_r, 7);
+                emit_call_abs(&mut b.code, ec_jit_buf_new_borrowed as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
+                b.code.extend_from_slice(&[0x0F, 0x84]);       // je deopt
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::BufPush(dst, br, vr) => {
+                emit_load(&mut b.code, br, 7);
+                emit_load(&mut b.code, vr, 6);
+                emit_call_abs(&mut b.code, ec_jit_buf_push_borrowed as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
+                b.code.extend_from_slice(&[0x0F, 0x84]);       // je deopt
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::BufPushU8(dst, br, byte_r) => {
+                emit_load(&mut b.code, br, 7);
+                emit_load(&mut b.code, byte_r, 6);
+                emit_call_abs(&mut b.code, ec_jit_buf_push_u8_borrowed as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
+                b.code.extend_from_slice(&[0x0F, 0x84]);       // je deopt
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
             Op::IsNil(dst, sr) => {
                 emit_load(&mut b.code, sr, 0);
                 b.code.extend_from_slice(&[0x48, 0xB9]);               // movabs rcx, VJIT_NIL
@@ -3988,11 +4371,13 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 } else {
                     b.code.extend_from_slice(&[0x48, 0x83, 0xE8, 0x01]);
                 }
-                b.code.extend_from_slice(&[0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
-                b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
-                b.code.extend_from_slice(&[0x0F, 0x85]);
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
+                    b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Add(dst, a, c) | Op::Sub(dst, a, c) => {
@@ -4015,9 +4400,11 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 } else {
                     b.code.extend_from_slice(&[0x48, 0x29, 0xC8]); // sub rax, rcx
                 }
-                b.code.extend_from_slice(&[0x0F, 0x80]); // jo deopt (hardware 48-bit signed overflow!)
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x0F, 0x80]); // jo deopt (hardware 48-bit signed overflow!)
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 16]); // shr rax, 16 (logical)
                 b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]);     // or rax, r11 (VJIT_TAG_INT)
                 emit_store_rax(&mut b.code, dst);
@@ -4028,10 +4415,76 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
                 emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
                 b.code.extend_from_slice(&[0x48, 0x0F, 0xAF, 0xC1]); // imul rax, rcx
-                b.code.extend_from_slice(&[0x0F, 0x80]);             // jo deopt
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x4C, 0x21, 0xD0]); // and rax, r10
+                    b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]); // or  rax, r11
+                } else {
+                    b.code.extend_from_slice(&[0x0F, 0x80]); // jo deopt
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    emit_box_i48_rax(&mut b.code, &mut deopt_patches);
+                }
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::BitAnd(dst, a, c) | Op::BitOr(dst, a, c) | Op::BitXor(dst, a, c) => {
+                emit_load(&mut b.code, a, 0);
+                emit_load(&mut b.code, c, 1);
+                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
+                let opc = match op {
+                    Op::BitAnd(..) => 0x21, // and rax, rcx
+                    Op::BitOr(..) => 0x09,  // or  rax, rcx
+                    Op::BitXor(..) => 0x31, // xor rax, rcx
+                    _ => unreachable!(),
+                };
+                b.code.extend_from_slice(&[0x48, opc, 0xC8]);
+                // Bitwise op on two sign-extended i48 values always fits in signed i48
+                b.code.extend_from_slice(&[0x4C, 0x21, 0xD0]); // and rax, r10
+                b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]); // or  rax, r11
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::BitShl(dst, a, c) => {
+                emit_load(&mut b.code, a, 0);
+                emit_load(&mut b.code, c, 1);
+                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x48, 0xD3, 0xE0]); // shl rax, cl
                 emit_box_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::BitShr(dst, a, c) => {
+                emit_load(&mut b.code, a, 0);
+                emit_load(&mut b.code, c, 1);
+                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
+                b.code.extend_from_slice(&[0x48, 0xD3, 0xF8]); // sar rax, cl
+                b.code.extend_from_slice(&[0x4C, 0x21, 0xD0]); // and rax, r10
+                b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]); // or  rax, r11
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Quot(dst, a, c) | Op::Rem(dst, a, c) => {
+                emit_load(&mut b.code, a, 0);
+                emit_load(&mut b.code, c, 1);
+                emit_unbox_i48_rax(&mut b.code, &mut deopt_patches);
+                emit_unbox_i48_rcx(&mut b.code, &mut deopt_patches);
+                if !proof_no_div_zero {
+                    b.code.extend_from_slice(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+                    b.code.extend_from_slice(&[0x0F, 0x84]);       // je deopt
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
+                b.code.extend_from_slice(&[0x48, 0x99]);       // cqo
+                b.code.extend_from_slice(&[0x48, 0xF7, 0xF9]); // idiv rcx
+                if matches!(op, Op::Rem(..)) {
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xD0]); // mov rax, rdx
+                    b.code.extend_from_slice(&[0x4C, 0x21, 0xD0]); // and rax, r10
+                    b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]); // or  rax, r11
+                } else if proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x4C, 0x21, 0xD0]); // and rax, r10
+                    b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]); // or  rax, r11
+                } else {
+                    emit_box_i48_rax(&mut b.code, &mut deopt_patches);
+                }
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Max(dst, a, c) | Op::Min(dst, a, c) => {

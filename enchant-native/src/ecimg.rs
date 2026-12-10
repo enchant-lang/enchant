@@ -16,7 +16,7 @@
 //!   5. Emit compact LEB128 binary `ECIMG002` for sub-15ms Wasmi cold boot!
 
 use crate::macro_eval::{EnvFrame, EvalRuntime, FnClause, SharedWorld, UserFn};
-use crate::numeric::{BigInt, Decimal};
+use crate::numeric::{BigInt, Decimal, Ratio};
 use crate::value::{preload_atoms_remapped, register_shape, AtomId, ShapeId, Value};
 use crate::ec_vm::{ArityChunk, BytecodeFn, Op};
 use std::collections::{HashMap, HashSet};
@@ -55,6 +55,7 @@ const TAG_BOXED_CLOSURE: u8 = 22;
 const TAG_LAZY_THUNK: u8 = 23;
 const TAG_LAZY_REALIZED: u8 = 24;
 const TAG_REGEX: u8 = 25;
+const TAG_RATIO: u8 = 26;
 
 #[derive(Clone, Debug)]
 pub struct ImageOptions {
@@ -407,6 +408,10 @@ impl<'a> Shaker<'a> {
                     | Op::BitShr(..)
                     | Op::Quot(..)
                     | Op::Rem(..)
+                    | Op::BufNew(..)
+                    | Op::BufPush(..)
+                    | Op::BufPushU8(..)
+                    | Op::BufFreeze(..)
                     | Op::Lt(..)
                     | Op::Le(..)
                     | Op::Gt(..)
@@ -974,6 +979,10 @@ impl Writer {
                     self.u8(TAG_BIGINT);
                     self.str(&b.to_string());
                 }
+                HeapPayload::Ratio(r) => {
+                    self.u8(TAG_RATIO);
+                    self.str(&r.to_string());
+                }
                 HeapPayload::Decimal(d) => {
                     self.u8(TAG_DECIMAL);
                     self.str(&d.to_string());
@@ -1184,6 +1193,10 @@ impl Writer {
                 Op::BitShr(a, b, c) => { self.u8(83); self.varu16(a); self.varu16(b); self.varu16(c); }
                 Op::Quot(a, b, c) => { self.u8(84); self.varu16(a); self.varu16(b); self.varu16(c); }
                 Op::Rem(a, b, c) => { self.u8(85); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::BufNew(a, b) => { self.u8(86); self.varu16(a); self.varu16(b); }
+                Op::BufPush(a, b, c) => { self.u8(87); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::BufPushU8(a, b, c) => { self.u8(88); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::BufFreeze(a, b) => { self.u8(89); self.varu16(a); self.varu16(b); }
             }
             }
         }
@@ -2009,6 +2022,10 @@ impl<'a> ImgReader<'a> {
                 let s = self.str_slice()?;
                 Value::bigint(BigInt::parse_decimal(s)?)
             }
+            TAG_RATIO => {
+                let s = self.str_slice()?;
+                Value::ratio(Ratio::parse(s)?)
+            }
             TAG_DECIMAL => {
                 let s = self.str_slice()?;
                 Value::decimal(Decimal::parse(s)?)
@@ -2203,10 +2220,15 @@ impl<'a> ImgReader<'a> {
                 83 => Op::BitShr(self.varu16()?, self.varu16()?, self.varu16()?),
                 84 => Op::Quot(self.varu16()?, self.varu16()?, self.varu16()?),
                 85 => Op::Rem(self.varu16()?, self.varu16()?, self.varu16()?),
+                86 => Op::BufNew(self.varu16()?, self.varu16()?),
+                87 => Op::BufPush(self.varu16()?, self.varu16()?, self.varu16()?),
+                88 => Op::BufPushU8(self.varu16()?, self.varu16()?, self.varu16()?),
+                89 => Op::BufFreeze(self.varu16()?, self.varu16()?),
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);
             }
+            let proof_flags = crate::ec_vm::compute_arity_proof_flags(&consts, &code);
             arities.push(ArityChunk {
                 arity,
                 is_variadic,
@@ -2214,6 +2236,7 @@ impl<'a> ImgReader<'a> {
                 consts,
                 code,
                 jit_slot: Arc::new(crate::ec_vm::AutoTierSlot::new()),
+                proof_flags,
             });
         }
         Ok(BytecodeFn { arities })

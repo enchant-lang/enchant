@@ -60,6 +60,76 @@ impl Interval {
     }
 }
 
+
+fn count_buf_slot_ops(
+    arena: &AnfArena,
+    node: NodeId,
+    slot: u16,
+    freezes: &mut usize,
+    use_after_freeze: &mut usize,
+) {
+    match arena.node(node) {
+        AnfNode::Remote { mod_sym, fun_sym, args_start, args_len } => {
+            let mname = arena.sym_str(mod_sym);
+            let fname = arena.sym_str(fun_sym);
+            let args = arena.child_slice(args_start, args_len);
+            let is_this_buf = args
+                .first()
+                .map(|&a| matches!(arena.node(a), AnfNode::Var { slot: s, .. } if s == slot))
+                .unwrap_or(false);
+            if mname == "ec.buf" && is_this_buf {
+                if matches!(fname, "freeze" | "freeze-bytes") {
+                    if *freezes > 0 {
+                        *use_after_freeze += 1;
+                    }
+                    *freezes += 1;
+                } else if matches!(fname, "push!" | "push-u8!" | "len") && *freezes > 0 {
+                    *use_after_freeze += 1;
+                }
+            }
+            for &a in args {
+                count_buf_slot_ops(arena, a, slot, freezes, use_after_freeze);
+            }
+        }
+        AnfNode::Let { init, body, .. } => {
+            count_buf_slot_ops(arena, init, slot, freezes, use_after_freeze);
+            count_buf_slot_ops(arena, body, slot, freezes, use_after_freeze);
+        }
+        AnfNode::Do { stmts_start, stmts_len } => {
+            for &st in arena.child_slice(stmts_start, stmts_len) {
+                count_buf_slot_ops(arena, st, slot, freezes, use_after_freeze);
+            }
+        }
+        AnfNode::If { test, then_br, else_br } => {
+            count_buf_slot_ops(arena, test, slot, freezes, use_after_freeze);
+            let mut f_then = *freezes;
+            let mut u_then = *use_after_freeze;
+            count_buf_slot_ops(arena, then_br, slot, &mut f_then, &mut u_then);
+            let mut f_else = *freezes;
+            let mut u_else = *use_after_freeze;
+            count_buf_slot_ops(arena, else_br, slot, &mut f_else, &mut u_else);
+            *freezes = f_then.max(f_else);
+            *use_after_freeze = u_then.max(u_else);
+        }
+        AnfNode::Call { callee, args_start, args_len } => {
+            count_buf_slot_ops(arena, callee, slot, freezes, use_after_freeze);
+            for &a in arena.child_slice(args_start, args_len) {
+                count_buf_slot_ops(arena, a, slot, freezes, use_after_freeze);
+            }
+        }
+        AnfNode::Loop { binds_start, binds_len, body } => {
+            for b in arena.loop_bind_slice(binds_start, binds_len) {
+                count_buf_slot_ops(arena, b.init, slot, freezes, use_after_freeze);
+            }
+            count_buf_slot_ops(arena, body, slot, freezes, use_after_freeze);
+        }
+        AnfNode::Fn(fn_idx) => {
+            count_buf_slot_ops(arena, arena.fns[fn_idx as usize].body, slot, freezes, use_after_freeze);
+        }
+        _ => {}
+    }
+}
+
 fn scan_anf_guarantees(
     arena: &AnfArena,
     node: NodeId,
@@ -87,6 +157,21 @@ fn scan_anf_guarantees(
                             fn_name: fn_name.to_string(),
                             message: format!(
                                 "`{}` called on non-literal value; untrusted dynamic input can grow atom table unboundedly (keep dynamic keys as strings or validate against an allowlist)",
+                                cname
+                            ),
+                        });
+                    }
+                }
+                // Rule 1a2: Static Totality — IEEE-754 NaN equality/comparison (always false under Clojure/IEEE-754)
+                if matches!(cname, "=" | "==" | "<" | "<=" | ">" | ">=") && args.len() >= 2 {
+                    let has_nan = args.iter().any(|&a| matches!(arena.node(a), AnfNode::Lit(LitVal::Float(f)) if f.is_nan()));
+                    if has_nan {
+                        findings.push(VerifyFinding {
+                            severity: "WARN",
+                            rule: "TOTALITY_NAN_EQUALITY",
+                            fn_name: fn_name.to_string(),
+                            message: format!(
+                                "`{}` with literal `##NaN` is always false under IEEE-754 semantics; use `(NaN? x)` instead",
                                 cname
                             ),
                         });
@@ -189,7 +274,30 @@ fn scan_anf_guarantees(
                 scan_anf_guarantees(arena, a, fn_name, has_swap, has_append, has_eviction_or_bound, findings);
             }
         }
-        AnfNode::Let { init, body, .. } => {
+        AnfNode::Let { slot, init, body, .. } => {
+            // Static QTT linearity check for `ec.buf/new` linear ByteBuf handles
+            if let AnfNode::Remote { mod_sym, fun_sym, .. } = arena.node(init) {
+                if arena.sym_str(mod_sym) == "ec.buf" && arena.sym_str(fun_sym) == "new" {
+                    let mut freezes = 0usize;
+                    let mut uaf = 0usize;
+                    count_buf_slot_ops(arena, body, slot, &mut freezes, &mut uaf);
+                    if uaf > 0 || freezes > 1 {
+                        findings.push(VerifyFinding {
+                            severity: "WARN",
+                            rule: "TOTALITY_LINEAR_BUF_USE_AFTER_FREEZE",
+                            fn_name: fn_name.to_string(),
+                            message: "linear `ec.buf` handle frozen more than once or mutated after `ec.buf/freeze`".into(),
+                        });
+                    } else if freezes == 0 && !slot_escapes(arena, body, slot) {
+                        findings.push(VerifyFinding {
+                            severity: "WARN",
+                            rule: "TOTALITY_LINEAR_BUF_LEAK",
+                            fn_name: fn_name.to_string(),
+                            message: "linear `ec.buf/new` handle is never frozen and does not escape (leaks thread-local slot)".into(),
+                        });
+                    }
+                }
+            }
             scan_anf_guarantees(arena, init, fn_name, has_swap, has_append, has_eviction_or_bound, findings);
             scan_anf_guarantees(arena, body, fn_name, has_swap, has_append, has_eviction_or_bound, findings);
         }
@@ -237,6 +345,18 @@ fn scan_anf_guarantees(
             }
         }
         AnfNode::Arith { op, lhs, rhs } => {
+            if matches!(op, crate::anf::ArithOp::Eq | crate::anf::ArithOp::Lt | crate::anf::ArithOp::Le | crate::anf::ArithOp::Gt | crate::anf::ArithOp::Ge) {
+                let lhs_nan = matches!(arena.node(lhs), AnfNode::Lit(LitVal::Float(f)) if f.is_nan());
+                let rhs_nan = matches!(arena.node(rhs), AnfNode::Lit(LitVal::Float(f)) if f.is_nan());
+                if lhs_nan || rhs_nan {
+                    findings.push(VerifyFinding {
+                        severity: "WARN",
+                        rule: "TOTALITY_NAN_EQUALITY",
+                        fn_name: fn_name.to_string(),
+                        message: "comparison with literal `##NaN` is always false under IEEE-754 semantics; use `(NaN? x)` instead".into(),
+                    });
+                }
+            }
             if matches!(op, crate::anf::ArithOp::Div | crate::anf::ArithOp::Quot | crate::anf::ArithOp::Rem) {
                 let is_zero = match arena.node(rhs) {
                     AnfNode::Lit(LitVal::Int(0)) => true,
@@ -622,5 +742,44 @@ mod totality_verify_tests {
         assert!(rules.contains(&"TOTALITY_DIV_BY_ZERO"), "missing div-by-zero: {:?}", rules);
         assert!(rules.iter().filter(|&&r| r == "TOTALITY_ARITY_MISMATCH").count() >= 2, "missing arity: {:?}", rules);
         assert!(rules.contains(&"TOTALITY_NEGATIVE_INDEX"), "missing neg-index: {:?}", rules);
+    }
+
+    #[test]
+    fn static_totality_catches_nan_equality_and_comparison() {
+        let src = r#"
+            (ns verify.nan.test)
+            (defn bad-nan-eq [x] (= x ##NaN))
+            (defn bad-nan-lt [x] (< x ##NaN))
+            (defn good-nan-check [x] (NaN? x))
+        "#;
+        let rep = verify_src(src);
+        let rules: Vec<(&str, &str)> = rep.findings.iter().map(|f| (f.rule, f.fn_name.as_str())).collect();
+        assert!(rules.contains(&("TOTALITY_NAN_EQUALITY", "bad-nan-eq")), "expected TOTALITY_NAN_EQUALITY on bad-nan-eq, got {:?}", rules);
+        assert!(rules.contains(&("TOTALITY_NAN_EQUALITY", "bad-nan-lt")), "expected TOTALITY_NAN_EQUALITY on bad-nan-lt, got {:?}", rules);
+        assert!(!rules.iter().any(|(_, fn_nm)| *fn_nm == "good-nan-check"), "good-nan-check should have 0 warnings, got {:?}", rules);
+    }
+
+    #[test]
+    fn static_qtt_linear_buf_catches_double_freeze_and_leak() {
+        let rep = verify_src(
+            r#"(ns qtt.buf.demo)
+            (defn double-freeze []
+              (let [b (ec.buf/new 16)]
+                (ec.buf/push! b "hi")
+                (ec.buf/freeze b)
+                (ec.buf/freeze b)))
+            (defn leak-buf []
+              (let [b (ec.buf/new 16)]
+                (ec.buf/push! b "hi")
+                42))
+            (defn clean-buf []
+              (let [b (ec.buf/new 16)]
+                (ec.buf/push! b "ok")
+                (ec.buf/freeze b)))"#,
+        );
+        let rules: Vec<(&str, &str)> = rep.findings.iter().map(|f| (f.fn_name.as_str(), f.rule)).collect();
+        assert!(rules.iter().any(|(_, r)| *r == "TOTALITY_LINEAR_BUF_USE_AFTER_FREEZE"), "missing uaf: {:?}", rules);
+        assert!(rules.iter().any(|(_, r)| *r == "TOTALITY_LINEAR_BUF_LEAK"), "missing leak: {:?}", rules);
+        assert!(!rules.iter().any(|(fn_n, _)| fn_n.ends_with("clean-buf")), "clean-buf should have 0 warnings: {:?}", rules);
     }
 }

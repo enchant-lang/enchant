@@ -393,23 +393,21 @@ impl<'a> Reader<'a> {
     fn select_reader_conditional(&self, list_id: FormId) -> Option<FormId> {
         if let FormKind::List { start: cs, len: cl } = self.arena.forms[list_id.0 as usize] {
             let elems = self.arena.child_slice(cs, cl);
-            let mut enchant: Option<FormId> = None;
-            let mut native: Option<FormId> = None;
+            let mut ec: Option<FormId> = None;
             let mut default: Option<FormId> = None;
             let mut i = 0;
             while i + 1 < elems.len() {
                 if let FormKind::Keyword(kref) = self.arena.forms[elems[i].0 as usize] {
                     let kw = self.arena.slice_str(self.src, kref);
                     match kw {
-                        "enchant" if enchant.is_none() => enchant = Some(elems[i + 1]),
-                        "native" if native.is_none() => native = Some(elems[i + 1]),
+                        "ec" if ec.is_none() => ec = Some(elems[i + 1]),
                         "default" if default.is_none() => default = Some(elems[i + 1]),
                         _ => {}
                     }
                 }
                 i += 2;
             }
-            enchant.or(native).or(default)
+            ec.or(default)
         } else {
             Some(list_id)
         }
@@ -666,7 +664,7 @@ impl<'a> Reader<'a> {
                 }
                 self.skip_ws();
                 let list_id = self.read_required_form("reader conditional")?;
-                // Select :enchant, :native, or :default branch if present
+                // Select :ec or :default branch if present
                 Ok(self.select_reader_conditional(list_id))
             }
             b':' => {
@@ -859,10 +857,15 @@ fn parse_number(tok: &str, start: usize, end: usize) -> Option<FormKind> {
         }));
     }
     if tok.contains('/') {
-        // Ratio like 1/2
+        // Ratio like 1/2, -3/4, or arbitrary-precision integer ratios
         let mut parts = tok.split('/');
         if let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) {
-            if a.parse::<i64>().is_ok() && b.parse::<i64>().is_ok() {
+            let a_digs = a.strip_prefix('-').or_else(|| a.strip_prefix('+')).unwrap_or(a);
+            if !a_digs.is_empty()
+                && a_digs.bytes().all(|c| c.is_ascii_digit())
+                && !b.is_empty()
+                && b.bytes().all(|c| c.is_ascii_digit())
+            {
                 return Some(FormKind::BigNum(SliceRef {
                     start: start as u32,
                     len: (end - start) as u32,

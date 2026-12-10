@@ -14,16 +14,25 @@
         dt (- (now-ms) t0)]
     {:label label :ms dt :result res}))
 
+(defn fill-bytebuf-jit! [b n]
+  (loop [i 0]
+    (if (>= i n)
+      b
+      (do
+        (ec.buf/push! b "item-")
+        (ec.buf/push! b i)
+        (ec.buf/push-u8! b 10)
+        (recur (inc i))))))
+
 (defn bench-bytebuf [n]
+  ;; Warm up fill-bytebuf-jit! into Tier-1 x86-64 Value JIT (60-call threshold)
+  (dotimes [_ 65]
+    (let [wb (ec.buf/new 16)]
+      (fill-bytebuf-jit! wb 1)
+      (ec.buf/freeze wb)))
   (let [b (ec.buf/new (* n 8))]
-    (loop [i 0]
-      (if (>= i n)
-        (count (ec.buf/freeze b))
-        (do
-          (ec.buf/push! b "item-")
-          (ec.buf/push! b (str i))
-          (ec.buf/push-u8! b 10)
-          (recur (inc i)))))))
+    (fill-bytebuf-jit! b n)
+    (count (ec.buf/freeze b))))
 
 (defn bench-str-join [n]
   (let [xs (mapv #(str "item-" %) (range n))]

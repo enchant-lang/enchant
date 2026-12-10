@@ -93,7 +93,9 @@ fn boot_cli_rt() -> Result<EvalRuntime, String> {
         shake: true,
         roots: vec![
             "ec.cli/render-root-help".into(),
+            "ec.cli/print-root-help!".into(),
             "ec.cli/render-command-help".into(),
+            "ec.cli/print-command-help!".into(),
             "ec.cli/render-help-json".into(),
             "ec.cli/render-version".into(),
             "ec.cli/render-man-page".into(),
@@ -225,19 +227,17 @@ pub fn print_version(cli: &str, json_mode: bool) {
 
 pub fn print_root_help(cli: &str) {
     use crate::value::Value;
-    match call_cli_str("ec.cli/render-root-help", &[Value::string(cli)]) {
-        Ok(s) => println!("{}", s),
-        Err(e) => eprintln!("error rendering help: {}", e),
+    if let Err(e) = call_cli_fn("ec.cli/print-root-help!", &[Value::string(cli)]) {
+        eprintln!("error rendering help: {}", e);
     }
 }
 
 pub fn print_command_help(cli: &str, cmd_name: &str) -> Result<(), String> {
     use crate::value::Value;
-    let text = call_cli_result(
-        "ec.cli/render-command-help",
+    let _ = call_cli_result(
+        "ec.cli/print-command-help!",
         &[Value::string(cli), Value::string(cmd_name)],
     )?;
-    println!("{}", text);
     Ok(())
 }
 
