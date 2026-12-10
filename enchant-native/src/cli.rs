@@ -163,6 +163,28 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: &[],
     },
     CommandSpec {
+        name: "repl",
+        group: Group::Run,
+        summary: "Start an interactive Enchant REPL (or `--socket` for TCP/Unix)",
+        description: "Boots an interactive Enchant session with multi-line S-expression balancing, `*1`/`*2`/`*3`/`*e` history vars, and `:help`, `:ns`, `:vars`, `:load`, `:reset`, `:quit` meta-commands. Works standalone with the embedded core prelude. Pass `--socket` to start a socket REPL.",
+        usage: "{cli} repl [OPTIONS]",
+        supports_json: false,
+        options: &[
+            OptionSpec { short: Some("-i"), long: "--init", arg: Some("FILE"), description: "Pre-load an .ec/.ec.org/.bl file into the REPL session" },
+            OptionSpec { short: None, long: "--image", arg: Some("FILE"), description: "Boot the REPL from a pre-built .ecimg snapshot" },
+            OptionSpec { short: Some("-p"), long: "--path", arg: Some("DIR"), description: "Add a module load path (repeatable)" },
+            OptionSpec { short: None, long: "--core", arg: Some("FILE"), description: "Override path to core.bl prelude" },
+            OptionSpec { short: None, long: "--socket", arg: Some("ADDR"), description: "Start a TCP ([host:]port) or Unix socket REPL instead of stdio" },
+        ],
+        subcommands: &[],
+        examples: &[
+            "{cli} repl",
+            "{cli} repl --init app.ec",
+            "{cli} repl --socket 127.0.0.1:1666",
+        ],
+        aliases: &[],
+    },
+    CommandSpec {
         name: "test",
         group: Group::Run,
         summary: "Discover and run *_test.ec / *_test.bl files",
@@ -482,6 +504,53 @@ pub const COMMANDS: &[CommandSpec] = &[
 
     // ── SERVERS & AGENTS ────────────────────────────────────────────────────
     CommandSpec {
+        name: "socket-repl",
+        group: Group::Servers,
+        summary: "Start a TCP or Unix-socket REPL server (plain text, nc/inf-clojure)",
+        description: "Serves a live shared Enchant REPL over TCP (default 127.0.0.1:1666) or a Unix domain socket (`--socket /path/to/repl.sock`). Supports multiple clients, multi-line forms, stdout capture, and `:repl/quit`.",
+        usage: "{cli} socket-repl [OPTIONS] [[HOST:]PORT | SOCKET_PATH]",
+        supports_json: false,
+        options: &[
+            OptionSpec { short: None, long: "--host", arg: Some("HOST"), description: "TCP bind host (default: 127.0.0.1)" },
+            OptionSpec { short: None, long: "--port", arg: Some("PORT"), description: "TCP bind port (default: 1666; 0 for ephemeral)" },
+            OptionSpec { short: None, long: "--socket", arg: Some("PATH"), description: "Bind a Unix domain socket instead of TCP" },
+            OptionSpec { short: Some("-i"), long: "--init", arg: Some("FILE"), description: "Pre-load an .ec/.ec.org/.bl file on startup" },
+            OptionSpec { short: None, long: "--image", arg: Some("FILE"), description: "Boot from a pre-built .ecimg snapshot" },
+            OptionSpec { short: Some("-p"), long: "--path", arg: Some("DIR"), description: "Add a module load path (repeatable)" },
+        ],
+        subcommands: &[],
+        examples: &[
+            "{cli} socket-repl 1666",
+            "{cli} socket-repl --socket /tmp/enchant-repl.sock",
+        ],
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "nrepl-server",
+        group: Group::Servers,
+        summary: "Start a bencode nREPL server over TCP or Unix socket (CIDER/Calva/brepl)",
+        description: "Runs a zero-dependency bencode nREPL server supporting `clone`, `close`, `describe`, `eval`, `load-file`, `ls-sessions`, `completions`/`complete`, `info`/`lookup`, `interrupt`, and `stdin`. Listens on TCP (default 127.0.0.1:1667, writing `.nrepl-port`) or a Unix domain socket (`--socket`).",
+        usage: "{cli} nrepl-server [OPTIONS] [[HOST:]PORT | SOCKET_PATH]",
+        supports_json: false,
+        options: &[
+            OptionSpec { short: None, long: "--host", arg: Some("HOST"), description: "TCP bind host (default: 127.0.0.1)" },
+            OptionSpec { short: None, long: "--port", arg: Some("PORT"), description: "TCP bind port (default: 1667; 0 for ephemeral)" },
+            OptionSpec { short: None, long: "--socket", arg: Some("PATH"), description: "Bind a Unix domain socket (`nrepl+unix://`) instead of TCP" },
+            OptionSpec { short: None, long: "--port-file", arg: Some("FILE"), description: "Write bound TCP port to FILE (default: .nrepl-port)" },
+            OptionSpec { short: None, long: "--no-port-file", arg: None, description: "Do not write a .nrepl-port file" },
+            OptionSpec { short: Some("-i"), long: "--init", arg: Some("FILE"), description: "Pre-load an .ec/.ec.org/.bl file on startup" },
+            OptionSpec { short: None, long: "--image", arg: Some("FILE"), description: "Boot from a pre-built .ecimg snapshot" },
+            OptionSpec { short: Some("-p"), long: "--path", arg: Some("DIR"), description: "Add a module load path (repeatable)" },
+        ],
+        subcommands: &[],
+        examples: &[
+            "{cli} nrepl-server",
+            "{cli} nrepl-server 127.0.0.1:7888",
+            "{cli} nrepl-server --socket /tmp/enchant-nrepl.sock",
+        ],
+        aliases: &["nrepl"],
+    },
+    CommandSpec {
         name: "lsp",
         group: Group::Servers,
         summary: "Run Language Server Protocol (LSP) server over stdio",
@@ -758,9 +827,10 @@ pub fn print_root_help(cli: &str) {
 
     println!("{}QUICK START (works anywhere, no local repo required):{}", st.yellow, st.reset);
     let qs = [
-        (format!("{} eval '(map inc [1 2 3])'", cli), "Evaluate an expression immediately"),
+        (format!("{} repl", cli), "Start an interactive REPL immediately"),
+        (format!("{} eval '(map inc [1 2 3])'", cli), "Evaluate a one-shot expression"),
         (format!("{} run hello.ec", cli), "Run an .ec or literate .ec.org file"),
-        (format!("{} check src/ && {} test", cli, cli), "Syntax-check and run *_test.ec files"),
+        (format!("{} nrepl-server", cli), "Start an nREPL server for CIDER/Calva/brepl"),
         (format!("{} gate --json app.ec", cli), "Run check + lint + verify as JSON"),
         (format!("{} man", cli), "Open the full built-in manual page"),
     ];
@@ -778,7 +848,7 @@ pub fn print_root_help(cli: &str) {
                 String::new()
             };
             println!(
-                "  {}{:<9}{} {}{}",
+                "  {}{:<13}{} {}{}",
                 st.cyan, cmd.name, st.reset, cmd.summary, badge
             );
         }
@@ -1262,7 +1332,11 @@ mod tests {
         assert!(m.contains(".SH ENVIRONMENT"));
         assert!(m.contains(".SH EXIT STATUS"));
         for c in COMMANDS {
-            assert!(m.contains(c.name), "man page missing command {}", c.name);
+            assert!(
+                m.contains(&roff_escape(c.name)),
+                "man page missing command {}",
+                c.name
+            );
         }
     }
 }

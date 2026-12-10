@@ -56,6 +56,7 @@ mod reactive;
 mod runtime;
 mod reader;
 mod realm;
+mod repl;
 mod semantic;
 mod tools;
 mod track3a;
@@ -763,7 +764,7 @@ fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
     PathBuf::from("priv/boot/core.bl")
 }
 
-fn discover_env_bl(start: &Path) -> Option<PathBuf> {
+pub(crate) fn discover_env_bl(start: &Path) -> Option<PathBuf> {
     let mut cur = if start.is_file() {
         start.parent().map(|p| p.to_path_buf())
     } else {
@@ -779,7 +780,7 @@ fn discover_env_bl(start: &Path) -> Option<PathBuf> {
     None
 }
 
-fn apply_env_bl(rt: &mut macro_eval::EvalRuntime, env_bl: &Path) {
+pub(crate) fn apply_env_bl(rt: &mut macro_eval::EvalRuntime, env_bl: &Path) {
     let Ok(bytes) = std::fs::read(env_bl) else { return; };
     let mut ra = reader::ReaderArena::new();
     let Ok(forms) = reader::Reader::read_all(&bytes, &mut ra) else { return; };
@@ -1291,6 +1292,18 @@ fn main() {
                 let resolved_core = discover_core_bl(explicit_core.as_deref());
                 track4::cmd_eval(&expr_parts.join(" "), &resolved_core, img_p.as_deref())
             }
+        }
+        "repl" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            repl::cmd_repl(raw_sub_args, &extra_paths, &core_p)
+        }
+        "socket-repl" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            repl::cmd_socket_repl(raw_sub_args, &extra_paths, &core_p)
+        }
+        "nrepl-server" | "nrepl" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            repl::cmd_nrepl_server(raw_sub_args, &extra_paths, &core_p)
         }
         "test" => {
             let core_p = discover_core_bl(core_override.as_deref());
