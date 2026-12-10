@@ -400,6 +400,13 @@ impl<'a> Shaker<'a> {
                     | Op::Add(..)
                     | Op::Sub(..)
                     | Op::Mul(..)
+                    | Op::BitAnd(..)
+                    | Op::BitOr(..)
+                    | Op::BitXor(..)
+                    | Op::BitShl(..)
+                    | Op::BitShr(..)
+                    | Op::Quot(..)
+                    | Op::Rem(..)
                     | Op::Lt(..)
                     | Op::Le(..)
                     | Op::Gt(..)
@@ -1170,6 +1177,13 @@ impl Writer {
                     self.u8(77); self.varu32(ns); self.varu16(dst); self.varu16(base); self.u8(argc);
                 }
                 Op::MakeVecWithCap(a, b) => { self.u8(78); self.varu16(a); self.varu16(b); }
+                Op::BitAnd(a, b, c) => { self.u8(79); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::BitOr(a, b, c) => { self.u8(80); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::BitXor(a, b, c) => { self.u8(81); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::BitShl(a, b, c) => { self.u8(82); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::BitShr(a, b, c) => { self.u8(83); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Quot(a, b, c) => { self.u8(84); self.varu16(a); self.varu16(b); self.varu16(c); }
+                Op::Rem(a, b, c) => { self.u8(85); self.varu16(a); self.varu16(b); self.varu16(c); }
             }
             }
         }
@@ -2182,6 +2196,13 @@ impl<'a> ImgReader<'a> {
                 76 => Op::Dec(self.varu16()?, self.varu16()?),
                 77 => Op::CallBuiltin(self.atom_id()?.0, self.varu16()?, self.varu16()?, self.u8()?),
                 78 => Op::MakeVecWithCap(self.varu16()?, self.varu16()?),
+                79 => Op::BitAnd(self.varu16()?, self.varu16()?, self.varu16()?),
+                80 => Op::BitOr(self.varu16()?, self.varu16()?, self.varu16()?),
+                81 => Op::BitXor(self.varu16()?, self.varu16()?, self.varu16()?),
+                82 => Op::BitShl(self.varu16()?, self.varu16()?, self.varu16()?),
+                83 => Op::BitShr(self.varu16()?, self.varu16()?, self.varu16()?),
+                84 => Op::Quot(self.varu16()?, self.varu16()?, self.varu16()?),
+                85 => Op::Rem(self.varu16()?, self.varu16()?, self.varu16()?),
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);
