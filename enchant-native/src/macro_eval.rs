@@ -446,14 +446,14 @@ impl EvalRuntime {
             output_log: Vec::new(),
             silent,
             cache_ver: 0,
-            var_cache: HashMap::with_capacity(256),
-            macro_cache: HashMap::with_capacity(256),
+            var_cache: HashMap::with_capacity(32),
+            macro_cache: HashMap::new(),
             proto_syms: HashSet::new(),
             multi_syms: HashSet::new(),
             fn_cache: Vec::new(),
             bc_cache: Vec::new(),
             fn_hot_calls: Vec::new(),
-            vm_regs: Vec::with_capacity(256),
+            vm_regs: Vec::with_capacity(64),
         }
     }
 
@@ -481,14 +481,14 @@ impl EvalRuntime {
             output_log: Vec::new(),
             silent,
             cache_ver: 0,
-            var_cache: HashMap::with_capacity(256),
-            macro_cache: HashMap::with_capacity(256),
+            var_cache: HashMap::with_capacity(32),
+            macro_cache: HashMap::new(),
             proto_syms: HashSet::new(),
             multi_syms: HashSet::new(),
             fn_cache: Vec::new(),
             bc_cache: Vec::new(),
             fn_hot_calls: Vec::new(),
-            vm_regs: Vec::with_capacity(256),
+            vm_regs: Vec::with_capacity(64),
         }
     }
 

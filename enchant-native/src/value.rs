@@ -130,8 +130,8 @@ pub struct AtomTable {
 impl AtomTable {
     fn new() -> Self {
         Self {
-            map: HashMap::with_capacity(4096),
-            names: Vec::with_capacity(4096),
+            map: HashMap::with_capacity(512),
+            names: Vec::with_capacity(512),
         }
     }
 
@@ -279,9 +279,9 @@ static GLOBAL_SHAPES: OnceLock<FastTable<ShapeRegistry>> = OnceLock::new();
 fn shapes() -> &'static RwLock<ShapeRegistry> {
     GLOBAL_SHAPES.get_or_init(|| {
         RwLock::new(ShapeRegistry {
-            by_keys: HashMap::with_capacity(128),
-            descs: Vec::with_capacity(128),
-            transitions: HashMap::with_capacity(256),
+            by_keys: HashMap::with_capacity(32),
+            descs: Vec::with_capacity(32),
+            transitions: HashMap::with_capacity(64),
         })
     })
 }
