@@ -84,7 +84,9 @@
                     "  phase=" (name (:phase d))
                     "  pid1=" (:pid1 d)
                     "  up=" (quot (:uptime-ms d) 1000) "s"
-                    "  tx=#" (:tx d)))
+                    "  tx=#" (:tx d)
+                    (when-let [psi (:psi d)]
+                      (str "  psi(mem=" (:mem psi) "% cpu=" (:cpu psi) "%)"))))
       (println (str C-DIM (pad "SERVICE" 18) (pad "STATUS" 11) (pad "PID" 8)
                     (pad "RAM" 14) (pad "PIDS" 8) (pad "UP" 8) (pad "RESTARTS" 9) "LAST" C-RESET))
       (doseq [[n s] (:services d)]
@@ -225,7 +227,8 @@
       (= op "limit")
       (if-let [n (first rest-args)]
         (let [r (rpc! (parse-limit-args n (rest rest-args)))]
-          (println (if (:ok r) (:msg r) (str "error: " (:error r)))))
+          (println (if (:ok r) (:msg r) (str "error: " (:error r))))
+          (when-not (:ok r) (ec.sys/exit 1)))
         (do (println "usage: ecctl limit NAME [--mem 64M] [--pids 16]") (ec.sys/exit 2)))
       (= op "run")
       (let [opts (parse-run-args rest-args)]
@@ -263,16 +266,29 @@
                         (ec.os/dgram-send (notify-sock) msg))
       (or (= op "reload") (= op "poweroff") (= op "reboot"))
       (let [r (rpc! {:op (keyword op)})]
-        (println (if (:ok r) (:msg r) (str "error: " (:error r)))))
+        (println (if (:ok r) (:msg r) (str "error: " (:error r))))
+        (when-not (:ok r) (ec.sys/exit 1)))
+      (= op "freeze-idle")
+      (let [mins (if-let [m (first rest-args)] (to-int m) 10)
+            r (rpc! {:op :freeze-idle :minutes mins})]
+        (println (if (:ok r) (:msg r) (str "error: " (:error r))))
+        (when-not (:ok r) (ec.sys/exit 1)))
+      (= op "confirm")
+      (if-let [tok (first rest-args)]
+        (let [r (rpc! {:op :confirm :token tok})]
+          (println (if (:ok r) (:msg r) (str "error: " (:error r))))
+          (when-not (:ok r) (ec.sys/exit 1)))
+        (do (println "usage: ecctl confirm TOKEN") (ec.sys/exit 2)))
       (= op "switch")
       (if-let [toplevel (first rest-args)]
-        (let [[out code] (ec.sys/cmd (str toplevel "/activate") [] {:stderr_to_stdout true})]
-          (print out)
-          (if (= 0 code)
-            (println (:msg (rpc! {:op :reload})))
-            (do (println "activation failed:" code) (ec.sys/exit 1))))
-        (do (println "usage: ecctl switch TOPLEVEL") (ec.sys/exit 2)))
+        (let [timeout-s (if (and (= (second rest-args) "--confirm-timeout") (nth rest-args 2 nil))
+                          (to-int (nth rest-args 2))
+                          30)
+              r (rpc! {:op :switch :toplevel toplevel :confirm-timeout-ms (* 1000 timeout-s)})]
+          (println (if (:ok r) (:msg r) (str "error: " (:error r))))
+          (when-not (:ok r) (ec.sys/exit 1)))
+        (do (println "usage: ecctl switch TOPLEVEL [--confirm-timeout 30]") (ec.sys/exit 2)))
       :else
       (do
-        (println "usage: ecctl <status|start|stop|restart|freeze|thaw|limit|run|facts|logs|nix|wm|reload|switch|poweroff|reboot>")
+        (println "usage: ecctl <status|start|stop|restart|freeze|thaw|freeze-idle|limit|run|facts|logs|nix|wm|reload|switch|confirm|poweroff|reboot>")
         (ec.sys/exit 2)))))

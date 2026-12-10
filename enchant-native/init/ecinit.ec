@@ -91,10 +91,24 @@
     (ec.fs/mkdir-p "/sys/fs/cgroup")
     (ec.os/mount "cgroup2" "/sys/fs/cgroup" "cgroup2" 0 "nsdelegate"))
   (when (ec.fs/exists? "/sys/fs/cgroup/cgroup.controllers")
-    (ec.fs/mkdir-p (cg-root))
-    (try (ec.fs/write "/sys/fs/cgroup/cgroup.subtree_control" "+memory +pids +cpu") (catch e nil))
-    (try (ec.fs/write (str (cg-root) "/cgroup.subtree_control") "+memory +pids +cpu") (catch e nil))
-    true))
+    (let [root (cg-root)]
+      ;; In Phase 2 subreaper mode, move ecinit itself into a sibling `supervisor` leaf
+      ;; so cgroup v2's "no internal processes" rule allows enabling +memory +pids +cpu
+      ;; on the delegated parent cgroup AND on `(cg-root)`.
+      (when-not (ec.os/pid1?)
+        (let [idx (str/last-index-of root "/")]
+          (when (and idx (> idx 14))
+            (let [parent (subs root 0 idx)
+                  sup (str parent "/supervisor")]
+              (try
+                (ec.fs/mkdir-p sup)
+                (ec.fs/write (str sup "/cgroup.procs") (str (ec.os/getpid)))
+                (ec.fs/write (str parent "/cgroup.subtree_control") "+memory +pids +cpu")
+                (catch e nil))))))
+      (ec.fs/mkdir-p root)
+      (try (ec.fs/write "/sys/fs/cgroup/cgroup.subtree_control" "+memory +pids +cpu") (catch e nil))
+      (try (ec.fs/write (str root "/cgroup.subtree_control") "+memory +pids +cpu") (catch e nil))
+      true)))
 
 (defn cgroup-of [name]
   (str (cg-root) "/" (str/replace (str name) #"[^A-Za-z0-9_.-]" "_")))
@@ -124,11 +138,30 @@
     (ec.fs/mkdir-p cg)
     (when-let [m (:memory-max spec)]
       (try (ec.fs/write (str cg "/memory.max") (str m)) (catch e nil)))
+    (when-let [mh (:memory-high spec)]
+      (try (ec.fs/write (str cg "/memory.high") (str mh)) (catch e nil)))
+    (when-let [mm (:memory-min spec)]
+      (try (ec.fs/write (str cg "/memory.min") (str mm)) (catch e nil)))
     (when-let [p (:pids-max spec)]
       (try (ec.fs/write (str cg "/pids.max") (str p)) (catch e nil)))
     (when-let [c (:cpu-max spec)]
       (try (ec.fs/write (str cg "/cpu.max") (str c)) (catch e nil)))
+    (when-let [cw (:cpu-weight spec)]
+      (try (ec.fs/write (str cg "/cpu.weight") (str cw)) (catch e nil)))
     cg))
+
+(defn reclaim-cgroup! [name]
+  (let [p (str (cgroup-of name) "/memory.reclaim")]
+    (when (ec.fs/exists? p)
+      (try (ec.fs/write p "128M") true (catch e false)))))
+
+(defn sample-psi []
+  (let [parse (fn [path]
+                (if-let [txt (read-trim path)]
+                  (or (second (re-find #"some avg10=([0-9.]+)" txt)) "0.00")
+                  "0.00"))]
+    {:mem (parse "/proc/pressure/memory")
+     :cpu (parse "/proc/pressure/cpu")}))
 
 (defn cgroup-pids [name]
   (let [p (str (cgroup-of name) "/cgroup.procs")]
@@ -161,8 +194,13 @@
      :oneshot (boolean (g "oneshot" :oneshot false))
      :env (g "env" :env {})
      :memory-max (g "memoryMax" :memory-max nil)
+     :memory-high (g "memoryHigh" :memory-high nil)
+     :memory-min (g "memoryMin" :memory-min nil)
      :pids-max (g "pidsMax" :pids-max nil)
      :cpu-max (g "cpuMax" :cpu-max nil)
+     :cpu-weight (g "cpuWeight" :cpu-weight nil)
+     :credentials (g "credentials" :credentials [])
+     :exec-pre (g "execPre" :exec-pre nil)
      :uid (g "uid" :uid nil)
      :gid (g "gid" :gid nil)
      :cwd (g "cwd" :cwd nil)
@@ -222,6 +260,27 @@
           (update-in [:svc name] assoc :status :in-vm :since (now))
           (record-fact name :svc/status :in-vm))
       (let [cg (when (:cgroups st) (prepare-cgroup! name spec))
+            ;; Native LoadCredential: materialize 0400 secret copies into /run/ecinit/creds/<svc>/
+            creds (:credentials spec [])
+            cred-dir (when (seq creds)
+                       (let [d (str (run-dir) "/creds/" name)]
+                         (try
+                           (ec.fs/mkdir-p d)
+                           (ec.fs/chmod d 493)
+                           (doseq [entry creds]
+                             (let [idx (str/index-of (str entry) ":")]
+                               (when idx
+                                 (let [cname (subs (str entry) 0 idx)
+                                       csrc  (subs (str entry) (inc idx))
+                                       cdst  (str d "/" cname)]
+                                   (when (ec.fs/exists? csrc)
+                                     (ec.fs/write cdst (ec.fs/read csrc))
+                                     (ec.fs/chmod cdst 292))))))
+                           d (catch e nil))))
+            ;; Native ExecStartPre: run pre-start command synchronously before exec
+            _ (when-let [pre (:exec-pre spec)]
+                (when (seq pre)
+                  (try (ec.sys/cmd "/bin/sh" ["-c" (str pre)] {}) (catch e nil))))
             ports (:listen-ports spec [])
             [st sock-fds] (reduce
                            (fn [[acc fds] port]
@@ -238,6 +297,7 @@
                                           "TERM" "xterm-256color"
                                           "NOTIFY_SOCKET" (notify-sock)
                                           "ECINIT_SERVICE" name}
+                                         (when cred-dir {"CREDENTIALS_DIRECTORY" cred-dir})
                                          (:env spec))
                              :clear-env true}
                       cg (assoc :cgroup cg)
@@ -432,6 +492,7 @@
      :uptime-ms (now)
      :tx (:tx st 0)
      :hostname (or (read-trim "/proc/sys/kernel/hostname") "ecinit")
+     :psi (sample-psi)
      :services svcs}))
 
 ;; ── Control plane (AF_UNIX /run/ecinit/ctl.sock) ────────────────────────
@@ -473,12 +534,54 @@
                   {:ok true :msg (str "updated cgroup limits for " n)}])
                [st {:ok false :error (str "unknown service: " n)}])
       :freeze (if (contains? (:svc st) n)
-                (do (when (:cgroups st) (freeze-cgroup! n true))
+                (do (when (:cgroups st)
+                      (freeze-cgroup! n true)
+                      (reclaim-cgroup! n))
                     [(-> st
                          (assoc-in [:svc n :frozen] true)
                          (record-fact n :cgroup/freeze true))
-                     {:ok true :msg (str "frozen " n)}])
+                     {:ok true :msg (str "frozen & reclaimed " n)}])
                 [st {:ok false :error (str "unknown service: " n)}])
+      :freeze-idle
+      (let [idle-ms (* 60000 (or (:minutes req) 10))
+            t (now)
+            cands (keep (fn [[sn sv]]
+                          (when (and (= :running (:status sv))
+                                     (not (:frozen sv))
+                                     (or (str/starts-with? sn "work-agy-terminal-")
+                                         (str/starts-with? sn "run-"))
+                                     (>= (- t (or (:last-active-ms sv) (:since sv) t)) idle-ms))
+                            sn))
+                        (:svc st))
+            st2 (reduce (fn [acc sn]
+                          (when (:cgroups acc)
+                            (freeze-cgroup! sn true)
+                            (reclaim-cgroup! sn))
+                          (-> acc
+                              (assoc-in [:svc sn :frozen] true)
+                              (record-fact sn :cgroup/auto-freeze true)))
+                        st cands)]
+        [st2 {:ok true :frozen (vec cands) :msg (str "frozen " (count cands) " idle transient units")}])
+      :switch
+      (let [target (:toplevel req)
+            prev (try (str/trim (first (ec.sys/cmd "readlink" ["-f" "/run/current-system"] {}))) (catch e nil))
+            tok (str "sw-" (ec.sys/unique-id))
+            timeout-ms (or (:confirm-timeout-ms req) 30000)]
+        (if (and target (ec.fs/exists? (str target "/activate")))
+          (let [[out code] (ec.sys/cmd (str target "/activate") [] {:stderr_to_stdout true})]
+            (if (= 0 code)
+              (let [st2 (-> (reconcile st (load-config))
+                            (assoc :pending-switch {:prev prev :next target :token tok :deadline (+ (now) timeout-ms)})
+                            (record-fact :system :switch/pending {:prev prev :next target :timeout-ms timeout-ms}))]
+                [st2 {:ok true :token tok :deadline-ms timeout-ms :msg (str "switched; confirm within " (quot timeout-ms 1000) "s with: ecctl confirm " tok)}])
+              [st {:ok false :error (str "activate failed (" code "): " out)}]))
+          [st {:ok false :error (str "invalid toplevel: " target)}]))
+      :confirm
+      (let [ps (:pending-switch st)]
+        (if (and ps (= (:token req) (:token ps)))
+          [(-> st (dissoc :pending-switch) (record-fact :system :switch/confirmed (:next ps)))
+           {:ok true :msg "switch confirmed"}]
+          [st {:ok false :error "no matching pending switch token"}]))
       :thaw (if (contains? (:svc st) n)
               (do (when (:cgroups st) (freeze-cgroup! n false))
                   [(-> st
@@ -624,7 +727,7 @@
                                (let [cg (:cgroup s {})]
                                  [n {"status" (name (:status s))
                                      "pid" (:pid s)
-                                     "in_vm" (boolean (:in-vm s))
+                                     "in_vm" (boolean (:in-vm s)) "frozen" (boolean (:frozen s))
                                      "restarts" (:restarts s)
                                      "up_ms" (:up-ms s)
                                      "cgroup" {"mem_bytes" (:mem-bytes cg)
@@ -650,6 +753,8 @@
      "mem_hist" (:mem-hist st [0])
      "pid1_rss_mb" (sample-self-rss-mb)
      "loadavg" loadavg
+     "psi_mem" (:mem (sample-psi))
+     "psi_cpu" (:cpu (sample-psi))
      "pidfd_count" (count (:by-pidfd st {}))
      "socket_count" (count (:sockets st {}))
      "early_txt" early-txt
@@ -686,6 +791,20 @@
                   cmd (or (get q "cmd") "echo ok")
                   mem (or (get q "mem") "32M")
                   [st2 r] (handle-ctl st {:op :run :memory-max mem :pids-max 16 :argv ["/bin/sh" "-c" cmd]})]
+              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
+
+            (= path "/api/freeze-idle")
+            (let [[st2 r] (handle-ctl st {:op :freeze-idle :minutes 10})]
+              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
+
+            (str/starts-with? path "/api/freeze/")
+            (let [n (url-decode (subs path 12))
+                  [st2 r] (handle-ctl st {:op :freeze :name n})]
+              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
+
+            (str/starts-with? path "/api/thaw/")
+            (let [n (url-decode (subs path 10))
+                  [st2 r] (handle-ctl st {:op :thaw :name n})]
               [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
 
             (str/starts-with? path "/api/restart/")
@@ -763,24 +882,86 @@
 
 ;; ── Main pure-Enchant poll loop ─────────────────────────────────────────
 
-(defn final! [how]
+(defn bless-efi-boot! [st]
+  (if (or (:boot-blessed st) (not (ec.os/pid1?)) (< (now) 15000))
+    st
+    (let [entries-dir "/boot/loader/entries"]
+      (when (ec.fs/exists? entries-dir)
+        (try
+          (doseq [f (ec.fs/list-dir entries-dir)]
+            (when-let [[_ base] (re-find #"^(.+)\+[0-9]+(-[0-9]+)?\.conf$" f)]
+              (ec.sys/cmd "mv" [(str entries-dir "/" f) (str entries-dir "/" base ".conf")] {})))
+          (catch e nil)))
+      (-> st (assoc :boot-blessed true) (record-fact :system :boot/blessed true)))))
+
+(defn check-magic-rollback [st]
+  (if-let [ps (:pending-switch st)]
+    (if (>= (now) (:deadline ps))
+      (do
+        (log "MAGIC-ROLLBACK triggered: switch confirmation timed out; restoring" (:prev ps))
+        (when-let [prev (:prev ps)]
+          (try (ec.sys/cmd (str prev "/activate") [] {:stderr_to_stdout true}) (catch e nil)))
+        (-> (reconcile st (load-config))
+            (dissoc :pending-switch)
+            (record-fact :system :switch/rolled-back (:prev ps))))
+      st)
+    st))
+
+(defn check-auto-freeze [st]
+  (let [t (now)]
+    (if (< (- t (:last-idle-check st 0)) 60000)
+      st
+      (let [st1 (assoc st :last-idle-check t)]
+        (reduce
+         (fn [acc [sn sv]]
+           (if (and (= :running (:status sv))
+                    (not (:frozen sv))
+                    (or (str/starts-with? sn "work-agy-terminal-")
+                        (str/starts-with? sn "run-")))
+             (let [cur-cpu (or (:cpu-ms (cgroup-stats sn)) 0)
+                   prev-cpu (:last-cpu-ms sv -1)
+                   last-act (if (not= cur-cpu prev-cpu) t (or (:last-active-ms sv) (:since sv) t))
+                   acc2 (update-in acc [:svc sn] assoc :last-cpu-ms cur-cpu :last-active-ms last-act)]
+               (if (>= (- t last-act) 600000)
+                 (do (when (:cgroups acc2)
+                       (freeze-cgroup! sn true)
+                       (reclaim-cgroup! sn))
+                     (-> acc2
+                         (assoc-in [:svc sn :frozen] true)
+                         (record-fact sn :cgroup/auto-freeze true)))
+                 acc2))
+             acc))
+         st1 (:svc st1))))))
+
+(defn ping-watchdog [st]
+  (if-let [wfd (:watchdog-fd st)]
+    (let [t (now)]
+      (if (>= (- t (:last-wd-ping st 0)) 5000)
+        (do (ec.os/watchdog-ping wfd) (assoc st :last-wd-ping t))
+        st))
+    st))
+
+(defn final! [how wfd]
   (log "all services stopped;" how)
+  (when wfd (try (ec.os/watchdog-close wfd) (catch e nil)))
   (ec.os/sync)
   (when (ec.os/pid1?)
     (try (ec.sys/cmd "mount" ["-o" "remount,ro" "/"] {}) (catch e nil)))
   (ec.os/reboot how))
 
 (defn run-loop [st]
-  (let [st (-> st update-telemetry settle-timers settle-restarts start-ready)]
+  (let [st (-> st update-telemetry settle-timers settle-restarts start-ready
+               check-magic-rollback check-auto-freeze bless-efi-boot! ping-watchdog)]
     (if (and (= :shutdown (:phase st)) (finished? st))
-      (final! (:then st))
+      (final! (:then st) (:watchdog-fd st))
       (let [sfd (:sfd st)
             ctl-fd (:ctl-fd st)
             nfd (:notify-fd st)
             web-fd (:web-fd st)
             pfds (vec (keys (:by-pidfd st)))
             watch-fds (vec (remove nil? (concat [sfd ctl-fd nfd web-fd] pfds)))
-            ready (set (ec.os/poll watch-fds 250))
+            ;; Event-driven 1000ms idle poll (wakes in <0.1ms on any fd/signal)
+            ready (set (ec.os/poll watch-fds 1000))
             st (if (contains? ready sfd) (drain-signals st sfd) st)
             st (if (and nfd (contains? ready nfd)) (drain-notify st nfd) st)
             ;; Any ready pidfd triggers immediate reap.
@@ -828,6 +1009,7 @@
                 :ctl-fd ctl-fd
                 :notify-fd notify-fd
                 :web-fd web-fd
+                :watchdog-fd (when (ec.os/pid1?) (try (ec.os/watchdog-open "/dev/watchdog" 30) (catch e nil)))
                 :pending-restart #{}
                 :removed #{}
                 :tx 0

@@ -669,7 +669,13 @@
                                (keys (:clients st))
                                (map :fd (vals (:rfb-clients st)))
                                (map :fd (vals (:ws-clients st)))))
-              timeout (cond (:dirty? st) 4 (:rfb-pending? st) 2 (:cursor-anim? st) 16 :else 25)
+              has-viewers? (or (seq (:rfb-clients st)) (seq (:ws-clients st)))
+              timeout (cond
+                        (not has-viewers?) 250
+                        (:rfb-pending? st) 2
+                        (:dirty? st) 4
+                        (:cursor-anim? st) 16
+                        :else 60)
               ready (ec.os/poll fds timeout)
               now (ec.time/monotonic)]
           ;; 1. Accept new Wayland clients
@@ -732,12 +738,14 @@
           ;; 7. Step scrolling spring physics & cursor ripple/trail decay
           (wm/step-spring! state-atom)
           (when (:cursor-anim? @state-atom) (swap! state-atom assoc :dirty? true))
-          ;; 8. Composite frame & push dirty Zlib/RRE tiles to VNC clients
-          (when (:dirty? @state-atom)
+          ;; 8. Composite frame & push dirty Zlib/RRE tiles ONLY when an RFB viewer is connected
+          (when (and (:dirty? @state-atom) (seq (:rfb-clients @state-atom)))
             (render-frame! state-atom fb now)
             (swap! state-atom update :frame-count inc)
             (doseq [[cid _] (:rfb-clients @state-atom)]
               (ec.rfb/send-frame cid fb)))
+          (when (and (:dirty? @state-atom) (empty? (:rfb-clients @state-atom)))
+            (swap! state-atom assoc :dirty? false))
           ;; 8b. Broadcast ~300-byte JSON scene-graph delta to WebSocket viewers (zero pixels!)
           (when (and (seq (:ws-clients @state-atom))
                      (not= (:last-scene-json @state-atom) (scene-json @state-atom)))

@@ -514,6 +514,39 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let r = unsafe { sethostname(h.as_ptr() as *const c_char, h.len()) };
             Value::bool(r == 0)
         }
+        "ec.os/getpid" => {
+            Value::int(unsafe { getpid() } as i64)
+        }
+        "ec.os/watchdog-open" => {
+            let path = CString::new(value_to_string_loose(args.first().ok_or("path")?)).map_err(|_| "bad path")?;
+            let timeout = args.get(1).and_then(|v| v.as_int()).unwrap_or(30) as c_int;
+            unsafe {
+                let fd = open(path.as_ptr(), O_WRONLY | O_CLOEXEC, 0);
+                if fd < 0 { return Ok(Some(Value::nil())); }
+                // WDIOC_SETTIMEOUT = 0xc0045706
+                let mut t = timeout;
+                let _ = ioctl(fd, 0xc004_5706 as c_ulong, &mut t as *mut c_int);
+                Value::int(fd as i64)
+            }
+        }
+        "ec.os/watchdog-ping" => {
+            let fd = args.first().and_then(|v| v.as_int()).unwrap_or(-1) as c_int;
+            if fd < 0 { return Ok(Some(Value::bool(false))); }
+            let one: [u8; 1] = [b'1'];
+            let n = unsafe { write(fd, one.as_ptr() as *const c_void, 1) };
+            Value::bool(n == 1)
+        }
+        "ec.os/watchdog-close" => {
+            let fd = args.first().and_then(|v| v.as_int()).unwrap_or(-1) as c_int;
+            if fd >= 0 {
+                let vbyte: [u8; 1] = [b'V'];
+                unsafe {
+                    let _ = write(fd, vbyte.as_ptr() as *const c_void, 1);
+                    close(fd);
+                }
+            }
+            Value::bool(true)
+        }
         "ec.os/sync" => {
             unsafe { sync() };
             Value::bool(true)
