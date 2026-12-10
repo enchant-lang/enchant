@@ -1057,6 +1057,18 @@ const STANDALONE_MAGIC: &[u8; 8] = b"ECSTND01";
 /// If the running binary has an appended standalone `.ecimg` trailer (`ECSTND01`),
 /// load and invoke its entry function directly in ~0.2ms and exit.
 fn try_run_embedded_standalone(raw_args: &[String]) {
+    // Fast path: skip `/proc/self/exe` open+seek+read (~0.3ms) when invoked as the
+    // standard `enchant-native` / `ec` CLI binary rather than a standalone executable.
+    if env::var_os("ENCHANT_CLI_NAME").is_some() {
+        return;
+    }
+    if let Some(a0) = raw_args.first() {
+        if let Some(base) = Path::new(a0).file_name().and_then(|s| s.to_str()) {
+            if base == "enchant-native" || base == "ec" {
+                return;
+            }
+        }
+    }
     use std::io::{Read, Seek, SeekFrom};
     let Ok(exe) = env::current_exe() else { return };
     let Ok(mut f) = fs::File::open(&exe) else { return };
