@@ -92,6 +92,73 @@ fn scan_anf_guarantees(
                         });
                     }
                 }
+                // Rule 1b: Static Totality — Division/Modulo by literal zero
+                if matches!(cname, "quot" | "rem" | "mod" | "/") && args.len() >= 2 {
+                    let has_zero_div = args[1..].iter().any(|&a| match arena.node(a) {
+                        AnfNode::Lit(LitVal::Int(0)) => true,
+                        AnfNode::Lit(LitVal::Float(f)) if *f == 0.0 => true,
+                        _ => false,
+                    });
+                    if has_zero_div {
+                        findings.push(VerifyFinding {
+                            severity: "WARN",
+                            rule: "TOTALITY_DIV_BY_ZERO",
+                            fn_name: fn_name.to_string(),
+                            message: format!(
+                                "`{}` called with literal zero divisor; guaranteed runtime exception (add a non-zero guard)",
+                                cname
+                            ),
+                        });
+                    }
+                }
+                // Rule 1c: Static Totality — Required host/core arity contracts
+                let min_arity: Option<usize> = match cname {
+                    "ec.sys/shell" | "ec.sys/write-out" | "ec.sys/write-err" | "ec.sys/write-iolist"
+                    | "ec.buf/len" | "ec.buf/freeze" | "ec.buf/freeze-bytes" => Some(1),
+                    "ec.buf/push!" | "ec.buf/push-u8!" | "nth" | "reset!" | "swap!" => Some(2),
+                    "assoc" => Some(3),
+                    _ => None,
+                };
+                if let Some(min_a) = min_arity {
+                    if args.len() < min_a {
+                        findings.push(VerifyFinding {
+                            severity: "WARN",
+                            rule: "TOTALITY_ARITY_MISMATCH",
+                            fn_name: fn_name.to_string(),
+                            message: format!(
+                                "`{}` requires at least {} argument(s), got {}; would fail at runtime",
+                                cname, min_a, args.len()
+                            ),
+                        });
+                    }
+                }
+                if cname == "assoc" && args.len() >= 3 && args.len() % 2 == 0 {
+                    findings.push(VerifyFinding {
+                        severity: "WARN",
+                        rule: "TOTALITY_ARITY_MISMATCH",
+                        fn_name: fn_name.to_string(),
+                        message: format!(
+                            "`assoc` expects an odd number of args (coll + k/v pairs), got {}",
+                            args.len()
+                        ),
+                    });
+                }
+                // Rule 1d: Static Totality — Negative literal index in `nth` / `subvec`
+                if matches!(cname, "nth" | "subvec") && args.len() >= 2 {
+                    if let AnfNode::Lit(LitVal::Int(idx)) = arena.node(args[1]) {
+                        if idx < 0 {
+                            findings.push(VerifyFinding {
+                                severity: "WARN",
+                                rule: "TOTALITY_NEGATIVE_INDEX",
+                                fn_name: fn_name.to_string(),
+                                message: format!(
+                                    "`{}` called with negative literal index {}; guaranteed out-of-bounds",
+                                    cname, idx
+                                ),
+                            });
+                        }
+                    }
+                }
                 // Rule 2: Track monotone append vs eviction/bound signals inside stateful fns
                 if cname == "swap!" {
                     if *has_swap {
@@ -485,5 +552,34 @@ mod tests {
         assert!(rep.pure_defs >= 1);
         assert!(rep.findings.iter().any(|f| f.rule == "DYNAMIC_ATOM_INTERN"));
         assert!(rep.findings.iter().any(|f| f.rule == "MONOTONE_STATE_GROWTH"));
+    }
+}
+
+#[cfg(test)]
+mod totality_verify_tests {
+    use super::*;
+
+    fn verify_src(src: &str) -> FileVerifyReport {
+        let tmp = std::env::temp_dir().join(format!("ec_verify_totality_{}.ec", std::process::id()));
+        std::fs::write(&tmp, src).unwrap();
+        let rep = verify_file(&tmp).expect("verify_file");
+        let _ = std::fs::remove_file(&tmp);
+        rep
+    }
+
+    #[test]
+    fn static_totality_guards_catch_div_zero_arity_and_neg_index() {
+        let rep = verify_src(
+            r#"(ns totality.demo)
+            (defn bad-div [x] (quot x 0))
+            (defn bad-arity [] (ec.sys/shell))
+            (defn bad-assoc [m] (assoc m :a))
+            (defn bad-idx [xs] (nth xs -1))
+            (defn safe-fn [x xs] (if (= x 0) 0 (quot 10 x)))"#,
+        );
+        let rules: Vec<&str> = rep.findings.iter().map(|f| f.rule).collect();
+        assert!(rules.contains(&"TOTALITY_DIV_BY_ZERO"), "missing div-by-zero: {:?}", rules);
+        assert!(rules.iter().filter(|&&r| r == "TOTALITY_ARITY_MISMATCH").count() >= 2, "missing arity: {:?}", rules);
+        assert!(rules.contains(&"TOTALITY_NEGATIVE_INDEX"), "missing neg-index: {:?}", rules);
     }
 }
