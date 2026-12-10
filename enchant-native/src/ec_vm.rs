@@ -3209,7 +3209,7 @@ fn push_value_str_loose(v: &Value, out: &mut String) {
             return;
         }
     }
-    out.push_str(&value_to_string_loose(v));
+    let _ = write!(out, "{}", v);
 }
 
 #[cfg(test)]
