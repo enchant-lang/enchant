@@ -42,11 +42,11 @@
   {"type" "object"
    "properties"
    {"code" {"type" "string"
-            "description" "beam-lisp source: .bl (plain code), .bl.org (prose + #+begin_src beam-lisp cells) or .bl.md (prose + ```beam-lisp cells)"}
+            "description" "Enchant / beam-lisp source: .ec/.bl (plain code), .ec.org/.bl.org (prose + #+begin_src enchant|beam-lisp cells) or .ec.md/.bl.md (prose + ```enchant|beam-lisp cells)"}
     "path" {"type" "string"
             "description" "a .bl, .bl.org or .bl.md file to read instead of `code`, relative to the project root"}
-    "format" {"type" "string" "enum" ["bl" "bl.org" "bl.md"]
-              "description" "override the format guess (extension, then #+begin_src / ```beam-lisp blocks)"}
+    "format" {"type" "string" "enum" ["ec" "ec.org" "ec.md" "enchant" "bl" "bl.org" "bl.md"]
+              "description" "override the format guess (extension, then #+begin_src enchant|beam-lisp / ```enchant|beam-lisp blocks)"}
     "session" {"type" "string"
                "description" "session id (default \"main\"): one document, one namespace, one turn at a time"}
     "timeout_ms" {"type" "integer"

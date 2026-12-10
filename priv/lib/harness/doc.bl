@@ -32,14 +32,18 @@
    for a task (plain prose IS a valid document, and a task is usually prose)."
   [text path fmt default]
   (cond
-    (= fmt "bl") :bl
-    (or (= fmt "bl.org") (= fmt "org")) :org
-    (or (= fmt "bl.md") (= fmt "md")) :md
+    (or (= fmt "ec") (= fmt "enchant") (= fmt "bl")) :bl
+    (or (= fmt "ec.org") (= fmt "bl.org") (= fmt "org")) :org
+    (or (= fmt "ec.md") (= fmt "bl.md") (= fmt "md")) :md
     (and (string? path) (ends-with? path ".org")) :org
     (and (string? path) (ends-with? path ".md")) :md
-    (and (string? path) (ends-with? path ".bl")) :bl
-    (includes? text "#+begin_src beam-lisp") :org
-    (includes? text "```beam-lisp") :md
+    (and (string? path) (or (ends-with? path ".ec") (ends-with? path ".bl"))) :bl
+    (or (includes? text "#+begin_src enchant")
+        (includes? text "#+begin_src ec")
+        (includes? text "#+begin_src beam-lisp")) :org
+    (or (includes? text "```enchant")
+        (includes? text "```ec")
+        (includes? text "```beam-lisp")) :md
     :else default))
 
 (defn document-format
@@ -109,16 +113,24 @@
        :else (str out (:value r))))))
 
 (defn cell-marker
-  "The text every cell header starts with, in `fmt`: what `cells-in` counts."
+  "The primary cell header prefix in `fmt`."
   [fmt]
-  (if (= fmt :org) "#+begin_src beam-lisp :id c" "```beam-lisp id=c"))
+  (if (= fmt :org) "#+begin_src enchant :id c" "```enchant id=c"))
+
+(defn cell-markers
+  "All supported cell header prefixes in `fmt` (`enchant`, `ec`, and legacy `beam-lisp`),
+   so `cells-in` counts existing and new cells monotonically across sessions."
+  [fmt]
+  (if (= fmt :org)
+    ["#+begin_src enchant :id c" "#+begin_src ec :id c" "#+begin_src beam-lisp :id c"]
+    ["```enchant id=c" "```ec id=c" "```beam-lisp id=c"]))
 
 (defn cell-block
   ([id src] (cell-block :md id src))
   ([fmt id src]
    (if (= fmt :org)
-     (str "#+begin_src beam-lisp :id " id "\n" src "\n#+end_src\n")
-     (str "```beam-lisp id=" id "\n" src "\n```\n"))))
+     (str "#+begin_src enchant :id " id "\n" src "\n#+end_src\n")
+     (str "```enchant id=" id "\n" src "\n```\n"))))
 
 (defn result-block
   "A result as `bl.doc` itself writes it (`bl.doc.spans/result-lines`)."
@@ -166,7 +178,7 @@
 
 (def ^:private ORG-HEADING (Regex/compile! "^\\*+ "))
 (def ^:private ORG-BLOCK (Regex/compile! "(?i)^\\s*#\\+(results|begin_src|end_src)"))
-(def ^:private MD-BLOCK (Regex/compile! "^\\s*```(beam-lisp|bl-result)"))
+(def ^:private MD-BLOCK (Regex/compile! "^\\s*```(enchant|ec|beam-lisp|bl-result)"))
 
 (defn safe-prose
   "Keep user/model prose from forging a generated section heading, a cell or
@@ -198,10 +210,10 @@
    (if (= fmt :org)
      (str "#+title: harness · " sid "\n"
           "#+property: harness-ns " ns "\n\n"
-          "A beam-lisp session. Every block is appended: =* task= and =* steer= come "
+          "An Enchant session. Every block is appended: =* task= and =* steer= come "
           "from the operator, =* eval= is code the operator ran, =* model= is the "
           "model. Cells evaluate in =" ns "=, in the project's warm VM.\n")
      (str "# harness · " sid "\n\n"
-          "A beam-lisp session. Every block is appended: `## task`/`## steer` come "
+          "An Enchant session. Every block is appended: `## task`/`## steer` come "
           "from the operator, `## eval` is code the operator ran, `## model` is the "
           "model. Cells evaluate in `" ns "`, in the project's warm VM.\n"))))

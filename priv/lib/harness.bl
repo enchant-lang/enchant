@@ -73,13 +73,15 @@
       (= fmt :md) md
       :else (str base ".bl.org"))))
 
-(defn- path-format [path] (if (ends-with? path ".bl.org") :org :md))
+(defn- path-format [path] (if (ends-with? path ".org") :org :md))
 
 (defn- cells-in
   "How many cells a session document already holds, so ids keep counting
    across a daemon restart instead of starting over at c1."
   [path]
-  (dec (count (String/split (File/read! path) (hd/cell-marker (path-format path))))))
+  (let [txt (File/read! path)
+        fmt (path-format path)]
+    (reduce (fn [n m] (+ n (dec (count (String/split txt m))))) 0 (hd/cell-markers fmt))))
 
 (defn- ensure-session [st sid]
   (if (contains? (:sessions st) sid)
@@ -463,7 +465,7 @@
       r
       (let [[sid ps] r]
         (if-not (hd/cells? ps)
-          {:error "nothing to evaluate: the input holds no beam-lisp"}
+          {:error "nothing to evaluate: the input holds no enchant/beam-lisp"}
           (let [out (post! sid "eval" ps (or (:timeout-ms in) EVAL-TIMEOUT-MS))]
             {:session sid :doc (:path (:session out)) :md (:md out) :cells (:cells out)}))))))
 

@@ -86,12 +86,12 @@
     (str "Your conversation comes from the session document, an Org file: operator sections (* task, * steer, * eval, * note, * keep NAME, * advice) are user messages, "
          "your * model sections are assistant messages, and each evaluated #+RESULTS block is a separate user message identified by its cell id.\n\n"
          "Reply in .bl.org: short prose, plus cells when you need to act. A cell is a block whose first line is "
-         "#+begin_src beam-lisp and whose last line is #+end_src, each on its own line, lowercase. "
+         "#+begin_src enchant (or #+begin_src beam-lisp) and whose last line is #+end_src, each on its own line, lowercase. "
          "Never start a line of prose with an asterisk followed by a space — that is a heading. "
          "Never write #+RESULTS blocks yourself — results come only from evaluation. ")
     (str "Your conversation comes from the session document: operator sections (## task, ## steer, ## eval, ## note, ## keep NAME, ## advice) are user messages, "
          "your ## model sections are assistant messages, and each evaluated ```bl-result is a separate user message identified by its cell id.\n\n"
-         "Reply in .bl.md: short prose, plus ```beam-lisp fenced cells when you need to act. "
+         "Reply in .bl.md: short prose, plus ```enchant (or ```beam-lisp) fenced cells when you need to act. "
          "Start every ``` fence on its own line; a fence inside a sentence is prose and does not run. "
          "Never write ```bl-result blocks yourself — results come only from evaluation. ")))
 
@@ -99,7 +99,7 @@
   ([ns] (system-prompt ns :md))
   ([ns fmt]
    (str
-    "You are working inside a live beam-lisp VM (a Clojure-like Lisp on the BEAM). "
+    "You are working inside a live Enchant / beam-lisp VM (a Clojure-like Lisp on the BEAM). "
     (format-rules fmt)
     "Every cell you write is evaluated, in order, in namespace `" ns "`, and its result is appended for your next step. "
     "Prose after a cell in your reply was written before its result; wait for the next step to inspect it. "
