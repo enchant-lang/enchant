@@ -1,21 +1,14 @@
-;; ecinit/ecps.ec — Cgroup-aware process tree viewer in pure Enchant.
+;; ecinit/ecps.ec — Cgroup-aware process tree viewer in pure Enchant + Loom TUI.
 ;; Replaces systemd-cgls + pstree with live cgroup v2 RAM/PIDs accounting.
 (ns ecinit.ps
-  (:require [clojure.string :as str]))
-
+  (:require [clojure.string :as str]
+            [ec.surface.targets :as tui]))
 
 (defn to-int [s]
   (let [v (try (read-string (str/trim (str s))) (catch e nil))]
     (when (number? v) v)))
 
 (defn cg-root [] (or (ec.sys/env "ECINIT_CGROUP") "/sys/fs/cgroup/ecinit"))
-
-(def C-RESET "\u001b[0m")
-(def C-BOLD "\u001b[1m")
-(def C-DIM "\u001b[2m")
-(def C-PURPLE "\u001b[38;5;177m")
-(def C-CYAN "\u001b[38;5;81m")
-(def C-GREEN "\u001b[38;5;77m")
 
 (defn read-trim [p]
   (try (str/trim (ec.fs/read p)) (catch e nil)))
@@ -33,19 +26,33 @@
       (str "[" (or (read-trim (str "/proc/" pid "/comm")) "?") "]")
       (str/trim (str/replace raw "\u0000" " ")))))
 
+(defn tree-view []
+  (let [root (cg-root)]
+    [:div {:look [:stack]}
+     [:div {:look {:type :title :tone :accent}}
+      (str "✦ ecps — ecinit cgroup tree (" root ")")]
+     (if-not (ec.fs/exists? root)
+       [:div {:look {:ink :muted}} "  (cgroups not mounted)"]
+       (let [dirs (sort (filter #(ec.fs/dir? (str root "/" %)) (ec.fs/ls root)))]
+         [:div {:look [:stack]}
+          (for [d dirs]
+            (let [cg (str root "/" d)
+                  mem-c (some-> (read-trim (str cg "/memory.current")) to-int)
+                  mem-m (or (read-trim (str cg "/memory.max")) "max")
+                  pids (->> (try (ec.fs/read-lines (str cg "/cgroup.procs")) (catch e []))
+                            (map str/trim) (remove str/blank?) (keep to-int) sort)]
+              [:div {:look [:stack]}
+               [:row {:look [:row :gap :none]}
+                [:span {:look {:tone :info}} "├─ "]
+                [:span {:look {:type :heading :tone :info}} d]
+                [:span {:look {:ink :muted}}
+                 (str "  [ram " (fmt-bytes mem-c) "/" mem-m "  pids " (count pids) "]")]]
+               (for [[idx pid] (map-indexed vector pids)]
+                 (let [branch (if (= idx (dec (count pids))) "│  └─ " "│  ├─ ")]
+                   [:row {:look [:row :gap :none]}
+                    [:span {:look {:ink :muted}} branch]
+                    [:span {:look {:type :mono :tone :success}} (str pid)]
+                    [:span (str " " (proc-cmd pid))]]))]))]))]))
+
 (defn main []
-  (println (str C-PURPLE C-BOLD "✦ ecps — ecinit cgroup tree (" (cg-root) ")" C-RESET))
-  (if-not (ec.fs/exists? (cg-root))
-    (println "  (cgroups not mounted)")
-    (let [dirs (sort (filter #(ec.fs/dir? (str (cg-root) "/" %)) (ec.fs/ls (cg-root))))]
-      (doseq [d dirs]
-        (let [cg (str (cg-root) "/" d)
-              mem-c (some-> (read-trim (str cg "/memory.current")) to-int)
-              mem-m (or (read-trim (str cg "/memory.max")) "max")
-              pids (->> (try (ec.fs/read-lines (str cg "/cgroup.procs")) (catch e []))
-                        (map str/trim) (remove str/blank?) (keep to-int) sort)]
-          (println (str C-CYAN "├─ " C-BOLD d C-RESET
-                        C-DIM "  [ram " (fmt-bytes mem-c) "/" mem-m "  pids " (count pids) "]" C-RESET))
-          (doseq [[idx pid] (map-indexed vector pids)]
-            (let [branch (if (= idx (dec (count pids))) "│  └─ " "│  ├─ ")]
-              (println (str C-DIM branch C-RESET C-GREEN pid C-RESET " " (proc-cmd pid))))))))))
+  (println (tui/render-tui (tree-view))))

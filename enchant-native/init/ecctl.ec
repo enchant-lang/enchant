@@ -10,6 +10,7 @@
 ;;   ecctl reload | switch <toplevel> | poweroff | reboot
 (ns ecinit.ctl
   (:require [clojure.string :as str]
+            [ec.surface.targets :as tui]
             [ecinit.nix :as nix]
             [ecinit.compile :as comp]))
 
@@ -23,19 +24,16 @@
 (defn notify-sock [] (str (or (ec.sys/env "NOTIFY_SOCKET") (str (run-dir) "/notify.sock"))))
 (defn log-dir [] (or (ec.sys/env "ECINIT_LOG_DIR") "/var/log/ecinit"))
 
-(def C-RESET "\u001b[0m")
-(def C-BOLD "\u001b[1m")
-(def C-DIM "\u001b[2m")
-(def C-GREEN "\u001b[38;5;77m")
-(def C-PURPLE "\u001b[38;5;177m")
-(def C-CYAN "\u001b[38;5;81m")
-(def C-YELLOW "\u001b[38;5;221m")
-(def C-RED "\u001b[38;5;203m")
+(defn- render [tree]
+  (tui/render-tui tree {:palette :workstation}))
+
+(defn- println-loom [tree]
+  (println (render tree)))
 
 (defn rpc! [req]
   (let [fd (ec.unix/try-connect (ctl-sock))]
     (when-not fd
-      (println (str C-RED "ecctl: cannot connect to " (ctl-sock) C-RESET))
+      (println-loom [:div {:look {:tone :danger}} (str "ecctl: cannot connect to " (ctl-sock))])
       (ec.sys/exit 1))
     (ec.unix/write fd (str (pr-str req) "\n"))
     (let [raw (loop [acc "" tries 0]
@@ -64,58 +62,77 @@
     (>= b 1024) (str (quot b 1024) "K")
     :else (str b "B")))
 
-(defn status-color [st]
+(defn status-tone [st]
   (case st
-    :running C-GREEN
-    :in-vm C-PURPLE
-    :done C-CYAN
-    :backoff C-YELLOW
-    :starting C-YELLOW
-    C-RED))
+    :running :success
+    :in-vm :accent
+    :done :info
+    :backoff :warning
+    :starting :warning
+    :danger))
 
 (defn cmd-status []
   (let [resp (rpc! {:op :status})]
     (when-not (:ok resp)
-      (println (str C-RED "error: " (:error resp) C-RESET))
+      (println-loom [:div {:look {:tone :danger}} (str "error: " (:error resp))])
       (ec.sys/exit 1))
     (let [d (:data resp)]
-      (println (str C-PURPLE C-BOLD "✦ ecinit" C-RESET
-                    "  host=" C-BOLD (:hostname d) C-RESET
-                    "  phase=" (name (:phase d))
-                    "  pid1=" (:pid1 d)
-                    "  up=" (quot (:uptime-ms d) 1000) "s"
-                    "  tx=#" (:tx d)
-                    (when-let [psi (:psi d)]
-                      (str "  psi(mem=" (:mem psi) "% cpu=" (:cpu psi) "%)"))))
-      (println (str C-DIM (pad "SERVICE" 18) (pad "STATUS" 11) (pad "PID" 8)
-                    (pad "RAM" 14) (pad "PIDS" 8) (pad "UP" 8) (pad "RESTARTS" 9) "LAST" C-RESET))
-      (doseq [[n s] (:services d)]
-        (let [cg (:cgroup s {})
-              ram (if (:mem-bytes cg)
-                    (str (fmt-bytes (:mem-bytes cg)) "/" (or (:mem-max cg) "max"))
-                    "-")
-              pids (if (:pids cg) (str (:pids cg) "/" (or (:pids-max cg) "max")) "-")]
-          (let [st-lbl (if (:frozen s) "frozen" (name (:status s)))
-                st-col (if (:frozen s) C-CYAN (status-color (:status s)))]
-            (println (str (pad n 18)
-                        st-col (pad st-lbl 11) C-RESET
-                        (pad (or (:pid s) (if (:in-vm s) "in-vm" "-")) 8)
-                        (pad ram 14)
-                        (pad pids 8)
-                        (pad (if (:up-ms s) (str (quot (:up-ms s) 1000) "s") "-") 8)
-                        (pad (:restarts s) 9)
-                        (if (:last s) (pr-str (:last s)) "")))))))))
+      (println-loom
+        [:div {:look [:stack]}
+         [:row {:look [:row :gap :related]}
+          [:span {:look {:type :title :tone :accent}} "✦ ecinit"]
+          [:span {:look {:type :heading}} (str "host=" (:hostname d))]
+          [:span (str "phase=" (name (:phase d)))]
+          [:span (str "pid1=" (:pid1 d))]
+          [:span (str "up=" (quot (:uptime-ms d) 1000) "s")]
+          [:span (str "tx=#" (:tx d))]
+          (when-let [psi (:psi d)]
+            [:span {:look {:ink :muted}} (str "psi(mem=" (:mem psi) "% cpu=" (:cpu psi) "%)")])]
+         [:row {:look [:row :gap :none :ink :muted]}
+          [:span {:width 18} "SERVICE"]
+          [:span {:width 11} "STATUS"]
+          [:span {:width 8}  "PID"]
+          [:span {:width 14} "RAM"]
+          [:span {:width 8}  "PIDS"]
+          [:span {:width 8}  "UP"]
+          [:span {:width 9}  "RESTARTS"]
+          [:span "LAST"]]
+         (for [[n s] (:services d)]
+           (let [cg (:cgroup s {})
+                 ram (if (:mem-bytes cg)
+                       (str (fmt-bytes (:mem-bytes cg)) "/" (or (:mem-max cg) "max"))
+                       "-")
+                 pids (if (:pids cg) (str (:pids cg) "/" (or (:pids-max cg) "max")) "-")
+                 st-lbl (if (:frozen s) "frozen" (name (:status s)))
+                 st-tone (if (:frozen s) :info (status-tone (:status s)))]
+             [:row {:look [:row :gap :none]}
+              [:span {:width 18} (str n)]
+              [:span {:look {:tone st-tone} :width 11} st-lbl]
+              [:span {:width 8}  (str (or (:pid s) (if (:in-vm s) "in-vm" "-")))]
+              [:span {:width 14} ram]
+              [:span {:width 8}  pids]
+              [:span {:width 8}  (if (:up-ms s) (str (quot (:up-ms s) 1000) "s") "-")]
+              [:span {:width 9}  (str (:restarts s))]
+              [:span (if (:last s) (pr-str (:last s)) "")]]))]))))
 
 (defn cmd-facts [lim]
   (let [resp (rpc! {:op :facts :limit (or (some-> lim to-int) 30)})]
     (when-not (:ok resp) (println (:error resp)) (ec.sys/exit 1))
-    (println (str C-DIM (pad "TX" 6) (pad "TIME" 10) (pad "ENTITY" 18) (pad "ATTR" 20) "VALUE" C-RESET))
-    (doseq [f (:facts resp)]
-      (println (str C-CYAN (pad (str "#" (:tx f)) 6) C-RESET
-                    (pad (str "+" (:ts f) "ms") 10)
-                    (pad (str (:e f)) 18)
-                    (pad (str (:a f)) 20)
-                    (pr-str (:v f)))))))
+    (println-loom
+      [:div {:look [:stack]}
+       [:row {:look [:row :gap :none :ink :muted]}
+        [:span {:width 6}  "TX"]
+        [:span {:width 10} "TIME"]
+        [:span {:width 18} "ENTITY"]
+        [:span {:width 20} "ATTR"]
+        [:span "VALUE"]]
+       (for [f (:facts resp)]
+         [:row {:look [:row :gap :none]}
+          [:span {:look {:tone :info} :width 6} (str "#" (:tx f))]
+          [:span {:width 10} (str "+" (:ts f) "ms")]
+          [:span {:width 18} (str (:e f))]
+          [:span {:width 20} (str (:a f))]
+          [:span (pr-str (:v f))]])])))
 
 (defn parse-run-args [args]
   (loop [xs args opts {}]
@@ -168,15 +185,19 @@
           errs (comp/verify-host spec)]
       (if (seq errs)
         (do
-          (println (str C-RED C-BOLD "✗ Verification failed (" (count errs) " error(s)):" C-RESET))
-          (doseq [e errs] (println (str C-RED "  - " e C-RESET)))
+          (println-loom [:div {:look [:stack]}
+                         [:div {:look {:type :heading :tone :danger}} (str "✗ Verification failed (" (count errs) " error(s)):")]
+                         (for [e errs] [:div {:look {:tone :danger}} (str "  - " e)])])
           (ec.sys/exit 1))
         (let [nix-out (comp/emit-nixos-module spec src)]
           (if out-path
             (do
               (ec.fs/write out-path nix-out)
-              (println (str C-GREEN "✓ Verified & compiled " C-BOLD src C-RESET C-GREEN " -> " out-path C-RESET
-                            " (" (count (:services spec {})) " services, 0 errors)")))
+              (println-loom [:row {:look [:row :gap :none]}
+                             [:span {:look {:tone :success}} "✓ Verified & compiled "]
+                             [:span {:look {:type :heading :tone :success}} src]
+                             [:span {:look {:tone :success}} (str " -> " out-path)]
+                             [:span (str " (" (count (:services spec {})) " services, 0 errors)")]]))
             (print nix-out)))))))
 
 (defn cmd-serve-fd3 [svc-name]
@@ -236,8 +257,10 @@
           (do (println "usage: ecctl run [--name x] [--mem 64M] [--pids 16] -- CMD...") (ec.sys/exit 2))
           (let [r (rpc! (assoc opts :op :run))]
             (if (:ok r)
-              (println (str C-GREEN "started transient unit " C-BOLD (:name r) C-RESET
-                            " pid=" (:pid r) " log=" (:log r)))
+              (println-loom [:row {:look [:row :gap :none]}
+                             [:span {:look {:tone :success}} "started transient unit "]
+                             [:span {:look {:type :heading :tone :success}} (str (:name r))]
+                             [:span (str " pid=" (:pid r) " log=" (:log r))]])
               (do (println "error:" (:error r)) (ec.sys/exit 1))))))
       (= op "facts") (cmd-facts (first rest-args))
       (= op "logs") (if-let [n (first rest-args)]
