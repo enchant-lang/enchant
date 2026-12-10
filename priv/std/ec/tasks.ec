@@ -134,6 +134,9 @@
 (defn render-tasks-list [manifest-path manifest & [opts]]
   (tui/render-tui (tasks-view manifest-path manifest (:all? opts)) opts))
 
+(defn print-tasks-list! [manifest-path manifest & [opts]]
+  (tui/print-tui! (tasks-view manifest-path manifest (:all? opts)) opts))
+
 (defn plan-view [root-name steps]
   [:div {:look [:stack]}
    [:row {:look [:row :gap :tight]}
@@ -152,6 +155,9 @@
 
 (defn render-plan [root-name steps & [opts]]
   (tui/render-tui (plan-view root-name steps) opts))
+
+(defn print-plan! [root-name steps & [opts]]
+  (tui/print-tui! (plan-view root-name steps) opts))
 
 (defn tasks->json [manifest-path manifest show-all?]
   (let [tmap (normalize-tasks manifest)

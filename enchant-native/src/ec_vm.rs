@@ -107,6 +107,10 @@ pub enum Op {
     CallUserFn(u32, u16, u16, u8),      // func_id, dst, base, argc
     CallBuiltin(u32, u16, u16, u8),     // sym_atom, dst, base, argc
     CallDynamic(u16, u16, u16, u8),     // callee_reg, dst, base, argc
+    BufNew(u16, u16),                   // dst, cap_reg (ec.buf/new)
+    BufPush(u16, u16, u16),             // dst, buf_reg, val_reg (ec.buf/push!)
+    BufPushU8(u16, u16, u16),           // dst, buf_reg, byte_reg (ec.buf/push-u8!)
+    BufFreeze(u16, u16),                // dst, buf_reg (ec.buf/freeze)
     Return(u16),                        // src
 }
 
@@ -1257,7 +1261,36 @@ impl<'a> BcCompiler<'a> {
                             }
                         }
                     }
-                    // Direct call to an eager native builtin or `ec.*` host primitive?
+                    // Inline lock-free linear ByteBuf opcodes (`ec.buf/*`)
+                if full_name == "ec.buf/new" && args.len() == 1 {
+                    let r_cap = self.alloc_reg();
+                    self.emit_expr(&args[0], r_cap)?;
+                    self.code.push(Op::BufNew(dst, r_cap));
+                    return Ok(());
+                }
+                if full_name == "ec.buf/push!" && args.len() == 2 {
+                    let r_b = self.alloc_reg();
+                    let r_v = self.alloc_reg();
+                    self.emit_expr(&args[0], r_b)?;
+                    self.emit_expr(&args[1], r_v)?;
+                    self.code.push(Op::BufPush(dst, r_b, r_v));
+                    return Ok(());
+                }
+                if full_name == "ec.buf/push-u8!" && args.len() == 2 {
+                    let r_b = self.alloc_reg();
+                    let r_u = self.alloc_reg();
+                    self.emit_expr(&args[0], r_b)?;
+                    self.emit_expr(&args[1], r_u)?;
+                    self.code.push(Op::BufPushU8(dst, r_b, r_u));
+                    return Ok(());
+                }
+                if full_name == "ec.buf/freeze" && args.len() == 1 {
+                    let r_b = self.alloc_reg();
+                    self.emit_expr(&args[0], r_b)?;
+                    self.code.push(Op::BufFreeze(dst, r_b));
+                    return Ok(());
+                }
+                // Direct call to an eager native builtin or `ec.*` host primitive?
                     if self.lookup_local(sym).is_none()
                         && self.resolve_var_in_def_ns(sym).is_none()
                         && is_eager_vm_builtin(&full_name, short_name)
@@ -1367,6 +1400,8 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         }
         Op::CallDynamic(f, _, base, n) => f == reg || (reg >= base && reg < base + n as u16),
         Op::MakeMap(_, base, pairs) => reg >= base && reg < base + (pairs as u16) * 2,
+        Op::BufNew(_, s) | Op::BufFreeze(_, s) => s == reg,
+        Op::BufPush(_, a, b) | Op::BufPushU8(_, a, b) => a == reg || b == reg,
         Op::LoadConst(..) | Op::LoadVar(..) | Op::DerefConst(..) | Op::Jump(..) => false,
     }
 }
@@ -3340,6 +3375,59 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = res;
                 pc += 1;
             }
+            Op::BufNew(dst, cap_r) => {
+                let cap = rt.vm_regs[bp + cap_r as usize]
+                    .as_int()
+                    .unwrap_or(64)
+                    .clamp(0, 64 * 1024 * 1024) as usize;
+                rt.vm_regs[bp + dst as usize] = Value::int(crate::host_ec::tl_buf_new(cap));
+                pc += 1;
+            }
+            Op::BufPush(dst, buf_r, val_r) => {
+                let id = rt.vm_regs[bp + buf_r as usize]
+                    .as_int()
+                    .ok_or_else(|| "ec.buf/push!: invalid buf id".to_string());
+                let id = match id {
+                    Ok(i) => i,
+                    Err(e) => break Err(e),
+                };
+                if let Err(e) = crate::host_ec::tl_buf_push(id, &rt.vm_regs[bp + val_r as usize]) {
+                    break Err(e);
+                }
+                rt.vm_regs[bp + dst as usize] = Value::int(id);
+                pc += 1;
+            }
+            Op::BufPushU8(dst, buf_r, byte_r) => {
+                let id = match rt.vm_regs[bp + buf_r as usize].as_int() {
+                    Some(i) => i,
+                    None => break Err("ec.buf/push-u8!: invalid buf id".to_string()),
+                };
+                let b = match rt.vm_regs[bp + byte_r as usize].as_int() {
+                    Some(n) => (n & 0xff) as u8,
+                    None => break Err("ec.buf/push-u8!: invalid byte".to_string()),
+                };
+                if let Err(e) = crate::host_ec::tl_buf_push_u8(id, b) {
+                    break Err(e);
+                }
+                rt.vm_regs[bp + dst as usize] = Value::int(id);
+                pc += 1;
+            }
+            Op::BufFreeze(dst, buf_r) => {
+                let id = match rt.vm_regs[bp + buf_r as usize].as_int() {
+                    Some(i) => i,
+                    None => break Err("ec.buf/freeze: invalid buf id".to_string()),
+                };
+                let raw = match crate::host_ec::tl_buf_take(id) {
+                    Ok(r) => r,
+                    Err(e) => break Err(e),
+                };
+                let st = match String::from_utf8(raw) {
+                    Ok(s) => s,
+                    Err(e) => break Err(format!("ec.buf/freeze: invalid utf8: {}", e)),
+                };
+                rt.vm_regs[bp + dst as usize] = Value::string(&st);
+                pc += 1;
+            }
             Op::Return(src) => {
                 let ret_val = rt.vm_regs[bp + src as usize].clone();
                 if let Some(prev) = frames.pop() {
@@ -3910,6 +3998,12 @@ mod call_builtin_tests {
                (= 1 1.0) (== 1 1.0) (== 1/2 0.5)
                (= ##NaN ##NaN) (< ##NaN 0) (> ##NaN 0) (<= ##NaN 0) (>= ##NaN 0)
                (= 1.0M 1.00M) (== 1.0M 1.00M)])
+            (defn f-buf-build [n]
+              (let [b (ec.buf/new 32)]
+                (loop [i 0]
+                  (if (>= i n)
+                    (ec.buf/freeze b)
+                    (do (ec.buf/push! b "x") (ec.buf/push-u8! b 45) (recur (inc i)))))))
         "#;
         rt.eval_source(src).expect("define oracle fns");
         let cases = [
@@ -3920,6 +4014,7 @@ mod call_builtin_tests {
             "(diff.oracle/f-vec-conj 6)",
             r#"(diff.oracle/f-str-ops "Enchant")"#,
             "(diff.oracle/f-numeric-tower 3 4)",
+            "(diff.oracle/f-buf-build 5)",
         ];
         for expr in cases {
             let v_ast = rt.eval_source(expr.as_bytes()).expect("tier-ast");
