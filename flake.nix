@@ -96,6 +96,13 @@
           pkgs.pkg-config
           pkgs.python3
         ];
+        shellHook = ''
+          if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            if [ "$(git config --local --get core.hooksPath 2>/dev/null || true)" != ".githooks" ]; then
+              git config --local core.hooksPath .githooks
+            fi
+          fi
+        '';
       };
 
       # `nix flake check` — the gate (CI runs it too). Fails loudly when the build

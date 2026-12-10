@@ -2593,6 +2593,58 @@ mod gen_pinned_tests {
 
     #[test]
     #[cfg(target_arch = "x86_64")]
+    fn proof_carrying_i64_arity_jit_elides_all_loop_guards() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).expect("boot");
+        rt.eval_source(br#"
+            (ns jit.proof.i64)
+            (defn certified-loop-i64 [seed]
+              (loop [i 0 acc (bit-and seed 65535)]
+                (if (>= i 200000)
+                  acc
+                  (let [x (bit-and (+ acc i) 65535)
+                        q (quot x 7)
+                        r (rem x 7)]
+                    (recur (inc i) (bit-and (+ (* q 10) r) 65535))))))
+        "#).expect("def");
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("jit.proof.i64").unwrap().get(&crate::value::intern_atom("certified-loop-i64")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                crate::value::HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = crate::ec_vm::compile_user_fn(&mut rt, &uf).expect("compile");
+        let ch = &bc.arities[0];
+        let cert_i64 = compile_bc_arity_x64(ch, 0).expect("certified i64 JIT");
+        let mut uncert = ch.clone();
+        uncert.proof_flags = 0;
+        let guard_i64 = compile_bc_arity_x64(&uncert, 0).expect("guarded i64 JIT");
+        assert!(cert_i64.code_bytes < guard_i64.code_bytes);
+        let args = [42i64];
+        let (mut s1, mut s2) = (0u64, 0u64);
+        let epoch = 0u64;
+        let t0 = std::time::Instant::now();
+        let r2 = (guard_i64.fn_ptr)(args.as_ptr(), &mut s2, &epoch);
+        let dt_guard = t0.elapsed().as_micros();
+        let t1 = std::time::Instant::now();
+        let r1 = (cert_i64.fn_ptr)(args.as_ptr(), &mut s1, &epoch);
+        let dt_cert = t1.elapsed().as_micros();
+        assert_eq!(s1, 0);
+        assert_eq!(s2, 0);
+        assert_eq!(r1, r2);
+        eprintln!(
+            "[proof-carrying i64 arity JIT 200k] certified={} B ({} us) vs guarded={} B ({} us) | saved {} B ({:.1}%)",
+            cert_i64.code_bytes, dt_cert, guard_i64.code_bytes, dt_guard,
+            guard_i64.code_bytes - cert_i64.code_bytes,
+            100.0 * (guard_i64.code_bytes - cert_i64.code_bytes) as f64 / guard_i64.code_bytes as f64
+        );
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
     fn proof_carrying_loop_jit_elides_guards_across_backedges() {
         let mut rt = crate::macro_eval::EvalRuntime::new(true);
         rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).expect("boot");
@@ -3109,6 +3161,8 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
         emit_store_rax(&mut b.code, i);
     }
 
+    let proof_no_div_zero = (chunk.proof_flags & crate::ec_vm::PROOF_NO_DIV_ZERO) != 0;
+    let proof_no_overflow_i48 = (chunk.proof_flags & crate::ec_vm::PROOF_NO_OVERFLOW_I48) != 0;
     let mut op_offsets: Vec<usize> = Vec::with_capacity(chunk.code.len() + 1);
     let mut jump_patches: Vec<(usize, usize)> = Vec::new(); // (patch_pos_of_rel32, target_pc)
     let mut deopt_patches: Vec<usize> = Vec::new();         // patch_pos_of_rel32 -> deopt_label
@@ -3159,44 +3213,54 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             Op::Inc(dst, src) => {
                 emit_load_reg(&mut b.code, src, 0);
                 b.code.extend_from_slice(&[0x48, 0x83, 0xC0, 0x01]); // add rax, 1
-                b.code.extend_from_slice(&[0x0F, 0x80]);             // jo rel32
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x0F, 0x80]);         // jo rel32
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Dec(dst, src) => {
                 emit_load_reg(&mut b.code, src, 0);
                 b.code.extend_from_slice(&[0x48, 0x83, 0xE8, 0x01]); // sub rax, 1
-                b.code.extend_from_slice(&[0x0F, 0x80]);             // jo rel32
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x0F, 0x80]);         // jo rel32
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Add(dst, lhs, rhs) => {
                 emit_load_reg(&mut b.code, lhs, 0);
                 emit_load_reg(&mut b.code, rhs, 1);
                 b.code.extend_from_slice(&[0x48, 0x01, 0xC8]); // add rax, rcx
-                b.code.extend_from_slice(&[0x0F, 0x80]);       // jo rel32
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x0F, 0x80]);   // jo rel32
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Sub(dst, lhs, rhs) => {
                 emit_load_reg(&mut b.code, lhs, 0);
                 emit_load_reg(&mut b.code, rhs, 1);
                 b.code.extend_from_slice(&[0x48, 0x29, 0xC8]); // sub rax, rcx
-                b.code.extend_from_slice(&[0x0F, 0x80]);       // jo rel32
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x0F, 0x80]);   // jo rel32
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Mul(dst, lhs, rhs) => {
                 emit_load_reg(&mut b.code, lhs, 0);
                 emit_load_reg(&mut b.code, rhs, 1);
                 b.code.extend_from_slice(&[0x48, 0x0F, 0xAF, 0xC1]); // imul rax, rcx
-                b.code.extend_from_slice(&[0x0F, 0x80]);             // jo rel32
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x0F, 0x80]);         // jo rel32
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 emit_store_rax(&mut b.code, dst);
             }
             Op::BitAnd(dst, lhs, rhs) | Op::BitOr(dst, lhs, rhs) | Op::BitXor(dst, lhs, rhs) => {
@@ -3221,20 +3285,22 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             Op::Quot(dst, lhs, rhs) | Op::Rem(dst, lhs, rhs) => {
                 emit_load_reg(&mut b.code, lhs, 0);
                 emit_load_reg(&mut b.code, rhs, 1);
-                // Guard rcx == 0 -> deopt
-                b.code.extend_from_slice(&[0x48, 0x85, 0xC9]); // test rcx, rcx
-                b.code.extend_from_slice(&[0x0F, 0x84]);       // je rel32
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
-                // Guard rax == i64::MIN && rcx == -1 -> deopt (prevents #DE)
-                b.code.extend_from_slice(&[0x48, 0x83, 0xF9, 0xFF]); // cmp rcx, -1
-                b.code.extend_from_slice(&[0x75, 0x13]);             // jne +19 (skip i64::MIN check)
-                b.code.extend_from_slice(&[0x48, 0xBA]);             // movabs rdx, i64::MIN (10 bytes)
-                b.code.extend_from_slice(&(i64::MIN as u64).to_le_bytes());
-                b.code.extend_from_slice(&[0x48, 0x39, 0xD0]);       // cmp rax, rdx (3 bytes)
-                b.code.extend_from_slice(&[0x0F, 0x84]);             // je deopt (6 bytes)
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_div_zero {
+                    b.code.extend_from_slice(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+                    b.code.extend_from_slice(&[0x0F, 0x84]);       // je rel32
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
+                if !(proof_no_div_zero && proof_no_overflow_i48) {
+                    b.code.extend_from_slice(&[0x48, 0x83, 0xF9, 0xFF]); // cmp rcx, -1
+                    b.code.extend_from_slice(&[0x75, 0x13]);             // jne +19
+                    b.code.extend_from_slice(&[0x48, 0xBA]);             // movabs rdx, i64::MIN
+                    b.code.extend_from_slice(&(i64::MIN as u64).to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x39, 0xD0]);       // cmp rax, rdx
+                    b.code.extend_from_slice(&[0x0F, 0x84]);             // je deopt
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 b.code.extend_from_slice(&[0x48, 0x99]);             // cqo
                 b.code.extend_from_slice(&[0x48, 0xF7, 0xF9]);       // idiv rcx
                 if matches!(op, Op::Rem(..)) {

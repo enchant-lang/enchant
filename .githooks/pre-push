@@ -1,0 +1,35 @@
+#!/bin/sh
+# Enchant pre-push hook: runs `ec test all --json` before pushing.
+set -eu
+
+# Skip tests when a push only deletes remote refs.
+zero40="0000000000000000000000000000000000000000"
+zero64="0000000000000000000000000000000000000000000000000000000000000000"
+if [ ! -t 0 ]; then
+  saw_ref=0
+  has_push=0
+  while IFS=' ' read -r _local_ref local_oid _remote_ref _remote_oid; do
+    [ -n "${local_oid:-}" ] || continue
+    saw_ref=1
+    if [ "$local_oid" != "$zero40" ] && [ "$local_oid" != "$zero64" ]; then
+      has_push=1
+    fi
+  done
+  if [ "$saw_ref" -eq 1 ] && [ "$has_push" -eq 0 ]; then
+    exit 0
+  fi
+fi
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+if [ -x "$root/bin/ec" ]; then
+  ec_bin="$root/bin/ec"
+elif command -v ec >/dev/null 2>&1; then
+  ec_bin=$(command -v ec)
+else
+  echo "pre-push: ec not found (expected $root/bin/ec or ec on PATH)" >&2
+  exit 1
+fi
+
+exec "$ec_bin" test all --json

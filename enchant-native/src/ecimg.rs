@@ -56,6 +56,9 @@ const TAG_LAZY_THUNK: u8 = 23;
 const TAG_LAZY_REALIZED: u8 = 24;
 const TAG_REGEX: u8 = 25;
 const TAG_RATIO: u8 = 26;
+const TAG_WITH_META: u8 = 27;
+const TAG_SORTED_MAP: u8 = 28;
+const TAG_SORTED_SET: u8 = 29;
 
 #[derive(Clone, Debug)]
 pub struct ImageOptions {
@@ -1007,6 +1010,28 @@ impl Writer {
                 HeapPayload::Regex(pat) => {
                     self.u8(TAG_REGEX);
                     self.str(pat);
+                }
+                HeapPayload::WithMeta(inner, meta) => {
+                    self.u8(TAG_WITH_META);
+                    self.write_val(inner)?;
+                    self.write_val(meta)?;
+                }
+                HeapPayload::SortedMap { entries, cmp } => {
+                    self.u8(TAG_SORTED_MAP);
+                    self.varu32(entries.len() as u32);
+                    for (k, v) in entries {
+                        self.write_val(k)?;
+                        self.write_val(v)?;
+                    }
+                    self.write_val(cmp.as_ref().unwrap_or(&Value::nil()))?;
+                }
+                HeapPayload::SortedSet { elems, cmp } => {
+                    self.u8(TAG_SORTED_SET);
+                    self.varu32(elems.len() as u32);
+                    for e in elems {
+                        self.write_val(e)?;
+                    }
+                    self.write_val(cmp.as_ref().unwrap_or(&Value::nil()))?;
                 }
                 _ => return Err(format!("ecimg: unsupported heap payload {}", v)),
             }
@@ -2035,6 +2060,33 @@ impl<'a> ImgReader<'a> {
             TAG_LAZY_THUNK => Value::lazy_seq(self.read_val()?),
             TAG_LAZY_REALIZED => Value::alloc_lazy_realized(self.read_val()?),
             TAG_REGEX => Value::regex(self.str_slice()?),
+            TAG_WITH_META => {
+                let inner = self.read_val()?;
+                let meta = self.read_val()?;
+                inner.with_meta(meta)
+            }
+            TAG_SORTED_MAP => {
+                let n = self.varu32()? as usize;
+                let mut entries = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let k = self.read_val()?;
+                    let v = self.read_val()?;
+                    entries.push((k, v));
+                }
+                let cmp_v = self.read_val()?;
+                let cmp = if cmp_v.is_nil() { None } else { Some(cmp_v) };
+                Value::sorted_map(entries, cmp)
+            }
+            TAG_SORTED_SET => {
+                let n = self.varu32()? as usize;
+                let mut elems = Vec::with_capacity(n);
+                for _ in 0..n {
+                    elems.push(self.read_val()?);
+                }
+                let cmp_v = self.read_val()?;
+                let cmp = if cmp_v.is_nil() { None } else { Some(cmp_v) };
+                Value::sorted_set(elems, cmp)
+            }
             _ => return Err(format!("ecimg: unknown value tag {}", tag)),
         })
     }

@@ -548,6 +548,18 @@ pub enum HeapPayload {
     Socket(u64),
     /// Compiled Enchant regex pattern (`#"..."`, `ec.re/compile`).
     Regex(Arc<String>),
+    /// Zero-overhead metadata wrapper (0 extra bytes on non-meta objects).
+    WithMeta(Value, Value),
+    /// Persistent sorted map (`sorted-map` / `sorted-map-by`).
+    SortedMap {
+        entries: Vec<(Value, Value)>,
+        cmp: Option<Value>,
+    },
+    /// Persistent sorted set (`sorted-set` / `sorted-set-by`).
+    SortedSet {
+        elems: Vec<Value>,
+        cmp: Option<Value>,
+    },
 }
 
 
@@ -823,6 +835,9 @@ impl ChampNode {
     }
 
     fn get_at(&self, key: &Value, hash: u64, shift: u32) -> Option<&Value> {
+        if shift >= 65 {
+            return self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        }
         let bit = Self::bitpos(hash, shift);
         if (self.data_map & bit) != 0 {
             let idx = Self::index(self.data_map, bit);
@@ -845,6 +860,14 @@ impl ChampNode {
     }
 
     fn remove_mut_at(&mut self, key: &Value, hash: u64, shift: u32) -> bool {
+        if shift >= 65 {
+            if let Some(pos) = self.entries.iter().position(|(k, _)| k == key) {
+                self.entries.remove(pos);
+                self.count -= 1;
+                return true;
+            }
+            return false;
+        }
         let bit = Self::bitpos(hash, shift);
         if (self.data_map & bit) != 0 {
             let idx = Self::index(self.data_map, bit);
@@ -882,6 +905,13 @@ impl ChampNode {
     }
 
     fn remove_persistent_at(&self, key: &Value, hash: u64, shift: u32) -> Option<Self> {
+        if shift >= 65 {
+            let pos = self.entries.iter().position(|(k, _)| k == key)?;
+            let mut next = self.clone();
+            next.entries.remove(pos);
+            next.count -= 1;
+            return Some(next);
+        }
         let bit = Self::bitpos(hash, shift);
         if (self.data_map & bit) != 0 {
             let idx = Self::index(self.data_map, bit);
@@ -921,16 +951,21 @@ impl ChampNode {
     }
 
     fn insert_mut_at(&mut self, key: Value, val: Value, hash: u64, shift: u32) -> bool {
+        if shift >= 65 {
+            for (k, v) in self.entries.iter_mut() {
+                if k == &key {
+                    *v = val;
+                    return false;
+                }
+            }
+            self.entries.push((key, val));
+            return true;
+        }
         let bit = Self::bitpos(hash, shift);
         if (self.data_map & bit) != 0 {
             let idx = Self::index(self.data_map, bit);
             if self.entries[idx].0 == key {
                 self.entries[idx].1 = val;
-                return false;
-            }
-            if shift >= 60 {
-                // Hash collision tail: replace/append
-                self.entries[idx] = (key, val);
                 return false;
             }
             // Push existing entry + new entry into child node
@@ -1083,8 +1118,9 @@ impl Value {
 
     #[inline]
     pub fn as_symbol(&self) -> Option<AtomId> {
-        if (self.0 & TAG_MASK) == TAG_SYM {
-            Some(AtomId((self.0 & 0xFFFF_FFFF) as u32))
+        let v = self.unwrap_meta();
+        if (v.0 & TAG_MASK) == TAG_SYM {
+            Some(AtomId((v.0 & 0xFFFF_FFFF) as u32))
         } else {
             None
         }
@@ -1250,6 +1286,97 @@ impl Value {
         Self::alloc(HeapPayload::Reduced(v))
     }
 
+    #[inline]
+    pub fn unwrap_meta(&self) -> &Value {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(inner, _) = &h.payload {
+                return inner;
+            }
+        }
+        self
+    }
+
+    #[inline]
+    pub fn meta(&self) -> Value {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(_, m) = &h.payload {
+                return m.clone();
+            }
+        }
+        Value::nil()
+    }
+
+    #[inline]
+    pub fn with_meta(&self, meta: Value) -> Value {
+        let inner = self.unwrap_meta().clone();
+        if meta.is_nil() {
+            inner
+        } else {
+            Self::alloc(HeapPayload::WithMeta(inner, meta))
+        }
+    }
+
+    #[inline]
+    pub fn payload_ref(&self) -> Option<&HeapPayload> {
+        self.unwrap_meta().as_heap().map(|h| &h.payload)
+    }
+
+    pub fn is_map_like(&self) -> bool {
+        matches!(
+            self.payload_ref(),
+            Some(
+                HeapPayload::ChampMap(_)
+                    | HeapPayload::ShapeMap { .. }
+                    | HeapPayload::SortedMap { .. }
+            )
+        )
+    }
+
+    pub fn is_set_like(&self) -> bool {
+        matches!(
+            self.payload_ref(),
+            Some(HeapPayload::Set(_) | HeapPayload::SortedSet { .. })
+        )
+    }
+
+    pub fn is_sorted(&self) -> bool {
+        matches!(
+            self.payload_ref(),
+            Some(HeapPayload::SortedMap { .. } | HeapPayload::SortedSet { .. })
+        )
+    }
+
+    pub fn can_have_meta(&self) -> bool {
+        let v = self.unwrap_meta();
+        if v.is_empty_list() || v.as_symbol().is_some() {
+            return true;
+        }
+        matches!(
+            v.as_heap().map(|h| &h.payload),
+            Some(
+                HeapPayload::Cons(_, _)
+                    | HeapPayload::Vec(_)
+                    | HeapPayload::ChampMap(_)
+                    | HeapPayload::ShapeMap { .. }
+                    | HeapPayload::SortedMap { .. }
+                    | HeapPayload::Set(_)
+                    | HeapPayload::SortedSet { .. }
+                    | HeapPayload::LazySeq(_)
+                    | HeapPayload::Closure { .. }
+                    | HeapPayload::BoxedClosure(_)
+                    | HeapPayload::Ref(_)
+            )
+        )
+    }
+
+    pub fn sorted_map(entries: Vec<(Value, Value)>, cmp: Option<Value>) -> Self {
+        Self::alloc(HeapPayload::SortedMap { entries, cmp })
+    }
+
+    pub fn sorted_set(elems: Vec<Value>, cmp: Option<Value>) -> Self {
+        Self::alloc(HeapPayload::SortedSet { elems, cmp })
+    }
+
     pub fn set(items: Vec<Value>) -> Self {
         let mut node = ChampNode::empty();
         for x in items {
@@ -1260,43 +1387,77 @@ impl Value {
     }
 
     pub fn set_elems(&self) -> Vec<Value> {
-        if let Some(h) = self.as_heap() {
-            if let HeapPayload::Set(n) = &h.payload {
+        match self.payload_ref() {
+            Some(HeapPayload::Set(n)) => {
                 let mut pairs = Vec::with_capacity(n.count);
                 n.collect_entries(&mut pairs);
-                return pairs.into_iter().map(|(_, v)| v).collect();
+                pairs.into_iter().map(|(_, v)| v).collect()
             }
+            Some(HeapPayload::SortedSet { elems, .. }) => elems.clone(),
+            _ => Vec::new(),
         }
-        Vec::new()
     }
 
     pub fn set_contains(&self, k: &Value) -> bool {
-        if let Some(h) = self.as_heap() {
-            if let HeapPayload::Set(n) = &h.payload {
-                return n.get(&k.canonical_key()).is_some();
+        match self.payload_ref() {
+            Some(HeapPayload::Set(n)) => n.get(&k.canonical_key()).is_some(),
+            Some(HeapPayload::SortedSet { elems, cmp }) => {
+                if cmp.is_none() {
+                    elems.binary_search_by(|e| cmp_clojure(e, k)).is_ok()
+                } else {
+                    elems.iter().any(|e| e == k)
+                }
             }
+            _ => false,
         }
-        false
     }
 
     pub fn set_get(&self, k: &Value) -> Option<Value> {
-        if let Some(h) = self.as_heap() {
-            if let HeapPayload::Set(n) = &h.payload {
-                return n.get(&k.canonical_key()).cloned();
+        match self.payload_ref() {
+            Some(HeapPayload::Set(n)) => n.get(&k.canonical_key()).cloned(),
+            Some(HeapPayload::SortedSet { elems, cmp }) => {
+                if cmp.is_none() {
+                    elems
+                        .binary_search_by(|e| cmp_clojure(e, k))
+                        .ok()
+                        .map(|idx| elems[idx].clone())
+                } else {
+                    elems.iter().find(|e| *e == k).cloned()
+                }
             }
+            _ => None,
         }
-        None
     }
 
     pub fn set_conj(self, item: Value) -> Value {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(inner, m) = &h.payload {
+                return inner.clone().set_conj(item).with_meta(m.clone());
+            }
+        }
         let ck = item.canonical_key();
         if let Some(h) = self.as_heap() {
-            if let HeapPayload::Set(n) = &h.payload {
-                if n.get(&ck).is_some() {
-                    return self;
+            match &h.payload {
+                HeapPayload::Set(n) => {
+                    if n.get(&ck).is_some() {
+                        return self;
+                    }
+                    let next = n.insert_persistent(ck, item);
+                    return Self::alloc(HeapPayload::Set(Arc::new(next)));
                 }
-                let next = n.insert_persistent(ck, item);
-                return Self::alloc(HeapPayload::Set(Arc::new(next)));
+                HeapPayload::SortedSet { elems, cmp } if cmp.is_none() => {
+                    match elems.binary_search_by(|e| cmp_clojure(e, &item)) {
+                        Ok(_) => return self,
+                        Err(pos) => {
+                            let mut next = Vec::with_capacity(elems.len() + 1);
+                            next.extend_from_slice(&elems[..pos]);
+                            next.push(item);
+                            next.extend_from_slice(&elems[pos..]);
+                            return Self::sorted_set(next, None);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         Self::set(vec![item])
@@ -1368,39 +1529,43 @@ impl Value {
     }
 
     pub fn map_entries(&self) -> Vec<(Value, Value)> {
-        if let Some(h) = self.as_heap() {
-            match &h.payload {
-                HeapPayload::ChampMap(n) => {
-                    let mut out = Vec::with_capacity(n.count);
-                    n.collect_entries(&mut out);
-                    return out;
-                }
-                HeapPayload::ShapeMap { shape, values } => {
-                    return shape_keys(*shape)
-                        .into_iter()
-                        .zip(values.iter().cloned())
-                        .map(|(k, v)| (Value::atom(k), v))
-                        .collect();
-                }
-                _ => {}
+        match self.payload_ref() {
+            Some(HeapPayload::ChampMap(n)) => {
+                let mut out = Vec::with_capacity(n.count);
+                n.collect_entries(&mut out);
+                out
             }
+            Some(HeapPayload::ShapeMap { shape, values }) => shape_keys(*shape)
+                .into_iter()
+                .zip(values.iter().cloned())
+                .map(|(k, v)| (Value::atom(k), v))
+                .collect(),
+            Some(HeapPayload::SortedMap { entries, .. }) => entries.clone(),
+            _ => Vec::new(),
         }
-        Vec::new()
     }
 
     pub fn map_contains_key(&self, k: &Value) -> bool {
-        if let Some(h) = self.as_heap() {
-            match &h.payload {
-                HeapPayload::ChampMap(n) => return n.get(&k.canonical_key()).is_some(),
-                HeapPayload::ShapeMap { shape, .. } => {
-                    if let Some(a) = k.as_atom() {
-                        return shape_keys(*shape).contains(&a);
-                    }
+        match self.payload_ref() {
+            Some(HeapPayload::ChampMap(n)) => n.get(&k.canonical_key()).is_some(),
+            Some(HeapPayload::ShapeMap { shape, .. }) => {
+                if let Some(a) = k.as_atom() {
+                    shape_keys(*shape).contains(&a)
+                } else {
+                    false
                 }
-                _ => {}
             }
+            Some(HeapPayload::SortedMap { entries, cmp }) => {
+                if cmp.is_none() {
+                    entries
+                        .binary_search_by(|(ek, _)| cmp_clojure(ek, k))
+                        .is_ok()
+                } else {
+                    entries.iter().any(|(ek, _)| ek == k)
+                }
+            }
+            _ => false,
         }
-        false
     }
 
     /// Canonical map/set key: normalizes `-0.0` to `+0.0` (Clojure category-strict `=`).
@@ -1682,6 +1847,20 @@ impl Value {
                 }
                 HeapPayload::ChampMap(freeze_champ(node))
             }
+            HeapPayload::WithMeta(inner, m) => {
+                HeapPayload::WithMeta(inner.promote_immortal(), m.promote_immortal())
+            }
+            HeapPayload::SortedMap { entries, cmp } => HeapPayload::SortedMap {
+                entries: entries
+                    .iter()
+                    .map(|(k, v)| (k.promote_immortal(), v.promote_immortal()))
+                    .collect(),
+                cmp: cmp.as_ref().map(|c| c.promote_immortal()),
+            },
+            HeapPayload::SortedSet { elems, cmp } => HeapPayload::SortedSet {
+                elems: elems.iter().map(|e| e.promote_immortal()).collect(),
+                cmp: cmp.as_ref().map(|c| c.promote_immortal()),
+            },
             _ => return self.clone(),
         };
         Self::alloc_immortal(frozen_payload)
@@ -1699,7 +1878,7 @@ impl Value {
 
     #[inline]
     pub fn is_empty_list(&self) -> bool {
-        self.0 == SPECIAL_EMPTY_LIST
+        self.0 == SPECIAL_EMPTY_LIST || self.unwrap_meta().0 == SPECIAL_EMPTY_LIST
     }
 
     #[inline]
@@ -1806,6 +1985,11 @@ impl Value {
         if self.is_nil() {
             return Value::nil();
         }
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(inner, m) = &h.payload {
+                return inner.clone().map_dissoc(key).with_meta(m.clone());
+            }
+        }
         let key = key.canonical_key();
         if !self.map_contains_key(&key) {
             return self;
@@ -1824,6 +2008,23 @@ impl Value {
                 FBIP_CLONES.fetch_add(1, Ordering::Relaxed);
                 let next = node.remove_persistent(&key);
                 return Value::alloc(HeapPayload::ChampMap(next));
+            }
+            if let HeapPayload::SortedMap { ref entries, ref cmp } = unsafe { &(*ptr).payload } {
+                if cmp.is_none() {
+                    if let Ok(pos) = entries.binary_search_by(|(ek, _)| cmp_clojure(ek, &key)) {
+                        let mut next = Vec::with_capacity(entries.len() - 1);
+                        next.extend_from_slice(&entries[..pos]);
+                        next.extend_from_slice(&entries[pos + 1..]);
+                        return Value::sorted_map(next, None);
+                    }
+                    return self;
+                }
+                let next: Vec<(Value, Value)> = entries
+                    .iter()
+                    .filter(|(ek, _)| ek != &key)
+                    .cloned()
+                    .collect();
+                return Value::sorted_map(next, cmp.clone());
             }
             if let HeapPayload::ShapeMap { shape, ref values } = unsafe { &(*ptr).payload } {
                 let mut champ = ChampNode::empty();
@@ -1866,6 +2067,21 @@ impl Value {
 
     /// Perceus FBIP `assoc`: if uniquely owned (rc == 1), updates CHAMP in-place!
     pub fn map_assoc(self, key: Value, val: Value) -> Value {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(inner, m) = &h.payload {
+                return inner.clone().map_assoc(key, val).with_meta(m.clone());
+            }
+            if let HeapPayload::SortedMap { entries, cmp } = &h.payload {
+                if cmp.is_none() {
+                    let mut next = entries.clone();
+                    match next.binary_search_by(|(ek, _)| cmp_clojure(ek, &key)) {
+                        Ok(pos) => next[pos].1 = val,
+                        Err(pos) => next.insert(pos, (key, val)),
+                    }
+                    return Value::sorted_map(next, None);
+                }
+            }
+        }
         let key = key.canonical_key();
         if self.is_heap_ref() {
             let ptr = self.ptr();
@@ -1946,21 +2162,24 @@ impl Value {
     /// Fast keyword/atom lookup on maps without canonicalizing or allocating a Value.
     #[inline]
     pub fn map_get_atom_opt(&self, ka: AtomId) -> Option<Value> {
-        if let Some(h) = self.as_heap() {
-            match &h.payload {
-                HeapPayload::ShapeMap { shape, values } => {
-                    if let Some(slot) = shape_slot(*shape, ka) {
-                        return Some(values[slot].clone());
-                    }
-                    return None;
-                }
-                HeapPayload::ChampMap(node) => {
-                    return node.get(&Value::atom(ka)).cloned();
-                }
-                _ => {}
+        match self.payload_ref() {
+            Some(HeapPayload::ShapeMap { shape, values }) => {
+                shape_slot(*shape, ka).map(|slot| values[slot].clone())
             }
+            Some(HeapPayload::ChampMap(node)) => node.get(&Value::atom(ka)).cloned(),
+            Some(HeapPayload::SortedMap { entries, cmp }) => {
+                let k = Value::atom(ka);
+                if cmp.is_none() {
+                    entries
+                        .binary_search_by(|(ek, _)| cmp_clojure(ek, &k))
+                        .ok()
+                        .map(|idx| entries[idx].1.clone())
+                } else {
+                    entries.iter().find(|(ek, _)| ek == &k).map(|(_, v)| v.clone())
+                }
+            }
+            _ => None,
         }
-        None
     }
 
     #[inline]
@@ -1972,22 +2191,35 @@ impl Value {
     /// (for Tier-1 Value-register JIT when `self` is pinned alive by caller).
     #[inline]
     pub fn map_get_atom_borrowed(&self, ka: AtomId) -> u64 {
-        if let Some(h) = self.as_heap() {
-            match &h.payload {
-                HeapPayload::ShapeMap { shape, values } => {
-                    if let Some(slot) = shape_slot(*shape, ka) {
-                        return values[slot].raw_bits();
-                    }
-                    return SPECIAL_NIL;
+        match self.payload_ref() {
+            Some(HeapPayload::ShapeMap { shape, values }) => {
+                if let Some(slot) = shape_slot(*shape, ka) {
+                    return values[slot].raw_bits();
                 }
-                HeapPayload::ChampMap(node) => {
-                    let k = Value::atom(ka);
-                    return node.get(&k).map(|v| v.raw_bits()).unwrap_or(SPECIAL_NIL);
-                }
-                _ => {}
+                SPECIAL_NIL
             }
+            Some(HeapPayload::ChampMap(node)) => {
+                let k = Value::atom(ka);
+                node.get(&k).map(|v| v.raw_bits()).unwrap_or(SPECIAL_NIL)
+            }
+            Some(HeapPayload::SortedMap { entries, cmp }) => {
+                let k = Value::atom(ka);
+                if cmp.is_none() {
+                    entries
+                        .binary_search_by(|(ek, _)| cmp_clojure(ek, &k))
+                        .ok()
+                        .map(|idx| entries[idx].1.raw_bits())
+                        .unwrap_or(SPECIAL_NIL)
+                } else {
+                    entries
+                        .iter()
+                        .find(|(ek, _)| ek == &k)
+                        .map(|(_, v)| v.raw_bits())
+                        .unwrap_or(SPECIAL_NIL)
+                }
+            }
+            _ => SPECIAL_NIL,
         }
-        SPECIAL_NIL
     }
 
     #[inline]
@@ -1996,23 +2228,35 @@ impl Value {
             return self.map_get_atom(ka);
         }
         let key = &key.canonical_key();
-        if let Some(h) = self.as_heap() {
-            match &h.payload {
-                HeapPayload::ShapeMap { shape, values } => {
-                    if let Some(ka) = key.as_atom() {
-                        if let Some(slot) = shape_slot(*shape, ka) {
-                            return values[slot].clone();
-                        }
+        match self.payload_ref() {
+            Some(HeapPayload::ShapeMap { shape, values }) => {
+                if let Some(ka) = key.as_atom() {
+                    if let Some(slot) = shape_slot(*shape, ka) {
+                        return values[slot].clone();
                     }
-                    return Value::nil();
                 }
-                HeapPayload::ChampMap(node) => {
-                    return node.get(key).cloned().unwrap_or_else(Value::nil);
-                }
-                _ => {}
+                Value::nil()
             }
+            Some(HeapPayload::ChampMap(node)) => {
+                node.get(key).cloned().unwrap_or_else(Value::nil)
+            }
+            Some(HeapPayload::SortedMap { entries, cmp }) => {
+                if cmp.is_none() {
+                    entries
+                        .binary_search_by(|(ek, _)| cmp_clojure(ek, key))
+                        .ok()
+                        .map(|idx| entries[idx].1.clone())
+                        .unwrap_or_else(Value::nil)
+                } else {
+                    entries
+                        .iter()
+                        .find(|(ek, _)| ek == key)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_else(Value::nil)
+                }
+            }
+            _ => Value::nil(),
         }
-        Value::nil()
     }
 
     /// Direct O(1) slot read for ShapeMaps (what the compiler uses when shape is known).
@@ -2030,6 +2274,11 @@ impl Value {
 
     /// Perceus FBIP `conj` on Vec: pushes in-place when rc == 1!
     pub fn vec_conj(self, item: Value) -> Value {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(inner, m) = &h.payload {
+                return inner.clone().vec_conj(item).with_meta(m.clone());
+            }
+        }
         if self.is_heap_ref() {
             let ptr = self.ptr();
             let is_unique = self.is_ptr() && unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
@@ -2052,24 +2301,20 @@ impl Value {
     }
 
     pub fn map_len(&self) -> usize {
-        if let Some(h) = self.as_heap() {
-            match &h.payload {
-                HeapPayload::ShapeMap { values, .. } => values.len(),
-                HeapPayload::ChampMap(node) => node.count,
-                _ => 0,
-            }
-        } else {
-            0
+        match self.payload_ref() {
+            Some(HeapPayload::ShapeMap { values, .. }) => values.len(),
+            Some(HeapPayload::ChampMap(node)) => node.count,
+            Some(HeapPayload::SortedMap { entries, .. }) => entries.len(),
+            _ => 0,
         }
     }
 
     pub fn vec_len(&self) -> usize {
-        if let Some(h) = self.as_heap() {
-            if let HeapPayload::Vec(v) = &h.payload {
-                return v.len();
-            }
+        if let Some(HeapPayload::Vec(v)) = self.payload_ref() {
+            v.len()
+        } else {
+            0
         }
-        0
     }
 }
 
@@ -2198,8 +2443,6 @@ impl PartialEq for Value {
         if self.0 == other.0 {
             return !self.is_nan_float();
         }
-        // Fast-path: two non-heap immediates with different bit patterns can only be equal
-        // if both are floats (e.g. `-0.0 == 0.0`). Clojure `=` is category-strict: `(= 1 1.0)` is false.
         let a_heap = self.is_heap_ref();
         let b_heap = other.is_heap_ref();
         if !a_heap && !b_heap {
@@ -2207,6 +2450,11 @@ impl PartialEq for Value {
                 return a == b;
             }
             return false;
+        }
+        let self_u = self.unwrap_meta();
+        let other_u = other.unwrap_meta();
+        if !std::ptr::eq(self_u, self) || !std::ptr::eq(other_u, other) {
+            return self_u == other_u;
         }
         // Zero-copy string comparison (covers short-str vs heap-str and heap-str vs heap-str)
         let mut sa = [0u8; 5];
@@ -2288,6 +2536,13 @@ impl PartialEq for Value {
                         ps.iter().all(|(k, _)| b.get(k).is_some())
                     }
                 }
+                (HeapPayload::SortedSet { .. }, HeapPayload::Set(_))
+                | (HeapPayload::Set(_), HeapPayload::SortedSet { .. })
+                | (HeapPayload::SortedSet { .. }, HeapPayload::SortedSet { .. }) => {
+                    let ea = self.set_elems();
+                    let eb = other.set_elems();
+                    ea.len() == eb.len() && ea.iter().all(|x| other.set_contains(x))
+                }
                 (HeapPayload::Pid(a), HeapPayload::Pid(b)) => a == b,
                 (HeapPayload::BoxedClosure(a), HeapPayload::BoxedClosure(b)) => Arc::ptr_eq(a, b),
                 (HeapPayload::Ref(a), HeapPayload::Ref(b)) => a == b,
@@ -2305,8 +2560,12 @@ impl PartialEq for Value {
                     },
                 ) if sa == sb => va == vb,
                 (
-                    HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. },
-                    HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. },
+                    HeapPayload::ChampMap(_)
+                    | HeapPayload::ShapeMap { .. }
+                    | HeapPayload::SortedMap { .. },
+                    HeapPayload::ChampMap(_)
+                    | HeapPayload::ShapeMap { .. }
+                    | HeapPayload::SortedMap { .. },
                 ) => {
                     if self.map_len() != other.map_len() {
                         return false;
@@ -2384,14 +2643,20 @@ impl Hash for Value {
                     }
                     len.hash(state);
                 }
-                HeapPayload::ShapeMap { shape, values } => {
-                    7u8.hash(state);
-                    shape.hash(state);
-                    values.hash(state);
-                }
-                HeapPayload::ChampMap(n) => {
+                HeapPayload::ShapeMap { .. }
+                | HeapPayload::ChampMap(_)
+                | HeapPayload::SortedMap { .. } => {
                     8u8.hash(state);
-                    n.count.hash(state);
+                    let entries = self.map_entries();
+                    entries.len().hash(state);
+                    let mut acc: u64 = 0;
+                    for (k, v) in &entries {
+                        let mut h = FnvHasher::new();
+                        k.hash(&mut h);
+                        v.hash(&mut h);
+                        acc = acc.wrapping_add(h.finish());
+                    }
+                    acc.hash(state);
                 }
                 HeapPayload::Closure { func_id, .. } => {
                     9u8.hash(state);
@@ -2421,9 +2686,17 @@ impl Hash for Value {
                     14u8.hash(state);
                     v.hash(state);
                 }
-                HeapPayload::Set(n) => {
+                HeapPayload::Set(_) | HeapPayload::SortedSet { .. } => {
                     15u8.hash(state);
-                    n.count.hash(state);
+                    let elems = self.set_elems();
+                    elems.len().hash(state);
+                    let mut acc: u64 = 0;
+                    for e in &elems {
+                        let mut h = FnvHasher::new();
+                        e.hash(&mut h);
+                        acc = acc.wrapping_add(h.finish());
+                    }
+                    acc.hash(state);
                 }
                 HeapPayload::Pid(id) => {
                     16u8.hash(state);
@@ -2444,6 +2717,9 @@ impl Hash for Value {
                 HeapPayload::Regex(pat) => {
                     20u8.hash(state);
                     pat.hash(state);
+                }
+                HeapPayload::WithMeta(inner, _) => {
+                    inner.hash(state);
                 }
             }
         }
@@ -2585,6 +2861,27 @@ impl fmt::Display for Value {
                 HeapPayload::Port(id) => write!(f, "#port<{}>", id),
                 HeapPayload::Socket(id) => write!(f, "#socket<{}>", id),
                 HeapPayload::Regex(pat) => write!(f, "#\"{}\"", pat),
+                HeapPayload::WithMeta(inner, _) => write!(f, "{}", inner),
+                HeapPayload::SortedMap { entries, .. } => {
+                    write!(f, "{{")?;
+                    for (i, (k, v)) in entries.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{} {}", k, v)?;
+                    }
+                    write!(f, "}}")
+                }
+                HeapPayload::SortedSet { elems, .. } => {
+                    write!(f, "#{{")?;
+                    for (i, x) in elems.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, " ")?;
+                        }
+                        write!(f, "{}", x)?;
+                    }
+                    write!(f, "}}")
+                }
                 HeapPayload::Str { .. } => unreachable!(),
             }
         } else {
@@ -2604,6 +2901,7 @@ impl fmt::Debug for Value {
 // ============================================================================
 
 fn term_rank(v: &Value) -> u8 {
+    let v = v.unwrap_meta();
     if v.as_int().is_some() || v.as_float().is_some() || v.as_bigint().is_some() {
         return 0; // Number
     }
@@ -2620,7 +2918,11 @@ fn term_rank(v: &Value) -> u8 {
             HeapPayload::Port(_) => 3,
             HeapPayload::Pid(_) => 4,
             HeapPayload::Tuple(_) => 5,
-            HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } | HeapPayload::Set(_) => 6,
+            HeapPayload::ChampMap(_)
+            | HeapPayload::ShapeMap { .. }
+            | HeapPayload::SortedMap { .. }
+            | HeapPayload::Set(_)
+            | HeapPayload::SortedSet { .. } => 6,
             HeapPayload::Cons(_, _) | HeapPayload::Vec(_) | HeapPayload::LazySeq(_) => 7,
             HeapPayload::Str { .. } | HeapPayload::Bytes { .. } | HeapPayload::Regex(_) => 8,
             _ => 9,
@@ -2892,6 +3194,172 @@ fn bytes_for_ord(v: &Value) -> Option<&[u8]> {
     } else {
         None
     }
+}
+
+fn clojure_comparable_category(v: &Value) -> Option<u8> {
+    let v = v.unwrap_meta();
+    if v.is_nil() {
+        return Some(0);
+    }
+    if v.as_bool().is_some() {
+        return Some(1);
+    }
+    if v.is_number() {
+        return Some(2);
+    }
+    if v.as_atom().is_some() {
+        return Some(3);
+    }
+    if v.as_symbol().is_some() {
+        return Some(4);
+    }
+    if v.is_short_str() || matches!(v.payload_ref(), Some(HeapPayload::Str { .. })) {
+        return Some(5);
+    }
+    if matches!(v.payload_ref(), Some(HeapPayload::Vec(_))) {
+        return Some(6);
+    }
+    None
+}
+
+pub fn is_clojure_comparable(v: &Value) -> bool {
+    clojure_comparable_category(v).is_some()
+}
+
+fn is_empty_singleton(v: &Value) -> bool {
+    let v = v.unwrap_meta();
+    if v.is_empty_list() {
+        return true;
+    }
+    match v.payload_ref() {
+        Some(HeapPayload::ChampMap(m)) => m.count == 0,
+        Some(HeapPayload::ShapeMap { values, .. }) => values.is_empty(),
+        Some(HeapPayload::SortedMap { entries, .. }) => entries.is_empty(),
+        Some(HeapPayload::Set(s)) => s.count == 0,
+        Some(HeapPayload::SortedSet { elems, .. }) => elems.is_empty(),
+        _ => false,
+    }
+}
+
+/// Checked Clojure `compare`: validates that both operands are `Comparable`
+/// and have compatible categories, returning `Err("ClassCastException: ...")`
+/// for non-comparable collections (lists, maps, sets) or incompatible types.
+pub fn cmp_clojure_checked(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
+    use std::cmp::Ordering;
+    let a = a.unwrap_meta();
+    let b = b.unwrap_meta();
+    if a.raw_bits() == b.raw_bits() || (is_empty_singleton(a) && is_empty_singleton(b) && a == b) {
+        return Ok(Ordering::Equal);
+    }
+    if a.is_nil() && b.is_nil() {
+        return Ok(Ordering::Equal);
+    }
+    if a.is_nil() {
+        if clojure_comparable_category(b).is_none() {
+            return Err(format!("ClassCastException: {} cannot be cast to Comparable", b));
+        }
+        return Ok(Ordering::Less);
+    }
+    if b.is_nil() {
+        if clojure_comparable_category(a).is_none() {
+            return Err(format!("ClassCastException: {} cannot be cast to Comparable", a));
+        }
+        return Ok(Ordering::Greater);
+    }
+    let Some(ca) = clojure_comparable_category(a) else {
+        return Err(format!("ClassCastException: {} cannot be cast to Comparable", a));
+    };
+    let Some(cb) = clojure_comparable_category(b) else {
+        return Err(format!("ClassCastException: {} cannot be cast to Comparable", b));
+    };
+    if ca != cb {
+        return Err(format!("ClassCastException: cannot compare {} and {}", a, b));
+    }
+    if ca == 6 {
+        if let (Some(HeapPayload::Vec(xa)), Some(HeapPayload::Vec(xb))) =
+            (a.payload_ref(), b.payload_ref())
+        {
+            if xa.len() != xb.len() {
+                return Ok(xa.len().cmp(&xb.len()));
+            }
+            for (x, y) in xa.iter().zip(xb.iter()) {
+                let c = cmp_clojure_checked(x, y)?;
+                if c != Ordering::Equal {
+                    return Ok(c);
+                }
+            }
+            return Ok(Ordering::Equal);
+        }
+    }
+    Ok(cmp_clojure(a, b))
+}
+
+/// Clojure `compare` semantics:
+/// - `nil` is less than everything else
+/// - Booleans: `false < true`
+/// - Numbers: exact numeric comparison across Int/BigInt/Ratio/Decimal/Float
+/// - Keywords & Symbols: `(namespace, name)` with `None < Some`
+/// - Vectors: compared by count first, then element-by-element
+/// - Strings: UTF-8 lexicographic order
+/// - Falls back to `cmp_erlang_term`.
+pub fn cmp_clojure(a: &Value, b: &Value) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let a = a.unwrap_meta();
+    let b = b.unwrap_meta();
+    if a.is_nil() && b.is_nil() {
+        return Ordering::Equal;
+    }
+    if a.is_nil() {
+        return Ordering::Less;
+    }
+    if b.is_nil() {
+        return Ordering::Greater;
+    }
+    if let (Some(x), Some(y)) = (a.as_bool(), b.as_bool()) {
+        return x.cmp(&y);
+    }
+    if a.is_number() && b.is_number() {
+        if let Some(ord) = numeric_partial_cmp(a, b) {
+            return ord;
+        }
+        if let (Some(x), Some(y)) = (as_num_f64(a), as_num_f64(b)) {
+            return x.total_cmp(&y);
+        }
+    }
+    fn split_ns_name(s: &str) -> (Option<&str>, &str) {
+        if s == "/" {
+            (None, "/")
+        } else if let Some(idx) = s.find('/') {
+            (Some(&s[..idx]), &s[idx + 1..])
+        } else {
+            (None, s)
+        }
+    }
+    if let (Some(ka), Some(kb)) = (a.as_atom(), b.as_atom()) {
+        let sa = atom_name(ka);
+        let sb = atom_name(kb);
+        return split_ns_name(&sa).cmp(&split_ns_name(&sb));
+    }
+    if let (Some(sa), Some(sb)) = (a.as_symbol(), b.as_symbol()) {
+        let na = atom_name(sa);
+        let nb = atom_name(sb);
+        return split_ns_name(&na).cmp(&split_ns_name(&nb));
+    }
+    if let (Some(HeapPayload::Vec(xa)), Some(HeapPayload::Vec(xb))) =
+        (a.payload_ref(), b.payload_ref())
+    {
+        if xa.len() != xb.len() {
+            return xa.len().cmp(&xb.len());
+        }
+        for (x, y) in xa.iter().zip(xb.iter()) {
+            let c = cmp_clojure(x, y);
+            if c != Ordering::Equal {
+                return c;
+            }
+        }
+        return Ordering::Equal;
+    }
+    cmp_erlang_term(a, b)
 }
 
 pub fn cmp_erlang_term(a: &Value, b: &Value) -> std::cmp::Ordering {

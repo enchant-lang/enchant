@@ -10,4 +10,7 @@
  :tasks
  {:test
   {:doc "Run Enchant-native Clojure compatibility and core suites"
-   :shell "./bin/ec test compat core"}}}
+   :shell "./bin/ec test compat core"}
+  :hooks
+  {:doc "Install Enchant git hooks (.githooks) for this repository"
+   :shell "git config --local core.hooksPath .githooks"}}}
