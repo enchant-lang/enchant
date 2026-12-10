@@ -256,11 +256,33 @@ impl SpecialAtoms {
     }
 }
 
+#[derive(Clone)]
+pub struct DebugFrame {
+    pub id: u32,
+    pub fn_name: String,
+    pub ns: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub args: Vec<Value>,
+    pub env: EnvFrame,
+}
+
+enum HookAction {
+    Decline,
+    UseValue(Value),
+    Retry,
+    RetryWithArgs(Vec<Value>),
+    RestartFrame { frame_id: u32, new_args: Option<Vec<Value>> },
+    Abort,
+}
+
 enum EvalFlow {
     Val(Value),
     Recur(Vec<Value>),
     Throw(Value),
     TailCall(Value, Vec<Value>),
+    RestartFrame { frame_id: u32, new_args: Option<Vec<Value>> },
+    Abort,
 }
 
 #[derive(Clone, Debug)]
@@ -375,6 +397,7 @@ pub struct SharedWorld {
     pub loaded_ns: HashSet<String>,
     pub load_paths: Vec<PathBuf>,
     pub ns_paths: HashMap<String, PathBuf>,
+    pub repl_var_meta: HashMap<(String, AtomId), Value>,
     pub realm_id: u64,
     pub env_overlay: HashMap<String, String>,
     pub cwd: Option<PathBuf>,
@@ -410,6 +433,13 @@ pub struct EvalRuntime {
     fn_hot_calls: Vec<u32>,
     pub vm_regs: Vec<Value>,
     pub dynamic_bindings: Vec<HashMap<AtomId, Value>>,
+    pub current_source_file: Option<String>,
+    pub current_source_line: Option<u32>,
+    pub current_form_source: Option<String>,
+    pub condition_hook: Option<Value>,
+    pub debug_frames: Vec<DebugFrame>,
+    pub next_frame_id: u32,
+    pub try_depth: usize,
 }
 
 impl EvalRuntime {
@@ -441,6 +471,7 @@ impl EvalRuntime {
                 PathBuf::from("."),
             ],
             ns_paths: HashMap::new(),
+            repl_var_meta: HashMap::new(),
             realm_id: 0,
             env_overlay: HashMap::new(),
             cwd: None,
@@ -471,6 +502,13 @@ impl EvalRuntime {
             fn_hot_calls: Vec::new(),
             vm_regs: Vec::with_capacity(64),
             dynamic_bindings: Vec::new(),
+            current_source_file: None,
+            current_source_line: None,
+            current_form_source: None,
+            condition_hook: None,
+            debug_frames: Vec::new(),
+            next_frame_id: 1,
+            try_depth: 0,
         }
     }
 
@@ -508,6 +546,13 @@ impl EvalRuntime {
             fn_hot_calls: Vec::new(),
             vm_regs: Vec::with_capacity(64),
             dynamic_bindings: Vec::new(),
+            current_source_file: None,
+            current_source_line: None,
+            current_form_source: None,
+            condition_hook: None,
+            debug_frames: Vec::new(),
+            next_frame_id: 1,
+            try_depth: 0,
         }
     }
 
@@ -692,6 +737,8 @@ impl EvalRuntime {
             EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
             EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
             EvalFlow::Recur(_) => Err("recur outside loop/fn".into()),
+            EvalFlow::RestartFrame { .. } => Err("restart-frame outside debug frame".into()),
+            EvalFlow::Abort => Err("aborted".into()),
         }
     }
 
@@ -773,7 +820,7 @@ impl EvalRuntime {
 
     #[inline]
     pub fn get_bc_fn_cached(&mut self, idx: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
-        if cfg!(target_os = "android") || self.fuel_limit.is_some() { return None; }
+        if cfg!(target_os = "android") || self.fuel_limit.is_some() || self.condition_hook.is_some() { return None; }
         self.sync_cache();
         self.bc_cache.get(idx).and_then(|o| o.clone())
     }
@@ -785,7 +832,7 @@ impl EvalRuntime {
         &mut self,
         idx: usize,
     ) -> Option<(&crate::ec_vm::BytecodeFn, &[Value])> {
-        if cfg!(target_os = "android") || self.fuel_limit.is_some() {
+        if cfg!(target_os = "android") || self.fuel_limit.is_some() || self.condition_hook.is_some() {
             return None;
         }
         self.sync_cache();
@@ -796,7 +843,7 @@ impl EvalRuntime {
     /// Lazy Tier-0 promotion: compile hot user fns to register bytecode on call #4,
     /// which then auto-tiers to Option C x86_64 machine code on call #64!
     pub fn maybe_promote_bc_fn(&mut self, fid: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
-        if cfg!(target_os = "android") || self.fuel_limit.is_some() { return None; }
+        if cfg!(target_os = "android") || self.fuel_limit.is_some() || self.condition_hook.is_some() { return None; }
         if fid >= self.fn_hot_calls.len() {
             self.fn_hot_calls.resize(fid + 1, 0);
         }
@@ -1316,27 +1363,77 @@ impl EvalRuntime {
         let already = self.world.read().unwrap().loaded_ns.contains(ns_name);
         let saved_ns = self.current_ns.clone();
         if !already {
-            let path = self.find_ns_source_path(ns_name).ok_or_else(|| {
-                format!("require: namespace `{}` not found in load_paths", ns_name)
-            })?;
-            {
-                let mut w = self.world.write().unwrap();
-                w.loaded_ns.insert(ns_name.to_string());
-                w.ns_paths.insert(ns_name.to_string(), path.clone());
-            }
-            let src = crate::literate::load_source_bytes(&path)?;
-            let mut ra = ReaderArena::new();
-            let forms = Reader::read_all(&src, &mut ra).map_err(|e| format!("{}: {}", path.display(), e.msg))?;
-            let line_starts = compute_line_starts(&src);
-            let rel_src = std::env::current_dir()
-                .ok()
-                .and_then(|cwd| path.strip_prefix(&cwd).ok().map(|p| p.to_string_lossy().to_string()))
-                .unwrap_or_else(|| path.to_string_lossy().to_string());
-            self.set_current_ns(ns_name.to_string());
-            let env = EnvFrame::default();
-            for fid in &forms {
-                let v = self.form_to_value_rt(&src, &ra, *fid, Some((&rel_src, &line_starts)))?;
-                let _ = self.eval_val(&v, &env)?;
+            let path_opt = loop {
+                if self.world.read().unwrap().loaded_ns.contains(ns_name) {
+                    break None;
+                }
+                if let Some(p) = self.find_ns_source_path(ns_name) {
+                    break Some(p);
+                }
+                if self.condition_hook.is_some() && self.try_depth == 0 {
+                    let msg = format!("require: namespace `{}` not found in load_paths", ns_name);
+                    let cond = Value::empty_map()
+                        .map_assoc(Value::keyword("type"), Value::keyword("ec/missing-ns"))
+                        .map_assoc(Value::keyword("ns"), Value::string(ns_name))
+                        .map_assoc(Value::keyword("message"), Value::string(&msg));
+                    match self.signal_eval_condition(cond)? {
+                        HookAction::Retry => continue,
+                        HookAction::UseValue(_) => break None,
+                        HookAction::Abort => return Err("aborted".into()),
+                        HookAction::Decline | HookAction::RetryWithArgs(_) | HookAction::RestartFrame { .. } => {
+                            return Err(msg);
+                        }
+                    }
+                }
+                return Err(format!("require: namespace `{}` not found in load_paths", ns_name));
+            };
+            if let Some(path) = path_opt {
+                {
+                    let mut w = self.world.write().unwrap();
+                    w.loaded_ns.insert(ns_name.to_string());
+                    w.ns_paths.insert(ns_name.to_string(), path.clone());
+                }
+                let src = crate::literate::load_source_bytes(&path)?;
+                let mut ra = ReaderArena::new();
+                let forms = Reader::read_all(&src, &mut ra).map_err(|e| format!("{}: {}", path.display(), e.msg))?;
+                let line_starts = compute_line_starts(&src);
+                let rel_src = std::env::current_dir()
+                    .ok()
+                    .and_then(|cwd| path.strip_prefix(&cwd).ok().map(|p| p.to_string_lossy().to_string()))
+                    .unwrap_or_else(|| path.to_string_lossy().to_string());
+                let saved_file = self.current_source_file.replace(rel_src.clone());
+                let saved_line = self.current_source_line;
+                let saved_form_src = self.current_form_source.take();
+                self.set_current_ns(ns_name.to_string());
+                let env = EnvFrame::default();
+                for fid in &forms {
+                    let sp = ra.spans[fid.0 as usize];
+                    let start = sp.start as usize;
+                    let end = (sp.start + sp.len) as usize;
+                    self.current_source_line = Some(offset_to_line(&line_starts, start) as u32);
+                    self.current_form_source = src
+                        .get(start..end)
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                        .map(|s| s.to_string());
+                    let v = match self.form_to_value_rt(&src, &ra, *fid, Some((&rel_src, &line_starts))) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.current_source_file = saved_file;
+                            self.current_source_line = saved_line;
+                            self.current_form_source = saved_form_src;
+                            return Err(e);
+                        }
+                    };
+                    if let Err(e) = self.eval_val(&v, &env) {
+                        self.current_source_file = saved_file;
+                        self.current_source_line = saved_line;
+                        self.current_form_source = saved_form_src;
+                        return Err(e);
+                    }
+                }
+                self.current_source_file = saved_file;
+                self.current_source_line = saved_line;
+                self.current_form_source = saved_form_src;
             }
         }
         self.set_current_ns(saved_ns.clone());
@@ -1911,20 +2008,109 @@ impl EvalRuntime {
         Ok(cur)
     }
 
+    fn extract_arglists_value(uf: &UserFn) -> Value {
+        let mut lists = Vec::with_capacity(uf.clauses.len());
+        for cl in &uf.clauses {
+            let mut ps = cl.params.clone();
+            if let Some(ref v) = cl.variadic {
+                ps.push(Value::symbol("&"));
+                ps.push(v.clone());
+            }
+            lists.push(Value::vec(ps));
+        }
+        Value::vec(lists)
+    }
+
+    fn record_var_meta(
+        &mut self,
+        sym: AtomId,
+        doc: Option<String>,
+        arglists: Option<Value>,
+        extra_meta: Option<Value>,
+        is_macro: bool,
+        is_private: bool,
+    ) {
+        let mut m = Value::empty_map();
+        if let Some(em) = extra_meta {
+            if matches!(
+                em.as_heap().map(|h| &h.payload),
+                Some(HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. })
+            ) {
+                for (k, v) in em.map_entries() {
+                    m = m.map_assoc(k, v);
+                }
+            }
+        }
+        m = m.map_assoc(Value::keyword("name"), Value::sym_id(sym));
+        m = m.map_assoc(Value::keyword("ns"), Value::string(&self.current_ns));
+        if let Some(d) = doc {
+            m = m.map_assoc(Value::keyword("doc"), Value::string(&d));
+        }
+        if let Some(al) = arglists {
+            m = m.map_assoc(Value::keyword("arglists"), al);
+        }
+        if is_macro {
+            m = m.map_assoc(Value::keyword("macro"), Value::bool(true));
+        }
+        if is_private {
+            m = m.map_assoc(Value::keyword("private"), Value::bool(true));
+        }
+        if let Some(ref f) = self.current_source_file {
+            m = m.map_assoc(Value::keyword("file"), Value::string(f));
+            m = m.map_assoc(Value::keyword("repl?"), Value::bool(false));
+        } else {
+            m = m.map_assoc(Value::keyword("repl?"), Value::bool(true));
+        }
+        if let Some(line) = self.current_source_line {
+            m = m.map_assoc(Value::keyword("line"), Value::int(line as i64));
+        }
+        if let Some(ref src) = self.current_form_source {
+            m = m.map_assoc(Value::keyword("source"), Value::string(src));
+        }
+        self.world
+            .write()
+            .unwrap()
+            .repl_var_meta
+            .insert((self.current_ns.clone(), sym), m);
+    }
+
     pub fn eval_source(&mut self, src: &[u8]) -> Result<Value, String> {
         let mut arena = ReaderArena::new();
         let forms = Reader::read_all(src, &mut arena).map_err(|e| e.msg)?;
+        let line_starts = compute_line_starts(src);
+        let saved_line = self.current_source_line;
+        let saved_form_src = self.current_form_source.take();
         let env = EnvFrame::default();
         let mut last = Value::nil();
         for fid in forms {
+            let sp = arena.spans[fid.0 as usize];
+            let start = sp.start as usize;
+            let end = (sp.start + sp.len) as usize;
+            self.current_source_line = Some(offset_to_line(&line_starts, start) as u32);
+            self.current_form_source = src
+                .get(start..end)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .map(|s| s.to_string());
             let v = Self::form_to_value(src, &arena, fid);
-            if is_list_head(&v, "defmacro") {
-                last = self.eval_val(&v, &env)?;
+            let res = if is_list_head(&v, "defmacro") {
+                self.eval_val(&v, &env)
             } else {
-                let exp = self.macroexpand_all(&v)?;
-                last = self.eval_val(&exp, &env)?;
+                match self.macroexpand_all(&v) {
+                    Ok(exp) => self.eval_val(&exp, &env),
+                    Err(e) => Err(e),
+                }
+            };
+            match res {
+                Ok(val) => last = val,
+                Err(e) => {
+                    self.current_source_line = saved_line;
+                    self.current_form_source = saved_form_src;
+                    return Err(e);
+                }
             }
         }
+        self.current_source_line = saved_line;
+        self.current_form_source = saved_form_src;
         Ok(last)
     }
 
@@ -2131,6 +2317,8 @@ impl EvalRuntime {
             EvalFlow::Recur(_) => Err("recur outside loop/fn".into()),
             EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
             EvalFlow::TailCall(callee, args) => self.apply_value(&callee, &args),
+            EvalFlow::RestartFrame { .. } => Err("unhandled restart-frame".into()),
+            EvalFlow::Abort => Err("aborted".into()),
         }
     }
 
@@ -2521,6 +2709,17 @@ impl EvalRuntime {
                             i += 2;
                         }
                     }
+                    if self.condition_hook.is_some() && !self.debug_frames.is_empty() {
+                        let prev_env = std::mem::replace(
+                            &mut self.debug_frames.last_mut().unwrap().env,
+                            next_env.clone(),
+                        );
+                        let r = self.eval_do_tail(&args[1..], &next_env, tail);
+                        if let Some(top) = self.debug_frames.last_mut() {
+                            top.env = prev_env;
+                        }
+                        return r;
+                    }
                     return self.eval_do_tail(&args[1..], &next_env, tail);
                 }
                 "if-let" | "when-let" => {
@@ -2566,6 +2765,10 @@ impl EvalRuntime {
                             EvalFlow::Val(v) => return Ok(EvalFlow::Val(v)),
                             EvalFlow::Throw(e) => return Ok(EvalFlow::Throw(e)),
                             EvalFlow::TailCall(c, a) => return Ok(EvalFlow::TailCall(c, a)),
+                            EvalFlow::RestartFrame { frame_id, new_args } => {
+                                return Ok(EvalFlow::RestartFrame { frame_id, new_args });
+                            }
+                            EvalFlow::Abort => return Ok(EvalFlow::Abort),
                             EvalFlow::Recur(new_vals) => {
                                 for (pat, nv) in bind_pats.iter().zip(new_vals.into_iter()) {
                                     self.bind_pattern_val(pat, nv, &mut next_env)?;
@@ -2630,7 +2833,14 @@ impl EvalRuntime {
                         }
                     }
                     let catch_tail = tail && finally_forms.is_none();
+                    let has_catch = catch_clause.is_some();
+                    if has_catch {
+                        self.try_depth += 1;
+                    }
                     let body_res = self.eval_do(&body_forms, env);
+                    if has_catch {
+                        self.try_depth = self.try_depth.saturating_sub(1);
+                    }
                     let res = match body_res {
                         Ok(EvalFlow::Throw(err_val)) => {
                             if let Some((evar, cbody)) = catch_clause {
@@ -2669,6 +2879,21 @@ impl EvalRuntime {
                         EvalFlow::Val(x) => x,
                         other => return Ok(other),
                     };
+                    if self.condition_hook.is_some() && self.try_depth == 0 {
+                        let cond = Value::empty_map()
+                            .map_assoc(Value::keyword("type"), Value::keyword("ec/throw"))
+                            .map_assoc(Value::keyword("value"), v.clone())
+                            .map_assoc(Value::keyword("ns"), Value::string(&self.current_ns))
+                            .map_assoc(Value::keyword("message"), Value::string(&pr_str_val(&v)));
+                        match self.signal_eval_condition(cond)? {
+                            HookAction::UseValue(rep) => return Ok(EvalFlow::Val(rep)),
+                            HookAction::RestartFrame { frame_id, new_args } => {
+                                return Ok(EvalFlow::RestartFrame { frame_id, new_args });
+                            }
+                            HookAction::Abort => return Ok(EvalFlow::Abort),
+                            HookAction::Decline | HookAction::Retry | HookAction::RetryWithArgs(_) => {}
+                        }
+                    }
                     return Ok(EvalFlow::Throw(v));
                 }
                 "deref" => {
@@ -2704,12 +2929,13 @@ impl EvalRuntime {
                         Value::nil()
                     };
                     let has_doc = args.len() >= 3 && args[1].as_str_owned().is_some();
+                    let doc = if has_doc { args[1].as_str_owned() } else { None };
                     let final_meta = if has_doc {
-                        let doc = args[1].clone();
-                        let base = if eval_meta.is_map_like() { eval_meta } else { Value::empty_map() };
-                        base.map_assoc(Value::keyword("doc"), doc)
+                        let doc_v = args[1].clone();
+                        let base = if eval_meta.is_map_like() { eval_meta.clone() } else { Value::empty_map() };
+                        base.map_assoc(Value::keyword("doc"), doc_v)
                     } else {
-                        eval_meta
+                        eval_meta.clone()
                     };
                     let v = if has_doc {
                         self.eval_val(&args[2], env)?
@@ -2725,7 +2951,7 @@ impl EvalRuntime {
                         if final_meta.is_map_like() {
                             w.var_meta.insert(qsym, final_meta.clone());
                             if Self::is_root_ns(&self.current_ns) {
-                                w.var_meta.insert(n, final_meta);
+                                w.var_meta.insert(n, final_meta.clone());
                             }
                         } else if args.len() >= 2 {
                             w.var_meta.remove(&qsym);
@@ -2734,30 +2960,41 @@ impl EvalRuntime {
                             }
                         }
                     }
+                    let attr_meta = if eval_meta.is_map_like() { Some(eval_meta) } else { None };
+                    self.record_var_meta(n, doc, None, attr_meta, false, false);
                     return Ok(EvalFlow::Val(v));
                 }
                 "defn" | "defn-" | "defmacro" => {
                     let is_macro = head == "defmacro";
+                    let is_private = head == "defn-";
                     let n = args[0].as_symbol().ok_or_else(|| format!("defn/defmacro expects symbol, got: {}", args[0]))?;
                     let mut idx = 1;
+                    let mut doc: Option<String> = None;
                     if idx < args.len() && args[idx].as_str_owned().is_some() {
+                        doc = args[idx].as_str_owned();
                         idx += 1;
                     }
+                    let mut attr_meta = None;
                     if idx < args.len()
                         && matches!(
                             args[idx].as_heap().map(|h| &h.payload),
                             Some(HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. })
                         )
                     {
+                        if let Ok(am) = self.eval_val(&args[idx], env) {
+                            attr_meta = Some(am);
+                        }
                         idx += 1;
                     }
                     let uf = self.make_user_fn(Some(n), &args[idx..], env, is_macro)?;
+                    let arglists = Self::extract_arglists_value(&uf);
                     let fid = self.push_user_fn(uf);
                     let clos = Value::closure(fid as u32, 0, vec![]);
                     self.define_var(n, clos.clone());
                     if is_macro {
                         self.define_macro(n, fid);
                     }
+                    self.record_var_meta(n, doc, Some(arglists), attr_meta, is_macro, is_private);
                     return Ok(EvalFlow::Val(clos));
                 }
                 "defprotocol" => {
@@ -3107,17 +3344,18 @@ impl EvalRuntime {
             }
         }
 
+        let do_tco = tail && self.condition_hook.is_none();
         // Enchant's CALLABILITY-BASED LOCAL/GLOBAL RESOLUTION RULE (docs/compiler/generation.bl.org):
         if let Some(sym) = items[0].as_symbol() {
             if let Some(local_v) = env.get(sym) {
                 if self.accepts_arity(local_v, eval_args.len()) {
-                    if tail && Self::is_user_fn_value(local_v) {
+                    if do_tco && Self::is_user_fn_value(local_v) {
                         return Ok(EvalFlow::TailCall(local_v.clone(), eval_args));
                     }
                     return self.apply_value_flow(local_v, &eval_args);
                 }
                 if let Some(global_v) = self.resolve_symbol_cached(sym) {
-                    if tail && Self::is_user_fn_value(&global_v) {
+                    if do_tco && Self::is_user_fn_value(&global_v) {
                         return Ok(EvalFlow::TailCall(global_v, eval_args));
                     }
                     return self.apply_value_flow(&global_v, &eval_args);
@@ -3133,7 +3371,7 @@ impl EvalRuntime {
             EvalFlow::Val(v) => v,
             other => return Ok(other),
         };
-        if tail && Self::is_user_fn_value(&callee) {
+        if do_tco && Self::is_user_fn_value(&callee) {
             return Ok(EvalFlow::TailCall(callee, eval_args));
         }
         self.apply_value_flow(&callee, &eval_args)
@@ -3409,12 +3647,89 @@ impl EvalRuntime {
         })
     }
 
+    fn frames_to_value(&self) -> Value {
+        let mut out = Vec::with_capacity(self.debug_frames.len());
+        for f in self.debug_frames.iter().rev() {
+            let mut locals = Value::empty_map();
+            let mut chain: Vec<&EnvFrame> = Vec::new();
+            let mut cur: Option<&EnvFrame> = Some(&f.env);
+            while let Some(ef) = cur {
+                chain.push(ef);
+                cur = ef.parent.as_deref();
+                if chain.len() >= 16 {
+                    break;
+                }
+            }
+            for ef in chain.into_iter().rev() {
+                for (k, v) in &ef.slots {
+                    locals = locals.map_assoc(Value::string(&atom_name(*k)), v.clone());
+                }
+            }
+            let mut fm = Value::empty_map()
+                .map_assoc(Value::keyword("id"), Value::int(f.id as i64))
+                .map_assoc(Value::keyword("fn"), Value::string(&f.fn_name))
+                .map_assoc(Value::keyword("ns"), Value::string(&f.ns))
+                .map_assoc(Value::keyword("args"), Value::vec(f.args.clone()))
+                .map_assoc(Value::keyword("locals"), locals);
+            if let Some(ref file) = f.file {
+                fm = fm.map_assoc(Value::keyword("file"), Value::string(file));
+            }
+            if let Some(line) = f.line {
+                fm = fm.map_assoc(Value::keyword("line"), Value::int(line as i64));
+            }
+            out.push(fm);
+        }
+        Value::vec(out)
+    }
+
+    fn parse_hook_action(v: &Value) -> HookAction {
+        if v.is_nil() {
+            return HookAction::Decline;
+        }
+        if let Some(xs) = as_vec_items(v) {
+            if let Some(tag) = xs.first().and_then(|t| t.as_atom()).map(atom_name) {
+                match tag.as_str() {
+                    "use-value" => {
+                        return HookAction::UseValue(xs.get(1).cloned().unwrap_or_else(Value::nil));
+                    }
+                    "retry" => return HookAction::Retry,
+                    "retry-with-args" => {
+                        let na = xs.get(1).and_then(as_vec_items).unwrap_or_default();
+                        return HookAction::RetryWithArgs(na);
+                    }
+                    "restart-frame" => {
+                        let fid = xs.get(1).and_then(|x| x.as_int()).unwrap_or(0) as u32;
+                        let na = xs.get(2).and_then(|x| if x.is_nil() { None } else { as_vec_items(x) });
+                        return HookAction::RestartFrame { frame_id: fid, new_args: na };
+                    }
+                    "abort" => return HookAction::Abort,
+                    _ => {}
+                }
+            }
+        }
+        HookAction::Decline
+    }
+
+    fn signal_eval_condition(&mut self, condition: Value) -> Result<HookAction, String> {
+        let Some(hook) = self.condition_hook.clone() else {
+            return Ok(HookAction::Decline);
+        };
+        let frames = self.frames_to_value();
+        let saved_hook = self.condition_hook.take();
+        let res = self.apply_value(&hook, &[condition, frames]);
+        self.condition_hook = saved_hook;
+        let decision = res?;
+        Ok(Self::parse_hook_action(&decision))
+    }
+
     pub fn call_user_fn(&mut self, uf: &UserFn, args: &[Value]) -> Result<Value, String> {
         match self.call_user_fn_flow(uf, args, None)? {
             EvalFlow::Val(v) => Ok(v),
             EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
             EvalFlow::Recur(_) => Err("escaped recur".into()),
             EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
+            EvalFlow::RestartFrame { .. } => Err("unhandled restart-frame".into()),
+            EvalFlow::Abort => Err("aborted".into()),
         }
     }
 
@@ -3429,6 +3744,80 @@ impl EvalRuntime {
             let prev_ns = std::mem::replace(&mut self.current_ns, uf.def_ns.clone());
             let prev_ns_id = std::mem::replace(&mut self.current_ns_id, uf.def_ns_id);
             saved_ns = Some((prev_ns, prev_ns_id));
+        }
+
+        if self.condition_hook.is_some() {
+            let frame_id = self.next_frame_id;
+            self.next_frame_id = self.next_frame_id.wrapping_add(1).max(1);
+            let mut cur_uf = Arc::new(uf.clone());
+            let mut cur_args = args.to_vec();
+            let mut cur_self = self_val;
+            let res = loop {
+                let fn_nm = cur_uf.name.map(atom_name).unwrap_or_else(|| "<anon>".into());
+                let (file_opt, line_opt) = if let Some(nm) = cur_uf.name {
+                    let w = self.world.read().unwrap();
+                    w.repl_var_meta
+                        .get(&(cur_uf.def_ns.clone(), nm))
+                        .map(|m| {
+                            let f = m.map_get(&Value::keyword("file")).as_str_owned();
+                            let l = m.map_get(&Value::keyword("line")).as_int().map(|x| x as u32);
+                            (f, l)
+                        })
+                        .unwrap_or((None, None))
+                } else {
+                    (None, None)
+                };
+                self.debug_frames.push(DebugFrame {
+                    id: frame_id,
+                    fn_name: fn_nm,
+                    ns: cur_uf.def_ns.clone(),
+                    file: file_opt,
+                    line: line_opt,
+                    args: cur_args.clone(),
+                    env: EnvFrame::default(),
+                });
+                let step_res = self.call_user_fn_inner(&cur_uf, &cur_args, cur_self.clone());
+                self.debug_frames.pop();
+                match step_res {
+                    Ok(EvalFlow::RestartFrame {
+                        frame_id: target_id,
+                        new_args,
+                    }) if target_id == frame_id => {
+                        if let Some(nm) = cur_uf.name {
+                            if let Some(new_val) =
+                                self.resolve_symbol_in_ns_cached(cur_uf.def_ns_id, nm)
+                            {
+                                if let Some(h) = new_val.as_heap() {
+                                    match &h.payload {
+                                        HeapPayload::Closure { func_id, .. } => {
+                                            cur_uf = self.get_user_fn_cached(*func_id as usize);
+                                            cur_self = Some(new_val);
+                                        }
+                                        HeapPayload::BoxedClosure(arc) => {
+                                            if let Some(u) = arc.downcast_ref::<UserFn>() {
+                                                cur_uf = Arc::new(u.clone());
+                                                cur_self = Some(new_val);
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(na) = new_args {
+                            cur_args = na;
+                        }
+                        continue;
+                    }
+                    other => break other,
+                }
+            };
+            if let Some((prev_ns, prev_ns_id)) = saved_ns {
+                self.current_ns = prev_ns;
+                self.current_ns_id = prev_ns_id;
+            }
+            self.call_depth -= 1;
+            return res;
         }
 
         // First call uses borrowed uf/args (zero extra allocation on non-tail calls).
@@ -3538,19 +3927,60 @@ impl EvalRuntime {
         }
         let Some(cl) = chosen_clause else {
             let nm = uf.name.map(atom_name).unwrap_or_else(|| "fn".into());
-            return Ok(EvalFlow::Throw(Value::string(&format!(
+            let msg = format!(
                 "FunctionClauseError: no matching clause for {}/{} (ns={})",
                 nm,
                 args.len(),
                 &uf.def_ns
-            ))));
+            );
+            if self.condition_hook.is_some() && self.try_depth == 0 {
+                let cond = Value::empty_map()
+                    .map_assoc(Value::keyword("type"), Value::keyword("ec/wrong-arity"))
+                    .map_assoc(Value::keyword("fn"), Value::string(&nm))
+                    .map_assoc(Value::keyword("ns"), Value::string(&uf.def_ns))
+                    .map_assoc(Value::keyword("argc"), Value::int(args.len() as i64))
+                    .map_assoc(Value::keyword("args"), Value::vec(args.to_vec()))
+                    .map_assoc(Value::keyword("arglists"), Self::extract_arglists_value(uf))
+                    .map_assoc(Value::keyword("message"), Value::string(&msg));
+                let cur_fid = self.debug_frames.last().map(|f| f.id).unwrap_or(0);
+                match self.signal_eval_condition(cond)? {
+                    HookAction::UseValue(v) => return Ok(EvalFlow::Val(v)),
+                    HookAction::Retry => {
+                        return Ok(EvalFlow::RestartFrame {
+                            frame_id: cur_fid,
+                            new_args: None,
+                        });
+                    }
+                    HookAction::RetryWithArgs(na) => {
+                        return Ok(EvalFlow::RestartFrame {
+                            frame_id: cur_fid,
+                            new_args: Some(na),
+                        });
+                    }
+                    HookAction::RestartFrame { frame_id, new_args } => {
+                        return Ok(EvalFlow::RestartFrame { frame_id, new_args });
+                    }
+                    HookAction::Abort => return Ok(EvalFlow::Abort),
+                    HookAction::Decline => {}
+                }
+            }
+            return Ok(EvalFlow::Throw(Value::string(&msg)));
         };
         let mut frame = chosen_frame.unwrap();
+        if self.condition_hook.is_some() {
+            if let Some(top) = self.debug_frames.last_mut() {
+                top.env = frame.clone();
+            }
+        }
         loop {
             match self.eval_do_tail(&cl.body, &frame, true)? {
                 EvalFlow::Val(v) => return Ok(EvalFlow::Val(v)),
                 EvalFlow::Throw(e) => return Ok(EvalFlow::Throw(e)),
                 EvalFlow::TailCall(c, a) => return Ok(EvalFlow::TailCall(c, a)),
+                EvalFlow::RestartFrame { frame_id, new_args } => {
+                    return Ok(EvalFlow::RestartFrame { frame_id, new_args });
+                }
+                EvalFlow::Abort => return Ok(EvalFlow::Abort),
                 EvalFlow::Recur(new_vals) => {
                     for (i, pat) in cl.params.iter().enumerate() {
                         self.bind_pattern_val(
@@ -3563,6 +3993,11 @@ impl EvalRuntime {
                         let rest = new_vals.get(cl.params.len()).cloned().unwrap_or_else(Value::nil);
                         self.bind_pattern_val(vpat, rest, &mut frame)?;
                     }
+                    if self.condition_hook.is_some() {
+                        if let Some(top) = self.debug_frames.last_mut() {
+                            top.env = frame.clone();
+                        }
+                    }
                 }
             }
         }
@@ -3574,6 +4009,8 @@ impl EvalRuntime {
             EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
             EvalFlow::Recur(_) => Err("escaped recur".into()),
             EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
+            EvalFlow::RestartFrame { .. } => Err("unhandled restart-frame".into()),
+            EvalFlow::Abort => Err("aborted".into()),
         }
     }
 
@@ -3831,72 +4268,185 @@ impl EvalRuntime {
                     }
                 }
             }
-            // Check protocol dispatch (`defprotocol` / `defrecord` / `deftype` / `reify` / `extend-type`)!
-            let impls_opt = if self.is_protocol_sym_cached(sym) {
-                self.world.read().unwrap().protocols.get(&sym).cloned()
-            } else {
-                None
-            };
-            if let Some(impls) = impls_opt {
-                if let Some(target) = args.first() {
-                    // 1. Reify inline method map
-                    let rm = target.raw_meta();
-                    if rm.is_map_like() {
-                        let rimpls = rm.map_get(&Value::keyword("__ec_impls"));
-                        if rimpls.is_map_like() {
-                            let mfn = rimpls.map_get(&Value::keyword(&atom_name(sym)));
-                            if !mfn.is_nil() {
-                                return self.apply_value_flow(&mfn, args);
+            let mut cur_args: Vec<Value> = args.to_vec();
+            loop {
+                // Check protocol dispatch (`defprotocol` / `defrecord` / `deftype` / `reify` / `extend-type`) via lock-free cache!
+                let impls_opt = if self.is_protocol_sym_cached(sym) {
+                    self.world.read().unwrap().protocols.get(&sym).cloned()
+                } else {
+                    None
+                };
+                if let Some(impls) = impls_opt {
+                    if let Some(target) = cur_args.first() {
+                        // 1. Reify inline method map
+                        let rm = target.raw_meta();
+                        if rm.is_map_like() {
+                            let rimpls = rm.map_get(&Value::keyword("__ec_impls"));
+                            if rimpls.is_map_like() {
+                                let mfn = rimpls.map_get(&Value::keyword(&atom_name(sym)));
+                                if !mfn.is_nil() {
+                                    return self.apply_value_flow(&mfn, &cur_args);
+                                }
                             }
                         }
-                    }
-                    // 2. Global protocol dispatch with Number & Object/default hierarchy
-                    let ttag = Self::value_type_tag(target);
-                    let mfn = impls
-                        .get(&ttag)
-                        .or_else(|| {
-                            if matches!(ttag.as_str(), "int" | "float" | "ratio" | "decimal") {
-                                impls.get("Number")
-                            } else {
-                                None
+                        // 2. Global protocol dispatch with Number & Object/default hierarchy
+                        let ttag = Self::value_type_tag(target);
+                        let mfn = impls
+                            .get(&ttag)
+                            .or_else(|| {
+                                if matches!(ttag.as_str(), "int" | "float" | "ratio" | "decimal") {
+                                    impls.get("Number")
+                                } else {
+                                    None
+                                }
+                            })
+                            .or_else(|| impls.get("default"));
+                        if let Some(mfn) = mfn {
+                            return self.apply_value_flow(mfn, &cur_args);
+                        }
+                        let msg = format!("no protocol impl of `{}` for type `{}`", atom_name(sym), ttag);
+                        if self.condition_hook.is_some() && self.try_depth == 0 {
+                            let cond = Value::empty_map()
+                                .map_assoc(Value::keyword("type"), Value::keyword("ec/no-protocol-impl"))
+                                .map_assoc(Value::keyword("method"), Value::string(&atom_name(sym)))
+                                .map_assoc(Value::keyword("type-tag"), Value::string(&ttag))
+                                .map_assoc(Value::keyword("args"), Value::vec(cur_args.clone()))
+                                .map_assoc(Value::keyword("ns"), Value::string(&self.current_ns))
+                                .map_assoc(Value::keyword("message"), Value::string(&msg));
+                            match self.signal_eval_condition(cond)? {
+                                HookAction::Retry => continue,
+                                HookAction::RetryWithArgs(na) => {
+                                    cur_args = na;
+                                    continue;
+                                }
+                                HookAction::UseValue(v) => return Ok(EvalFlow::Val(v)),
+                                HookAction::RestartFrame { frame_id, new_args } => {
+                                    return Ok(EvalFlow::RestartFrame { frame_id, new_args });
+                                }
+                                HookAction::Abort => return Ok(EvalFlow::Abort),
+                                HookAction::Decline => {}
                             }
-                        })
-                        .or_else(|| impls.get("default"));
-                    if let Some(mfn) = mfn {
-                        return self.apply_value_flow(mfn, args);
-                    }
-                    return Err(format!("no protocol impl of `{}` for type `{}`", atom_name(sym), ttag));
-                }
-            }
-            // Check multimethod dispatch first!
-            let mm_opt = self.world.read().unwrap().multimethods.get(&sym).cloned();
-            if let Some((df, methods)) = mm_opt {
-                let dval = self.apply_value(&df, args)?;
-                let default_kw = Value::keyword("default");
-                let mut fallback = None;
-                for (mv, mfn) in methods {
-                    if mv == dval {
-                        return self.apply_value_flow(&mfn, args);
-                    }
-                    if mv == default_kw {
-                        fallback = Some(mfn);
+                        }
+                        return Err(msg);
                     }
                 }
-                if let Some(fb) = fallback {
-                    return self.apply_value_flow(&fb, args);
+                // Check multimethod dispatch first!
+                let mm_opt = self.world.read().unwrap().multimethods.get(&sym).cloned();
+                if let Some((df, methods)) = mm_opt {
+                    let dval = self.apply_value(&df, &cur_args)?;
+                    let default_kw = Value::keyword("default");
+                    let mut fallback = None;
+                    for (mv, mfn) in methods {
+                        if mv == dval {
+                            return self.apply_value_flow(&mfn, &cur_args);
+                        }
+                        if mv == default_kw {
+                            fallback = Some(mfn);
+                        }
+                    }
+                    if let Some(fb) = fallback {
+                        return self.apply_value_flow(&fb, &cur_args);
+                    }
+                    return Ok(EvalFlow::Throw(Value::string(&format!(
+                        "No method in multimethod {} for dispatch value {}",
+                        atom_name(sym),
+                        dval
+                    ))));
                 }
-                return Ok(EvalFlow::Throw(Value::string(&format!(
-                    "No method in multimethod {} for dispatch value {}",
-                    atom_name(sym),
-                    dval
-                ))));
-            }
-            if let Some(&op) = fast_op_table().get(&sym) {
-                if let Some(v) = self.try_fast_op(op, args)? {
-                    return Ok(EvalFlow::Val(v));
+                if let Some(&op) = fast_op_table().get(&sym) {
+                    match self.try_fast_op(op, &cur_args) {
+                        Ok(Some(v)) => return Ok(EvalFlow::Val(v)),
+                        Ok(None) => {}
+                        Err(msg) => {
+                            if self.condition_hook.is_some() && self.try_depth == 0 {
+                                let ml = msg.to_ascii_lowercase();
+                                let ctype = if ml.contains("division by zero") || ml.contains("divide by zero") {
+                                    "ec/div-by-zero"
+                                } else if ml.contains("out of bounds") {
+                                    "ec/index-oob"
+                                } else {
+                                    "ec/runtime-error"
+                                };
+                                let cond = Value::empty_map()
+                                    .map_assoc(Value::keyword("type"), Value::keyword(ctype))
+                                    .map_assoc(Value::keyword("op"), Value::string(&atom_name(sym)))
+                                    .map_assoc(Value::keyword("args"), Value::vec(cur_args.clone()))
+                                    .map_assoc(Value::keyword("ns"), Value::string(&self.current_ns))
+                                    .map_assoc(Value::keyword("message"), Value::string(&msg));
+                                match self.signal_eval_condition(cond)? {
+                                    HookAction::UseValue(v) => return Ok(EvalFlow::Val(v)),
+                                    HookAction::Retry => continue,
+                                    HookAction::RetryWithArgs(na) => {
+                                        cur_args = na;
+                                        continue;
+                                    }
+                                    HookAction::RestartFrame { frame_id, new_args } => {
+                                        return Ok(EvalFlow::RestartFrame { frame_id, new_args });
+                                    }
+                                    HookAction::Abort => return Ok(EvalFlow::Abort),
+                                    HookAction::Decline => {}
+                                }
+                            }
+                            return Err(msg);
+                        }
+                    }
+                }
+                let sym_name = atom_name(sym);
+                match self.call_builtin_flow(&sym_name, &cur_args) {
+                    Ok(flow) => return Ok(flow),
+                    Err(msg) => {
+                        if self.condition_hook.is_some()
+                            && self.try_depth == 0
+                            && msg != "killed"
+                            && msg != "aborted"
+                            && msg != "fuel_budget_exceeded"
+                        {
+                            let is_unbound = msg.starts_with("unknown builtin/symbol: ");
+                            let ml = msg.to_ascii_lowercase();
+                            let ctype = if is_unbound {
+                                "ec/unbound-symbol"
+                            } else if ml.contains("division by zero") || ml.contains("divide by zero") {
+                                "ec/div-by-zero"
+                            } else if ml.contains("out of bounds") {
+                                "ec/index-oob"
+                            } else {
+                                "ec/runtime-error"
+                            };
+                            let mut cond = Value::empty_map()
+                                .map_assoc(Value::keyword("type"), Value::keyword(ctype))
+                                .map_assoc(Value::keyword("op"), Value::string(&sym_name))
+                                .map_assoc(Value::keyword("args"), Value::vec(cur_args.clone()))
+                                .map_assoc(Value::keyword("ns"), Value::string(&self.current_ns))
+                                .map_assoc(Value::keyword("message"), Value::string(&msg));
+                            if is_unbound {
+                                cond = cond.map_assoc(Value::keyword("sym"), Value::string(&sym_name));
+                            }
+                            match self.signal_eval_condition(cond)? {
+                                HookAction::UseValue(v) => return Ok(EvalFlow::Val(v)),
+                                HookAction::Retry => {
+                                    if let Some(resolved) = self.resolve_symbol_cached(sym) {
+                                        return self.apply_value_flow(&resolved, &cur_args);
+                                    }
+                                    continue;
+                                }
+                                HookAction::RetryWithArgs(na) => {
+                                    cur_args = na;
+                                    if let Some(resolved) = self.resolve_symbol_cached(sym) {
+                                        return self.apply_value_flow(&resolved, &cur_args);
+                                    }
+                                    continue;
+                                }
+                                HookAction::RestartFrame { frame_id, new_args } => {
+                                    return Ok(EvalFlow::RestartFrame { frame_id, new_args });
+                                }
+                                HookAction::Abort => return Ok(EvalFlow::Abort),
+                                HookAction::Decline => {}
+                            }
+                        }
+                        return Err(msg);
+                    }
                 }
             }
-            return self.call_builtin_flow(&atom_name(sym), args);
         }
         Err(format!("not callable: {}", callee))
     }
@@ -7088,6 +7638,8 @@ impl EvalRuntime {
                                     EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
                                     EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
                                     EvalFlow::Recur(_) => Err("recur outside loop/fn".into()),
+                                    EvalFlow::RestartFrame { .. } => Err("restart-frame outside debug frame".into()),
+                                    EvalFlow::Abort => Err("aborted".into()),
                                 };
                             }
                         }
@@ -7252,6 +7804,7 @@ impl EvalRuntime {
                         loaded_ns: parent.loaded_ns.clone(),
                         load_paths: parent.load_paths.clone(),
                         ns_paths: parent.ns_paths.clone(),
+                        repl_var_meta: parent.repl_var_meta.clone(),
                         realm_id: rid,
                         env_overlay,
                         cwd,
@@ -7535,6 +8088,381 @@ impl EvalRuntime {
                 Ok(Value::keyword("ok"))
             }
             "ec.env/current-ns" => Ok(Value::string(&self.current_ns)),
+            "ec.env/set-ns!" => {
+                let next_ns = crate::host_ec::value_to_string_loose(&args[0]);
+                let prev = self.current_ns.clone();
+                self.set_current_ns(next_ns);
+                Ok(Value::string(&prev))
+            }
+            "ec.env/namespaces" => {
+                let w = self.world.read().unwrap();
+                let mut set: std::collections::BTreeSet<String> = w.loaded_ns.iter().cloned().collect();
+                for k in w.ns_vars.keys() {
+                    set.insert(k.clone());
+                }
+                for k in w.ns_macros.keys() {
+                    set.insert(k.clone());
+                }
+                set.insert(self.current_ns.clone());
+                Ok(Value::vec(set.into_iter().map(|s| Value::string(&s)).collect()))
+            }
+            "ec.env/ns-vars" => {
+                let ns = args
+                    .first()
+                    .map(crate::host_ec::value_to_string_loose)
+                    .unwrap_or_else(|| self.current_ns.clone());
+                let w = self.world.read().unwrap();
+                let mut set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+                if let Some(m) = w.ns_vars.get(&ns) {
+                    for &k in m.keys() {
+                        set.insert(atom_name(k));
+                    }
+                }
+                if let Some(m) = w.ns_macros.get(&ns) {
+                    for &k in m.keys() {
+                        set.insert(atom_name(k));
+                    }
+                }
+                Ok(Value::vec(set.into_iter().map(|s| Value::string(&s)).collect()))
+            }
+            "ec.env/ns-aliases" => {
+                let ns = args
+                    .first()
+                    .map(crate::host_ec::value_to_string_loose)
+                    .unwrap_or_else(|| self.current_ns.clone());
+                let w = self.world.read().unwrap();
+                let mut out = Value::empty_map();
+                if let Some(m) = w.ns_aliases.get(&ns) {
+                    for (al, target) in m {
+                        out = out.map_assoc(Value::string(al), Value::string(target));
+                    }
+                }
+                Ok(out)
+            }
+            "ec.env/ns-refers" => {
+                let ns = args
+                    .first()
+                    .map(crate::host_ec::value_to_string_loose)
+                    .unwrap_or_else(|| self.current_ns.clone());
+                let w = self.world.read().unwrap();
+                let mut out = Value::empty_map();
+                if let Some(m) = w.ns_refers.get(&ns) {
+                    for (&sym, target) in m {
+                        out = out.map_assoc(Value::string(&atom_name(sym)), Value::string(target));
+                    }
+                }
+                Ok(out)
+            }
+            "ec.env/var-meta" => {
+                let (ns, sym_s) = if args.len() >= 2 {
+                    (
+                        crate::host_ec::value_to_string_loose(&args[0]),
+                        crate::host_ec::value_to_string_loose(&args[1]),
+                    )
+                } else if let Some(raw) = args.first().map(crate::host_ec::value_to_string_loose) {
+                    if let Some((a, b)) = raw.split_once('/') {
+                        let resolved_ns = self
+                            .world
+                            .read()
+                            .unwrap()
+                            .ns_aliases
+                            .get(&self.current_ns)
+                            .and_then(|m| m.get(a).cloned())
+                            .unwrap_or_else(|| a.to_string());
+                        (resolved_ns, b.to_string())
+                    } else {
+                        let w = self.world.read().unwrap();
+                        let sym_id = intern_atom(&raw);
+                        if w.repl_var_meta.contains_key(&(self.current_ns.clone(), sym_id)) {
+                            (self.current_ns.clone(), raw)
+                        } else if let Some(ref_ns) = w.ns_refers.get(&self.current_ns).and_then(|r| r.get(&sym_id)).cloned() {
+                            (ref_ns, raw)
+                        } else if w.repl_var_meta.contains_key(&("core".to_string(), sym_id)) {
+                            ("core".to_string(), raw)
+                        } else {
+                            (self.current_ns.clone(), raw)
+                        }
+                    }
+                } else {
+                    return Ok(Value::nil());
+                };
+                let w = self.world.read().unwrap();
+                let key = (ns, intern_atom(&sym_s));
+                Ok(w.repl_var_meta.get(&key).cloned().unwrap_or_else(Value::nil))
+            }
+            "ec.env/set-var-meta!" => {
+                let ns = crate::host_ec::value_to_string_loose(&args[0]);
+                let sym = intern_atom(&crate::host_ec::value_to_string_loose(&args[1]));
+                let m = args.get(2).cloned().unwrap_or_else(Value::empty_map);
+                self.world.write().unwrap().repl_var_meta.insert((ns, sym), m.clone());
+                Ok(m)
+            }
+            "ec.env/undef!" => {
+                let ns = crate::host_ec::value_to_string_loose(&args[0]);
+                let sym = intern_atom(&crate::host_ec::value_to_string_loose(&args[1]));
+                {
+                    let mut w = self.world.write().unwrap();
+                    if let Some(m) = w.ns_vars.get_mut(&ns) {
+                        m.remove(&sym);
+                    }
+                    if let Some(m) = w.ns_macros.get_mut(&ns) {
+                        m.remove(&sym);
+                    }
+                    w.repl_var_meta.remove(&(ns.clone(), sym));
+                    w.globals.remove(&intern_atom(&format!("{}/{}", ns, atom_name(sym))));
+                    if Self::is_root_ns(&ns) {
+                        w.globals.remove(&sym);
+                        w.macros.remove(&sym);
+                    }
+                }
+                self.bump_world_ver();
+                Ok(Value::bool(true))
+            }
+            "ec.env/protocols" => {
+                let w = self.world.read().unwrap();
+                let mut out = Value::empty_map();
+                for (pname, methods) in &w.protocol_methods {
+                    let mv: Vec<Value> = methods.iter().map(|&m| Value::string(&atom_name(m))).collect();
+                    out = out.map_assoc(Value::string(pname), Value::vec(mv));
+                }
+                Ok(out)
+            }
+            "ec.env/protocol-impls" => {
+                let w = self.world.read().unwrap();
+                let mut out = Value::empty_map();
+                for (&msym, impls) in &w.protocols {
+                    let mut tags: Vec<String> = impls.keys().cloned().collect();
+                    tags.sort();
+                    let tv: Vec<Value> = tags.into_iter().map(|t| Value::string(&t)).collect();
+                    out = out.map_assoc(Value::string(&atom_name(msym)), Value::vec(tv));
+                }
+                Ok(out)
+            }
+            "ec.env/multimethods" => {
+                let w = self.world.read().unwrap();
+                let mut out = Value::empty_map();
+                for (&msym, (_, methods)) in &w.multimethods {
+                    let dvals: Vec<Value> = methods.iter().map(|(dv, _)| dv.clone()).collect();
+                    out = out.map_assoc(Value::string(&atom_name(msym)), Value::vec(dvals));
+                }
+                // Also discover pure-Enchant multimethods (closures tagged with :__ec_multi atom).
+                let multi_kw = Value::keyword("__ec_multi");
+                let methods_kw = Value::keyword("methods");
+                for vars in w.ns_vars.values() {
+                    for (&vsym, val) in vars {
+                        let rm = val.raw_meta();
+                        if !rm.is_map_like() {
+                            continue;
+                        }
+                        let st_atom = rm.map_get(&multi_kw);
+                        if let Ok(st) = crate::value::atom_deref(&st_atom) {
+                            let mmap = st.map_get(&methods_kw);
+                            let dvals: Vec<Value> = if mmap.is_map_like() {
+                                mmap.map_entries().into_iter().map(|(k, _)| k).collect()
+                            } else {
+                                Vec::new()
+                            };
+                            out = out.map_assoc(Value::string(&atom_name(vsym)), Value::vec(dvals));
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            "ec.env/type-tag" => {
+                let v = args.first().cloned().unwrap_or_else(Value::nil);
+                Ok(Value::string(&Self::value_type_tag(&v)))
+            }
+            "ec.env/builtins" => {
+                let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+                for &k in fast_op_table().keys() {
+                    names.insert(atom_name(k));
+                }
+                for s in [
+                    "+", "-", "*", "/", "quot", "rem", "mod", "inc", "dec", "abs", "min", "max",
+                    "=", "not=", "<", "<=", ">", ">=", "compare", "not", "nil?", "some?", "true?",
+                    "false?", "boolean", "int?", "integer?", "float?", "number?", "string?",
+                    "keyword?", "symbol?", "vector?", "map?", "set?", "list?", "seq?", "fn?",
+                    "coll?", "associative?", "sequential?", "counted?", "reversible?",
+                    "str", "pr-str", "prn-str", "println", "print", "pr", "prn",
+                    "list", "list*", "vec", "vector", "cons", "conj", "first", "second", "rest",
+                    "next", "last", "butlast", "nth", "count", "empty?", "seq", "into", "concat",
+                    "reverse", "sort", "sort-by", "map", "mapv", "mapcat", "filter", "filterv",
+                    "remove", "reduce", "reduce-kv", "apply", "partial", "comp", "identity",
+                    "constantly", "take", "drop", "take-while", "drop-while", "partition",
+                    "group-by", "frequencies", "zipmap", "interleave", "interpose", "range",
+                    "repeat", "repeatedly", "iterate", "some", "every?", "not-any?", "not-every?",
+                    "get", "get-in", "assoc", "assoc-in", "dissoc", "update", "update-in", "merge",
+                    "merge-with", "select-keys", "keys", "vals", "find", "contains?", "disj",
+                    "hash-map", "hash-set",
+                    "atom", "atom?", "deref", "reset!", "swap!", "add-watch", "remove-watch",
+                    "meta", "with-meta", "eval", "resolve", "in-ns", "gensym",
+                    "symbol", "keyword", "name", "namespace", "ex-info", "ex-data", "ex-message",
+                    "ec.sys/eval-string", "ec.sys/load-file", "ec.sys/source-path",
+                    "ec.sys/loaded-ns?", "ec.sys/ensure-loaded", "ec.sys/load-paths",
+                    "ec.sys/add-load-path", "ec.sys/cwd", "ec.sys/env", "ec.sys/envs",
+                    "ec.sys/cmd", "ec.sys/pid", "ec.sys/argv",
+                    "ec.env/current-ns", "ec.env/set-ns!", "ec.env/namespaces", "ec.env/ns-vars",
+                    "ec.env/ns-aliases", "ec.env/ns-refers", "ec.env/var-meta",
+                    "ec.env/set-var-meta!", "ec.env/undef!", "ec.env/protocols",
+                    "ec.env/protocol-impls", "ec.env/multimethods", "ec.env/type-tag",
+                    "ec.env/builtins", "ec.env/macroexpand-1", "ec.env/macroexpand-all",
+                    "ec.eval/with-condition-hook", "ec.eval/frames", "ec.eval/in-frame",
+                    "ec.eval/eval-captured",
+                    "ec.idx/ask", "ec.idx/callers", "ec.idx/impact", "ec.idx/symbols", "ec.idx/reload!",
+                    "ec.anf/inspect", "ec.fn/source", "ec.edn/read-string", "ec.edn/read-string-all",
+                    "ec.json/encode", "ec.json/decode", "ec.io/read-line",
+                    "ec.fs/read", "ec.fs/write", "ec.fs/exists?", "ec.fs/ls", "ec.fs/glob",
+                    "ec.net/listen-unix", "ec.net/connect-unix", "ec.net/listen-tcp",
+                    "ec.net/connect-tcp", "ec.net/accept", "ec.net/recv", "ec.net/send", "ec.net/close",
+                    "ec.proc/spawn", "ec.proc/spawn-actor", "ec.proc/self", "ec.proc/send",
+                    "ec.proc/exit", "ec.proc/alive?", "ec.proc/monitor", "ec.proc/link",
+                    "ec.proc/pdict-get", "ec.proc/pdict-put", "ec.proc/reap-realm",
+                    "ec.realm/current-id", "ec.realm/run-isolated", "ec.realm/create",
+                    "ec.realm/list", "ec.realm/get", "ec.realm/put-service!", "ec.realm/get-service",
+                    "ec.table/new", "ec.table/get", "ec.table/put", "ec.table/whereis",
+                    "ec.dbsp/new", "ec.dbsp/delta!", "ec.dbsp/totals",
+                    "ec.jit/tier-stats", "ec.mem/stats", "ec.trace/reset!",
+                ] {
+                    names.insert(s.to_string());
+                }
+                Ok(Value::vec(names.into_iter().map(|s| Value::string(&s)).collect()))
+            }
+            "ec.env/macroexpand-1" => {
+                let form = args.first().cloned().unwrap_or_else(Value::nil);
+                if let Some(items) = as_list_items(&form) {
+                    if let Some(sym) = items.first().and_then(|v| v.as_symbol()) {
+                        if let Some(mf) = self.resolve_macro(sym) {
+                            self.macro_expansions += 1;
+                            return self.call_user_fn(&mf, &items[1..]);
+                        }
+                    }
+                }
+                Ok(form)
+            }
+            "ec.env/macroexpand-all" => {
+                let form = args.first().cloned().unwrap_or_else(Value::nil);
+                self.macroexpand_all(&form)
+            }
+            "ec.eval/with-condition-hook" => {
+                if args.len() < 2 {
+                    return Err("ec.eval/with-condition-hook expects (handler-fn thunk)".into());
+                }
+                let handler = args[0].clone();
+                let thunk = args[1].clone();
+                let prev_hook = self.condition_hook.replace(handler);
+                let prev_try_depth = self.try_depth;
+                let prev_frames_len = self.debug_frames.len();
+                self.try_depth = 0;
+                let res = self.apply_value(&thunk, &[]);
+                self.try_depth = prev_try_depth;
+                self.condition_hook = prev_hook;
+                self.debug_frames.truncate(prev_frames_len);
+                res
+            }
+            "ec.eval/frames" => Ok(self.frames_to_value()),
+            "ec.eval/in-frame" => {
+                if args.len() < 2 {
+                    return Err("ec.eval/in-frame expects (frame-id code-str-or-form)".into());
+                }
+                let fid = args[0].as_int().ok_or("ec.eval/in-frame: frame-id must be int")? as u32;
+                let frame = self
+                    .debug_frames
+                    .iter()
+                    .rev()
+                    .find(|f| f.id == fid)
+                    .cloned()
+                    .ok_or_else(|| format!("ec.eval/in-frame: frame {} not found", fid))?;
+                let saved_ns = self.current_ns.clone();
+                self.set_current_ns(frame.ns.clone());
+                let res = if let Some(code_s) = args[1].as_str_owned() {
+                    let bytes = code_s.as_bytes();
+                    let mut ra = ReaderArena::new();
+                    match Reader::read_all(bytes, &mut ra) {
+                        Err(e) => Err(format!("syntax error: {}", e.msg)),
+                        Ok(forms) => {
+                            let mut last = Value::nil();
+                            let mut err = None;
+                            for form_id in forms {
+                                let v = Self::form_to_value(bytes, &ra, form_id);
+                                match self.macroexpand_all(&v).and_then(|exp| self.eval_val(&exp, &frame.env)) {
+                                    Ok(val) => last = val,
+                                    Err(e) => {
+                                        err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                            match err {
+                                Some(e) => Err(e),
+                                None => Ok(last),
+                            }
+                        }
+                    }
+                } else {
+                    self.macroexpand_all(&args[1])
+                        .and_then(|exp| self.eval_val(&exp, &frame.env))
+                };
+                self.set_current_ns(saved_ns);
+                res
+            }
+            "ec.eval/eval-captured" => {
+                let (ns_opt, code_s) = if args.len() >= 2 {
+                    let ns_s = if args[0].is_nil() {
+                        None
+                    } else {
+                        Some(crate::host_ec::value_to_string_loose(&args[0]))
+                    };
+                    (ns_s, crate::host_ec::value_to_string_loose(&args[1]))
+                } else if args.len() == 1 {
+                    (None, crate::host_ec::value_to_string_loose(&args[0]))
+                } else {
+                    return Err("ec.eval/eval-captured expects ([ns] code)".into());
+                };
+                let prev_ns = self.current_ns.clone();
+                let switched = if let Some(ref target_ns) = ns_opt {
+                    if !target_ns.is_empty() && target_ns != &self.current_ns {
+                        self.set_current_ns(target_ns.clone());
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                let prev_silent = self.silent;
+                let prev_log = std::mem::take(&mut self.output_log);
+                self.silent = true;
+                let res = self.eval_source(code_s.as_bytes());
+                let captured = if self.output_log.is_empty() {
+                    String::new()
+                } else {
+                    let mut s = self.output_log.join("\n");
+                    s.push('\n');
+                    s
+                };
+                self.output_log = prev_log;
+                self.silent = prev_silent;
+                let active_ns = self.current_ns.clone();
+                if switched && active_ns == ns_opt.as_deref().unwrap_or("") {
+                    self.set_current_ns(prev_ns);
+                }
+                let mut out = Value::empty_map()
+                    .map_assoc(Value::keyword("out"), Value::string(&captured))
+                    .map_assoc(Value::keyword("ns"), Value::string(&active_ns));
+                match res {
+                    Ok(v) => {
+                        out = out
+                            .map_assoc(Value::keyword("ok"), Value::bool(true))
+                            .map_assoc(Value::keyword("value"), v);
+                    }
+                    Err(e) => {
+                        out = out
+                            .map_assoc(Value::keyword("ok"), Value::bool(false))
+                            .map_assoc(Value::keyword("error"), Value::string(&e));
+                    }
+                }
+                Ok(out)
+            }
             "in-ns" => {
                 let ns_s = args
                     .first()
@@ -7556,13 +8484,45 @@ impl EvalRuntime {
                 let forms = Reader::read_all(&src, &mut ra)
                     .map_err(|e| format!("{}: {}", path.display(), e.msg))?;
                 let saved_ns = self.current_ns.clone();
+                let saved_file = self.current_source_file.replace(path_s.clone());
+                let saved_line = self.current_source_line;
+                let saved_form_src = self.current_form_source.take();
                 let line_starts = compute_line_starts(&src);
                 let env = EnvFrame::default();
                 let mut last = Value::nil();
                 for fid in &forms {
-                    let v = self.form_to_value_rt(&src, &ra, *fid, Some((&path_s, &line_starts)))?;
-                    last = self.eval_val(&v, &env)?;
+                    let sp = ra.spans[fid.0 as usize];
+                    let start = sp.start as usize;
+                    let end = (sp.start + sp.len) as usize;
+                    self.current_source_line = Some(offset_to_line(&line_starts, start) as u32);
+                    self.current_form_source = src
+                        .get(start..end)
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                        .map(|s| s.to_string());
+                    let v = match self.form_to_value_rt(&src, &ra, *fid, Some((&path_s, &line_starts))) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.current_source_file = saved_file;
+                            self.current_source_line = saved_line;
+                            self.current_form_source = saved_form_src;
+                            self.set_current_ns(saved_ns);
+                            return Err(e);
+                        }
+                    };
+                    match self.eval_val(&v, &env) {
+                        Ok(val) => last = val,
+                        Err(e) => {
+                            self.current_source_file = saved_file;
+                            self.current_source_line = saved_line;
+                            self.current_form_source = saved_form_src;
+                            self.set_current_ns(saved_ns);
+                            return Err(e);
+                        }
+                    }
                 }
+                self.current_source_file = saved_file;
+                self.current_source_line = saved_line;
+                self.current_form_source = saved_form_src;
                 self.set_current_ns(saved_ns);
                 Ok(last)
             }
@@ -9079,6 +10039,197 @@ mod native_sort_tests {
                 "(vec (sort (fn [a b] (> (:k a) (:k b))) [{:k 1 :id :a} {:k 2 :id :b} {:k 2 :id :c} {:k 3 :id :d}]))"
             ),
             eval_booted("[{:k 3 :id :d} {:k 2 :id :b} {:k 2 :id :c} {:k 1 :id :a}]")
+        );
+    }
+
+    #[test]
+    fn slice1_var_metadata_and_smalltalk_reflection() {
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-uses-embedded.bl"))
+            .expect("boot");
+        let res = rt
+            .eval_source(
+                br#"
+                (ns demo.reflect)
+                (defn greet
+                  "Say hello to someone."
+                  ([who] (str "hi " who))
+                  ([prefix who] (str prefix " " who)))
+                (defprotocol Describable
+                  (describe [this]))
+                (extend-type string Describable
+                  (describe [s] (str "str:" s)))
+                (defmulti area :shape)
+                (defmethod area :square [m] (* (:s m) (:s m)))
+                (let [m (ec.env/var-meta "demo.reflect" "greet")
+                      protos (ec.env/protocols)
+                      pimpls (ec.env/protocol-impls)
+                      mms (ec.env/multimethods)
+                      tt (ec.env/type-tag "abc")
+                      bcount (count (ec.env/builtins))]
+                  {:doc (:doc m)
+                   :arglists-count (count (:arglists m))
+                   :has-source (boolean (:source m))
+                   :repl? (:repl? m)
+                   :proto-methods (get protos "Describable")
+                   :describe-impls (get pimpls "describe")
+                   :area-methods (get mms "area")
+                   :type-tag tt
+                   :has-builtins (> bcount 80)
+                   :has-ns (boolean (some #(= % "demo.reflect") (ec.env/namespaces)))
+                   :has-var (boolean (some #(= % "greet") (ec.env/ns-vars "demo.reflect")))})
+                "#,
+            )
+            .expect("eval reflect");
+        assert_eq!(
+            res.map_get(&Value::keyword("doc")).as_str_owned().as_deref(),
+            Some("Say hello to someone.")
+        );
+        assert_eq!(res.map_get(&Value::keyword("arglists-count")).as_int(), Some(2));
+        assert_eq!(res.map_get(&Value::keyword("has-source")).as_bool(), Some(true));
+        assert_eq!(res.map_get(&Value::keyword("repl?")).as_bool(), Some(true));
+        assert_eq!(
+            res.map_get(&Value::keyword("type-tag")).as_str_owned().as_deref(),
+            Some("string")
+        );
+        assert_eq!(res.map_get(&Value::keyword("has-builtins")).as_bool(), Some(true));
+        assert_eq!(res.map_get(&Value::keyword("has-ns")).as_bool(), Some(true));
+        assert_eq!(res.map_get(&Value::keyword("has-var")).as_bool(), Some(true));
+        assert_eq!(
+            pr_str_val(&res.map_get(&Value::keyword("proto-methods"))),
+            "[\"describe\"]"
+        );
+        assert_eq!(
+            pr_str_val(&res.map_get(&Value::keyword("describe-impls"))),
+            "[\"string\"]"
+        );
+        assert_eq!(
+            pr_str_val(&res.map_get(&Value::keyword("area-methods"))),
+            "[:square]"
+        );
+    }
+
+    #[test]
+    fn slice1_smalltalk_implement_missing_fn_and_retry_in_place() {
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-uses-embedded.bl"))
+            .expect("boot");
+        let res = rt
+            .eval_source(
+                br#"
+                (defn outer [x]
+                  (+ 10 (missing-helper x)))
+                (let [seen (atom nil)]
+                  (let [val (ec.eval/with-condition-hook
+                              (fn [cond frames]
+                                (reset! seen {:type (:type cond)
+                                              :sym (:sym cond)
+                                              :top-fn (:fn (first frames))})
+                                (when (= (:type cond) :ec/unbound-symbol)
+                                  (ec.sys/eval-string "(defn missing-helper [n] (* n 3))")
+                                  [:retry]))
+                              (fn [] (outer 5)))]
+                    {:val val :seen @seen}))
+                "#,
+            )
+            .expect("implement and retry");
+        assert_eq!(res.map_get(&Value::keyword("val")).as_int(), Some(25));
+        let seen = res.map_get(&Value::keyword("seen"));
+        assert_eq!(seen.map_get(&Value::keyword("type")), Value::keyword("ec/unbound-symbol"));
+        assert_eq!(
+            seen.map_get(&Value::keyword("sym")).as_str_owned().as_deref(),
+            Some("missing-helper")
+        );
+        assert_eq!(
+            seen.map_get(&Value::keyword("top-fn")).as_str_owned().as_deref(),
+            Some("outer")
+        );
+    }
+
+    #[test]
+    fn slice1_extend_missing_protocol_and_retry_in_place() {
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-uses-embedded.bl"))
+            .expect("boot");
+        let res = rt
+            .eval_source(
+                br#"
+                (defprotocol Greet (greet [this]))
+                (ec.eval/with-condition-hook
+                  (fn [cond _frames]
+                    (when (= (:type cond) :ec/no-protocol-impl)
+                      (ec.sys/eval-string "(extend-type int Greet (greet [n] (str \"hi-\" n)))")
+                      [:retry]))
+                  (fn [] (greet 42)))
+                "#,
+            )
+            .expect("extend protocol and retry");
+        assert_eq!(res.as_str_owned().as_deref(), Some("hi-42"));
+    }
+
+    #[test]
+    fn slice1_eval_in_frame_and_restart_frame_after_live_fix() {
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-uses-embedded.bl"))
+            .expect("boot");
+        let res = rt
+            .eval_source(
+                br#"
+                (defn safe-pick [a b]
+                  (let [bonus 100]
+                    (+ bonus (nth [10 20] b))))
+                (let [probed (atom nil)]
+                  (let [val (ec.eval/with-condition-hook
+                              (fn [cond frames]
+                                (when (= (:type cond) :ec/index-oob)
+                                  (let [sp-frame (first (filter #(= (:fn %) "safe-pick") frames))
+                                        fid (:id sp-frame)]
+                                    (reset! probed (ec.eval/in-frame fid "(+ a bonus)"))
+                                    (ec.sys/eval-string
+                                      "(defn safe-pick [a b] (let [bonus 100] (+ bonus (if (< b 2) (nth [10 20] b) 0))))")
+                                    [:restart-frame fid])))
+                              (fn [] (safe-pick 20 9)))]
+                    {:val val :probed @probed}))
+                "#,
+            )
+            .expect("eval-in-frame and restart-frame");
+        assert_eq!(res.map_get(&Value::keyword("val")).as_int(), Some(100));
+        assert_eq!(res.map_get(&Value::keyword("probed")).as_int(), Some(120));
+    }
+
+    #[test]
+    fn slice1_try_catch_does_not_trigger_unhandled_condition_hook_and_eval_captured() {
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-uses-embedded.bl"))
+            .expect("boot");
+        let res = rt
+            .eval_source(
+                br#"
+                (let [hook-called (atom false)]
+                  (let [caught (ec.eval/with-condition-hook
+                                 (fn [_cond _frames]
+                                   (reset! hook-called true)
+                                   [:use-value :from-hook])
+                                 (fn []
+                                   (try
+                                     (nth [1 2] 99)
+                                     (catch _ :caught-locally))))
+                        cap (ec.eval/eval-captured "user" "(println \"hello\") (+ 20 22)")]
+                    {:caught caught
+                     :hook-called @hook-called
+                     :cap-ok (:ok cap)
+                     :cap-val (:value cap)
+                     :cap-out (:out cap)}))
+                "#,
+            )
+            .expect("try transparency and eval-captured");
+        assert_eq!(res.map_get(&Value::keyword("caught")), Value::keyword("caught-locally"));
+        assert_eq!(res.map_get(&Value::keyword("hook-called")).as_bool(), Some(false));
+        assert_eq!(res.map_get(&Value::keyword("cap-ok")).as_bool(), Some(true));
+        assert_eq!(res.map_get(&Value::keyword("cap-val")).as_int(), Some(42));
+        assert_eq!(
+            res.map_get(&Value::keyword("cap-out")).as_str_owned().as_deref(),
+            Some("hello\n")
         );
     }
 }

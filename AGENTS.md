@@ -13,6 +13,39 @@ language **Enchant** in new code, crates, documentation, and tooling rather than
   fully supported during the transition; do not churn legacy paths or break
   pinned BEAM host ABIs solely for renaming.
 
+## Interactive Development: Living Project Realm REPL (REPL-First)
+
+When working on an Enchant project (`.ec` / `.ec.org`), **always develop
+interactively inside the project's living realm REPL** via `ec mcp`
+(`enchant_repl_*` tools) or `ec repl` / `ec realm serve` rather than running
+blind edit-file → batch-test loops:
+
+1. **Develop inside the live Enchant project realm REPL:** Start by exploring
+   and testing via `enchant_repl_eval` and `enchant_repl_discover` (or `ec repl`
+   / `ec realm serve`). `ec mcp` automatically attaches to `.enchant/realm.sock`
+   or boots a persistent project realm configured from `env.ec` (`:paths`,
+   `:aliases`, `:repl`).
+2. **Discover live before editing (Smalltalk style):** Use
+   `enchant_repl_discover` (`browse`, `spotter`, `doc`, `source`, `senders`,
+   `implementors`, `what-can`, `find-fn`, `proof`) and `enchant_repl_inspect` to
+   inspect live namespaces, values, protocols, and call graphs. Use `trace` /
+   `trace-log` instead of scattering `println` statements.
+3. **Fix & implement in place when suspended (Common Lisp / Smalltalk restarts):**
+   When `enchant_repl_eval` returns `status: "suspended"` with a `debug_id`,
+   `frames`, and `restarts`, do not start over. Inspect live locals with
+   `enchant_repl_debug` (`eval-in-frame`, `inspect`), implement missing
+   functions (`implement-and-retry`), extend missing protocols
+   (`extend-protocol-and-retry`), or fix buggy functions
+   (`redefine-and-retry-frame`), and resume execution in place.
+4. **Promote verified REPL definitions to source & capture regression examples:**
+   Check `dirty` via `enchant_repl_discover`, freeze fixed bugs with
+   `capture-example`, and sync live definitions into `.ec`/`.ec.org` files via
+   `enchant_repl_commit_def` (AST-span structural splice + atomic rollback +
+   deep verification).
+5. **Speculative forks & final gate:** Test risky changes in an isolated child
+   realm via `enchant_repl_fork`, then finish with `ec verify --deep` / `ec test`
+   / `ec gate`.
+
 ## Worktrees required for all changes
 
 Every change (feature, bug fix, refactor, docs update, or PR) **must** be
