@@ -162,6 +162,14 @@
                     (proto/add-turn :assistant (:msg res) []))]
         {:handled? true :state st' :reply (:msg res) :actions []})
 
+      (or (str/starts-with? low ":agent ") (str/starts-with? low "/agent "))
+      (let [goal (str/trim (subs raw 7))
+            sc (droid/read-screen)
+            st' (-> st
+                    (assoc :agent {:goal goal :step 1 :max-steps 5 :active? true})
+                    (proto/record-fact :agent/loop :agent/started goal))]
+        {:handled? false :agent-start {:goal goal :screen sc} :state st'})
+
       :else
       {:handled? false})))
 
@@ -212,6 +220,14 @@
          "  [[CLICK:button text]]                — click a UI element via Accessibility\n"
          "  [[TYPE:text]]                        — type into focused field via Accessibility\n"
          "  [[OPEN_URL:https://...]]             — open URL / tel: / sms: intent\n"
+         "MULTI-STEP AGENT LOOP (when user asks to navigate/act inside apps):\n"
+         "  [[AGENT_DONE:brief summary]]         — finish the active multi-step agent goal\n"
+         (when-let [ag (:agent st)]
+           (when (:active? ag)
+             (let [sc (droid/read-screen)]
+               (str "\nACTIVE AGENT GOAL (step " (:step ag) "/" (:max-steps ag) "): " (:goal ag)
+                    "\nForeground app: " (:pkg sc)
+                    "\nVisible screen text: " (str/join " | " (take 25 (:texts sc))) "\n"))))
          "Only emit directives when the user asks for those actions.")))
 
 ;; ── Directive Parser & Executor (Auto vs. Confirm-Gated) ────────────────
@@ -238,7 +254,13 @@
   [st item]
   (let [{:keys [op arg]} item
         res (case op
-              :reply
+              :agent_done
+        {:state (-> state
+                    (assoc :agent nil)
+                    (proto/record-fact :agent/loop :agent/completed arg))
+         :actions (conj actions {:label (str "Agent done: " arg)})}
+
+        :reply
               (let [[k msg] (split-last-pipe arg)
                     n (first (filter #(= (:key %) k) (or (:notifs st) [])))]
                 (droid/reply-notification! k (or (:reply-idx n) 0) msg))

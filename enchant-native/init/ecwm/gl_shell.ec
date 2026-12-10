@@ -42,3 +42,9 @@
   "Render `ecwm`'s Noctalia bar through the unified `loom.gl` -> `gl_ec.rs` pipeline."
   [st vw vh]
   (lgl/render! (noctalia-bar-tree st) vw vh))
+
+(defn attach-wayland-gl!
+  "Frontier 4: Bind a Wayland `wl_egl_window` or DRM/GBM EGL window pointer
+   directly into the unified `gl_ec.rs` renderer."
+  [win-ptr vw vh]
+  (ec.gl/attach-egl! win-ptr vw vh 1.0))

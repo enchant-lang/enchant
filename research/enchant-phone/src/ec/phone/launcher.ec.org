@@ -64,6 +64,7 @@
               :hud-shown? false
               :thinking? false
               :req-seq 0
+              :agent nil
               :toast nil}
         st (-> (proto/merge-persisted base saved)
                (proto/record-fact :sys/launcher :launcher/booted {:apps (count apps)
@@ -140,7 +141,8 @@
   (let [q (str/trim (str (or raw-input "")))]
     (if (= q "")
       st
-      (let [local (harness/handle-local st q)]
+      (let [local (harness/handle-local st q)
+            st (or (:state local) st)]
         (if (:handled? local)
           (let [st' (persist! (assoc (:state local) :query "" :req-seq (inc (or (:req-seq st) 0)) :toast (:reply local)))]
             (when (not= (:theme st') (:theme st))

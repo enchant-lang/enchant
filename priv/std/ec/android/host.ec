@@ -91,7 +91,7 @@
     (erlang/apply (keyword ns-str) fn-kw args)
     nil))
 
-(def ^:private gl-touch-state (atom {:down-y nil :scroll-y 0.0 :dragged? false}))
+(def ^:private gl-touch-state (atom {:down-y nil :last-y nil :vel-y 0.0 :scroll-y 0.0 :dragged? false}))
 
 (defn- gl-render-if-loaded! [tree scroll-y]
   (try
@@ -188,18 +188,32 @@
             (ec.proc/send from (tuple :host-reply tag :ok))
             st)
 
+          [:gl_fling dv]
+          (if (empty? stack)
+            stack
+            (let [top (last stack)
+                  nsy (max 0.0 (+ (double (or (:scroll-y @gl-touch-state) 0.0)) (double dv)))
+                  _ (swap! gl-touch-state assoc :scroll-y nsy)
+                  gl-res (gl-render-if-loaded! (:last-tree top) nsy)
+                  top' (assoc top :gl-hits (or (:hits gl-res) (:gl-hits top)))
+                  st' (conj (vec (butlast stack)) top')]
+              (swap! host-state assoc :stack st')
+              st'))
+
           [:gl_touch act x y]
           (if (empty? stack)
             stack
             (let [top (last stack)]
               (cond
                 (= act :down)
-                (do (swap! gl-touch-state assoc :down-y y :start-scroll (:scroll-y @gl-touch-state) :dragged? false)
+                (do (swap! gl-touch-state assoc :down-y y :last-y y :vel-y 0.0 :start-scroll (:scroll-y @gl-touch-state) :dragged? false)
                     stack)
 
                 (= act :move)
                 (let [ts @gl-touch-state
-                      dy (- (double (or (:down-y ts) y)) (double y))]
+                      dy (- (double (or (:down-y ts) y)) (double y))
+                      step-dy (- (double (or (:last-y ts) y)) (double y))]
+                  (swap! gl-touch-state assoc :last-y y :vel-y step-dy)
                   (if (> (abs dy) 10.0)
                     (let [nsy (max 0.0 (+ (double (or (:start-scroll ts) 0.0)) dy))
                           _ (swap! gl-touch-state assoc :scroll-y nsy :dragged? true)
@@ -213,7 +227,19 @@
                 (= act :up)
                 (let [ts @gl-touch-state]
                   (if (:dragged? ts)
-                    (do (swap! gl-touch-state assoc :dragged? false) stack)
+                    (do
+                      (let [v0 (double (or (:vel-y ts) 0.0))
+                            me (ec.proc/self)]
+                        (swap! gl-touch-state assoc :dragged? false)
+                        (when (> (abs v0) 2.5)
+                          (spawn
+                            (fn []
+                              (loop [v (* v0 0.92) steps 0]
+                                (when (and (< steps 32) (> (abs v) 0.8))
+                                  (timer/sleep 16)
+                                  (ec.proc/send me (tuple :gl_fling v))
+                                  (recur (* v 0.88) (+ steps 1))))))))
+                      stack)
                     (let [hit (try
                                 (when (erlang/function_exported :loom.gl :find-hit 3)
                                   (erlang/apply :loom.gl :find-hit (list (or (:gl-hits top) []) (double x) (double y))))
