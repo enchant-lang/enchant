@@ -2972,65 +2972,16 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::Str(dst, base, argc) => {
-                use std::fmt::Write as _;
                 let start = bp + base as usize;
                 let argc_u = argc as usize;
                 if argc_u == 0 {
                     rt.vm_regs[bp + dst as usize] = Value::string("");
                 } else if argc_u == 1 {
                     let v = &rt.vm_regs[start];
-                    rt.vm_regs[bp + dst as usize] = if v.is_nil() {
-                        Value::string("")
-                    } else if v.is_short_str()
-                        || matches!(v.as_heap().map(|h| &h.payload), Some(HeapPayload::Str { .. }))
-                    {
-                        v.clone()
-                    } else {
-                        let mut out = String::with_capacity(24);
-                        if let Some(a) = v.as_atom() {
-                            out.push(':');
-                            out.push_str(&atom_name(a));
-                        } else if let Some(n) = v.as_int() {
-                            let _ = write!(out, "{}", n);
-                        } else if let Some(b) = v.as_bool() {
-                            out.push_str(if b { "true" } else { "false" });
-                        } else {
-                            let _ = write!(out, "{}", v);
-                        }
-                        Value::string(&out)
-                    };
+                    rt.vm_regs[bp + dst as usize] = value_to_str_single(v);
                 } else {
-                    let mut out = String::with_capacity(32);
-                    for i in 0..argc_u {
-                        let v = &rt.vm_regs[start + i];
-                        if v.is_nil() {
-                            continue;
-                        }
-                        if v.is_short_str() {
-                            let (buf, len) = v.short_str_bytes();
-                            if let Ok(st) = std::str::from_utf8(&buf[..len]) {
-                                out.push_str(st);
-                            }
-                        } else if let Some(h) = v.as_heap() {
-                            if let HeapPayload::Str { buf, start: s0, len } = &h.payload {
-                                if let Ok(st) = std::str::from_utf8(&buf[*s0 as usize..(*s0 + *len) as usize]) {
-                                    out.push_str(st);
-                                }
-                            } else {
-                                let _ = write!(out, "{}", v);
-                            }
-                        } else if let Some(a) = v.as_atom() {
-                            out.push(':');
-                            out.push_str(&atom_name(a));
-                        } else if let Some(n) = v.as_int() {
-                            let _ = write!(out, "{}", n);
-                        } else if let Some(b) = v.as_bool() {
-                            out.push_str(if b { "true" } else { "false" });
-                        } else {
-                            let _ = write!(out, "{}", v);
-                        }
-                    }
-                    rt.vm_regs[bp + dst as usize] = Value::string(&out);
+                    rt.vm_regs[bp + dst as usize] =
+                        concat_values_to_str(&rt.vm_regs[start..start + argc_u]);
                 }
                 pc += 1;
             }
@@ -3333,14 +3284,19 @@ fn exec_bc_loop(
             Op::CallBuiltin(sym_id, dst, base, argc) => {
                 let arg_start = bp + base as usize;
                 let n = argc as usize;
+                // Temp arg window [base..base+n] is dead after Op::CallBuiltin: move values out
+                // without bumping Arc refcounts.
                 let res = if n <= 8 {
                     let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
                     for i in 0..n {
-                        stack_args[i] = rt.vm_regs[arg_start + i].clone();
+                        stack_args[i] = std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil());
                     }
                     rt.call_symbol_builtin(AtomId(sym_id), &stack_args[..n])
                 } else {
-                    let heap_args: Vec<Value> = rt.vm_regs[arg_start..arg_start + n].to_vec();
+                    let mut heap_args: Vec<Value> = Vec::with_capacity(n);
+                    for i in 0..n {
+                        heap_args.push(std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil()));
+                    }
                     rt.call_symbol_builtin(AtomId(sym_id), &heap_args)
                 };
                 let val = match res {
@@ -3351,12 +3307,23 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::CallDynamic(fn_r, dst, base, argc) => {
-                let callee = rt.vm_regs[bp + fn_r as usize].clone();
-
+                let callee = std::mem::replace(&mut rt.vm_regs[bp + fn_r as usize], Value::nil());
                 let arg_start = bp + base as usize;
-                let call_args: Vec<Value> =
-                    rt.vm_regs[arg_start..arg_start + argc as usize].to_vec();
-                let res = match rt.apply_value(&callee, &call_args) {
+                let n = argc as usize;
+                let res = if n <= 8 {
+                    let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
+                    for i in 0..n {
+                        stack_args[i] = std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil());
+                    }
+                    rt.apply_value(&callee, &stack_args[..n])
+                } else {
+                    let mut heap_args: Vec<Value> = Vec::with_capacity(n);
+                    for i in 0..n {
+                        heap_args.push(std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil()));
+                    }
+                    rt.apply_value(&callee, &heap_args)
+                };
+                let res = match res {
                     Ok(v) => v,
                     Err(e) => break Err(e),
                 };
@@ -3383,7 +3350,150 @@ fn exec_bc_loop(
     result
 }
 
+/// Fast stack decimal formatter for signed `i64` (handles `i64::MIN` safely without `std::fmt`).
 #[inline]
+pub(crate) fn fmt_i64_stack(n: i64, buf: &mut [u8; 24]) -> &[u8] {
+    let mut u = n.unsigned_abs();
+    let mut i = 24usize;
+    if u == 0 {
+        i -= 1;
+        buf[i] = b'0';
+    } else {
+        while u >= 100 {
+            let rem = (u % 100) as usize;
+            u /= 100;
+            i -= 2;
+            buf[i] = b'0' + (rem / 10) as u8;
+            buf[i + 1] = b'0' + (rem % 10) as u8;
+        }
+        if u >= 10 {
+            i -= 2;
+            buf[i] = b'0' + (u / 10) as u8;
+            buf[i + 1] = b'0' + (u % 10) as u8;
+        } else {
+            i -= 1;
+            buf[i] = b'0' + u as u8;
+        }
+    }
+    if n < 0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    &buf[i..24]
+}
+
+#[inline]
+pub(crate) fn push_value_str_bytes(v: &Value, out: &mut Vec<u8>) {
+    use std::io::Write as _;
+    if v.is_nil() {
+        return;
+    }
+    if v.is_short_str() {
+        let (buf, len) = v.short_str_bytes();
+        out.extend_from_slice(&buf[..len]);
+        return;
+    }
+    if let Some(n) = v.as_int() {
+        let mut ibuf = [0u8; 24];
+        out.extend_from_slice(fmt_i64_stack(n, &mut ibuf));
+        return;
+    }
+    if let Some(b) = v.as_bool() {
+        out.extend_from_slice(if b { b"true" } else { b"false" });
+        return;
+    }
+    if let Some(a) = v.as_atom() {
+        out.push(b':');
+        out.extend_from_slice(atom_name(a).as_bytes());
+        return;
+    }
+    if let Some(sym) = v.as_symbol() {
+        out.extend_from_slice(atom_name(sym).as_bytes());
+        return;
+    }
+    if let Some(h) = v.as_heap() {
+        if let HeapPayload::Str { buf, start, len } = &h.payload {
+            out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+            return;
+        }
+    }
+    let _ = write!(out, "{}", v);
+}
+
+#[inline]
+pub(crate) fn value_to_str_single(v: &Value) -> Value {
+    if v.is_nil() {
+        return Value::string("");
+    }
+    if v.is_short_str()
+        || matches!(v.as_heap().map(|h| &h.payload), Some(HeapPayload::Str { .. }))
+    {
+        return v.clone();
+    }
+    if let Some(n) = v.as_int() {
+        let mut ibuf = [0u8; 24];
+        let s = fmt_i64_stack(n, &mut ibuf);
+        // SAFETY: fmt_i64_stack only writes ASCII '-' and '0'..='9'.
+        return Value::string(unsafe { std::str::from_utf8_unchecked(s) });
+    }
+    if let Some(b) = v.as_bool() {
+        return Value::string(if b { "true" } else { "false" });
+    }
+    if let Some(a) = v.as_atom() {
+        let nm = atom_name(a);
+        let nb = nm.as_bytes();
+        if nb.len() < 64 {
+            let mut stack = [0u8; 64];
+            stack[0] = b':';
+            stack[1..1 + nb.len()].copy_from_slice(nb);
+            return Value::string(unsafe { std::str::from_utf8_unchecked(&stack[..1 + nb.len()]) });
+        }
+        let mut out = String::with_capacity(1 + nb.len());
+        out.push(':');
+        out.push_str(&nm);
+        return Value::string(&out);
+    }
+    if let Some(sym) = v.as_symbol() {
+        return Value::string(&atom_name(sym));
+    }
+    let mut out = String::with_capacity(24);
+    let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{}", v));
+    Value::string(&out)
+}
+
+thread_local! {
+    static VM_STR_SCRATCH: std::cell::RefCell<Vec<u8>> =
+        std::cell::RefCell::new(Vec::with_capacity(128));
+}
+
+#[inline]
+pub(crate) fn concat_values_to_str(vals: &[Value]) -> Value {
+    VM_STR_SCRATCH.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            buf.clear();
+            for v in vals {
+                push_value_str_bytes(v, &mut buf);
+            }
+            debug_assert!(std::str::from_utf8(&buf).is_ok());
+            // SAFETY: every branch of push_value_str_bytes appends valid UTF-8 bytes.
+            let res = Value::string(unsafe { std::str::from_utf8_unchecked(&buf) });
+            if buf.capacity() > 4096 {
+                buf.clear();
+                buf.shrink_to(256);
+            }
+            res
+        } else {
+            let mut buf = Vec::with_capacity(64);
+            for v in vals {
+                push_value_str_bytes(v, &mut buf);
+            }
+            debug_assert!(std::str::from_utf8(&buf).is_ok());
+            Value::string(unsafe { std::str::from_utf8_unchecked(&buf) })
+        }
+    })
+}
+
+#[allow(dead_code)]
 fn push_value_str_loose(v: &Value, out: &mut String) {
     use std::fmt::Write as _;
     if v.is_nil() {
@@ -3808,5 +3918,90 @@ mod call_builtin_tests {
             }
             assert_eq!(v_ast, v_t1, "AST vs Tier-1 JIT mismatch for {}", expr);
         }
+    }
+
+    #[test]
+    fn fast_str_formatting_and_stack_call_dynamic_handle_edge_cases() {
+        // Direct stack int formatter edge cases (0, small, large, i64::MIN, i64::MAX)
+        for &n in &[0i64, 1, -1, 9, -9, 10, -10, 99, 100, 99999, -9999, 1234567890123, i64::MIN, i64::MAX] {
+            let mut b = [0u8; 24];
+            let s = std::str::from_utf8(fmt_i64_stack(n, &mut b)).unwrap();
+            assert_eq!(s, n.to_string());
+        }
+
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl"))
+            .expect("boot_standard_env");
+        let src = r#"
+            (ns vm.faststr.demo)
+            (defn fmt-all [n s]
+              [(str)
+               (str nil)
+               (str 0)
+               (str -42)
+               (str 123456789012)
+               (str true)
+               (str false)
+               (str :ok)
+               (str "hi")
+               (str s)
+               (str s "/" n ":" :tag "-" true nil " café")])
+            (defn call-dyn [f a b c]
+              (f a b c))
+            (defn call-dyn-9 [f a b c d e g h i j]
+              (f a b c d e g h i j))
+            (defn big-str [n]
+              (loop [i 0 s ""]
+                (if (>= i n) s (recur (inc i) (str s "abcdefghij")))))
+        "#;
+        rt.eval_source(src.as_bytes()).expect("eval source");
+
+        // Promote to Tier-0 bytecode and verify results match AST semantics
+        for _ in 0..6 {
+            let res = rt
+                .eval_source("(vm.faststr.demo/fmt-all 42 \"/usr/bin\")".as_bytes())
+                .expect("fmt-all");
+            assert_eq!(
+                res,
+                rt.eval_source(
+                    "[\"\" \"\" \"0\" \"-42\" \"123456789012\" \"true\" \"false\" \":ok\" \"hi\" \"/usr/bin\" \"/usr/bin/42::tag-true café\"]"
+                        .as_bytes()
+                )
+                .unwrap()
+            );
+        }
+
+        // Exercise >4096-byte TLS scratch buffer shrink & reuse
+        for _ in 0..6 {
+            let big = rt.eval_source(b"(vm.faststr.demo/big-str 500)").unwrap();
+            assert_eq!(big.as_str_owned().unwrap().len(), 5000);
+        }
+        // Subsequent short str after shrink must still work cleanly
+        assert_eq!(
+            rt.eval_source(b"(vm.faststr.demo/fmt-all 7 \"a\")").unwrap(),
+            rt.eval_source(
+                "[\"\" \"\" \"0\" \"-42\" \"123456789012\" \"true\" \"false\" \":ok\" \"hi\" \"a\" \"a/7::tag-true café\"]"
+                    .as_bytes()
+            )
+            .unwrap()
+        );
+
+        // Exercise Op::CallDynamic stack path (<=8 args) and heap path (9 args)
+        for _ in 0..6 {
+            let r3 = rt
+                .eval_source(b"(vm.faststr.demo/call-dyn (fn [x y z] (+ x (* y z))) 2 3 4)")
+                .unwrap();
+            assert_eq!(r3.as_int(), Some(14));
+            let r9 = rt
+                .eval_source(b"(vm.faststr.demo/call-dyn-9 (fn [a b c d e g h i j] (+ a b c d e g h i j)) 1 2 3 4 5 6 7 8 9)")
+                .unwrap();
+            assert_eq!(r9.as_int(), Some(45));
+        }
+
+        // Exercise macro_eval core `str` builtin via apply (both text and raw bytes)
+        let applied = rt
+            .eval_source(b"(apply str [\"p=\" 123 \" \" :kw \" \" false nil \"!\"])")
+            .unwrap();
+        assert_eq!(applied.as_str_owned().as_deref(), Some("p=123 :kw false!"));
     }
 }

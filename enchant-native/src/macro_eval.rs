@@ -4851,19 +4851,24 @@ impl EvalRuntime {
                 Ok(crate::arena_ec::promote_if_arena(args[0].clone()))
             }
             "str" => {
+                if args.is_empty() {
+                    return Ok(Value::string(""));
+                }
+                if args.len() == 1
+                    && !matches!(
+                        args[0].as_heap().map(|h| &h.payload),
+                        Some(HeapPayload::Bytes { .. })
+                    )
+                {
+                    return Ok(crate::ec_vm::value_to_str_single(&args[0]));
+                }
                 let has_bytes = args.iter().any(|a| {
                     matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::Bytes { .. }))
                 });
                 if !has_bytes {
-                    let mut out = String::new();
-                    for a in args {
-                        if !a.is_nil() {
-                            out.push_str(&format!("{}", a));
-                        }
-                    }
-                    Ok(Value::string(&out))
+                    Ok(crate::ec_vm::concat_values_to_str(args))
                 } else {
-                    let mut out = Vec::new();
+                    let mut out = Vec::with_capacity(args.len() * 8);
                     for a in args {
                         if !a.is_nil() {
                             if let Some(h) = a.as_heap() {
@@ -4876,7 +4881,7 @@ impl EvalRuntime {
                                     _ => {}
                                 }
                             }
-                            out.extend_from_slice(format!("{}", a).as_bytes());
+                            crate::ec_vm::push_value_str_bytes(a, &mut out);
                         }
                     }
                     match std::str::from_utf8(&out) {
