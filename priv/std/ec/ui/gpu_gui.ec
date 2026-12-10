@@ -53,170 +53,185 @@
     (str "[" (apply str (repeat fill "#")) (apply str (repeat (max 0 (- width fill)) "-")) "]"
          (when cap (str " " cap)))))
 
+(defn- sc-px [v sc]
+  (if (zero? v) 0 (max 1 (int (+ 0.5 (* (double v) sc))))))
+
 (defn build-scene
   "Compile laid-out Hiccup nodes into a Retro GPU quad + text scene."
-  [nodes th ui-state]
-  (let [clear-argb (theme/rgb->argb (get-in th [:surfaces :base]))
-        focus-k    (:focus ui-state)
-        hover-k    (:hover ui-state)
-        cursors    (or (:cursors ui-state) {})
-        quads-t    (atom [])
-        cpu-quads  (atom [])
-        texts      (atom [])]
-    (doseq [nd nodes]
-      (let [kind     (:kind nd)
-            ir       (:ir nd)
-            attrs    (:attrs nd)
-            k        (:key nd)
-            focused? (and (some? k) (= k focus-k))
-            hovered? (and (some? k) (= k hover-k))
-            c        (theme/resolve-node-colors th ir focused? hovered?)
-            rect     (:rect nd)
-            inner    (:inner nd)
-            clip     (:clip nd)
-            iclip    (:inner-clip nd)
-            [ix iy iw ih] inner
-            fill-u32   (if (:bg c) (theme/rgb->argb (:bg c)) 0)
-            border-u32 (if (:border c) (theme/rgb->argb (:border c)) 0)
-            bw         (if (or (pos? (:bw nd)) focused?) (max 1 (:border-w c)) 0)
-            rad        (:radius c)
-            fg-u32     (theme/rgb->argb (:fg c))
-            scale      (layout/text-scale layout/gui-retro-metrics ir)
-            lh         (:line-h nd)
-            cw         (:char-w nd)]
-        (when (and (not (contains? #{:progress :checkbox :disclosure :icon} kind))
-                   (or (pos? fill-u32) (and (pos? bw) (pos? border-u32))))
-          (pack-quad! quads-t rect clip fill-u32 border-u32 bw rad)
-          (swap! cpu-quads conj {:rect rect :clip clip :fill fill-u32
-                                 :border border-u32 :bw bw :radius rad}))
-        (cond
-          (= kind :hr)
-          (let [[rx ry rw _] rect
-                lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))]
-            (pack-quad! quads-t [rx ry rw 1] clip lcol 0 0 0)
-            (swap! cpu-quads conj {:rect [rx ry rw 1] :clip clip :fill lcol :border 0 :bw 0 :radius 0}))
+  ([nodes th ui-state] (build-scene nodes th ui-state 1.0))
+  ([nodes th ui-state dpi-scale]
+   (let [sc         (max 1.0 (double (or dpi-scale 1.0)))
+         isc        (max 1 (int (+ 0.5 sc)))
+         clear-argb (theme/rgb->argb (get-in th [:surfaces :base]))
+         focus-k    (:focus ui-state)
+         hover-k    (:hover ui-state)
+         cursors    (or (:cursors ui-state) {})
+         quads-t    (atom [])
+         cpu-quads  (atom [])
+         texts      (atom [])]
+     (doseq [nd nodes]
+       (let [kind     (:kind nd)
+             ir       (:ir nd)
+             attrs    (:attrs nd)
+             k        (:key nd)
+             focused? (and (some? k) (= k focus-k))
+             hovered? (and (some? k) (= k hover-k))
+             c        (theme/resolve-node-colors th ir focused? hovered?)
+             rect     (:rect nd)
+             inner    (:inner nd)
+             clip     (:clip nd)
+             iclip    (:inner-clip nd)
+             [ix iy iw ih] inner
+             fill-u32   (if (:bg c) (theme/rgb->argb (:bg c)) 0)
+             border-u32 (if (:border c) (theme/rgb->argb (:border c)) 0)
+             bw         (if (or (pos? (:bw nd)) focused?) (sc-px (max 1 (:border-w c)) sc) 0)
+             rad        (sc-px (:radius c) sc)
+             fg-u32     (theme/rgb->argb (:fg c))
+             scale      (* isc (layout/text-scale layout/gui-retro-metrics ir))
+             lh         (:line-h nd)
+             cw         (:char-w nd)]
+         (when (and (not (contains? #{:progress :checkbox :disclosure :icon} kind))
+                    (or (pos? fill-u32) (and (pos? bw) (pos? border-u32))))
+           (pack-quad! quads-t rect clip fill-u32 border-u32 bw rad)
+           (swap! cpu-quads conj {:rect rect :clip clip :fill fill-u32
+                                  :border border-u32 :bw bw :radius rad}))
+         (cond
+           (= kind :hr)
+           (let [[rx ry rw _] rect
+                 lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))
+                 hh   (sc-px 1 sc)]
+             (pack-quad! quads-t [rx ry rw hh] clip lcol 0 0 0)
+             (swap! cpu-quads conj {:rect [rx ry rw hh] :clip clip :fill lcol :border 0 :bw 0 :radius 0}))
 
-          (= kind :progress)
-          (let [s   (retro-progress-str attrs)
-                ps  (theme/resolve-paint th (or (:tone attrs) :success) :soft)
-                bg  (theme/rgb->argb (:bg ps))
-                fg  (theme/rgb->argb (:fg ps))
-                bd  (theme/rgb->argb (:border ps))
-                [rx ry rw rh] rect]
-            (pack-quad! quads-t [rx ry rw rh] clip bg bd 1 4)
-            (swap! cpu-quads conj {:rect [rx ry rw rh] :clip clip :fill bg :border bd :bw 1 :radius 4})
-            (swap! texts conj {:x (+ rx 4) :y (+ ry (quot (max 0 (- rh 8)) 2)) :text s
-                               :argb fg :scale 1 :clip clip}))
+           (= kind :progress)
+           (let [s   (retro-progress-str attrs)
+                 ps  (theme/resolve-paint th (or (:tone attrs) :success) :soft)
+                 bg  (theme/rgb->argb (:bg ps))
+                 fg  (theme/rgb->argb (:fg ps))
+                 bd  (theme/rgb->argb (:border ps))
+                 [rx ry rw rh] rect
+                 pbw (sc-px 1 sc)
+                 pr  (sc-px 4 sc)]
+             (pack-quad! quads-t [rx ry rw rh] clip bg bd pbw pr)
+             (swap! cpu-quads conj {:rect [rx ry rw rh] :clip clip :fill bg :border bd :bw pbw :radius pr})
+             (swap! texts conj {:x (+ rx (sc-px 4 sc)) :y (+ ry (quot (max 0 (- rh (* 8 isc))) 2)) :text s
+                                :argb fg :scale isc :clip clip}))
 
-          (= kind :checkbox)
-          (let [chk? (boolean (:checked? attrs))
-                ps   (theme/resolve-paint th (if chk? :success :neutral) (if chk? :soft :plain))
-                bg   (if (:bg ps) (theme/rgb->argb (:bg ps)) 0)
-                fg   (theme/rgb->argb (:fg ps))
-                bd   (theme/rgb->argb (or (:border ps) (get-in th [:lines :subtle])))
-                [rx ry rw rh] rect
-                txt  (str (if chk? "[x] " "[ ] ") (:text nd))]
-            (pack-quad! quads-t [rx ry rw rh] clip bg bd 1 4)
-            (swap! cpu-quads conj {:rect [rx ry rw rh] :clip clip :fill bg :border bd :bw 1 :radius 4})
-            (swap! texts conj {:x (+ rx 6) :y (+ ry (quot (max 0 (- rh 8)) 2)) :text txt
-                               :argb fg :scale 1 :clip clip}))
+           (= kind :checkbox)
+           (let [chk? (boolean (:checked? attrs))
+                 ps   (theme/resolve-paint th (if chk? :success :neutral) (if chk? :soft :plain))
+                 bg   (if (:bg ps) (theme/rgb->argb (:bg ps)) 0)
+                 fg   (theme/rgb->argb (:fg ps))
+                 bd   (theme/rgb->argb (or (:border ps) (get-in th [:lines :subtle])))
+                 [rx ry rw rh] rect
+                 txt  (str (if chk? "[x] " "[ ] ") (:text nd))
+                 pbw  (sc-px 1 sc)
+                 pr   (sc-px 4 sc)]
+             (pack-quad! quads-t [rx ry rw rh] clip bg bd pbw pr)
+             (swap! cpu-quads conj {:rect [rx ry rw rh] :clip clip :fill bg :border bd :bw pbw :radius pr})
+             (swap! texts conj {:x (+ rx (sc-px 6 sc)) :y (+ ry (quot (max 0 (- rh (* 8 isc))) 2)) :text txt
+                                :argb fg :scale isc :clip clip}))
 
-          (= kind :disclosure)
-          (let [[rx ry rw rh] rect
-                bd (theme/rgb->argb (get-in th [:lines :subtle]))
-                ch (if (:open? attrs) "v" ">")]
-            (pack-quad! quads-t [rx ry rw rh] clip 0 bd 1 4)
-            (swap! cpu-quads conj {:rect [rx ry rw rh] :clip clip :fill 0 :border bd :bw 1 :radius 4})
-            (swap! texts conj {:x (+ rx (quot (max 0 (- rw 8)) 2))
-                               :y (+ ry (quot (max 0 (- rh 8)) 2))
-                               :text ch :argb fg-u32 :scale 1 :clip clip}))
+           (= kind :disclosure)
+           (let [[rx ry rw rh] rect
+                 bd  (theme/rgb->argb (get-in th [:lines :subtle]))
+                 ch  (if (:open? attrs) "v" ">")
+                 pbw (sc-px 1 sc)
+                 pr  (sc-px 4 sc)]
+             (pack-quad! quads-t [rx ry rw rh] clip 0 bd pbw pr)
+             (swap! cpu-quads conj {:rect [rx ry rw rh] :clip clip :fill 0 :border bd :bw pbw :radius pr})
+             (swap! texts conj {:x (+ rx (quot (max 0 (- rw (* 8 isc))) 2))
+                                :y (+ ry (quot (max 0 (- rh (* 8 isc))) 2))
+                                :text ch :argb fg-u32 :scale isc :clip clip}))
 
-          (or (= kind :text) (= kind :leaf))
-          (let [lines (or (:lines nd) [])
-                y-off (quot (max 0 (- lh (* 8 scale))) 2)]
-            (loop [i 0]
-              (when (< i (count lines))
-                (let [ln (nth lines i)]
-                  (when (not (empty? ln))
-                    (swap! texts conj {:x ix :y (+ iy (* i lh) y-off) :text ln
-                                       :argb fg-u32 :scale scale :clip iclip})))
-                (recur (inc i)))))
+           (or (= kind :text) (= kind :leaf))
+           (let [lines (or (:lines nd) [])
+                 y-off (quot (max 0 (- lh (* 8 scale))) 2)]
+             (loop [i 0]
+               (when (< i (count lines))
+                 (let [ln (nth lines i)]
+                   (when (not (empty? ln))
+                     (swap! texts conj {:x ix :y (+ iy (* i lh) y-off) :text ln
+                                        :argb fg-u32 :scale scale :clip iclip})))
+                 (recur (inc i)))))
 
-          (= kind :input)
-          (let [val-s    (str (or (:value nd) ""))
-                ph       (str (or (:placeholder nd) ""))
-                empty-v? (empty? val-s)
-                shown    (if (and empty-v? (not focused?)) ph val-s)
-                t-argb   (if (and empty-v? (not focused?))
-                           (theme/rgb->argb (get-in th [:inks :text-3]))
-                           fg-u32)
-                cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
-                vis-cols (max 1 (quot iw (max 1 cw)))
-                hscroll  (max 0 (- cur (max 0 (- vis-cols 2))))
-                vis      (if (< hscroll (count shown)) (subs shown hscroll) "")
-                y-off    (quot (max 0 (- lh 8)) 2)]
-            (when (not (empty? vis))
-              (swap! texts conj {:x ix :y (+ iy y-off) :text vis :argb t-argb :scale 1 :clip iclip}))
-            (when focused?
-              (let [cx-px (+ ix (* (- cur hscroll) cw))
-                    caret (theme/rgb->argb (get-in th [:lines :focus]))]
-                (pack-quad! quads-t [cx-px iy 2 lh] iclip caret 0 0 0)
-                (swap! cpu-quads conj {:rect [cx-px iy 2 lh] :clip iclip :fill caret :border 0 :bw 0 :radius 0}))))
+           (= kind :input)
+           (let [val-s    (str (or (:value nd) ""))
+                 ph       (str (or (:placeholder nd) ""))
+                 empty-v? (empty? val-s)
+                 shown    (if (and empty-v? (not focused?)) ph val-s)
+                 t-argb   (if (and empty-v? (not focused?))
+                            (theme/rgb->argb (get-in th [:inks :text-3]))
+                            fg-u32)
+                 cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
+                 vis-cols (max 1 (quot iw (max 1 cw)))
+                 hscroll  (max 0 (- cur (max 0 (- vis-cols 2))))
+                 vis      (if (< hscroll (count shown)) (subs shown hscroll) "")
+                 y-off    (quot (max 0 (- lh (* 8 isc))) 2)]
+             (when (not (empty? vis))
+               (swap! texts conj {:x ix :y (+ iy y-off) :text vis :argb t-argb :scale isc :clip iclip}))
+             (when focused?
+               (let [cx-px (+ ix (* (- cur hscroll) cw))
+                     cw-c  (sc-px 2 sc)
+                     caret (theme/rgb->argb (get-in th [:lines :focus]))]
+                 (pack-quad! quads-t [cx-px iy cw-c lh] iclip caret 0 0 0)
+                 (swap! cpu-quads conj {:rect [cx-px iy cw-c lh] :clip iclip :fill caret :border 0 :bw 0 :radius 0}))))
 
-          (= kind :textarea)
-          (let [val-s    (str (or (:value nd) ""))
-                lines    (or (:lines nd) [""])
-                cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
-                lc       (layout/cursor->line-col val-s cur)
-                cur-ln   (:line lc)
-                cur-col  (:col lc)
-                vis-rows (max 1 (quot ih (max 1 lh)))
-                sy0      (or (:scroll-y nd) 0)
-                sy       (cond
-                           (< cur-ln sy0) cur-ln
-                           (>= cur-ln (+ sy0 vis-rows)) (- cur-ln vis-rows -1)
-                           :else sy0)
-                gutter-px (* 4 cw)
-                text-x    (+ ix gutter-px)
-                text-w    (max cw (- iw gutter-px))
-                vis-cols  (max 1 (quot text-w cw))
-                y-off     (quot (max 0 (- lh 8)) 2)
-                ln-fg     (theme/rgb->argb (get-in th [:inks :text-3]))
-                act-fg    (theme/rgb->argb (get-in th [:inks :accent]))
-                hl-bg     (theme/rgb->argb (get-in th [:surfaces :inset]))]
-            (loop [row 0]
-              (when (< row vis-rows)
-                (let [li (+ sy row)
-                      py (+ iy (* row lh))]
-                  (when (< li (count lines))
-                    (let [ln-s (nth lines li)
-                          lnum (str (inc li))
-                          pad-l (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum)
-                          act? (and focused? (= li cur-ln))
-                          hscr (if act? (max 0 (- cur-col (max 0 (- vis-cols 2)))) 0)
-                          vis0 (if (< hscr (count ln-s)) (subs ln-s hscr) "")
-                          ovf? (> (count vis0) vis-cols)
-                          vis  (if ovf? (str (subs vis0 0 (max 0 (dec vis-cols))) ">") vis0)]
-                      (when act?
-                        (pack-quad! quads-t [ix py iw lh] iclip hl-bg 0 0 0)
-                        (swap! cpu-quads conj {:rect [ix py iw lh] :clip iclip :fill hl-bg :border 0 :bw 0 :radius 0}))
-                      (swap! texts conj {:x ix :y (+ py y-off) :text pad-l
-                                         :argb (if act? act-fg ln-fg) :scale 1 :clip iclip})
-                      (when (not (empty? vis))
-                        (swap! texts conj {:x text-x :y (+ py y-off) :text vis
-                                           :argb fg-u32 :scale 1 :clip iclip}))
-                      (when act?
-                        (let [cx-px (+ text-x (* (- cur-col hscr) cw))
-                              caret (theme/rgb->argb (get-in th [:lines :focus]))]
-                          (pack-quad! quads-t [cx-px py 2 lh] iclip caret 0 0 0)
-                          (swap! cpu-quads conj {:rect [cx-px py 2 lh] :clip iclip :fill caret :border 0 :bw 0 :radius 0})))))
-                  (recur (inc row))))))
+           (= kind :textarea)
+           (let [val-s    (str (or (:value nd) ""))
+                 lines    (or (:lines nd) [""])
+                 cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
+                 lc       (layout/cursor->line-col val-s cur)
+                 cur-ln   (:line lc)
+                 cur-col  (:col lc)
+                 vis-rows (max 1 (quot ih (max 1 lh)))
+                 sy0      (or (:scroll-y nd) 0)
+                 sy       (cond
+                            (< cur-ln sy0) cur-ln
+                            (>= cur-ln (+ sy0 vis-rows)) (- cur-ln vis-rows -1)
+                            :else sy0)
+                 gutter-px (* 4 cw)
+                 text-x    (+ ix gutter-px)
+                 text-w    (max cw (- iw gutter-px))
+                 vis-cols  (max 1 (quot text-w cw))
+                 y-off     (quot (max 0 (- lh (* 8 isc))) 2)
+                 ln-fg     (theme/rgb->argb (get-in th [:inks :text-3]))
+                 act-fg    (theme/rgb->argb (get-in th [:inks :accent]))
+                 hl-bg     (theme/rgb->argb (get-in th [:surfaces :inset]))]
+             (loop [row 0]
+               (when (< row vis-rows)
+                 (let [li (+ sy row)
+                       py (+ iy (* row lh))]
+                   (when (< li (count lines))
+                     (let [ln-s (nth lines li)
+                           lnum (str (inc li))
+                           pad-l (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum)
+                           act? (and focused? (= li cur-ln))
+                           hscr (if act? (max 0 (- cur-col (max 0 (- vis-cols 2)))) 0)
+                           vis0 (if (< hscr (count ln-s)) (subs ln-s hscr) "")
+                           ovf? (> (count vis0) vis-cols)
+                           vis  (if ovf? (str (subs vis0 0 (max 0 (dec vis-cols))) ">") vis0)]
+                       (when act?
+                         (pack-quad! quads-t [ix py iw lh] iclip hl-bg 0 0 0)
+                         (swap! cpu-quads conj {:rect [ix py iw lh] :clip iclip :fill hl-bg :border 0 :bw 0 :radius 0}))
+                       (swap! texts conj {:x ix :y (+ py y-off) :text pad-l
+                                          :argb (if act? act-fg ln-fg) :scale isc :clip iclip})
+                       (when (not (empty? vis))
+                         (swap! texts conj {:x text-x :y (+ py y-off) :text vis
+                                            :argb fg-u32 :scale isc :clip iclip}))
+                       (when act?
+                         (let [cx-px (+ text-x (* (- cur-col hscr) cw))
+                               cw-c  (sc-px 2 sc)
+                               caret (theme/rgb->argb (get-in th [:lines :focus]))]
+                           (pack-quad! quads-t [cx-px py cw-c lh] iclip caret 0 0 0)
+                           (swap! cpu-quads conj {:rect [cx-px py cw-c lh] :clip iclip :fill caret :border 0 :bw 0 :radius 0})))))
+                   (recur (inc row))))))
 
-          :else nil)))
-    {:clear-argb clear-argb
-     :quad-words @quads-t
-     :cpu-quads  @cpu-quads
-     :texts      @texts}))
+           :else nil)))
+     {:clear-argb clear-argb
+      :quad-words @quads-t
+      :cpu-quads  @cpu-quads
+      :texts      @texts})))
 
 ;; ── Modern GPUI/Loom Antialiased TrueType + Vector SDF Painter ──────────────
 
@@ -228,229 +243,247 @@
 (defn paint-modern-to-fb!
   "Render laid-out nodes with silky antialiased SDF rounded quads, FreeType 2
    TrueType fonts, soft drop shadows, floating modal scrims, and real graphical
-   GPUI/CUI primitives (`:progress`, `:checkbox`, `:disclosure`, `:icon`)."
-  [fb-id w h nodes th ui-state gpu-ctx]
-  (let [metrics    layout/gui-modern-metrics
-        clear-argb (theme/rgb->argb (get-in th [:surfaces :base]))
-        focus-k    (:focus ui-state)
-        hover-k    (:hover ui-state)
-        cursors    (or (:cursors ui-state) {})
-        light?     (= (:mode th) :light)
-        ;; Fast Vulkan GPU clear pass when available, else CPU fill
-        gpu-res    (if (and gpu-ctx (:available gpu-ctx) (= (:w gpu-ctx) w) (= (:h gpu-ctx) h))
-                     (try (gpu-sh/render-quads-to-fb! gpu-ctx fb-id w h clear-argb [])
-                          (catch _ {:gpu? false}))
-                     {:gpu? false})
-        texts-log  (atom [])]
-    (when-not (:gpu? gpu-res)
-      (ec.gfx/fill-rect fb-id 0 0 w h clear-argb))
-    (doseq [nd nodes]
-      (let [kind     (:kind nd)
-            tag      (:tag nd)
-            ir       (:ir nd)
-            attrs    (:attrs nd)
-            k        (:key nd)
-            focused? (and (some? k) (= k focus-k))
-            hovered? (and (some? k) (= k hover-k))
-            c        (theme/resolve-node-colors th ir focused? hovered?)
-            rect     (:rect nd)
-            [rx ry rw rh] rect
-            inner    (:inner nd)
-            [ix iy iw ih] inner
-            clip     (:clip nd)
-            [cx cy cw ch] clip
-            iclip    (:inner-clip nd)
-            [icx icy icw ich] iclip
-            fill-u32   (if (:bg c) (theme/rgb->argb (:bg c)) 0)
-            border-u32 (if (:border c) (theme/rgb->argb (:border c)) 0)
-            bw         (if (or (pos? (:bw nd)) focused?) (max 1 (:border-w c)) 0)
-            rad        (:radius c)
-            fg-u32     (theme/rgb->argb (:fg c))
-            lh         (:line-h nd)]
+   GPUI/CUI primitives scaled cleanly to native HiDPI `scale`."
+  ([fb-id w h nodes th ui-state gpu-ctx]
+   (paint-modern-to-fb! fb-id w h nodes th ui-state gpu-ctx 1.0))
+  ([fb-id w h nodes th ui-state gpu-ctx scale]
+   (let [sc         (max 1.0 (double (or scale 1.0)))
+         metrics    (layout/gui-metrics-for :modern sc)
+         clear-argb (theme/rgb->argb (get-in th [:surfaces :base]))
+         focus-k    (:focus ui-state)
+         hover-k    (:hover ui-state)
+         cursors    (or (:cursors ui-state) {})
+         light?     (= (:mode th) :light)
+         gpu-res    (if (and gpu-ctx (:available gpu-ctx) (= (:w gpu-ctx) w) (= (:h gpu-ctx) h))
+                      (try (gpu-sh/render-quads-to-fb! gpu-ctx fb-id w h clear-argb [])
+                           (catch _ {:gpu? false}))
+                      {:gpu? false})
+         texts-log  (atom [])]
+     (when-not (:gpu? gpu-res)
+       (ec.gfx/fill-rect fb-id 0 0 w h clear-argb))
+     (doseq [nd nodes]
+       (let [kind     (:kind nd)
+             tag      (:tag nd)
+             ir       (:ir nd)
+             attrs    (:attrs nd)
+             k        (:key nd)
+             focused? (and (some? k) (= k focus-k))
+             hovered? (and (some? k) (= k hover-k))
+             c        (theme/resolve-node-colors th ir focused? hovered?)
+             rect     (:rect nd)
+             [rx ry rw rh] rect
+             inner    (:inner nd)
+             [ix iy iw ih] inner
+             clip     (:clip nd)
+             [cx cy cw ch] clip
+             iclip    (:inner-clip nd)
+             [icx icy icw ich] iclip
+             fill-u32   (if (:bg c) (theme/rgb->argb (:bg c)) 0)
+             border-u32 (if (:border c) (theme/rgb->argb (:border c)) 0)
+             bw         (if (or (pos? (:bw nd)) focused?) (sc-px (max 1 (:border-w c)) sc) 0)
+             rad        (sc-px (:radius c) sc)
+             fg-u32     (theme/rgb->argb (:fg c))
+             lh         (:line-h nd)]
 
-        ;; 1. Floating :dialog scrim + soft drop shadow
-        (when (= tag :dialog)
-          (ec.gfx/fill-rect fb-id 0 0 w h (if light? 0x55000000 0x99000000))
-          (ec.gfx/drop-shadow fb-id rx (+ ry 6) rw rh (max 10 rad) 26 (if light? 64 140) 0 0 w h))
+         ;; 1. Floating :dialog scrim + soft drop shadow
+         (when (= tag :dialog)
+           (ec.gfx/fill-rect fb-id 0 0 w h (if light? 0x55000000 0x99000000))
+           (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 6 sc)) rw rh (max (sc-px 10 sc) rad)
+                               (sc-px 26 sc) (if light? 64 140) 0 0 w h))
 
-        ;; 2. Subtle card/panel elevation shadow on light theme
-        (when (and light? (contains? #{:section} tag))
-          (ec.gfx/drop-shadow fb-id rx (+ ry 2) rw rh (max 8 rad) 10 20 cx cy cw ch))
+         ;; 2. Subtle card/panel elevation shadow on light theme
+         (when (and light? (contains? #{:section} tag))
+           (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 2 sc)) rw rh (max (sc-px 8 sc) rad)
+                               (sc-px 10 sc) 20 cx cy cw ch))
 
-        ;; 3. Antialiased SDF rounded surface quad
-        (when (and (not (contains? #{:progress :checkbox :disclosure :icon} kind))
-                   (or (pos? fill-u32) (and (pos? bw) (pos? border-u32))))
-          (ec.gfx/rounded-rect fb-id rx ry rw rh rad fill-u32 border-u32 bw cx cy cw ch))
+         ;; 3. Antialiased SDF rounded surface quad
+         (when (and (not (contains? #{:progress :checkbox :disclosure :icon} kind))
+                    (or (pos? fill-u32) (and (pos? bw) (pos? border-u32))))
+           (ec.gfx/rounded-rect fb-id rx ry rw rh rad fill-u32 border-u32 bw cx cy cw ch))
 
-        ;; 4. Content & Semantic GPUI/CUI Primitives
-        (cond
-          (= kind :hr)
-          (let [lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))]
-            (ec.gfx/fill-rect fb-id rx ry rw 1 lcol))
+         ;; 4. Content & Semantic GPUI/CUI Primitives
+         (cond
+           (= kind :hr)
+           (let [lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))]
+             (ec.gfx/fill-rect fb-id rx ry rw (sc-px 1 sc) lcol))
 
-          ;; ── Real Smooth Pill Progress Bar ───────────────────────────────
-          (= kind :progress)
-          (let [v      (max 0 (or (:value attrs) 0))
-                mx     (max 1 (or (:max attrs) 100))
-                ratio  (min 1.0 (/ (* 1.0 v) mx))
-                bar-w  (or (:bar-w attrs) 84)
-                bar-h  7
-                bar-y  (+ ry (quot (max 0 (- rh bar-h)) 2))
-                fill-w (max (if (pos? v) 6 0) (int (+ 0.5 (* ratio bar-w))))
-                track  (theme/rgb->argb (get-in th [:surfaces :sunken]))
-                tr-bd  (theme/rgb->argb (get-in th [:lines :subtle]))
-                ps     (theme/resolve-paint th (or (:tone attrs) :success) :solid)
-                fcol   (theme/rgb->argb (:bg ps))
-                cap    (str (or (:caption attrs) ""))]
-            (ec.gfx/rounded-rect fb-id rx bar-y bar-w bar-h 4 track tr-bd 1 cx cy cw ch)
-            (when (pos? fill-w)
-              (ec.gfx/rounded-rect fb-id rx bar-y fill-w bar-h 4 fcol 0 0 cx cy cw ch))
-            (when (not (empty? cap))
-              (let [cap-fg (theme/rgb->argb (get-in th [:inks :text-2]))
-                    ty     (+ ry (quot (max 0 (- rh 15)) 2))]
-                (draw-text-modern! fb-id (+ rx bar-w 8) ty cap cap-fg metrics {:type :mono-label} clip)
-                (swap! texts-log conj {:text cap}))))
+           ;; ── Real Smooth Pill Progress Bar ───────────────────────────────
+           (= kind :progress)
+           (let [v      (max 0 (or (:value attrs) 0))
+                 mx     (max 1 (or (:max attrs) 100))
+                 ratio  (min 1.0 (/ (* 1.0 v) mx))
+                 bar-w  (sc-px (or (:bar-w attrs) 84) sc)
+                 bar-h  (sc-px 7 sc)
+                 bar-r  (max 3 (quot bar-h 2))
+                 bar-y  (+ ry (quot (max 0 (- rh bar-h)) 2))
+                 fill-w (max (if (pos? v) (sc-px 6 sc) 0) (int (+ 0.5 (* ratio bar-w))))
+                 track  (theme/rgb->argb (get-in th [:surfaces :sunken]))
+                 tr-bd  (theme/rgb->argb (get-in th [:lines :subtle]))
+                 ps     (theme/resolve-paint th (or (:tone attrs) :success) :solid)
+                 fcol   (theme/rgb->argb (:bg ps))
+                 cap    (str (or (:caption attrs) ""))]
+             (ec.gfx/rounded-rect fb-id rx bar-y bar-w bar-h bar-r track tr-bd (sc-px 1 sc) cx cy cw ch)
+             (when (pos? fill-w)
+               (ec.gfx/rounded-rect fb-id rx bar-y fill-w bar-h bar-r fcol 0 0 cx cy cw ch))
+             (when (not (empty? cap))
+               (let [cap-fg (theme/rgb->argb (get-in th [:inks :text-2]))
+                     [fk px _] (layout/font-spec-for metrics {:type :mono-label})
+                     tm     (try (ec.gfx/measure-text "0/0" fk px) (catch _ {:h px}))
+                     ty     (+ ry (quot (max 0 (- rh (or (:h tm) px))) 2))]
+                 (ec.gfx/draw-text-aa fb-id (+ rx bar-w (sc-px 8 sc)) ty cap cap-fg fk px cx cy cw ch)
+                 (swap! texts-log conj {:text cap}))))
 
-          ;; ── Real Rounded Checkbox + Antialiased SDF Checkmark ───────────
-          (= kind :checkbox)
-          (let [chk?  (boolean (:checked? attrs))
-                box   16
-                bx    ix
-                by    (+ iy (quot (max 0 (- ih box)) 2))
-                ps    (theme/resolve-paint th :success :solid)
-                bg    (if chk? (theme/rgb->argb (:bg ps)) (theme/rgb->argb (get-in th [:surfaces :field])))
-                bd    (if chk? (theme/rgb->argb (:border ps)) (theme/rgb->argb (get-in th [:lines :normal])))
-                ck-fg (theme/rgb->argb (:fg ps))
-                lbl   (str (or (:text nd) ""))
-                l-fg  (theme/rgb->argb (get-in th [:inks (if chk? :text-2 :text)]))
-                ty    (+ iy (quot (max 0 (- ih 19)) 2))]
-            (when hovered?
-              (ec.gfx/rounded-rect fb-id rx ry rw rh 6 (theme/rgb->argb (get-in th [:surfaces :hover])) 0 0 cx cy cw ch))
-            (ec.gfx/rounded-rect fb-id bx by box box 4 bg bd 1 cx cy cw ch)
-            (when chk?
-              (ec.gfx/draw-icon fb-id "check" (+ bx 2) (+ by 2) (- box 4) ck-fg cx cy cw ch))
-            (when (not (empty? lbl))
-              (draw-text-modern! fb-id (+ bx box 9) ty lbl l-fg metrics {:type :body} clip)
-              (swap! texts-log conj {:text lbl})))
+           ;; ── Real Rounded Checkbox + Antialiased SDF Checkmark ───────────
+           (= kind :checkbox)
+           (let [chk?  (boolean (:checked? attrs))
+                 box   (sc-px 16 sc)
+                 bx    ix
+                 by    (+ iy (quot (max 0 (- ih box)) 2))
+                 ps    (theme/resolve-paint th :success :solid)
+                 bg    (if chk? (theme/rgb->argb (:bg ps)) (theme/rgb->argb (get-in th [:surfaces :field])))
+                 bd    (if chk? (theme/rgb->argb (:border ps)) (theme/rgb->argb (get-in th [:lines :normal])))
+                 ck-fg (theme/rgb->argb (:fg ps))
+                 lbl   (str (or (:text nd) ""))
+                 l-fg  (theme/rgb->argb (get-in th [:inks (if chk? :text-2 :text)]))
+                 [fk px _] (layout/font-spec-for metrics {:type :body})
+                 tm    (try (ec.gfx/measure-text "Ag" fk px) (catch _ {:h px}))
+                 ty    (+ iy (quot (max 0 (- ih (or (:h tm) px))) 2))
+                 ip    (sc-px 2 sc)]
+             (when hovered?
+               (ec.gfx/rounded-rect fb-id rx ry rw rh (sc-px 6 sc)
+                                    (theme/rgb->argb (get-in th [:surfaces :hover])) 0 0 cx cy cw ch))
+             (ec.gfx/rounded-rect fb-id bx by box box (sc-px 4 sc) bg bd (sc-px 1 sc) cx cy cw ch)
+             (when chk?
+               (ec.gfx/draw-icon fb-id "check" (+ bx ip) (+ by ip) (- box (* 2 ip)) ck-fg cx cy cw ch))
+             (when (not (empty? lbl))
+               (ec.gfx/draw-text-aa fb-id (+ bx box (sc-px 9 sc)) ty lbl l-fg fk px cx cy cw ch)
+               (swap! texts-log conj {:text lbl})))
 
-          ;; ── Real Antialiased Vector Disclosure Chevron ──────────────────
-          (= kind :disclosure)
-          (let [open? (boolean (:open? attrs))
-                isz   14
-                ix0   (+ rx (quot (max 0 (- rw isz)) 2))
-                iy0   (+ ry (quot (max 0 (- rh isz)) 2))
-                ic    (theme/rgb->argb (get-in th [:inks (if hovered? :text :text-3)]))]
-            (when hovered?
-              (ec.gfx/rounded-rect fb-id rx ry rw rh 5 (theme/rgb->argb (get-in th [:surfaces :hover])) 0 0 cx cy cw ch))
-            (ec.gfx/draw-icon fb-id (if open? "chevron-down" "chevron-right") ix0 iy0 isz ic cx cy cw ch))
+           ;; ── Real Antialiased Vector Disclosure Chevron ──────────────────
+           (= kind :disclosure)
+           (let [open? (boolean (:open? attrs))
+                 isz   (sc-px 14 sc)
+                 ix0   (+ rx (quot (max 0 (- rw isz)) 2))
+                 iy0   (+ ry (quot (max 0 (- rh isz)) 2))
+                 ic    (theme/rgb->argb (get-in th [:inks (if hovered? :text :text-3)]))]
+             (when hovered?
+               (ec.gfx/rounded-rect fb-id rx ry rw rh (sc-px 5 sc)
+                                    (theme/rgb->argb (get-in th [:surfaces :hover])) 0 0 cx cy cw ch))
+             (ec.gfx/draw-icon fb-id (if open? "chevron-down" "chevron-right") ix0 iy0 isz ic cx cy cw ch))
 
-          ;; ── Standalone SDF Vector Icon ──────────────────────────────────
-          (= kind :icon)
-          (let [nm  (name (or (:name attrs) :dot))
-                sz  (or (:size attrs) 14)
-                ic  (theme/rgb->argb (or (get-in th [:inks (:tone attrs)]) (get-in th [:inks :text-2])))]
-            (ec.gfx/draw-icon fb-id nm rx ry sz ic cx cy cw ch))
+           ;; ── Standalone SDF Vector Icon ──────────────────────────────────
+           (= kind :icon)
+           (let [nm  (name (or (:name attrs) :dot))
+                 sz  (sc-px (or (:size attrs) 14) sc)
+                 ic  (theme/rgb->argb (or (get-in th [:inks (:tone attrs)]) (get-in th [:inks :text-2])))]
+             (ec.gfx/draw-icon fb-id nm rx ry sz ic cx cy cw ch))
 
-          ;; ── Antialiased TrueType Text Leaf ──────────────────────────────
-          (or (= kind :text) (= kind :leaf))
-          (let [lines (or (:lines nd) [])
-                [fk px _] (layout/font-spec-for metrics ir)
-                tm    (try (ec.gfx/measure-text "Ag" fk px) (catch _ {:h px}))
-                th-px (or (:h tm) px)
-                y-off (quot (max 0 (- lh th-px)) 2)]
-            (loop [i 0]
-              (when (< i (count lines))
-                (let [ln (nth lines i)]
-                  (when (not (empty? ln))
-                    (ec.gfx/draw-text-aa fb-id ix (+ iy (* i lh) y-off) ln fg-u32 fk px icx icy icw ich)
-                    (swap! texts-log conj {:text ln})))
-                (recur (inc i)))))
+           ;; ── Antialiased TrueType Text Leaf ──────────────────────────────
+           (or (= kind :text) (= kind :leaf))
+           (let [lines (or (:lines nd) [])
+                 [fk px _] (layout/font-spec-for metrics ir)
+                 tm    (try (ec.gfx/measure-text "Ag" fk px) (catch _ {:h px}))
+                 th-px (or (:h tm) px)
+                 y-off (quot (max 0 (- lh th-px)) 2)]
+             (loop [i 0]
+               (when (< i (count lines))
+                 (let [ln (nth lines i)]
+                   (when (not (empty? ln))
+                     (ec.gfx/draw-text-aa fb-id ix (+ iy (* i lh) y-off) ln fg-u32 fk px icx icy icw ich)
+                     (swap! texts-log conj {:text ln})))
+                 (recur (inc i)))))
 
-          ;; ── Antialiased JetBrains Mono Single-Line Input ────────────────
-          (= kind :input)
-          (let [val-s    (str (or (:value nd) ""))
-                ph       (str (or (:placeholder nd) ""))
-                empty-v? (empty? val-s)
-                shown    (if (and empty-v? (not focused?)) ph val-s)
-                t-argb   (if (and empty-v? (not focused?))
-                           (theme/rgb->argb (get-in th [:inks :text-3]))
-                           fg-u32)
-                [fk px _] (layout/font-spec-for metrics ir)
-                cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
-                mcw      (max 7 (:w (try (ec.gfx/measure-text "M" fk px) (catch _ {:w 8}))))
-                vis-cols (max 1 (quot iw mcw))
-                hscroll  (max 0 (- cur (max 0 (- vis-cols 2))))
-                vis      (if (< hscroll (count shown)) (subs shown hscroll) "")
-                y-off    (quot (max 0 (- ih 17)) 2)]
-            (when (not (empty? vis))
-              (ec.gfx/draw-text-aa fb-id ix (+ iy y-off) vis t-argb fk px icx icy icw ich)
-              (swap! texts-log conj {:text vis}))
-            (when focused?
-              (let [pre   (if (> cur hscroll) (subs val-s hscroll cur) "")
-                    pre-w (:w (try (ec.gfx/measure-text pre fk px) (catch _ {:w (* (count pre) mcw)})))
-                    cx-px (+ ix pre-w)
-                    caret (theme/rgb->argb (get-in th [:lines :focus]))]
-                (ec.gfx/rounded-rect fb-id cx-px (+ iy 1) 2 (max 14 (- ih 2)) 1 caret 0 0 icx icy icw ich))))
+           ;; ── Antialiased JetBrains Mono Single-Line Input ────────────────
+           (= kind :input)
+           (let [val-s    (str (or (:value nd) ""))
+                 ph       (str (or (:placeholder nd) ""))
+                 empty-v? (empty? val-s)
+                 shown    (if (and empty-v? (not focused?)) ph val-s)
+                 t-argb   (if (and empty-v? (not focused?))
+                            (theme/rgb->argb (get-in th [:inks :text-3]))
+                            fg-u32)
+                 [fk px _] (layout/font-spec-for metrics ir)
+                 tm       (try (ec.gfx/measure-text "Ag" fk px) (catch _ {:h px}))
+                 cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
+                 mcw      (max 7 (:w (try (ec.gfx/measure-text "M" fk px) (catch _ {:w (sc-px 8 sc)}))))
+                 vis-cols (max 1 (quot iw mcw))
+                 hscroll  (max 0 (- cur (max 0 (- vis-cols 2))))
+                 vis      (if (< hscroll (count shown)) (subs shown hscroll) "")
+                 y-off    (quot (max 0 (- ih (or (:h tm) px))) 2)]
+             (when (not (empty? vis))
+               (ec.gfx/draw-text-aa fb-id ix (+ iy y-off) vis t-argb fk px icx icy icw ich)
+               (swap! texts-log conj {:text vis}))
+             (when focused?
+               (let [pre   (if (> cur hscroll) (subs val-s hscroll cur) "")
+                     pre-w (:w (try (ec.gfx/measure-text pre fk px) (catch _ {:w (* (count pre) mcw)})))
+                     cx-px (+ ix pre-w)
+                     cw-c  (max 2 (sc-px 2 sc))
+                     caret (theme/rgb->argb (get-in th [:lines :focus]))]
+                 (ec.gfx/rounded-rect fb-id cx-px (+ iy (sc-px 1 sc)) cw-c
+                                      (max (sc-px 14 sc) (- ih (sc-px 2 sc))) 1 caret 0 0 icx icy icw ich))))
 
-          ;; ── Antialiased JetBrains Mono Multiline Org Source Editor ──────
-          (= kind :textarea)
-          (let [val-s    (str (or (:value nd) ""))
-                lines    (or (:lines nd) [""])
-                cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
-                lc       (layout/cursor->line-col val-s cur)
-                cur-ln   (:line lc)
-                cur-col  (:col lc)
-                vis-rows (max 1 (quot ih (max 1 lh)))
-                sy0      (or (:scroll-y nd) 0)
-                sy       (cond
-                           (< cur-ln sy0) cur-ln
-                           (>= cur-ln (+ sy0 vis-rows)) (- cur-ln vis-rows -1)
-                           :else sy0)
-                [fk px _] (layout/font-spec-for metrics ir)
-                mcw      (max 7 (:w (try (ec.gfx/measure-text "M" fk px) (catch _ {:w 8}))))
-                gutter-px (+ (* 3 mcw) 14)
-                text-x    (+ ix gutter-px)
-                text-w    (max mcw (- iw gutter-px))
-                vis-cols  (max 1 (quot text-w mcw))
-                y-off     (quot (max 0 (- lh 17)) 2)
-                ln-fg     (theme/rgb->argb (get-in th [:inks :text-3]))
-                act-fg    (theme/rgb->argb (get-in th [:inks :accent]))
-                hl-bg     (theme/rgb->argb (get-in th [:surfaces :inset]))
-                sep-col   (theme/rgb->argb (get-in th [:lines :subtle]))]
-            ;; Subtle vertical gutter hairline
-            (ec.gfx/fill-rect fb-id (+ ix gutter-px -7) iy 1 ih sep-col)
-            (loop [row 0]
-              (when (< row vis-rows)
-                (let [li (+ sy row)
-                      py (+ iy (* row lh))]
-                  (when (< li (count lines))
-                    (let [ln-s (nth lines li)
-                          lnum (str (inc li))
-                          pad-l (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum)
-                          act? (and focused? (= li cur-ln))
-                          hscr (if act? (max 0 (- cur-col (max 0 (- vis-cols 2)))) 0)
-                          vis0 (if (< hscr (count ln-s)) (subs ln-s hscr) "")
-                          ovf? (> (count vis0) vis-cols)
-                          vis  (if ovf? (str (subs vis0 0 (max 0 (dec vis-cols))) "…") vis0)]
-                      (when act?
-                        (ec.gfx/rounded-rect fb-id ix py iw lh 4 hl-bg 0 0 icx icy icw ich))
-                      (ec.gfx/draw-text-aa fb-id ix (+ py y-off) pad-l
-                                           (if act? act-fg ln-fg) fk px icx icy icw ich)
-                      (when (not (empty? vis))
-                        (ec.gfx/draw-text-aa fb-id text-x (+ py y-off) vis
-                                             fg-u32 fk px icx icy icw ich)
-                        (swap! texts-log conj {:text vis}))
-                      (when act?
-                        (let [pre   (if (> cur-col hscr) (subs ln-s hscr cur-col) "")
-                              pre-w (:w (try (ec.gfx/measure-text pre fk px) (catch _ {:w (* (count pre) mcw)})))
-                              cx-px (+ text-x pre-w)
-                              caret (theme/rgb->argb (get-in th [:lines :focus]))]
-                          (ec.gfx/rounded-rect fb-id cx-px (+ py 2) 2 (max 14 (- lh 4)) 1 caret 0 0 icx icy icw ich))))))
-                (recur (inc row)))))
+           ;; ── Antialiased JetBrains Mono Multiline Org Source Editor ──────
+           (= kind :textarea)
+           (let [val-s    (str (or (:value nd) ""))
+                 lines    (or (:lines nd) [""])
+                 cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
+                 lc       (layout/cursor->line-col val-s cur)
+                 cur-ln   (:line lc)
+                 cur-col  (:col lc)
+                 vis-rows (max 1 (quot ih (max 1 lh)))
+                 sy0      (or (:scroll-y nd) 0)
+                 sy       (cond
+                            (< cur-ln sy0) cur-ln
+                            (>= cur-ln (+ sy0 vis-rows)) (- cur-ln vis-rows -1)
+                            :else sy0)
+                 [fk px _] (layout/font-spec-for metrics ir)
+                 tm       (try (ec.gfx/measure-text "Ag" fk px) (catch _ {:h px}))
+                 mcw      (max 7 (:w (try (ec.gfx/measure-text "M" fk px) (catch _ {:w (sc-px 8 sc)}))))
+                 gutter-px (+ (* 3 mcw) (sc-px 14 sc))
+                 text-x    (+ ix gutter-px)
+                 text-w    (max mcw (- iw gutter-px))
+                 vis-cols  (max 1 (quot text-w mcw))
+                 y-off     (quot (max 0 (- lh (or (:h tm) px))) 2)
+                 ln-fg     (theme/rgb->argb (get-in th [:inks :text-3]))
+                 act-fg    (theme/rgb->argb (get-in th [:inks :accent]))
+                 hl-bg     (theme/rgb->argb (get-in th [:surfaces :inset]))
+                 sep-col   (theme/rgb->argb (get-in th [:lines :subtle]))]
+             ;; Subtle vertical gutter hairline
+             (ec.gfx/fill-rect fb-id (+ ix gutter-px (- (sc-px 7 sc))) iy (sc-px 1 sc) ih sep-col)
+             (loop [row 0]
+               (when (< row vis-rows)
+                 (let [li (+ sy row)
+                       py (+ iy (* row lh))]
+                   (when (< li (count lines))
+                     (let [ln-s (nth lines li)
+                           lnum (str (inc li))
+                           pad-l (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum)
+                           act? (and focused? (= li cur-ln))
+                           hscr (if act? (max 0 (- cur-col (max 0 (- vis-cols 2)))) 0)
+                           vis0 (if (< hscr (count ln-s)) (subs ln-s hscr) "")
+                           ovf? (> (count vis0) vis-cols)
+                           vis  (if ovf? (str (subs vis0 0 (max 0 (dec vis-cols))) "…") vis0)]
+                       (when act?
+                         (ec.gfx/rounded-rect fb-id ix py iw lh (sc-px 4 sc) hl-bg 0 0 icx icy icw ich))
+                       (ec.gfx/draw-text-aa fb-id ix (+ py y-off) pad-l
+                                            (if act? act-fg ln-fg) fk px icx icy icw ich)
+                       (when (not (empty? vis))
+                         (ec.gfx/draw-text-aa fb-id text-x (+ py y-off) vis
+                                              fg-u32 fk px icx icy icw ich)
+                         (swap! texts-log conj {:text vis}))
+                       (when act?
+                         (let [pre   (if (> cur-col hscr) (subs ln-s hscr cur-col) "")
+                               pre-w (:w (try (ec.gfx/measure-text pre fk px) (catch _ {:w (* (count pre) mcw)})))
+                               cx-px (+ text-x pre-w)
+                               cw-c  (max 2 (sc-px 2 sc))
+                               caret (theme/rgb->argb (get-in th [:lines :focus]))]
+                           (ec.gfx/rounded-rect fb-id cx-px (+ py (sc-px 2 sc)) cw-c
+                                                (max (sc-px 14 sc) (- lh (sc-px 4 sc))) 1 caret 0 0 icx icy icw ich))))))
+                 (recur (inc row)))))
 
-          :else nil)))
-    {:gpu (assoc gpu-res :style :modern :quads (count nodes))
-     :texts @texts-log}))
+           :else nil)))
+     {:gpu (assoc gpu-res :style :modern :scale sc :quads (count nodes))
+      :texts @texts-log})))
 
 ;; ── Retro Frame Rasterizer (Vulkan SPIR-V Primary + CPU SDF Fallback) ───────
 
@@ -473,23 +506,26 @@
     (assoc gpu-res :style :retro)))
 
 (defn render-frame!
-  "Render `session` into `fb-id` using the active style (`:modern` or `:retro`)."
-  [session fb-id w h gpu-ctx]
-  (let [st-kw   (active-style session)
-        metrics (layout/gui-metrics-for st-kw)
-        hiccup  (live/render-hiccup session)
-        ui      @(:ui session)
-        th      (theme/get-theme @(:theme session))
-        nodes   (layout/layout-tree hiccup w h metrics (:scrolls ui))]
-    (if (= st-kw :retro)
-      (let [scene (build-scene nodes th ui)
-            gres  (paint-scene-to-fb! fb-id w h gpu-ctx scene)]
-        {:nodes nodes :scene scene :gpu gres :style :retro})
-      (let [mres  (paint-modern-to-fb! fb-id w h nodes th ui gpu-ctx)]
-        {:nodes nodes
-         :scene {:texts (:texts mres) :cpu-quads nodes}
-         :gpu   (:gpu mres)
-         :style :modern}))))
+  "Render `session` into `fb-id` (sized `phys-w × phys-h`) at HiDPI `scale`."
+  ([session fb-id w h gpu-ctx] (render-frame! session fb-id w h gpu-ctx 1.0))
+  ([session fb-id w h gpu-ctx scale]
+   (let [sc      (max 1.0 (double (or scale 1.0)))
+         st-kw   (active-style session)
+         metrics (layout/gui-metrics-for st-kw sc)
+         hiccup  (live/render-hiccup session)
+         ui      @(:ui session)
+         th      (theme/get-theme @(:theme session))
+         nodes   (layout/layout-tree hiccup w h metrics (:scrolls ui))]
+     (if (= st-kw :retro)
+       (let [scene (build-scene nodes th ui sc)
+             gres  (paint-scene-to-fb! fb-id w h gpu-ctx scene)]
+         {:nodes nodes :scene scene :gpu gres :style :retro :scale sc})
+       (let [mres  (paint-modern-to-fb! fb-id w h nodes th ui gpu-ctx sc)]
+         {:nodes nodes
+          :scene {:texts (:texts mres) :cpu-quads nodes}
+          :gpu   (:gpu mres)
+          :style :modern
+          :scale sc})))))
 
 ;; ── Pixel-Space Mouse/Key Adapter ───────────────────────────────────────────
 
@@ -522,7 +558,10 @@
                       lh (max 1 (:line-h nd))
                       sy (or (:scroll-y nd) 0)
                       ln (+ sy (quot (max 0 (- my iy)) lh))
-                      gutter-px (+ (* 3 cw) 14)
+                      sc (if-let [sa (:scale-atom @(:surface session))] @sa 1.0)
+                      gutter-px (if (= (active-style session) :retro)
+                                  (* 4 cw)
+                                  (+ (* 3 cw) (sc-px 14 sc)))
                       col (quot (max 0 (- mx ix gutter-px)) cw)
                       pos (layout/line-col->cursor (:value nd) ln col)]
                   (swap! ui-atom assoc-in [:cursors k] pos))
@@ -555,59 +594,96 @@
 ;; ── Headless Single-Frame Render (PNG & PPM Screenshots) ────────────────────
 
 (defn render-headless
-  [session {:keys [width height screenshot]}]
-  (let [w       (or width 1080)
-        h       (or height 720)
+  [session {:keys [width height scale screenshot]}]
+  (let [lw      (or width 1080)
+        lh      (or height 720)
+        sc      (max 1.0 (double (or scale 1.0)))
+        w       (max 1 (int (+ 0.5 (* lw sc))))
+        h       (max 1 (int (+ 0.5 (* lh sc))))
         fb      (ec.gfx/create w h)
         gpu-ctx (gpu-sh/create-gpu-ctx w h)
-        res     (render-frame! session fb w h gpu-ctx)]
+        res     (render-frame! session fb w h gpu-ctx sc)]
     (when (and (string? screenshot) (not (str/blank? screenshot)))
       (if (str/ends-with? (str/lower-case screenshot) ".png")
         (try (ec.gfx/write-png fb screenshot)
              (catch _ (ec.gfx/write-ppm fb screenshot)))
         (ec.gfx/write-ppm fb screenshot)))
     (gpu-sh/free-gpu-ctx! gpu-ctx)
-    (assoc res :fb fb :w w :h h)))
+    (assoc res :fb fb :w w :h h :logical-w lw :logical-h lh :scale sc)))
 
-;; ── Live Interactive Wayland Event Loop ─────────────────────────────────────
+;; ── Live Interactive Wayland Event Loop (Native HiDPI + Fractional Scale!) ──
 
 (defn run!
   [session opts]
   (swap! (:ui session) assoc :target :gui)
-  (let [w0 (or (:width opts) 1080)
-        h0 (or (:height opts) 720)]
+  (let [lw0 (or (:width opts) 1080)
+        lh0 (or (:height opts) 720)
+        sc0 (max 1.0 (double (or (:scale opts) 1.0)))]
     (if (and (:screenshot opts) (:headless opts))
-      (let [r (render-headless session {:width w0 :height h0 :screenshot (:screenshot opts)})]
-        (println (str "[ec.ui.gpu-gui] rendered headless " w0 "x" h0
+      (let [r (render-headless session {:width lw0 :height lh0 :scale sc0 :screenshot (:screenshot opts)})]
+        (println (str "[ec.ui.gpu-gui] rendered headless " (:w r) "x" (:h r)
+                      " (logical " lw0 "x" lh0 " @" sc0 "x)"
                       " style=" (:style r)
                       " gpu=" (:gpu? (:gpu r))
                       " -> " (:screenshot opts)))
         r)
       (let [wlc      (wl/connect! {:path (:wayland-socket opts)
                                    :title (or (:title opts) (:title session) "Enchant")
-                                   :width w0 :height h0})
+                                   :width lw0 :height lh0 :scale (:scale opts)})
             repl-srv (live/start-repl-server! {:port (:repl-port opts)
                                                :socket (:repl-socket opts)})
-            w-a      (atom w0)
-            h-a      (atom h0)
-            fb-id    (ec.gfx/create w0 h0)
-            gpu-a    (atom (gpu-sh/create-gpu-ctx w0 h0))
+            lw-a     (atom lw0)
+            lh-a     (atom lh0)
+            sc-a     (atom sc0)
+            [pw0 ph0] (wl/phys-dims lw0 lh0 sc0 false)
+            w-a      (atom pw0)
+            h-a      (atom ph0)
+            fb-id    (ec.gfx/create pw0 ph0)
+            gpu-a    (atom (gpu-sh/create-gpu-ctx pw0 ph0))
             nodes-a  (atom [])
             last-rev (atom -1)
+            sync-fb! (fn [nlw nlh nsc]
+                       (let [lw (max 320 (int nlw))
+                             lh (max 240 (int nlh))
+                             sc (max 1.0 (double nsc))
+                             [pw ph] (wl/phys-dims lw lh sc (some? (:wp-viewport @wlc)))]
+                         (reset! lw-a lw)
+                         (reset! lh-a lh)
+                         (reset! sc-a sc)
+                         (when (or (not= pw @w-a) (not= ph @h-a))
+                           (reset! w-a pw)
+                           (reset! h-a ph)
+                           (ec.gfx/resize! fb-id pw ph)
+                           (gpu-sh/free-gpu-ctx! @gpu-a)
+                           (reset! gpu-a (gpu-sh/create-gpu-ctx pw ph)))
+                         (reset! last-rev -1)))
             repaint! (fn [force?]
                        (let [rev @(:rev session)]
                          (when (and (:configured? @wlc) (or force? (not= rev @last-rev)))
-                           (let [w   @w-a
-                                 h   @h-a
-                                 res (render-frame! session fb-id w h @gpu-a)]
+                           (let [[epw eph] (wl/phys-dims @lw-a @lh-a @sc-a (some? (:wp-viewport @wlc)))]
+                             (when (or (not= epw @w-a) (not= eph @h-a))
+                               (sync-fb! @lw-a @lh-a @sc-a)))
+                           (let [pw  @w-a
+                                 ph  @h-a
+                                 lw  @lw-a
+                                 lh  @lh-a
+                                 sc  @sc-a
+                                 res (render-frame! session fb-id pw ph @gpu-a sc)]
                              (reset! nodes-a (:nodes res))
-                             (wl/present-fb! wlc fb-id w h)
+                             (wl/present-fb! wlc fb-id pw ph lw lh sc)
                              (reset! last-rev rev)))))]
         (reset! (:surface session)
                 {:kind :gui
                  :fb-id fb-id
                  :w-atom w-a
                  :h-atom h-a
+                 :lw-atom lw-a
+                 :lh-atom lh-a
+                 :scale-atom sc-a
+                 :set-scale! (fn [nsc]
+                               (swap! wlc assoc :scale (double nsc) :scale-override? true)
+                               (sync-fb! @lw-a @lh-a nsc)
+                               (repaint! true))
                  :nodes-atom nodes-a
                  :repaint! repaint!
                  :handle-event! (fn [ev]
@@ -620,6 +696,7 @@
                                   (ec.gfx/write-png fb-id path)
                                   (ec.gfx/write-ppm fb-id path))
                                 {:ok true :path path :w @w-a :h @h-a
+                                 :logical-w @lw-a :logical-h @lh-a :scale @sc-a
                                  :style (active-style session)
                                  :rev @(:rev session) :gpu (:available @gpu-a)})})
         (println (str "[ec.ui.gpu-gui] connected to Wayland (" (:path @wlc) ")"
@@ -637,15 +714,9 @@
                                   (cond
                                     q? true
                                     (= (:type e) :resize)
-                                    (let [nw (max 320 (:width e))
-                                          nh (max 240 (:height e))]
-                                      (reset! w-a nw)
-                                      (reset! h-a nh)
-                                      (ec.gfx/resize! fb-id nw nh)
-                                      (gpu-sh/free-gpu-ctx! @gpu-a)
-                                      (reset! gpu-a (gpu-sh/create-gpu-ctx nw nh))
-                                      (reset! last-rev -1)
-                                      false)
+                                    (do (sync-fb! (:width e) (:height e) @sc-a) false)
+                                    (= (:type e) :scale)
+                                    (do (sync-fb! @lw-a @lh-a (:scale e)) false)
                                     :else
                                     (= :quit (handle-gui-event! session @nodes-a e))))
                                 false

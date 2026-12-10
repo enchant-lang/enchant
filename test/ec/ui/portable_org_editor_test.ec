@@ -136,6 +136,17 @@
       p2   (ec.gfx/read-pixel (:fb out) 120 260)
       ;; Verify REPL control commands (gui/click!, gui/theme!, gui/nodes)
       _    (gui/style! :modern)
+      out-hi2 (gpu-gui/render-headless sess {:width 1080 :height 720 :scale 2.0
+                                              :screenshot "/tmp/enchant_org_hidpi_2x.png"})
+      out-hi15 (gpu-gui/render-headless sess {:width 1080 :height 720 :scale 1.5
+                                              :screenshot "/tmp/enchant_org_hidpi_15x.png"})
+      cmd-2x  (some (fn [nd] (when (= (:key nd) :btn-cmd) nd)) (:nodes out-hi2))
+      hit-2x  (when cmd-2x
+                (let [[rx ry rw rh] (:rect cmd-2x)]
+                  (layout/hit-test (:nodes out-hi2) (+ rx (quot rw 2)) (+ ry (quot rh 2)))))
+      _    (gui/style! :retro)
+      out-r2 (gpu-gui/render-headless sess {:width 1080 :height 720 :scale 2.0})
+      _    (gui/style! :modern)
       c-cmd (gui/click! :btn-cmd)
       open? (:palette/open? (gui/state))
       _    (gui/key! :esc)]
@@ -147,6 +158,19 @@
            (or (not (:available comp)) (:shader-ok comp)))
   (assert! "Modern GPUI style renders & exports valid native PNG via gui/screenshot"
            (and (:ok out-m) (= :png (:format out-m)) (ec.fs/exists? "/tmp/enchant_org_modern.png")))
+  (assert! "HiDPI 2.0x Modern GPUI renders native 2160x1440 physical PNG with scaled hit-testing"
+           (and (= [2160 1440] [(:w out-hi2) (:h out-hi2)])
+                (= [1080 720] [(:logical-w out-hi2) (:logical-h out-hi2)])
+                (ec.fs/exists? "/tmp/enchant_org_hidpi_2x.png")
+                (some? cmd-2x)
+                (> (first (:rect cmd-2x)) 1500)
+                (= :btn-cmd (:key hit-2x))))
+  (assert! "HiDPI 1.5x fractional Modern GPUI renders native 1620x1080 physical PNG"
+           (and (= [1620 1080] [(:w out-hi15) (:h out-hi15)])
+                (ec.fs/exists? "/tmp/enchant_org_hidpi_15x.png")))
+  (assert! "HiDPI 2.0x Retro GPU scales bitmap text & quads to native 2160x1440"
+           (and (= [2160 1440] [(:w out-r2) (:h out-r2)])
+                (some (fn [t] (>= (:scale t 1) 2)) (:texts (:scene out-r2)))))
   (assert! "Retro style renders Org Studio scene with positive quad count"
            (> (count (:cpu-quads (:scene out))) 10))
   (assert! "Retro style Vulkan SPIR-V compute dispatch executed when Vulkan available"
@@ -175,41 +199,71 @@
              (and (pos? (:port srv)) (str/starts-with? (:url srv) "http://127.0.0.1:")))
     (portable/stop-web! srv)))
 
-(println "=== 5b. Wayland 1.x Client <-> Server Wire Handshake & SHM Commit ===")
+(println "=== 5b. Wayland 1.x Client <-> Server Wire Handshake, HiDPI Fractional Scale & SHM Commit ===")
 (let [sock "/tmp/ec-wl-portable-test.sock"
       lfd  (ec.wl/listen sock)
       c    (wl/connect! {:path sock :title "Org Studio" :width 640 :height 480})
       _    (ec.pty/poll [] [lfd] 100)
       sfd  (ec.wl/accept lfd)
       m1   (ec.wl/recv sfd)
-      _    (ec.wl/send sfd 2 0 (vec (concat [1] (ec.wl/pack-str "wl_compositor") [4])) [])
+      _    (ec.wl/send sfd 2 0 (vec (concat [1] (ec.wl/pack-str "wl_compositor") [6])) [])
       _    (ec.wl/send sfd 2 0 (vec (concat [2] (ec.wl/pack-str "wl_shm") [1])) [])
       _    (ec.wl/send sfd 2 0 (vec (concat [3] (ec.wl/pack-str "xdg_wm_base") [2])) [])
       _    (ec.wl/send sfd 2 0 (vec (concat [4] (ec.wl/pack-str "wl_seat") [5])) [])
+      _    (ec.wl/send sfd 2 0 (vec (concat [5] (ec.wl/pack-str "wp_viewporter") [1])) [])
+      _    (ec.wl/send sfd 2 0 (vec (concat [6] (ec.wl/pack-str "wp_fractional_scale_manager_v1") [1])) [])
       _    (ec.pty/poll [] [(:fd @c)] 100)
       _    (wl/poll-events! c)
       _    (ec.pty/poll [] [sfd] 100)
       m2   (ec.wl/recv sfd)
+      ;; Server sends xdg configure (900x600 logical) + fractional preferred_scale = 180/120 = 1.5x
       _    (ec.wl/send sfd (:xdg-toplevel @c) 0 [900 600 0] [])
       _    (ec.wl/send sfd (:xdg-surface @c) 0 [7] [])
+      _    (ec.wl/send sfd (:wp-frac-scale @c) 0 [180] [])
+      _    (ec.wl/send sfd (:wl-seat @c) 0 [1] [])
       _    (ec.pty/poll [] [(:fd @c)] 100)
       evs  (wl/poll-events! c)
-      fb   (ec.gfx/create 900 600)
-      _    (wl/present-fb! c fb 900 600)
+      [pw ph] (wl/phys-dims 900 600 (:scale @c) (some? (:wp-viewport @c)))
+      fb   (ec.gfx/create pw ph)
+      _    (wl/present-fb! c fb pw ph 900 600 (:scale @c))
       _    (ec.pty/poll [] [sfd] 100)
       m3a  (ec.wl/recv sfd)
-      m3b  (ec.wl/recv sfd)]
-  (assert! "Wayland client sends get_registry and binds globals + creates xdg_toplevel"
+      m3b  (ec.wl/recv sfd)
+      m3c  (ec.wl/recv sfd)
+      all-m3 (vec (concat (:msgs m3a) (:msgs m3b) (:msgs m3c)))
+      vp-set-dest (some (fn [m]
+                          (when (and (= (:obj m) (:wp-viewport @c)) (= (:op m) 2)) m))
+                        all-m3)
+      dmg-buf (some (fn [m]
+                      (when (and (= (:obj m) (:wl-surface @c)) (= (:op m) 9)) m))
+                    all-m3)
+      ;; Verify logical fixed24.8 pointer motion (100.0, 200.0) scales to physical (150, 300)
+      _    (ec.wl/send sfd (:wl-pointer @c) 2 [1 (* 100 256) (* 200 256)] [])
+      _    (ec.pty/poll [] [(:fd @c)] 100)
+      pevs (wl/poll-events! c)
+      pmov (first pevs)]
+  (assert! "Wayland client sends get_registry and binds globals + viewporter + fractional_scale + xdg_toplevel"
            (and (>= (count (:msgs m1)) 1)
-                (>= (count (:msgs m2)) 8)
-                (some? (:xdg-toplevel @c))))
-  (assert! "Wayland client handles xdg configure & emits resize event"
+                (>= (count (:msgs m2)) 10)
+                (some? (:xdg-toplevel @c))
+                (some? (:wp-viewport @c))
+                (some? (:wp-frac-scale @c))))
+  (assert! "Wayland client handles xdg configure & fractional preferred_scale (180/120 = 1.5x)"
            (and (:configured? @c)
                 (= [900 600] [(:width @c) (:height @c)])
-                (= :resize (:type (first evs)))))
-  (assert! "Wayland client passes SHM memfd via SCM_RIGHTS and commits buffer"
+                (= [1350 900] [pw ph])
+                (some (fn [e] (= :resize (:type e))) evs)
+                (some (fn [e] (and (= :scale (:type e)) (= 1.5 (:scale e)))) evs)))
+  (assert! "Wayland client passes 1.5x physical SHM buffer with wp_viewport.set_destination(900,600) & damage_buffer"
            (and (= 1 (count (:fds m3a)))
-                (>= (+ (count (:msgs m3a)) (count (:msgs m3b))) 5)))
+                (some? vp-set-dest)
+                (= [900 600] (:words vp-set-dest))
+                (some? dmg-buf)
+                (= [0 0 1350 900] (:words dmg-buf))))
+  (assert! "Wayland pointer logical fixed24.8 (100,200) scales cleanly to physical (150,300) at 1.5x"
+           (and (= :mouse (:type pmov))
+                (= :move (:action pmov))
+                (= [150 300] [(:x pmov) (:y pmov)])))
   (wl/disconnect! c)
   (ec.wl/close-client sfd)
   (ec.wl/close-client lfd))

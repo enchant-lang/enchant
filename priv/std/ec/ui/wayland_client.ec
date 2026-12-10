@@ -130,6 +130,18 @@
                  :buf-w w :buf-h h)
           @c)))))
 
+(defn- round-pos [x]
+  (max 1 (int (+ 0.5 (double x)))))
+
+(defn phys-dims
+  "Compute physical pixel buffer `[phys-w phys-h]` for logical `(lw, lh)` and `scale`."
+  [lw lh scale wp-viewport?]
+  (let [sc (max 1.0 (double (or scale 1.0)))]
+    (if wp-viewport?
+      [(round-pos (* lw sc)) (round-pos (* lh sc))]
+      (let [isc (max 1 (int (+ 0.5 sc)))]
+        [(* lw isc) (* lh isc)]))))
+
 (defn- setup-window-objects! [c]
   (let [st @c]
     (when (and (:wl-compositor st) (:wl-shm st) (:xdg-wm-base st) (not (:wl-surface st)))
@@ -138,6 +150,17 @@
             toplevel (alloc-id! c)]
         ;; wl_compositor.create_surface (op 0)
         (wl-send! c (:wl-compositor st) 0 [surf])
+        ;; Attach wp_viewporter & wp_fractional_scale_v1 if advertised by compositor
+        (when-let [vp-mgr (:wp-viewporter st)]
+          (let [vp (alloc-id! c)]
+            ;; wp_viewporter.get_viewport (op 1): id, surface
+            (wl-send! c vp-mgr 1 [vp surf])
+            (swap! c assoc :wp-viewport vp)))
+        (when-let [fs-mgr (:wp-frac-mgr st)]
+          (let [fs (alloc-id! c)]
+            ;; wp_fractional_scale_manager_v1.get_fractional_scale (op 1): id, surface
+            (wl-send! c fs-mgr 1 [fs surf])
+            (swap! c assoc :wp-frac-scale fs)))
         ;; xdg_wm_base.get_xdg_surface (op 2): id, surface
         (wl-send! c (:xdg-wm-base st) 2 [xdg-surf surf])
         ;; xdg_surface.get_toplevel (op 1): id
@@ -145,23 +168,38 @@
         ;; xdg_toplevel.set_title (op 2) & set_app_id (op 3)
         (wl-send! c toplevel 2 (ec.wl/pack-str (or (:title st) "Enchant")))
         (wl-send! c toplevel 3 (ec.wl/pack-str "enchant.ui"))
-        ;; Initial empty commit so compositor sends xdg_surface.configure
+        ;; Initial empty commit so compositor sends xdg_surface.configure + preferred_scale
         (wl-send! c surf 6 []) ;; wl_surface.commit
         (swap! c assoc
                :wl-surface surf
                :xdg-surface xdg-surf
                :xdg-toplevel toplevel)))))
 
+(defn- attach-late-hidpi-objects! [c]
+  (let [st @c]
+    (when-let [surf (:wl-surface st)]
+      (when (and (:wp-viewporter st) (not (:wp-viewport st)))
+        (let [vp (alloc-id! c)]
+          (wl-send! c (:wp-viewporter st) 1 [vp surf])
+          (swap! c assoc :wp-viewport vp)))
+      (when (and (:wp-frac-mgr st) (not (:wp-frac-scale st)))
+        (let [fs (alloc-id! c)]
+          (wl-send! c (:wp-frac-mgr st) 1 [fs surf])
+          (swap! c assoc :wp-frac-scale fs))))))
+
 (defn connect!
   "Connect to a Wayland compositor and request an xdg_toplevel window."
-  [{:keys [path title width height]}]
+  [{:keys [path title width height scale]}]
   (let [spath (socket-path path)
         fd    (ec.wl/connect spath)
+        init-sc (if (and (number? scale) (> scale 0)) (double scale) 1.0)
         c     (atom {:fd fd
                      :path spath
                      :title (or title "Enchant")
-                     :width (or width 1024)
-                     :height (or height 680)
+                     :width (or width 1080)
+                     :height (or height 720)
+                     :scale init-sc
+                     :scale-override? (boolean (and (number? scale) (> scale 0)))
                      :next-id 3
                      :registry-id 2
                      :configured? false
@@ -185,6 +223,21 @@
   (when ev
     (swap! c update :events conj ev)))
 
+(defn- update-scale! [c new-scale source]
+  (let [st @c]
+    (when (and (not (:scale-override? st))
+               (number? new-scale)
+               (>= new-scale 1.0)
+               (<= new-scale 4.0)
+               ;; Fractional scale takes precedence over coarse integer wl_output/surface scale
+               (or (= source :fractional) (not (:has-frac-scale? st))))
+      (let [sc (double new-scale)]
+        (when (= source :fractional)
+          (swap! c assoc :has-frac-scale? true))
+        (when (not= sc (:scale @c))
+          (swap! c assoc :scale sc)
+          (push-ev! c {:type :scale :scale sc :width (:width @c) :height (:height @c)}))))))
+
 (defn- handle-msg! [c msg]
   (let [st    @c
         obj   (:obj msg)
@@ -207,7 +260,8 @@
             ver   (nth words (:next u) 1)]
         (cond
           (= iface "wl_compositor")
-          (swap! c assoc :wl-compositor (bind-global! c gname iface (min ver 4)))
+          (let [v (min ver 6)]
+            (swap! c assoc :wl-compositor (bind-global! c gname iface v) :compositor-ver v))
 
           (= iface "wl_shm")
           (swap! c assoc :wl-shm (bind-global! c gname iface 1))
@@ -218,8 +272,37 @@
           (= iface "wl_seat")
           (swap! c assoc :wl-seat (bind-global! c gname iface (min ver 5)))
 
+          (= iface "wl_output")
+          (when-not (:wl-output st)
+            (swap! c assoc :wl-output (bind-global! c gname iface (min ver 3))))
+
+          (= iface "wp_viewporter")
+          (swap! c assoc :wp-viewporter (bind-global! c gname iface 1))
+
+          (= iface "wp_fractional_scale_manager_v1")
+          (swap! c assoc :wp-frac-mgr (bind-global! c gname iface 1))
+
           :else nil)
-        (setup-window-objects! c))
+        (setup-window-objects! c)
+        (attach-late-hidpi-objects! c))
+
+      ;; wp_fractional_scale_v1: preferred_scale (op 0): scale_120 (uint)
+      (and (= obj (:wp-frac-scale st)) (= op 0))
+      (let [s120 (nth words 0 120)]
+        (when (pos? s120)
+          (update-scale! c (/ (double s120) 120.0) :fractional)))
+
+      ;; wl_surface: preferred_buffer_scale (op 2, compositor v6+)
+      (and (= obj (:wl-surface st)) (= op 2))
+      (let [fac (nth words 0 1)]
+        (when (pos? fac)
+          (update-scale! c (double fac) :surface)))
+
+      ;; wl_output: scale (op 2)
+      (and (= obj (:wl-output st)) (= op 2))
+      (let [fac (nth words 0 1)]
+        (when (pos? fac)
+          (update-scale! c (double fac) :output)))
 
       ;; xdg_wm_base: ping (0) -> pong (3)
       (and (= obj (:xdg-wm-base st)) (= op 0))
@@ -245,7 +328,8 @@
       (let [serial (nth words 0 0)
             nw (or (:pending-w st) (:width st))
             nh (or (:pending-h st) (:height st))
-            resized? (or (not= nw (:width st)) (not= nh (:height st)))]
+            first? (not (:configured? st))
+            resized? (or first? (not= nw (:width st)) (not= nh (:height st)))]
         (wl-send! c (:xdg-surface st) 4 [serial])
         (swap! c assoc :configured? true :width nw :height nh)
         (when resized?
@@ -264,33 +348,41 @@
             (swap! c assoc :wl-keyboard kid))))
 
       ;; wl_pointer: enter(0), leave(1), motion(2), button(3), axis(4)
+      ;; Convert Wayland logical fixed24.8 coords -> physical pixel coords accurately!
       (= obj (:wl-pointer st))
-      (case op
-        0 (let [sx (quot (nth words 2 0) 256)
-                sy (quot (nth words 3 0) 256)]
-            (swap! c assoc :pointer-x sx :pointer-y sy))
-        2 (let [sx (quot (nth words 1 0) 256)
-                sy (quot (nth words 2 0) 256)]
-            (swap! c assoc :pointer-x sx :pointer-y sy)
-            (push-ev! c {:type :mouse :action :move :x sx :y sy}))
-        3 (let [btn (nth words 2 0)
-                st-v (nth words 3 0)]
-            ;; BTN_LEFT = 272 (0x110)
-            (when (= btn 272)
-              (push-ev! c {:type :mouse
-                           :action (if (= st-v 1) :down :up)
-                           :x (:pointer-x @c)
-                           :y (:pointer-y @c)})))
-        4 (let [axis (nth words 1 0)
-                val  (nth words 2 0)
-                ;; Signed 32-bit fixed24.8
-                sval (if (>= val 2147483648) (- val 4294967296) val)]
-            (when (= axis 0)
-              (push-ev! c {:type :mouse
-                           :action (if (< sval 0) :wheel-up :wheel-down)
-                           :x (:pointer-x @c)
-                           :y (:pointer-y @c)})))
-        nil)
+      (let [lw      (double (max 1 (or (:width st) 1)))
+            lh      (double (max 1 (or (:height st) 1)))
+            sc-raw  (double (or (:scale st) 1.0))
+            sx-f    (if (:buf-w st) (/ (double (:buf-w st)) lw) sc-raw)
+            sy-f    (if (:buf-h st) (/ (double (:buf-h st)) lh) sc-raw)
+            to-phys (fn [fx sf]
+                      (let [s (if (>= fx 2147483648) (- fx 4294967296) fx)]
+                        (max 0 (int (+ 0.5 (* (/ (double s) 256.0) sf))))))]
+        (case op
+          0 (let [sx (to-phys (nth words 2 0) sx-f)
+                  sy (to-phys (nth words 3 0) sy-f)]
+              (swap! c assoc :pointer-x sx :pointer-y sy))
+          2 (let [sx (to-phys (nth words 1 0) sx-f)
+                  sy (to-phys (nth words 2 0) sy-f)]
+              (swap! c assoc :pointer-x sx :pointer-y sy)
+              (push-ev! c {:type :mouse :action :move :x sx :y sy}))
+          3 (let [btn (nth words 2 0)
+                  st-v (nth words 3 0)]
+              ;; BTN_LEFT = 272 (0x110)
+              (when (= btn 272)
+                (push-ev! c {:type :mouse
+                             :action (if (= st-v 1) :down :up)
+                             :x (:pointer-x @c)
+                             :y (:pointer-y @c)})))
+          4 (let [axis (nth words 1 0)
+                  val  (nth words 2 0)
+                  sval (if (>= val 2147483648) (- val 4294967296) val)]
+              (when (= axis 0)
+                (push-ev! c {:type :mouse
+                             :action (if (< sval 0) :wheel-up :wheel-down)
+                             :x (:pointer-x @c)
+                             :y (:pointer-y @c)})))
+          nil))
 
       ;; wl_keyboard: key(3), modifiers(4)
       (= obj (:wl-keyboard st))
@@ -332,25 +424,43 @@
           evs)))))
 
 (defn present-fb!
-  "Copy `fb-id` pixels into the next double-buffered Wayland SHM slot and commit
-   with both `damage` (op 2) and `damage_buffer` (op 9) so Niri/Smithay always
-   presents immediately on the next vsync."
-  [c fb-id w h]
-  (let [st (ensure-shm-buffer! c w h)]
-    (when (and (:wl-surface st) (:wl-buffer-0 st) (:wl-buffer-1 st) (:pool-id st))
-      (let [slot   (or (:buf-slot st) 0)
-            off    (if (zero? slot) 0 (:frame-sz st))
-            wl-buf (if (zero? slot) (:wl-buffer-0 st) (:wl-buffer-1 st))]
-        (ec.wl/copy-fb-to-shm fb-id (:pool-id st) off)
-        ;; wl_surface.attach (op 1): buffer, x=0, y=0
-        (wl-send! c (:wl-surface st) 1 [wl-buf 0 0])
-        ;; wl_surface.damage (op 2) + wl_surface.damage_buffer (op 9, v4+)
-        (wl-send! c (:wl-surface st) 2 [0 0 w h])
-        (wl-send! c (:wl-surface st) 9 [0 0 w h])
-        ;; wl_surface.commit (op 6)
-        (wl-send! c (:wl-surface st) 6 [])
-        (swap! c assoc :buf-slot (- 1 slot))
-        true))))
+  "Copy `fb-id` physical pixels `(phys-w × phys-h)` into the next double-buffered
+   Wayland SHM slot and commit cleanly with HiDPI viewport/buffer_scale +
+   `damage_buffer` (op 9) so Niri/Smithay presents razor-sharp 1:1 physical pixels."
+  ([c fb-id phys-w phys-h]
+   (present-fb! c fb-id phys-w phys-h (:width @c) (:height @c) (:scale @c)))
+  ([c fb-id phys-w phys-h logical-w logical-h scale]
+   (let [st (ensure-shm-buffer! c phys-w phys-h)]
+     (when (and (:wl-surface st) (:wl-buffer-0 st) (:wl-buffer-1 st) (:pool-id st))
+       (let [slot   (or (:buf-slot st) 0)
+             off    (if (zero? slot) 0 (:frame-sz st))
+             wl-buf (if (zero? slot) (:wl-buffer-0 st) (:wl-buffer-1 st))
+             lw     (max 1 (int (or logical-w phys-w)))
+             lh     (max 1 (int (or logical-h phys-h)))
+             sc     (max 1.0 (double (or scale 1.0)))
+             isc    (max 1 (int (+ 0.5 sc)))]
+         (ec.wl/copy-fb-to-shm fb-id (:pool-id st) off)
+         ;; Configure HiDPI mapping: wp_viewport.set_destination (exact fractional or integer!)
+         ;; OR fallback to wl_surface.set_buffer_scale (op 8, compositor v3+) for integer HiDPI.
+         (let [cver (or (:compositor-ver st) 1)]
+           (if-let [vp (:wp-viewport st)]
+             (do
+               ;; Keep buffer_scale=1 when wp_viewport.set_destination is used (Wayland spec)
+               (when (>= cver 3)
+                 (wl-send! c (:wl-surface st) 8 [1]))
+               (wl-send! c vp 2 [lw lh]))
+             (when (>= cver 3)
+               (wl-send! c (:wl-surface st) 8 [isc])))
+           ;; wl_surface.attach (op 1): buffer, x=0, y=0
+           (wl-send! c (:wl-surface st) 1 [wl-buf 0 0])
+           ;; wl_surface.damage (logical) + wl_surface.damage_buffer (physical, op 9, compositor v4+)
+           (wl-send! c (:wl-surface st) 2 [0 0 lw lh])
+           (when (>= cver 4)
+             (wl-send! c (:wl-surface st) 9 [0 0 phys-w phys-h])))
+         ;; wl_surface.commit (op 6)
+         (wl-send! c (:wl-surface st) 6 [])
+         (swap! c assoc :buf-slot (- 1 slot))
+         true)))))
 
 (defn disconnect! [c]
   (let [st @c]

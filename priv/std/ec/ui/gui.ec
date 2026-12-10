@@ -78,8 +78,10 @@
             :format (if png? :png :ppm) :live-fb? true :rev @(:rev sess)})
          (let [w   (or (:width opts) 1080)
                h   (or (:height opts) 720)
-               out (gpu-gui/render-headless sess {:width w :height h :screenshot p})]
-           {:ok true :path p :w w :h h
+               sc  (or (:scale opts) 1.0)
+               out (gpu-gui/render-headless sess {:width w :height h :scale sc :screenshot p})]
+           {:ok true :path p :w (:w out) :h (:h out)
+            :logical-w w :logical-h h :scale (:scale out)
             :format (if png? :png :ppm)
             :live-fb? false :gpu (:gpu out) :rev @(:rev sess)}))))))
 
@@ -261,6 +263,15 @@
     (repaint!)
     {:ok true :style st}))
 
+(defn scale!
+  "Override HiDPI buffer scale factor live (e.g. `1.0`, `1.5`, `2.0`)."
+  [sc]
+  (let [sess (active-session!)
+        sf   (surface-of sess)]
+    (if-let [set-sc (:set-scale! sf)]
+      (do (set-sc (double sc)) {:ok true :scale (double sc)})
+      {:ok false :error "active surface does not support dynamic scale"})))
+
 (defn set-view!
   "Hot-swap the root view function `(fn [state] hiccup)` live and repaint immediately."
   [f]
@@ -274,14 +285,18 @@
   (let [sess (active-session!)
         sf   (surface-of sess)
         ui   @(:ui sess)]
-    {:id      (:id sess)
-     :target  (or (:kind sf) (:target ui))
-     :width   (when-let [wa (:w-atom sf)] @wa)
-     :height  (when-let [ha (:h-atom sf)] @ha)
-     :theme   @(:theme sess)
-     :focus   (:focus ui)
-     :rev     @(:rev sess)
-     :nodes   (count (or (when-let [na (:nodes-atom sf)] @na) []))}))
+    {:id        (:id sess)
+     :target    (or (:kind sf) (:target ui))
+     :width     (when-let [wa (:w-atom sf)] @wa)
+     :height    (when-let [ha (:h-atom sf)] @ha)
+     :logical-w (when-let [lwa (:lw-atom sf)] @lwa)
+     :logical-h (when-let [lha (:lh-atom sf)] @lha)
+     :scale     (when-let [sca (:scale-atom sf)] @sca)
+     :theme     @(:theme sess)
+     :style     (or (:style @(:state sess)) :modern)
+     :focus     (:focus ui)
+     :rev       @(:rev sess)
+     :nodes     (count (or (when-let [na (:nodes-atom sf)] @na) []))}))
 
 (defn help []
   {:commands
@@ -292,7 +307,7 @@
     "(gui/focus! :key) / (gui/hover! :key) / (gui/scroll! :key delta)"
     "(gui/type! \"text\") / (gui/key! :enter) / (gui/key! :char \"k\" {:ctrl? true})"
     "(gui/state) / (gui/swap-state! assoc :theme :reactor) / (gui/dispatch! [:ev ...])"
-    "(gui/theme! :loom|:ledger|:reactor) / (gui/style! :modern|:retro) / (gui/mode! :split|:edit|:preview)"
+    "(gui/theme! :loom|:ledger|:reactor) / (gui/style! :modern|:retro) / (gui/scale! 1.5) / (gui/mode! :split|:edit|:preview)"
     "(gui/set-view! (fn [s] ...)) / (gui/repaint!) / (gui/stats)"]})
 
 ;; ── Remote TCP REPL Client Helper (e.g. from Enchant MCP `enchant_probe`) ───

@@ -56,8 +56,38 @@
 
 (def gui-metrics gui-modern-metrics)
 
-(defn gui-metrics-for [style-kw]
-  (if (= style-kw :retro) gui-retro-metrics gui-modern-metrics))
+(defn- scale-px [v sc]
+  (if (zero? v) 0 (max 1 (int (+ 0.5 (* (double v) sc))))))
+
+(defn- scale-map [m sc]
+  (reduce (fn [acc [k v]] (assoc acc k (scale-px v sc))) {} (vec m)))
+
+(defn scale-metrics
+  "Scale a pixel `metrics` map cleanly by HiDPI factor `scale` (e.g. 1.0, 1.5, 2.0)
+   so FreeType fonts, padding, gaps, borders, and icons render at native physical DPI."
+  [metrics scale]
+  (let [sc (max 1.0 (double (or scale 1.0)))
+        d  (- sc 1.0)]
+    (if (or (= (:unit metrics) :cell) (and (>= d -0.01) (<= d 0.01)))
+      (assoc metrics :scale 1.0)
+      (let [fs (when-let [fmap (:font-spec metrics)]
+                 (reduce (fn [acc [k [fk px lh]]]
+                           (assoc acc k [fk (scale-px px sc) (scale-px lh sc)]))
+                         {}
+                         (vec fmap)))]
+        (cond-> (assoc metrics
+                       :scale sc
+                       :char-w (scale-px (:char-w metrics) sc)
+                       :line-h (scale-px (:line-h metrics) sc)
+                       :space (scale-map (:space metrics) sc)
+                       :pad   (scale-map (:pad metrics) sc)
+                       :border-size (scale-px (:border-size metrics) sc))
+          fs (assoc :font-spec fs))))))
+
+(defn gui-metrics-for
+  ([style-kw] (gui-metrics-for style-kw 1.0))
+  ([style-kw scale]
+   (scale-metrics (if (= style-kw :retro) gui-retro-metrics gui-modern-metrics) scale)))
 
 ;; ── Hiccup + Loom IR Normalization ──────────────────────────────────────────
 
@@ -362,43 +392,48 @@
                           (or (empty? raw-kids) (all-text-children? raw-kids)))]
       (cond
         is-hr?
-        {:kind :hr :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
-         :pad [0 0 0 0] :bw 0 :gap 0 :children [] :pref-w 0
-         :pref-h (if (= (:unit metrics) :cell) 1 2) :grow 0}
+        (let [sc (double (or (:scale metrics) 1.0))]
+          {:kind :hr :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
+           :pad [0 0 0 0] :bw 0 :gap 0 :children [] :pref-w 0
+           :pref-h (if (= (:unit metrics) :cell) 1 (scale-px 2 sc)) :grow 0})
 
         is-prog?
-        (let [cap    (str (or (:caption attrs) ""))
+        (let [sc     (double (or (:scale metrics) 1.0))
+              cap    (str (or (:caption attrs) ""))
               bar-w  (if (= (:unit metrics) :cell)
                        (+ (or (:width attrs) 8) 2)
-                       (or (:bar-w attrs) 84))
+                       (scale-px (or (:bar-w attrs) 84) sc))
               cap-w  (if (empty? cap) 0 (+ (resolve-gap metrics :tight) (measure-str-w cap metrics ir)))
-              ph     (if (= (:unit metrics) :cell) 1 (max 18 lh))]
+              ph     (if (= (:unit metrics) :cell) 1 (max (scale-px 18 sc) lh))]
           {:kind :progress :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
            :pad [0 0 0 0] :bw 0 :gap 0 :children []
            :pref-w (+ bar-w cap-w) :pref-h ph :grow grow-v})
 
         is-chk?
-        (let [lbl    (str (or (:label attrs) (collect-inline-text raw-kids) ""))
+        (let [sc     (double (or (:scale metrics) 1.0))
+              lbl    (str (or (:label attrs) (collect-inline-text raw-kids) ""))
               box-sz (cond (= (:unit metrics) :cell) 4
-                           (= (:style metrics) :retro) 36
-                           :else 16)
+                           (= (:style metrics) :retro) (scale-px 36 sc)
+                           :else (scale-px 16 sc))
               gap-x  (cond (= (:unit metrics) :cell) 0
-                           (= (:style metrics) :retro) 4
-                           :else 9)
+                           (= (:style metrics) :retro) (scale-px 4 sc)
+                           :else (scale-px 9 sc))
               lbl-w  (measure-str-w lbl metrics ir)
-              ph     (if (= (:unit metrics) :cell) 1 (+ pt pb (max 20 lh)))]
+              ph     (if (= (:unit metrics) :cell) 1 (+ pt pb (max (scale-px 20 sc) lh)))]
           {:kind :checkbox :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
            :text lbl :pad pad :bw 0 :gap 0 :children []
            :pref-w (+ pl pr box-sz gap-x lbl-w) :pref-h ph :grow grow-v})
 
         is-disc?
-        (let [sz (if (= (:unit metrics) :cell) 3 22)]
+        (let [sc (double (or (:scale metrics) 1.0))
+              sz (if (= (:unit metrics) :cell) 3 (scale-px 22 sc))]
           {:kind :disclosure :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
            :pad [0 0 0 0] :bw 0 :gap 0 :children []
            :pref-w sz :pref-h (if (= (:unit metrics) :cell) 1 sz) :grow 0})
 
         is-icon?
-        (let [sz (if (= (:unit metrics) :cell) 1 (or (:size attrs) 14))]
+        (let [sc (double (or (:scale metrics) 1.0))
+              sz (if (= (:unit metrics) :cell) 1 (scale-px (or (:size attrs) 14) sc))]
           {:kind :icon :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
            :pad [0 0 0 0] :bw 0 :gap 0 :children []
            :pref-w sz :pref-h (if (= (:unit metrics) :cell) 1 sz) :grow 0})
@@ -432,8 +467,12 @@
               n-ln   (max 1 (count lines))
               exp-w  (:width ir)
               exp-h  (:height ir)
-              pw     (cond (number? exp-w) (int exp-w) :else (+ pl pr (* 2 bw) max-w))
-              ph     (cond (number? exp-h) (int exp-h) :else (+ pt pb (* 2 bw) (* n-ln lh)))]
+              sc     (double (or (:scale metrics) 1.0))
+              px?    (not= (:unit metrics) :cell)
+              pw     (cond (number? exp-w) (if px? (scale-px exp-w sc) (int exp-w))
+                           :else (+ pl pr (* 2 bw) max-w))
+              ph     (cond (number? exp-h) (if px? (scale-px exp-h sc) (int exp-h))
+                           :else (+ pt pb (* 2 bw) (* n-ln lh)))]
           {:kind :leaf :path path :key (or (:key attrs) (:id attrs))
            :tag tag :attrs attrs :ir ir :text txt
            :pad pad :bw bw :gap 0 :children []
@@ -458,8 +497,10 @@
                         (+ gaps (reduce (fn [s k] (+ s (:pref-h k))) 0 flow-kids)))
               exp-w (:width ir)
               exp-h (:height ir)
-              pw    (if (number? exp-w) (int exp-w) (+ pl pr (* 2 bw) inner-w))
-              ph    (if (number? exp-h) (int exp-h) (+ pt pb (* 2 bw) inner-h))]
+              sc    (double (or (:scale metrics) 1.0))
+              px?   (not= (:unit metrics) :cell)
+              pw    (if (number? exp-w) (if px? (scale-px exp-w sc) (int exp-w)) (+ pl pr (* 2 bw) inner-w))
+              ph    (if (number? exp-h) (if px? (scale-px exp-h sc) (int exp-h)) (+ pt pb (* 2 bw) inner-h))]
           {:kind :container :path path :key (or (:key attrs) (:id attrs))
            :tag tag :attrs attrs :ir ir :dir dir
            :pad pad :bw bw :gap gap :children kids
@@ -653,14 +694,17 @@
                     (arrange-node! k kx cy kw kh inner-clip metrics scroll-map root-rect out-atom)
                     (recur (inc i) (+ cy kh gap))))))))
         ;; ── Floating Overlays (e.g. centered :dialog modal!) ──────────────
-        (let [[rx ry rw rh] root-rect]
+        (let [[rx ry rw rh] root-rect
+              sc (double (or (:scale metrics) 1.0))]
           (doseq [fl floats]
-            (let [mw   (min (max 24 (- rw (if (= (:unit metrics) :cell) 4 64)))
-                            (or (:max-w (:ir fl)) (if (= (:unit metrics) :cell) 68 560)))
-                  mh   (min (max 10 (- rh (if (= (:unit metrics) :cell) 4 80)))
-                            (measure-wrapped-h fl mw metrics))
-                  fx   (+ rx (quot (max 0 (- rw mw)) 2))
-                  fy   (+ ry (quot (max 0 (- rh mh)) 4))]
+            (let [raw-mw (or (:max-w (:ir fl)) (if (= (:unit metrics) :cell) 68 560))
+                  eff-mw (if (= (:unit metrics) :cell) raw-mw (scale-px raw-mw sc))
+                  margin (if (= (:unit metrics) :cell) 4 (scale-px 64 sc))
+                  mw     (min (max 24 (- rw margin)) eff-mw)
+                  mh     (min (max 10 (- rh margin))
+                              (measure-wrapped-h fl mw metrics))
+                  fx     (+ rx (quot (max 0 (- rw mw)) 2))
+                  fy     (+ ry (quot (max 0 (- rh mh)) 4))]
               (arrange-node! fl fx fy mw mh root-rect metrics scroll-map root-rect out-atom))))))))
 
 (defn layout-tree

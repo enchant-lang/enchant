@@ -482,7 +482,7 @@
                             :options [[:all "All"] [:todo "TODO"] [:done "DONE"]]
                             :on-pick (fn [v] [:filter/set v])})
               (when (pos? tot-work)
-                (p/progress {:value done-wk :max tot-work :width 8 :tone :success
+                (p/progress {:value done-wk :max tot-work :width 8 :bar-w 56 :tone :success
                              :caption (str done-wk "/" tot-work)}))))
           (when (:author meta-doc)
             [:span {:look {:type :small :ink :text-3}} (:author meta-doc)])

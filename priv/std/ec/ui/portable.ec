@@ -317,6 +317,9 @@
           (and (= a "--file") (seq r))
           (recur (subvec r 1) (assoc acc :file (first r)))
 
+          (and (= a "--scale") (seq r))
+          (recur (subvec r 1) (assoc acc :scale (double (read-string (first r)))))
+
           :else
           (recur r acc))))))
 
