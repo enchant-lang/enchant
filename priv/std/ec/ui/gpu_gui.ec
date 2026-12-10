@@ -268,8 +268,12 @@
          cursors    (or (:cursors ui-state) {})
          selections (or (:selections ui-state) {})
          follow-m   (or (:follow-caret? ui-state) {})
+         caret-on?  (if (:live-blink? ui-state) (not= false (:caret-on? ui-state true)) true)
          light?     (= (:mode th) :light)
          sel-argb   (theme/rgb->argb (get-in th [:lines :focus]) (if light? 42 58))
+         brk-fill   (theme/rgb->argb (get-in th [:lines :focus]) (if light? 26 36))
+         brk-bdr    (theme/rgb->argb (get-in th [:lines :focus]) (if light? 110 130))
+         thumb-argb (theme/rgb->argb (get-in th [:inks :text-3]) (if light? 95 115))
          gpu-res    (if (and gpu-ctx (:available gpu-ctx) (= (:w gpu-ctx) w) (= (:h gpu-ctx) h))
                       (try (gpu-sh/render-quads-to-fb! gpu-ctx fb-id w h clear-argb [])
                            (catch _ {:gpu? false}))
@@ -456,7 +460,7 @@
              (when (not (empty? shown))
                (ec.gfx/draw-text-aa fb-id (- ix hpx) (+ iy y-off) shown t-argb fk px icx icy icw ich)
                (swap! texts-log conj {:text shown}))
-             (when focused?
+             (when (and focused? caret-on?)
                (let [cx-px (- (+ ix head-x) hpx)
                      cw-c  (max 2 (sc-px 2 sc))
                      caret (theme/rgb->argb (get-in th [:lines :focus]))]
@@ -534,6 +538,21 @@
                      (ec.gfx/rounded-rect fb-id (+ text-x (:x sr)) (+ sy (sc-px 1 sc))
                                           (:w sr) (max 2 (- sh (sc-px 2 sc))) (sc-px 3 sc)
                                           sel-argb 0 0 tcx tcy tcw tch)))))
+             ;; 2b. GPUI/Zed matching bracket highlight boxes around adjacent () [] {}
+             (when focused?
+               (when-let [pair (ed/matching-bracket-offsets val-s (:head sel))]
+                 (doseq [boff pair]
+                   (let [bpt (ed/point-for-offset dlay boff)
+                         bvr (:row bpt)
+                         by  (+ iy (- (:y bpt) scroll-px))
+                         bh  (:h bpt)]
+                     (when (and bvr (> (+ by bh) iy) (< by (+ iy ih)))
+                       (let [bx0 (+ text-x (:x bpt))
+                             bx1 (+ text-x (:x-pad bvr) (ed/x-for-index (:shaped bvr) (inc (:local-col bpt))))
+                             bw-b (max (sc-px 6 sc) (- bx1 bx0))]
+                         (ec.gfx/rounded-rect fb-id bx0 (+ by (sc-px 1 sc)) bw-b
+                                              (max 2 (- bh (sc-px 2 sc))) (sc-px 3 sc)
+                                              brk-fill brk-bdr (sc-px 1 sc) tcx tcy tcw tch)))))))
              ;; 3. Paint mixed-pitch antialiased text for visible visual rows
              (doseq [vr vrows]
                (let [ry (+ iy (- (:y vr) scroll-px))
@@ -547,15 +566,25 @@
                          (ec.gfx/draw-text-aa fb-id (+ text-x (:x-pad vr)) (+ ry ly-off)
                                               txt l-fg (:font vr) (:px vr) tcx tcy tcw tch)
                          (swap! texts-log conj {:text txt})))))))
-             ;; 4. Paint pixel-exact caret at GPUI `point-for-offset`
-             (when focused?
+             ;; 4. Paint crisp blinking pixel-exact caret at GPUI `point-for-offset`
+             (when (and focused? caret-on?)
                (let [cx-px (+ text-x (:x pt))
                      cy-px (+ iy (- (:y pt) scroll-px) (sc-px 2 sc))
                      ch-px (max (sc-px 14 sc) (- (:h pt) (sc-px 4 sc)))
                      cw-c  (max 2 (sc-px 2 sc))
                      caret (theme/rgb->argb (get-in th [:lines :focus]))]
                  (when (and (> (+ cy-px ch-px) iy) (< cy-px (+ iy ih)))
-                   (ec.gfx/rounded-rect fb-id cx-px cy-px cw-c ch-px 1 caret 0 0 tcx tcy tcw tch)))))
+                   (ec.gfx/rounded-rect fb-id cx-px cy-px cw-c ch-px 1 caret 0 0 tcx tcy tcw tch))))
+             ;; 5. Slim shadcn/GPUI vertical scrollbar thumb when content overflows
+             (let [tot-h (:total-h dlay)]
+               (when (> tot-h ih)
+                 (let [sb-w  (sc-px 4 sc)
+                       sb-r  (max 2 (quot sb-w 2))
+                       sb-x  (- (+ rx rw) sb-w (sc-px 3 sc))
+                       th-h  (max (sc-px 22 sc) (quot (* ih ih) (max 1 tot-h)))
+                       max-s (max 1 (- tot-h ih))
+                       th-y  (+ iy (quot (* scroll-px (max 0 (- ih th-h))) max-s))]
+                   (ec.gfx/rounded-rect fb-id sb-x th-y sb-w th-h sb-r thumb-argb 0 0 cx cy cw ch)))))
 
            :else nil)))
      {:gpu (assoc gpu-res :style :modern :scale sc :quads (count nodes))
@@ -823,6 +852,21 @@
             nodes-a  (atom [])
             ecache-a (atom {})
             last-rev (atom -1)
+            caret-ts (atom (ec.time/monotonic))
+            blink-on (atom true)
+            reset-blink! (fn []
+                           (reset! caret-ts (ec.time/monotonic))
+                           (when-not @blink-on
+                             (reset! blink-on true)
+                             (swap! (:ui session) assoc :caret-on? true)))
+            sync-cursor! (fn [mx my]
+                           (let [nd (layout/hit-test @nodes-a mx my)
+                                 sh (cond
+                                      (nil? nd) :default
+                                      (or (= (:kind nd) :textarea) (= (:kind nd) :input)) :text
+                                      (or (:interactive? nd) (= (:tag nd) :button)) :pointer
+                                      :else :default)]
+                             (wl/set-cursor-shape! wlc sh)))
             sync-fb! (fn [nlw nlh nsc]
                        (let [lw (max 320 (int nlw))
                              lh (max 240 (int nlh))
@@ -881,6 +925,7 @@
                                  :logical-w @lw-a :logical-h @lh-a :scale @sc-a
                                  :style (active-style session)
                                  :rev @(:rev session) :gpu (:available @gpu-a)})})
+        (swap! (:ui session) assoc :live-blink? true :caret-on? true)
         (println (str "[ec.ui.gpu-gui] connected to Wayland (" (:path @wlc) ")"
                       " | style=" (name (active-style session))
                       " | FreeType=" (:freetype? (ec.gfx/font-info))
@@ -888,26 +933,41 @@
                       (when (:repl-port opts) (str " | REPL tcp://127.0.0.1:" (:repl-port opts)))))
         (try
           (loop []
-            (let [pfds (into [(:fd @wlc)] (live/repl-poll-fds repl-srv))
-                  _    (ec.pty/poll [] pfds 16)
-                  _    (live/poll-repl-server! repl-srv session)
-                  evs  (wl/poll-events! wlc)
-                  quit? (reduce (fn [q? e]
-                                  (cond
-                                    q? true
-                                    (= (:type e) :resize)
-                                    (do (sync-fb! (:width e) (:height e) @sc-a) false)
-                                    (= (:type e) :scale)
-                                    (do (sync-fb! @lw-a @lh-a (:scale e)) false)
-                                    :else
-                                    (let [r (= :quit (handle-gui-event! session @nodes-a e))]
-                                      (when (and (not r)
-                                                 (or (= (:type e) :key)
-                                                     (and (= (:type e) :mouse) (= (:action e) :down))))
-                                        (repaint! false))
-                                      r)))
-                                false
-                                evs)]
+            (let [now-ms   (ec.time/monotonic)
+                  rep-wait (wl/next-repeat-wait-ms wlc now-ms)
+                  poll-ms  (if rep-wait (min 16 (max 1 rep-wait)) 16)
+                  pfds     (into [(:fd @wlc)] (live/repl-poll-fds repl-srv))
+                  _        (ec.pty/poll [] pfds poll-ms)
+                  _        (live/poll-repl-server! repl-srv session)
+                  evs      (wl/poll-events! wlc)
+                  quit?    (reduce (fn [q? e]
+                                     (cond
+                                       q? true
+                                       (= (:type e) :resize)
+                                       (do (sync-fb! (:width e) (:height e) @sc-a) false)
+                                       (= (:type e) :scale)
+                                       (do (sync-fb! @lw-a @lh-a (:scale e)) false)
+                                       :else
+                                       (do
+                                         (when (or (= (:type e) :key)
+                                                   (and (= (:type e) :mouse) (= (:action e) :down)))
+                                           (reset-blink!))
+                                         (when (and (= (:type e) :mouse) (= (:action e) :move))
+                                           (sync-cursor! (:x e) (:y e)))
+                                         (let [r (= :quit (handle-gui-event! session @nodes-a e))]
+                                           (when (and (not r)
+                                                      (or (= (:type e) :key)
+                                                          (and (= (:type e) :mouse) (= (:action e) :down))))
+                                             (repaint! false))
+                                           r))))
+                                   false
+                                   evs)]
+              ;; Crisp GPUI 530ms caret blink (always solid while typing/holding!)
+              (let [t-now (ec.time/monotonic)
+                    want? (zero? (mod (quot (max 0 (- t-now @caret-ts)) 530) 2))]
+                (when (not= want? @blink-on)
+                  (reset! blink-on want?)
+                  (swap! (:ui session) assoc :caret-on? want?)))
               (if (or quit? (:closed? @wlc))
                 :ok
                 (do

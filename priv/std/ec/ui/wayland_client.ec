@@ -189,7 +189,34 @@
       (when (and (:wp-frac-mgr st) (not (:wp-frac-scale st)))
         (let [fs (alloc-id! c)]
           (wl-send! c (:wp-frac-mgr st) 1 [fs surf])
-          (swap! c assoc :wp-frac-scale fs))))))
+          (swap! c assoc :wp-frac-scale fs))))
+    (when (and (:wp-cursor-mgr st) (:wl-pointer st) (not (:wp-cursor-dev st)))
+      (let [dev (alloc-id! c)]
+        ;; wp_cursor_shape_manager_v1.get_pointer (op 1): id, pointer
+        (wl-send! c (:wp-cursor-mgr st) 1 [dev (:wl-pointer st)])
+        (swap! c assoc :wp-cursor-dev dev)))))
+
+(def ^:private cursor-shape-ids
+  {:default  1
+   :pointer  9
+   :text     10
+   :grab     12
+   :grabbing 13})
+
+(defn set-cursor-shape!
+  "Set native Wayland hover cursor shape (`:default`, `:pointer`, `:text`, `:grab`, `:grabbing`)
+   via `wp_cursor_shape_device_v1.set_shape` (op 1), deduplicated to avoid redundant wire traffic."
+  [c shape-kw]
+  (let [st  @c
+        sh  (or shape-kw :default)
+        dev (:wp-cursor-dev st)
+        ser (:pointer-serial st)]
+    (when (and dev ser (not= sh (:cursor-shape st)))
+      (when-let [sid (get cursor-shape-ids sh)]
+        ;; wp_cursor_shape_device_v1.set_shape (op 1): serial, shape
+        (wl-send! c dev 1 [ser sid])
+        (swap! c assoc :cursor-shape sh)
+        true))))
 
 (defn connect!
   "Connect to a Wayland compositor and request an xdg_toplevel window."
@@ -210,6 +237,8 @@
                      :closed? false
                      :pointer-x 0
                      :pointer-y 0
+                     :pointer-serial nil
+                     :cursor-shape nil
                      :mouse-down? false
                      :last-click-ms 0
                      :last-click-x 0
@@ -218,6 +247,9 @@
                      :shift? false
                      :ctrl? false
                      :alt? false
+                     :repeat-rate 25
+                     :repeat-delay 400
+                     :held-key nil
                      :events []})]
     ;; wl_display.get_registry (obj=1, op=1, new_id=2)
     (wl-send! c 1 1 [2])
@@ -292,6 +324,9 @@
           (= iface "wp_fractional_scale_manager_v1")
           (swap! c assoc :wp-frac-mgr (bind-global! c gname iface 1))
 
+          (= iface "wp_cursor_shape_manager_v1")
+          (swap! c assoc :wp-cursor-mgr (bind-global! c gname iface 1))
+
           :else nil)
         (setup-window-objects! c)
         (attach-late-hidpi-objects! c))
@@ -351,7 +386,8 @@
         (when (and (pos? (bit-and caps 1)) (not (:wl-pointer st)))
           (let [pid (alloc-id! c)]
             (wl-send! c (:wl-seat st) 0 [pid]) ;; get_pointer
-            (swap! c assoc :wl-pointer pid)))
+            (swap! c assoc :wl-pointer pid)
+            (attach-late-hidpi-objects! c)))
         (when (and (pos? (bit-and caps 2)) (not (:wl-keyboard st)))
           (let [kid (alloc-id! c)]
             (wl-send! c (:wl-seat st) 1 [kid]) ;; get_keyboard
@@ -369,9 +405,11 @@
                       (let [s (if (>= fx 2147483648) (- fx 4294967296) fx)]
                         (max 0 (int (+ 0.5 (* (/ (double s) 256.0) sf))))))]
         (case op
-          0 (let [sx (to-phys (nth words 2 0) sx-f)
-                  sy (to-phys (nth words 3 0) sy-f)]
-              (swap! c assoc :pointer-x sx :pointer-y sy))
+          0 (let [ser (nth words 0 0)
+                  sx  (to-phys (nth words 2 0) sx-f)
+                  sy  (to-phys (nth words 3 0) sy-f)]
+              (swap! c assoc :pointer-serial ser :cursor-shape nil :pointer-x sx :pointer-y sy))
+          1 (swap! c assoc :pointer-serial nil :cursor-shape nil :mouse-down? false)
           2 (let [sx (to-phys (nth words 1 0) sx-f)
                   sy (to-phys (nth words 2 0) sy-f)]
               (swap! c assoc :pointer-x sx :pointer-y sy)
@@ -414,35 +452,97 @@
                              :y (:pointer-y @c)})))
           nil))
 
-      ;; wl_keyboard: key(3), modifiers(4)
+      ;; wl_keyboard: leave(2), key(3), modifiers(4), repeat_info(5)
       (= obj (:wl-keyboard st))
       (case op
+        ;; wl_keyboard.leave: stop key repeat & clear held modifiers immediately!
+        2 (swap! c assoc :held-key nil :shift? false :ctrl? false :alt? false)
+
         3 (let [code (nth words 2 0)
-                st-v (nth words 3 0)]
+                st-v (nth words 3 0)
+                mod? (or (= code 42) (= code 54) (= code 29) (= code 97) (= code 56) (= code 100))]
             (when (or (= code 42) (= code 54))
               (swap! c assoc :shift? (not= st-v 0)))
             (when (or (= code 29) (= code 97))
               (swap! c assoc :ctrl? (not= st-v 0)))
             (when (or (= code 56) (= code 100))
               (swap! c assoc :alt? (not= st-v 0)))
-            (when (or (= st-v 1) (= st-v 2))
+            (cond
+              ;; Key release -> cancel active key repeat if matching
+              (= st-v 0)
+              (when (and (:held-key @c) (= code (:code (:held-key @c))))
+                (swap! c assoc :held-key nil))
+
+              ;; Key press (1) or compositor-driven repeat (2)
+              (or (= st-v 1) (= st-v 2))
               (when-let [kev (evdev->key-event code (:shift? @c) (:ctrl? @c) (:alt? @c))]
-                (push-ev! c kev))))
+                (push-ev! c kev)
+                ;; Schedule OS-native client-side repeat per `wl_keyboard.repeat_info`!
+                (when (and (= st-v 1) (not mod?) (not= (:key kev) :esc)
+                           (or (and (not (:ctrl? kev)) (not (:alt? kev)))
+                               (contains? #{:backspace :delete :left :right :up :down :pgup :pgdn} (:key kev)))
+                           (pos? (or (:repeat-rate @c) 0)))
+                  (let [now   (ec.time/monotonic)
+                        delay (max 50 (int (or (:repeat-delay @c) 400)))]
+                    (swap! c assoc :held-key {:code code :ev kev :next-at (+ now delay)}))))
+
+              :else nil))
+
         4 (let [dep (nth words 1 0)]
             (swap! c assoc
                    :shift? (pos? (bit-and dep 1))
                    :ctrl?  (pos? (bit-and dep 4))
-                   :alt?   (pos? (bit-and dep 8))))
+                   :alt?   (pos? (bit-and dep 8)))
+            ;; Update held-key modifiers cleanly if user presses/releases Shift while holding
+            (when-let [hk (:held-key @c)]
+              (when-let [kev' (evdev->key-event (:code hk) (:shift? @c) (:ctrl? @c) (:alt? @c))]
+                (swap! c assoc-in [:held-key :ev] kev'))))
+
+        ;; wl_keyboard.repeat_info (op 5): rate (keys/sec, 0=disabled), delay (ms)
+        5 (let [rate  (max 0 (int (nth words 0 25)))
+                delay (max 0 (int (nth words 1 400)))]
+            (swap! c assoc :repeat-rate rate :repeat-delay delay)
+            (when (zero? rate)
+              (swap! c assoc :held-key nil)))
+
         nil)
 
       :else nil)))
 
+(defn poll-repeat-events!
+  "Generate OS-cadence key-repeat events from `wl_keyboard.repeat_info` (`rate`, `delay`).
+   Safe to call every event-loop tick with `(ec.time/monotonic)`."
+  ([c] (poll-repeat-events! c (ec.time/monotonic)))
+  ([c now-ms]
+   (let [st   @c
+         hk   (:held-key st)
+         rate (int (or (:repeat-rate st) 0))]
+     (if (or (nil? hk) (<= rate 0) (< now-ms (:next-at hk)))
+       []
+       (let [interval (max 8 (quot 1000 rate))]
+         (loop [t (:next-at hk) out []]
+           (if (or (> t now-ms) (>= (count out) 4))
+             (do
+               (swap! c assoc-in [:held-key :next-at]
+                      (if (> t now-ms) t (+ now-ms interval)))
+               out)
+             (recur (+ t interval)
+                    (conj out (assoc (:ev hk) :repeat? true))))))))))
+
+(defn next-repeat-wait-ms
+  "Return milliseconds until the next scheduled key-repeat tick (or `nil` when idle)."
+  ([c] (next-repeat-wait-ms c (ec.time/monotonic)))
+  ([c now-ms]
+   (let [st @c]
+     (when (and (:held-key st) (pos? (or (:repeat-rate st) 0)))
+       (max 1 (- (:next-at (:held-key st)) now-ms))))))
+
 (defn poll-events!
-  "Drain all pending Wayland messages from the compositor and return new portable events."
+  "Drain all pending Wayland messages from the compositor + due OS key-repeat ticks."
   [c]
   (let [res (ec.wl/recv (:fd @c))]
     (if (= res :eof)
-      (do (swap! c assoc :closed? true) [{:type :close}])
+      (do (swap! c assoc :closed? true :held-key nil) [{:type :close}])
       (let [msgs (if (map? res) (:msgs res) (when (vector? res) res))
             fds  (when (map? res) (:fds res))]
         ;; Close unused incoming fds (e.g. wl_keyboard.keymap) to prevent fd leaks
@@ -452,9 +552,10 @@
         (when (vector? msgs)
           (doseq [m msgs]
             (handle-msg! c m)))
-        (let [evs (:events @c)]
+        (let [evs  (:events @c)
+              reps (poll-repeat-events! c)]
           (swap! c assoc :events [])
-          evs)))))
+          (if (seq reps) (into evs reps) evs))))))
 
 (defn present-fb!
   "Copy `fb-id` physical pixels `(phys-w × phys-h)` into the next double-buffered

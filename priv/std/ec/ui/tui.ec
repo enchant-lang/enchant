@@ -7,6 +7,7 @@
 (ns ec.ui.tui
   (:require [clojure.string :as str]
             [ec.ui.editor :as ed]
+            [ec.ui.keymap :as km]
             [ec.ui.layout :as layout]
             [ec.ui.live   :as live]
             [ec.ui.theme  :as theme]))
@@ -448,77 +449,19 @@
             fk     (:focus @ui-atom)
             fnd    (when fk (find-node-by-key nodes fk))
             gui?   (= (:target @ui-atom) :gui)
-            in-ed? (and fnd (or (= (:kind fnd) :textarea) (= (:kind fnd) :input)))]
-        (cond
-          ;; Quit (Ctrl-Q always quits; Ctrl-C quits in TUI or outside text inputs so Ctrl-C copies in GUI!)
-          (and ctl? (or (= ch "q") (and (= ch "c") (or (not gui?) (not in-ed?)))))
-          :quit
-
-          ;; Global Loom motif shortcuts: Ctrl-K (command palette), Ctrl-Z (undo), Ctrl-Y (redo)
-          (and ctl? (= ch "k"))
-          (do (live/dispatch! session [:palette/toggle])
-              (swap! ui-atom assoc :focus :palette-input)
-              :ok)
-
-          (and ctl? (= ch "z"))
-          (do (live/dispatch! session [:history/undo]) :ok)
-
-          (and ctl? (= ch "y"))
-          (do (live/dispatch! session [:history/redo]) :ok)
-
-          (and ctl? (= ch "t"))
-          (do (live/dispatch! session [:theme/cycle]) :ok)
-
-          (and ctl? (= ch "p"))
-          (do (live/dispatch! session [:mode/cycle]) :ok)
-
-          (and ctl? (= ch "s"))
-          (do (live/dispatch! session [:file/save]) :ok)
-
-          ;; Palette keyboard navigation (Up / Down / Enter) when Command Palette input is focused
-          (and (= fk :palette-input) (= k :up))
-          (do (live/dispatch! session [:palette/move -1]) :ok)
-
-          (and (= fk :palette-input) (= k :down))
-          (do (live/dispatch! session [:palette/move 1]) :ok)
-
-          (and (= fk :palette-input) (= k :enter))
-          (do (live/dispatch! session [:palette/run-selected])
-              (swap! ui-atom assoc :focus :org-editor)
-              :ok)
-
-          ;; Escape closes palette / blurs
-          (= k :esc)
-          (do (live/dispatch! session [:palette/close]) :ok)
-
-          ;; Tab / Shift-Tab cycles focus
-          (= k :shift-tab)
-          (do (swap! ui-atom assoc :focus (layout/next-focus nodes fk -1)) :ok)
-
-          (and (= k :tab) (not= (:kind fnd) :textarea))
-          (do (swap! ui-atom assoc :focus (layout/next-focus nodes fk 1)) :ok)
-
-          ;; Ctrl-Tab / Ctrl-N cycles focus even out of textarea
-          (and ctl? (= ch "n"))
-          (do (swap! ui-atom assoc :focus (layout/next-focus nodes fk 1)) :ok)
-
-          ;; Focused text input / textarea (powered by GPUI-inspired `ec.ui.editor`!)
-          in-ed?
-          (let [ml?   (= (:kind fnd) :textarea)
-                attrs (:attrs fnd)]
-            (if (and (not ml?) (= k :enter) (:on-keydown.enter attrs))
-              (do (live/dispatch! session (:on-keydown.enter attrs)) :ok)
-              (let [val-s  (str (or (:value fnd) ""))
-                    u      @ui-atom
-                    sel0   (or (get-in u [:selections fk])
-                               (get-in u [:cursors fk])
-                               (count val-s))
-                    sf     (when-let [sa (:surface session)] @sa)
-                    ecache (when-let [ca (:editor-cache sf)] (get @ca fk))
-                    dlay   (when (and ml? ecache (= (:text (:layout ecache)) val-s))
-                             (:layout ecache))
-                    vrows  (or (:vis-rows ecache) 14)
-                    res    (ed/apply-edit val-s sel0 ev ml? dlay vrows)]
+            ml?    (and fnd (= (:kind fnd) :textarea))
+            in-ed? (and fnd (or ml? (= (:kind fnd) :input)))
+            ctxs   (cond
+                     (= fk :palette-input) [:palette :input :global]
+                     ml?                   [:editor :global]
+                     in-ed?                [:input :global]
+                     :else                 [:global])
+            action (km/resolve-action ctxs ev)
+            apply-editor-tx!
+            (fn [res val-s sel0 record?]
+              (let [attrs (:attrs fnd)]
+                (when (and record? (:changed? res))
+                  (ed/record-tx! fk val-s sel0 (:text res) (:sel res) (or (:tx-kind res) :edit)))
                 (swap! ui-atom
                        (fn [uu]
                          (-> uu
@@ -531,7 +474,74 @@
                                   (conj ev-spec (:text res))
                                   [ev-spec (:text res)])]
                     (live/dispatch! session ev-term)))
-                :ok)))
+                :ok))]
+        (cond
+          ;; Quit (Ctrl-Q always quits; Ctrl-C quits in TUI or outside text inputs so Ctrl-C copies in GUI!)
+          (or (= action :app/quit)
+              (and ctl? (= ch "c") (or (not gui?) (not in-ed?))))
+          :quit
+
+          ;; Global / Palette Keymap Actions (live-customizable via `ec.ui.keymap/bind!`!)
+          (= action :palette/toggle)
+          (do (live/dispatch! session [:palette/toggle])
+              (swap! ui-atom assoc :focus :palette-input)
+              :ok)
+
+          (= action :palette/run-selected)
+          (do (live/dispatch! session [:palette/run-selected])
+              (swap! ui-atom assoc :focus :org-editor)
+              :ok)
+
+          (= action :palette/close)
+          (do (live/dispatch! session [:palette/close]) :ok)
+
+          (= action :focus/next)
+          (do (swap! ui-atom assoc :focus (layout/next-focus nodes fk 1)) :ok)
+
+          (= action :focus/prev)
+          (do (swap! ui-atom assoc :focus (layout/next-focus nodes fk -1)) :ok)
+
+          ;; Coalesced Per-Editor Undo / Redo (falls back to global history when stack empty!)
+          (and ml? (or (= action :editor/undo) (= action :editor/redo)))
+          (let [val-s (str (or (:value fnd) ""))
+                sel0  (ed/normalize-sel val-s (or (get-in @ui-atom [:selections fk])
+                                                  (get-in @ui-atom [:cursors fk])
+                                                  (count val-s)))
+                tx    (if (= action :editor/undo)
+                        (ed/undo-tx! fk val-s sel0)
+                        (ed/redo-tx! fk val-s sel0))]
+            (if tx
+              (apply-editor-tx! tx val-s sel0 false)
+              (do (live/dispatch! session [(if (= action :editor/undo) :history/undo :history/redo)])
+                  :ok)))
+
+          ;; Vector or global non-editor action from keymap (e.g. `[:palette/move -1]`, `:file/save`, `:theme/cycle`)
+          (and (some? action)
+               (or (vector? action)
+                   (not (str/starts-with? (str action) ":editor/"))))
+          (do (live/dispatch! session (if (vector? action) action [action])) :ok)
+
+          ;; Tab cycles focus outside multiline editors
+          (and (= k :tab) (not ml?))
+          (do (swap! ui-atom assoc :focus (layout/next-focus nodes fk 1)) :ok)
+
+          ;; Focused text input / textarea (powered by GPUI-inspired `ec.ui.editor`!)
+          in-ed?
+          (let [attrs (:attrs fnd)]
+            (if (and (not ml?) (= k :enter) (:on-keydown.enter attrs))
+              (do (live/dispatch! session (:on-keydown.enter attrs)) :ok)
+              (let [val-s  (str (or (:value fnd) ""))
+                    u      @ui-atom
+                    sel0   (ed/normalize-sel val-s (or (get-in u [:selections fk])
+                                                       (get-in u [:cursors fk])
+                                                       (count val-s)))
+                    sf     (when-let [sa (:surface session)] @sa)
+                    ecache (when-let [ca (:editor-cache sf)] (get @ca fk))
+                    dlay   (when (and ml? ecache (= (:text (:layout ecache)) val-s))
+                             (:layout ecache))
+                    vrows  (or (:vis-rows ecache) 14)
+                    res    (ed/apply-edit val-s sel0 ev ml? dlay vrows)]
+                (apply-editor-tx! res val-s sel0 true))))
 
           ;; Focused button activated by Enter or Space
           (and fnd (or (= k :enter) (and (= k :char) (= ch " "))) (:on-click (:attrs fnd)))

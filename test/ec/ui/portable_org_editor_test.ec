@@ -14,12 +14,15 @@
             [ec.ui.gpu-gui        :as gpu-gui]
             [ec.ui.gpu-shader     :as gpu-sh]
             [ec.ui.gui            :as gui]
+            [ec.ui.keymap         :as km]
             [ec.ui.layout         :as layout]
             [ec.ui.live           :as live]
             [ec.ui.portable       :as portable]
             [ec.ui.theme          :as theme]
             [ec.ui.tui            :as tui]
             [ec.ui.wayland-client :as wl]))
+
+(reset! ed/SYNC-OS-CLIPBOARD false)
 
 (def ^:private pass-count (atom 0))
 (def ^:private fail-count (atom 0))
@@ -156,7 +159,68 @@
   (assert! "Double-click selects word, triple-click selects line, selection-rects spans wrapped rows"
            (and (= "beta" (ed/selected-text "alpha beta gamma" md2))
                 (= "line one\n" (ed/selected-text "line one\nline two" md3))
-                (>= (count srects) 1))))
+                (>= (count srects) 1)))
+  ;; Smart Org-mode Enter, auto-close pairs, matching brackets, multi-line indent/outdent, Ctrl-L/Shift-K/Slash, TX Undo
+  (let [org-lay (ed/build-doc-layout "- [ ] Buy milk" {:text-w 400 :scale 1.0 :syntax :org})
+        oe1     (ed/apply-edit "- [ ] Buy milk" 14 {:key :enter} true org-lay 10)
+        org-l2  (ed/build-doc-layout (:text oe1) {:text-w 400 :scale 1.0 :syntax :org})
+        oe2     (ed/apply-edit (:text oe1) (:sel oe1) {:key :enter} true org-l2 10)
+        ;; Auto-close `(` -> `()` + skip-over `)` + pair-backspace
+        ac1     (ed/apply-edit "" 0 {:key :char :ch "("} true)
+        ac2     (ed/apply-edit (:text ac1) (:sel ac1) {:key :char :ch ")"} true)
+        ac3     (ed/apply-edit (:text ac1) (:sel ac1) {:key :backspace} true)
+        ;; Matching bracket finder
+        mb1     (ed/matching-bracket-offsets "(defn f [x] (+ x 1))" 0)
+        mb2     (ed/matching-bracket-offsets "(defn f [x] (+ x 1))" 10)
+        ;; Multi-line Tab / Shift-Tab
+        ml-in   (ed/apply-edit "a\nb" {:anchor 0 :head 3} {:key :tab} true)
+        ml-out  (ed/apply-edit (:text ml-in) (:sel ml-in) {:key :shift-tab} true)
+        ;; Ctrl-L select line, Ctrl-Shift-K delete line, Ctrl-/ toggle comment
+        cl1     (ed/apply-edit "one\ntwo\nthree" 1 {:key :char :ch "l" :ctrl? true} true)
+        cl2     (ed/apply-edit "one\ntwo\nthree" (:sel cl1) {:key :char :ch "l" :ctrl? true} true)
+        dk1     (ed/apply-edit "one\ntwo\nthree" 5 {:key :char :ch "k" :ctrl? true :shift? true} true)
+        cm1     (ed/apply-edit "hello" 2 {:key :char :ch "/" :ctrl? true} true org-lay 10)
+        cm2     (ed/apply-edit (:text cm1) (:sel cm1) {:key :char :ch "/" :ctrl? true} true org-lay 10)
+        ;; Coalesced Undo / Redo transactions preserving exact selection
+        _       (ed/clear-tx! :test-ed)
+        _       (ed/record-tx! :test-ed "abc" (ed/collapse-sel 3) "abcd" (ed/collapse-sel 4) :edit)
+        u1      (ed/undo-tx! :test-ed "abcd" (ed/collapse-sel 4))
+        r1      (ed/redo-tx! :test-ed (:text u1) (:sel u1))
+        ;; GPUI layered keymap resolution + live REPL rebinding
+        ka1     (km/resolve-action [:editor :global] {:type :key :key :char :ch "k" :ctrl? true :shift? true})
+        ka2     (km/resolve-action [:editor :global] {:type :key :key :char :ch "k" :ctrl? true})
+        ka3     (km/resolve-action [:editor :global] {:type :key :key :shift-tab})
+        ka4     (km/resolve-action [:global]         {:type :key :key :shift-tab})
+        _       (km/bind! :editor "ctrl-j" :custom/jump)
+        ka5     (km/resolve-action [:editor :global] {:type :key :key :char :ch "j" :ctrl? true})
+        _       (km/unbind! :editor "ctrl-j")]
+    (assert! "Smart Org Enter continues `- [ ] ` checklist and clears empty prefix on second Enter"
+             (and (= "- [ ] Buy milk\n- [ ] " (:text oe1))
+                  (= "- [ ] Buy milk\n" (:text oe2))))
+    (assert! "Auto-closing pairs insert `()`, skip over `)`, and pair-backspace deletes both"
+             (and (= "()" (:text ac1)) (= 1 (:cursor ac1))
+                  (= 2 (:cursor ac2))
+                  (= "" (:text ac3))))
+    (assert! "Matching bracket finder locates outer parens and inner brackets"
+             (and (= [0 19] mb1) (= [8 10] mb2)))
+    (assert! "Multi-line Tab indents and Shift-Tab outdents all selected lines"
+             (and (= "  a\n  b" (:text ml-in))
+                  (= "a\nb" (:text ml-out))))
+    (assert! "Ctrl-L selects/extends lines, Ctrl-Shift-K deletes line, Ctrl-/ toggles comments"
+             (and (= "one\n" (ed/selected-text "one\ntwo\nthree" (:sel cl1)))
+                  (= "one\ntwo\n" (ed/selected-text "one\ntwo\nthree" (:sel cl2)))
+                  (= "one\nthree" (:text dk1))
+                  (= "# hello" (:text cm1))
+                  (= "hello" (:text cm2))))
+    (assert! "Coalesced editor transaction Undo/Redo restores exact text & cursor"
+             (and (= "abc" (:text u1)) (= 3 (:cursor u1))
+                  (= "abcd" (:text r1)) (= 4 (:cursor r1))))
+    (assert! "GPUI layered Keymap distinguishes Ctrl-Shift-K/Ctrl-K, Shift-Tab contexts, and live bind!"
+             (and (= :editor/delete-line ka1)
+                  (= :palette/toggle ka2)
+                  (= :editor/outdent ka3)
+                  (= :focus/prev ka4)
+                  (= :custom/jump ka5)))))
 
 (println "=== 3. Interactive TUI Renderer, Input Parser, Palette & Undo/Redo ===")
 (let [sess (live/create-session (org-studio/app-spec))
@@ -302,15 +366,17 @@
       _    (ec.wl/send sfd 2 0 (vec (concat [4] (ec.wl/pack-str "wl_seat") [5])) [])
       _    (ec.wl/send sfd 2 0 (vec (concat [5] (ec.wl/pack-str "wp_viewporter") [1])) [])
       _    (ec.wl/send sfd 2 0 (vec (concat [6] (ec.wl/pack-str "wp_fractional_scale_manager_v1") [1])) [])
+      _    (ec.wl/send sfd 2 0 (vec (concat [7] (ec.wl/pack-str "wp_cursor_shape_manager_v1") [1])) [])
       _    (ec.pty/poll [] [(:fd @c)] 100)
       _    (wl/poll-events! c)
       _    (ec.pty/poll [] [sfd] 100)
       m2   (ec.wl/recv sfd)
       ;; Server sends xdg configure (900x600 logical) + fractional preferred_scale = 180/120 = 1.5x
+      ;; + wl_seat capabilities (pointer=1 | keyboard=2 = 3)
       _    (ec.wl/send sfd (:xdg-toplevel @c) 0 [900 600 0] [])
       _    (ec.wl/send sfd (:xdg-surface @c) 0 [7] [])
       _    (ec.wl/send sfd (:wp-frac-scale @c) 0 [180] [])
-      _    (ec.wl/send sfd (:wl-seat @c) 0 [1] [])
+      _    (ec.wl/send sfd (:wl-seat @c) 0 [3] [])
       _    (ec.pty/poll [] [(:fd @c)] 100)
       evs  (wl/poll-events! c)
       [pw ph] (wl/phys-dims 900 600 (:scale @c) (some? (:wp-viewport @c)))
@@ -327,17 +393,35 @@
       dmg-buf (some (fn [m]
                       (when (and (= (:obj m) (:wl-surface @c)) (= (:op m) 9)) m))
                     all-m3)
-      ;; Verify logical fixed24.8 pointer motion (100.0, 200.0) scales to physical (150, 300)
+      ;; Verify wl_pointer enter (serial 42) + cursor shape :text (10) + pointer motion scaling (100,200)->(150,300)
+      _    (ec.wl/send sfd (:wl-pointer @c) 0 [42 (:wl-surface @c) (* 10 256) (* 10 256)] [])
       _    (ec.wl/send sfd (:wl-pointer @c) 2 [1 (* 100 256) (* 200 256)] [])
+      ;; Verify OS wl_keyboard.repeat_info (op 5): rate=50 keys/sec (20ms), delay=100ms + held key press
+      _    (ec.wl/send sfd (:wl-keyboard @c) 5 [50 100] [])
+      _    (ec.wl/send sfd (:wl-keyboard @c) 3 [99 1000 30 1] []) ;; KEY_A (30) pressed
       _    (ec.pty/poll [] [(:fd @c)] 100)
       pevs (wl/poll-events! c)
-      pmov (first pevs)]
-  (assert! "Wayland client sends get_registry and binds globals + viewporter + fractional_scale + xdg_toplevel"
+      pmov (first pevs)
+      _    (wl/set-cursor-shape! c :text)
+      _    (ec.pty/poll [] [sfd] 100)
+      m4   (ec.wl/recv sfd)
+      cset (some (fn [m] (when (and (= (:obj m) (:wp-cursor-dev @c)) (= (:op m) 1)) m)) (:msgs m4))
+      ;; Advance monotonic time past 100ms delay -> fires OS-cadence repeat events!
+      t-rep (:next-at (:held-key @c))
+      r-early (wl/poll-repeat-events! c (dec t-rep))
+      r-due   (wl/poll-repeat-events! c (+ t-rep 25))
+      ;; Release key -> stops repeating cleanly!
+      _    (ec.wl/send sfd (:wl-keyboard @c) 3 [100 1150 30 0] [])
+      _    (ec.pty/poll [] [(:fd @c)] 100)
+      _    (wl/poll-events! c)
+      r-after (wl/poll-repeat-events! c (+ t-rep 200))]
+  (assert! "Wayland client sends get_registry and binds globals + viewporter + fractional_scale + cursor_shape + xdg_toplevel"
            (and (>= (count (:msgs m1)) 1)
-                (>= (count (:msgs m2)) 10)
+                (>= (count (:msgs m2)) 11)
                 (some? (:xdg-toplevel @c))
                 (some? (:wp-viewport @c))
-                (some? (:wp-frac-scale @c))))
+                (some? (:wp-frac-scale @c))
+                (some? (:wp-cursor-dev @c))))
   (assert! "Wayland client handles xdg configure & fractional preferred_scale (180/120 = 1.5x)"
            (and (:configured? @c)
                 (= [900 600] [(:width @c) (:height @c)])
@@ -354,6 +438,17 @@
            (and (= :mouse (:type pmov))
                 (= :move (:action pmov))
                 (= [150 300] [(:x pmov) (:y pmov)])))
+  (assert! "Wayland wp_cursor_shape_device_v1 sends native I-Beam (:text = 10) cursor shape with enter serial"
+           (and (some? cset) (= [42 10] (:words cset))))
+  (assert! "Wayland wl_keyboard.repeat_info drives OS-cadence key repeat on hold and stops cleanly on release"
+           (and (= 50 (:repeat-rate @c))
+                (= 100 (:repeat-delay @c))
+                (empty? r-early)
+                (= 2 (count r-due))
+                (= "a" (:ch (first r-due)))
+                (:repeat? (first r-due))
+                (nil? (:held-key @c))
+                (empty? r-after)))
   (wl/disconnect! c)
   (ec.wl/close-client sfd)
   (ec.wl/close-client lfd))

@@ -21,6 +21,7 @@
 (ns ec.ui.gui
   (:require [clojure.string :as str]
             [ec.ui.gpu-gui  :as gpu-gui]
+            [ec.ui.keymap   :as km]
             [ec.ui.layout   :as layout]
             [ec.ui.live     :as live]
             [ec.ui.tui      :as tui]))
@@ -272,6 +273,17 @@
       (do (set-sc (double sc)) {:ok true :scale (double sc)})
       {:ok false :error "active surface does not support dynamic scale"})))
 
+(defn bind-key!
+  "Live-bind a key chord (e.g. `\"ctrl-l\"`) in context (`:global`, `:editor`, `:input`, `:palette`)
+   to an action keyword or event vector — immediately active with zero restart!"
+  [ctx chord action]
+  (km/bind! ctx chord action))
+
+(defn keymap
+  "Inspect the live layered GPUI-style keymap."
+  []
+  (km/list-bindings))
+
 (defn set-view!
   "Hot-swap the root view function `(fn [state] hiccup)` live and repaint immediately."
   [f]
@@ -308,6 +320,7 @@
     "(gui/type! \"text\") / (gui/key! :enter) / (gui/key! :char \"k\" {:ctrl? true})"
     "(gui/state) / (gui/swap-state! assoc :theme :reactor) / (gui/dispatch! [:ev ...])"
     "(gui/theme! :loom|:ledger|:reactor) / (gui/style! :modern|:retro) / (gui/scale! 1.5) / (gui/mode! :split|:edit|:preview)"
+    "(gui/bind-key! :editor \"ctrl-l\" :editor/select-line) / (gui/keymap)"
     "(gui/set-view! (fn [s] ...)) / (gui/repaint!) / (gui/stats)"]})
 
 ;; ── Remote TCP REPL Client Helper (e.g. from Enchant MCP `enchant_probe`) ───

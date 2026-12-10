@@ -578,16 +578,137 @@
               []
               vrows))))
 
-;; ── Atomic Range Replacement & Clipboard ────────────────────────────────────
+;; ── Atomic Range Replacement, System Clipboard & Coalesced Transactions ─────
 
 (defonce CLIPBOARD (atom ""))
+(defonce SYNC-OS-CLIPBOARD (atom true))
+(defonce TX-HISTORY (atom {}))
 
-(defn clipboard-copy! [s]
-  (reset! CLIPBOARD (str (or s "")))
-  @CLIPBOARD)
+(defn clipboard-copy!
+  "Copy `s` into the in-memory clipboard AND sync to Wayland system clipboard (`wl-copy`)
+   non-blockingly when `WAYLAND_DISPLAY` is active."
+  [s]
+  (let [v (str (or s ""))]
+    (reset! CLIPBOARD v)
+    (when (and @SYNC-OS-CLIPBOARD (ec.sys/env "WAYLAND_DISPLAY"))
+      (try
+        (ec.sys/shell "sh" "-c" "printf '%s' \"$1\" | wl-copy >/dev/null 2>&1 &" "_" v)
+        (catch _ nil)))
+    v))
 
-(defn clipboard-paste []
-  @CLIPBOARD)
+(defn clipboard-paste
+  "Read from Wayland system clipboard (`wl-paste --no-newline`) when active, falling back
+   to the in-memory clipboard."
+  []
+  (or (when (and @SYNC-OS-CLIPBOARD (ec.sys/env "WAYLAND_DISPLAY"))
+        (try
+          (let [r (ec.sys/shell "wl-paste" "--no-newline")]
+            (when (and (map? r) (= (:status r) 0) (string? (:out r)) (not (empty? (:out r))))
+              (reset! CLIPBOARD (:out r))
+              (:out r)))
+          (catch _ nil)))
+      @CLIPBOARD))
+
+;; ── Coalesced Per-Editor Undo / Redo Transaction Stack (Zed/GPUI style) ─────
+
+(defn record-tx!
+  "Record a before/after edit transaction for editor key `k`, coalescing rapid typing
+   within 600ms into a single undo unit while preserving exact `{:text :sel}`."
+  [k before-text before-sel after-text after-sel kind]
+  (when (and k (not= before-text after-text))
+    (let [now (ec.time/monotonic)]
+      (swap! TX-HISTORY
+             (fn [m]
+               (let [h    (or (get m k) {:undo [] :redo [] :last-ts 0 :last-kind nil})
+                     u    (:undo h)
+                     coal? (and (= kind :type)
+                                (= (:last-kind h) :type)
+                                (<= (- now (or (:last-ts h) 0)) 600)
+                                (seq u))
+                     u'   (if coal?
+                            u
+                            (let [nu (conj u {:text before-text :sel before-sel})]
+                              (if (> (count nu) 128) (subvec nu (- (count nu) 128)) nu)))]
+                 (assoc m k {:undo u' :redo [] :last-ts now :last-kind kind}))))))
+  true)
+
+(defn undo-tx!
+  "Pop the latest undo transaction for editor key `k`, returning `{:text :sel :changed? true}`
+   or `nil` if empty."
+  [k cur-text cur-sel]
+  (let [h (get @TX-HISTORY k)
+        u (:undo h)]
+    (when (seq u)
+      (let [prev (last u)
+            nu   (subvec u 0 (dec (count u)))
+            nr   (conj (or (:redo h) []) {:text cur-text :sel cur-sel})]
+        (swap! TX-HISTORY assoc k {:undo nu :redo nr :last-ts 0 :last-kind nil})
+        {:text (:text prev)
+         :sel  (normalize-sel (:text prev) (:sel prev))
+         :cursor (:head (normalize-sel (:text prev) (:sel prev)))
+         :changed? true}))))
+
+(defn redo-tx!
+  "Pop the latest redo transaction for editor key `k`, returning `{:text :sel :changed? true}`
+   or `nil` if empty."
+  [k cur-text cur-sel]
+  (let [h (get @TX-HISTORY k)
+        r (:redo h)]
+    (when (seq r)
+      (let [nxt (last r)
+            nr  (subvec r 0 (dec (count r)))
+            nu  (conj (or (:undo h) []) {:text cur-text :sel cur-sel})]
+        (swap! TX-HISTORY assoc k {:undo nu :redo nr :last-ts 0 :last-kind nil})
+        {:text (:text nxt)
+         :sel  (normalize-sel (:text nxt) (:sel nxt))
+         :cursor (:head (normalize-sel (:text nxt) (:sel nxt)))
+         :changed? true}))))
+
+(defn clear-tx! [k]
+  (swap! TX-HISTORY dissoc k))
+
+;; ── Bracket / Pair Matching & Auto-Closing (GPUI/Zed style) ─────────────────
+
+(def ^:private open->close {"(" ")" "[" "]" "{" "}" "\"" "\""})
+(def ^:private close->open {")" "(" "]" "[" "}" "{"})
+
+(defn matching-bracket-offsets
+  "If the caret at `pos` is adjacent to `(` `)` `[` `]` `{` `}`, return `[open-off close-off]`
+   for GPUI-style matching bracket highlights (or `nil` if none)."
+  [text pos]
+  (let [s   (str (or text ""))
+        n   (count s)
+        p   (clamp-offset s pos)
+        cand (cond
+               (and (< p n) (or (contains? #{"(" "[" "{"} (subs s p (inc p)))
+                                (contains? #{")" "]" "}"} (subs s p (inc p)))))
+               p
+               (and (pos? p) (or (contains? #{"(" "[" "{"} (subs s (dec p) p))
+                                 (contains? #{")" "]" "}"} (subs s (dec p) p))))
+               (dec p)
+               :else nil)]
+    (when (some? cand)
+      (let [ch (subs s cand (inc cand))]
+        (cond
+          (contains? #{"(" "[" "{"} ch)
+          (let [tgt (get open->close ch)]
+            (loop [i (inc cand) depth 1]
+              (cond
+                (>= i n) nil
+                (= (subs s i (inc i)) ch)  (recur (inc i) (inc depth))
+                (= (subs s i (inc i)) tgt) (if (= depth 1) [cand i] (recur (inc i) (dec depth)))
+                :else (recur (inc i) depth))))
+
+          (contains? #{")" "]" "}"} ch)
+          (let [tgt (get close->open ch)]
+            (loop [i (dec cand) depth 1]
+              (cond
+                (< i 0) nil
+                (= (subs s i (inc i)) ch)  (recur (dec i) (inc depth))
+                (= (subs s i (inc i)) tgt) (if (= depth 1) [i cand] (recur (dec i) (dec depth)))
+                :else (recur (dec i) depth))))
+
+          :else nil)))))
 
 (defn replace-range
   "GPUI `replace_text_in_range`: atomically replace `[start..end]` with `replacement`,
@@ -610,6 +731,129 @@
       (if (and (< i n) (space-char? (subs line i (inc i))))
         (recur (inc i))
         (subs line 0 i)))))
+
+(defn- selected-line-span
+  "Return `[first-line last-line]` covered by selection `sel`."
+  [text sel]
+  (let [[ra rb] (sel-range sel)
+        la (:line (offset->line-col text ra))
+        lb0 (:line (offset->line-col text rb))
+        ;; If selection ends exactly at col 0 of next line, exclude that trailing line
+        cb (:col (offset->line-col text rb))
+        lb (if (and (> rb ra) (zero? cb) (> lb0 la)) (dec lb0) lb0)]
+    [la lb]))
+
+(defn- indent-lines
+  "Indent (`delta` > 0) or outdent (`delta` < 0) lines `[la..lb]` by 2 spaces."
+  [text sel delta]
+  (let [lines  (split-lines text)
+        [la lb] (selected-line-span text sel)
+        nlns   (loop [i 0 out []]
+                 (if (>= i (count lines))
+                   out
+                   (let [ln (nth lines i)
+                         ln' (if (and (>= i la) (<= i lb))
+                               (if (pos? delta)
+                                 (str "  " ln)
+                                 (cond
+                                   (str/starts-with? ln "  ") (subs ln 2)
+                                   (str/starts-with? ln " ")  (subs ln 1)
+                                   (str/starts-with? ln "\t") (subs ln 1)
+                                   :else ln))
+                               ln)]
+                     (recur (inc i) (conj out ln')))))
+        nt     (str/join "\n" nlns)
+        na     (line-col->offset nt la 0)
+        nb     (line-col->offset nt lb (count (nth nlns lb "")))]
+    {:text nt
+     :sel (if (= la lb)
+            (collapse-sel (max na (min nb (+ (:head sel) (if (pos? delta) 2 -2)))))
+            {:anchor na :head nb :goal-x nil :selecting? false})
+     :changed? (not= nt text)}))
+
+(defn- delete-current-line [text sel]
+  (let [lines (split-lines text)
+        n     (count lines)
+        {:keys [line col]} (offset->line-col text (:head sel))]
+    (if (<= n 1)
+      {:text "" :sel (collapse-sel 0) :changed? (not (empty? text))}
+      (let [nlns (vec (concat (subvec lines 0 line) (subvec lines (inc line))))
+            nt   (str/join "\n" nlns)
+            tln  (min line (dec (count nlns)))
+            np   (line-col->offset nt tln col)]
+        {:text nt :sel (collapse-sel np) :changed? true}))))
+
+(defn- select-current-line [text sel]
+  (let [[ra rb] (sel-range sel)
+        n (count text)]
+    (if (and (has-selection? sel) (< rb n))
+      ;; Extend selection to include the next line (exact Zed/VSCode Ctrl-L behavior!)
+      (let [[_ ne] (line-range-at text rb)]
+        {:text text :sel {:anchor ra :head ne :goal-x nil :selecting? false} :changed? false})
+      (let [[ls le] (line-range-at text (:head sel))]
+        {:text text :sel {:anchor ls :head le :goal-x nil :selecting? false} :changed? false}))))
+
+(defn- toggle-comment-lines [text sel syntax]
+  (let [lines   (split-lines text)
+        classes (when (= syntax :org) (classify-org-lines lines))
+        [la lb] (selected-line-span text sel)
+        prefix  (if (and classes (= :src (:role (nth classes la)))) ";; " "# ")
+        plen    (count prefix)
+        all-c?  (every? (fn [i] (str/starts-with? (str/triml (nth lines i)) (str/trim prefix)))
+                        (range la (inc lb)))
+        nlns    (loop [i 0 out []]
+                  (if (>= i (count lines))
+                    out
+                    (let [ln (nth lines i)
+                          ln' (if (and (>= i la) (<= i lb))
+                                (let [ind (leading-indent ln)
+                                      rst (subs ln (count ind))]
+                                  (if all-c?
+                                    (cond
+                                      (str/starts-with? rst prefix) (str ind (subs rst plen))
+                                      (str/starts-with? rst (str/trim prefix)) (str ind (subs rst (count (str/trim prefix))))
+                                      :else ln)
+                                    (str ind prefix rst)))
+                                ln)]
+                      (recur (inc i) (conj out ln')))))
+        nt      (str/join "\n" nlns)
+        np      (line-col->offset nt la (count (nth nlns la "")))]
+    {:text nt :sel (collapse-sel np) :changed? (not= nt text)}))
+
+(defn- smart-org-enter
+  "Org-modern smart Enter: continues `- [ ] ` / `- ` list items when non-empty,
+   clears empty list prefixes, and preserves indentation on code/indented lines."
+  [s ra rb syntax]
+  (let [{:keys [line col]} (offset->line-col s ra)
+        lines  (split-lines s)
+        cur-ln (nth lines line "")
+        before (subs cur-ln 0 (min col (count cur-ln)))
+        after  (subs cur-ln (min col (count cur-ln)))
+        ind    (leading-indent before)
+        tr-b   (subs before (count ind))
+        org?   (= syntax :org)
+        in-src? (and org? (= :src (:role (nth (classify-org-lines lines) line))))]
+    (cond
+      ;; Empty checkbox/bullet prefix -> clear the prefix cleanly!
+      (and org? (not in-src?) (empty? (str/trim after))
+           (or (= tr-b "- [ ] ") (= tr-b "- [ ]") (= tr-b "- ") (= tr-b "-")))
+      (let [ls (line-col->offset s line 0)]
+        (replace-range s ls rb ""))
+
+      ;; Non-empty checkbox item at end -> continue with `- [ ] `
+      (and org? (not in-src?)
+           (or (str/starts-with? tr-b "- [ ] ")
+               (str/starts-with? tr-b "- [X] ")
+               (str/starts-with? tr-b "- [x] ")))
+      (replace-range s ra rb (str "\n" ind "- [ ] "))
+
+      ;; Non-empty bullet item -> continue with `- `
+      (and org? (not in-src?) (str/starts-with? tr-b "- "))
+      (replace-range s ra rb (str "\n" ind "- "))
+
+      ;; Default: newline + preserve leading indentation
+      :else
+      (replace-range s ra rb (str "\n" ind)))))
 
 ;; ── Full GPUI Keyboard Editing Engine ───────────────────────────────────────
 
@@ -660,8 +904,8 @@
 (defn apply-edit
   "Apply a portable key event `ev` (`:key :ch :ctrl? :shift? :alt?`) to `text` + `sel`.
    Optionally uses `doc-layout` (GPUI `last_layout`) and `vis-rows` for visual-line
-   Up/Down/PageUp/PageDown and smart Home/End.
-   Returns `{:text s' :sel sel' :cursor head' :changed? bool}`."
+   Up/Down/PageUp/PageDown, Org-modern smart Enter, auto-close pairs, and multi-line indent.
+   Returns `{:text s' :sel sel' :cursor head' :changed? bool :tx-kind kw}`."
   ([text sel-or-int ev multiline?]
    (apply-edit text sel-or-int ev multiline? nil 14))
   ([text sel-or-int ev multiline? doc-layout vis-rows]
@@ -676,51 +920,89 @@
          ctl?   (boolean (:ctrl? ev))
          shf?   (boolean (:shift? ev))
          alt?   (boolean (:alt? ev))
+         syntax (when doc-layout (:syntax doc-layout))
          res
          (cond
-           ;; ── Printable character insertion ────────────────────────────────
+           ;; ── Printable character insertion (with auto-closing pairs) ────
            (and (= k :char) (string? ch) (not ctl?) (not alt?))
-           (replace-range s ra rb ch)
+           (let [closing (get open->close ch)
+                 next-ch (when (< rb n) (subs s rb (inc rb)))]
+             (cond
+               ;; Wrap active selection in matching delimiters when typing `(`, `[`, `{`, `"`
+               (and has-s? closing)
+               (let [inner (subs s ra rb)
+                     nt    (str (subs s 0 ra) ch inner closing (subs s rb n))]
+                 {:text nt
+                  :sel {:anchor (inc ra) :head (inc rb) :goal-x nil :selecting? false}
+                  :changed? true :tx-kind :edit})
 
-           ;; ── Enter (preserves leading indentation on indented/code lines) ─
+               ;; Skip over matching closing delimiter when already immediately ahead
+               (and (not has-s?) (contains? #{")" "]" "}" "\""} ch) (= next-ch ch))
+               {:text s :sel (collapse-sel (inc head)) :changed? false}
+
+               ;; Auto-close `(`, `[`, `{` when next char is EOF, space, newline, or closing bracket
+               (and (not has-s?) (contains? #{"(" "[" "{"} ch)
+                    (or (nil? next-ch) (contains? #{" " "\n" ")" "]" "}"} next-ch)))
+               (let [nt (str (subs s 0 ra) ch closing (subs s rb n))]
+                 {:text nt :sel (collapse-sel (inc ra)) :changed? true :tx-kind :edit})
+
+               :else
+               (assoc (replace-range s ra rb ch)
+                      :tx-kind (if (or (= ch " ") (= ch "\t")) :space :type))))
+
+           ;; ── Enter (Org-modern smart list continuation + indent preserve) ─
            (and (= k :enter) multiline?)
-           (let [{:keys [line col]} (offset->line-col s ra)
-                 cur-ln (nth (split-lines s) line "")
-                 ind    (leading-indent (subs cur-ln 0 (min col (count cur-ln))))]
-             (replace-range s ra rb (str "\n" ind)))
+           (assoc (smart-org-enter s ra rb syntax) :tx-kind :edit)
 
-           ;; ── Tab / Shift-Tab ────────────────────────────────────────────
+           ;; ── Tab / Shift-Tab (Multi-line Indent & Outdent) ──────────────
            (and (= k :tab) multiline?)
-           (replace-range s ra rb "  ")
+           (if has-s?
+             (assoc (indent-lines s sel 1) :tx-kind :edit)
+             (assoc (replace-range s ra rb "  ") :tx-kind :edit))
 
-           ;; ── Backspace / Ctrl-Backspace / Ctrl-W ────────────────────────
+           (and (= k :shift-tab) multiline?)
+           (assoc (indent-lines s sel -1) :tx-kind :edit)
+
+           ;; ── Backspace / Ctrl-Backspace / Ctrl-W (with pair backspace) ──
            (or (= k :backspace) (and ctl? (= k :char) (= ch "w")))
            (cond
-             has-s? (replace-range s ra rb "")
+             has-s? (assoc (replace-range s ra rb "") :tx-kind :delete)
              (or ctl? alt? (and ctl? (= ch "w")))
              (let [st (prev-word-offset s head)]
-               (replace-range s st head ""))
+               (assoc (replace-range s st head "") :tx-kind :delete))
+             ;; Pair-backspace: `(|)` -> delete both `(` and `)`
+             (and (pos? head) (< head n)
+                  (= (get open->close (subs s (dec head) head))
+                     (subs s head (inc head))))
+             (assoc (replace-range s (dec head) (inc head) "") :tx-kind :delete)
              (pos? head)
-             (replace-range s (dec head) head "")
+             (assoc (replace-range s (dec head) head "") :tx-kind :delete)
              :else {:text s :sel sel :changed? false})
 
            ;; ── Delete / Ctrl-Delete ───────────────────────────────────────
            (= k :delete)
            (cond
-             has-s? (replace-range s ra rb "")
+             has-s? (assoc (replace-range s ra rb "") :tx-kind :delete)
              (or ctl? alt?)
              (let [en (next-word-offset s head)]
-               (replace-range s head en ""))
+               (assoc (replace-range s head en "") :tx-kind :delete))
              (< head n)
-             (replace-range s head (inc head) "")
+             (assoc (replace-range s head (inc head) "") :tx-kind :delete)
              :else {:text s :sel sel :changed? false})
 
-           ;; ── Clipboard & Selection Shortcuts ────────────────────────────
-           ;; Ctrl-A: Select All
+           ;; ── GPUI / Zed Shortcuts (Ctrl-A/C/X/V/D/L/Shift-K/Slash) ─────
            (and ctl? (= k :char) (= ch "a"))
            {:text s :sel {:anchor 0 :head n :goal-x nil :selecting? false} :changed? false}
 
-           ;; Ctrl-C: Copy selection (or current line if no selection)
+           (and ctl? (= k :char) (= ch "l") multiline?)
+           (select-current-line s sel)
+
+           (and ctl? shf? (= k :char) (= ch "k") multiline?)
+           (assoc (delete-current-line s sel) :tx-kind :delete)
+
+           (and ctl? (= k :char) (= ch "/") multiline?)
+           (assoc (toggle-comment-lines s sel syntax) :tx-kind :edit)
+
            (and ctl? (= k :char) (= ch "c"))
            (do (if has-s?
                  (clipboard-copy! (subs s ra rb))
@@ -728,35 +1010,32 @@
                    (clipboard-copy! (subs s ls le))))
                {:text s :sel sel :changed? false})
 
-           ;; Ctrl-X: Cut selection (or current line)
            (and ctl? (= k :char) (= ch "x"))
            (if has-s?
              (do (clipboard-copy! (subs s ra rb))
-                 (replace-range s ra rb ""))
+                 (assoc (replace-range s ra rb "") :tx-kind :delete))
              (let [[ls le] (line-range-at s head)]
                (clipboard-copy! (subs s ls le))
-               (replace-range s ls le "")))
+               (assoc (replace-range s ls le "") :tx-kind :delete)))
 
-           ;; Ctrl-V: Paste clipboard
            (and ctl? (= k :char) (= ch "v"))
            (let [clip (clipboard-paste)]
              (if (empty? clip)
                {:text s :sel sel :changed? false}
                (let [ins (if multiline? clip (str/replace clip "\n" " "))]
-                 (replace-range s ra rb ins))))
+                 (assoc (replace-range s ra rb ins) :tx-kind :paste))))
 
-           ;; Ctrl-D: Duplicate selection or current line
            (and ctl? (= k :char) (= ch "d"))
            (if has-s?
              (let [seg (subs s ra rb)]
-               (replace-range s rb rb seg))
+               (assoc (replace-range s rb rb seg) :tx-kind :edit))
              (let [{:keys [line col]} (offset->line-col s head)
                    lns (split-lines s)
                    cur (nth lns line "")
                    nlns (vec (concat (subvec lns 0 (inc line)) [cur] (subvec lns (inc line))))
                    nt   (str/join "\n" nlns)
                    np   (line-col->offset nt (inc line) col)]
-               {:text nt :sel (collapse-sel np) :changed? true}))
+               {:text nt :sel (collapse-sel np) :changed? true :tx-kind :edit}))
 
            ;; ── Horizontal Motion (Left / Right + Ctrl/Alt word + Shift sel)
            (= k :left)
@@ -775,10 +1054,10 @@
 
            ;; ── Alt-Up / Alt-Down: Move Current Line ───────────────────────
            (and alt? multiline? (= k :up))
-           (move-line-vertically s sel -1)
+           (assoc (move-line-vertically s sel -1) :tx-kind :edit)
 
            (and alt? multiline? (= k :down))
-           (move-line-vertically s sel 1)
+           (assoc (move-line-vertically s sel 1) :tx-kind :edit)
 
            ;; ── Vertical Motion (Visual-Row Up / Down + PageUp / PageDown) ─
            (and (= k :up) multiline?)

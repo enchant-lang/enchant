@@ -11,7 +11,8 @@
 ;;   - `history-bar`     time-travel undo/redo controls (`ec.surface.motif` trail)
 (ns ec.ui.motifs
   (:require [clojure.string :as str]
-            [ec.ui.parts :as p]))
+            [ec.ui.keymap   :as km]
+            [ec.ui.parts    :as p]))
 
 ;; ── Declared Keyboard Shortcuts (loom.motif/keyed) ──────────────────────────
 
@@ -71,7 +72,11 @@
           (into [:div {:look [:stack {:gap :hair}]}]
                 (mapv (fn [idx]
                         (let [c    (nth filtered idx)
-                              sel? (= idx cur)]
+                              sel? (= idx cur)
+                              term (:term c)
+                              kht  (or (:keys c)
+                                       (km/hint-for term)
+                                       (when (vector? term) (km/hint-for (first term))))]
                           [:button {:key (keyword (str "cmd-" (name (:key c))))
                                     :data-part "command"
                                     :border :none
@@ -79,11 +84,12 @@
                                     :data-ec-paint (if sel? "neutral-soft" "neutral-plain")
                                     :on-click (if (:on-run opts)
                                                 ((:on-run opts) c)
-                                                (:term c))
+                                                term)
                                     :look [:row :between :align-center :clickable
                                            {:gap :related :pad [:tight :related] :radius :control :inline false}]}
                            (str (:label c)
-                                (when (:hint c) (str "  ·  " (:hint c))))]))
+                                (when (:hint c) (str "  ·  " (:hint c)))
+                                (when (and kht (not= kht (:hint c))) (str "   [" kht "]")))]))
                       (range (min 8 n)))))])))
 
 ;; ── Split / Peek Motif (loom.motif.browse/peek) ─────────────────────────────
