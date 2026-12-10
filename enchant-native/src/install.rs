@@ -487,7 +487,18 @@ fn install_self(cfg: &InstallArgs) -> Result<(), String> {
 
     let installed_man: Option<PathBuf> = if !cfg.no_man && name == "ec" && cfg.out_path.is_none() {
         if let Some(man_path) = resolve_man_path(&dest_dir, cfg.prefix.as_deref()) {
-            let page = cli::render_man_page("ec");
+            let page = if !cfg.no_build {
+                Command::new(&dest_bin)
+                    .args(["man", "--roff"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                    .filter(|s| s.starts_with(".TH "))
+                    .unwrap_or_else(|| cli::render_man_page("ec"))
+            } else {
+                cli::render_man_page("ec")
+            };
             write_atomic(&man_path, page.as_bytes(), false)?;
             Some(man_path)
         } else {
