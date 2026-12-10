@@ -7721,14 +7721,14 @@ mod linux_dir_fast {
         stx_mask: u32,
         stx_blksize: u32,
         stx_attributes: u64,
-        stx_nlink: u32,
+        pub(super) stx_nlink: u32,
         pub(super) stx_uid: u32,
         pub(super) stx_gid: u32,
         pub(super) stx_mode: u16,
         __spare0: [u16; 1],
         stx_ino: u64,
         pub(super) stx_size: u64,
-        stx_blocks: u64,
+        pub(super) stx_blocks: u64,
         stx_attributes_mask: u64,
         stx_atime: StatxTimestamp,
         stx_btime: StatxTimestamp,
@@ -7930,6 +7930,8 @@ mod linux_dir_fast {
             ctime: stx.stx_ctime.tv_sec,
             uid: stx.stx_uid as i64,
             gid: stx.stx_gid as i64,
+            nlink: stx.stx_nlink as i64,
+            blocks: stx.stx_blocks as i64,
             link_target,
             broken_link,
             link_is_dir,
@@ -8460,7 +8462,7 @@ mod byte_buf_tests {
         assert!(fast_ls_names(&tmp.join("alpha.txt").to_string_lossy()).is_err());
 
         // 2. fs_ls_stat with all=true, include_dots=true, read_links=true, check_links=true
-        let res = fs_ls_stat(&dir_str, false, true, true, true, true);
+        let res = fs_ls_stat(&dir_str, false, true, true, true, true, false);
         let top = as_vec_slice(&res);
         assert_eq!(top[0], Value::keyword("ok"));
         let items = as_vec_slice(&top[1]);
@@ -8496,7 +8498,7 @@ mod byte_buf_tests {
         }
 
         // 3. follow=true dereferences link_file -> regular (size 11) and link_dir -> directory, skips broken link
-        let follow_res = fs_ls_stat(&dir_str, true, false, false, false, false);
+        let follow_res = fs_ls_stat(&dir_str, true, false, false, false, false, false);
         let f_items = as_vec_slice(&as_vec_slice(&follow_res)[1]);
         let f_map: std::collections::HashMap<String, &Value> = f_items
             .iter()
@@ -8521,7 +8523,7 @@ mod byte_buf_tests {
             fs::write(tmp.join(nm), vec![b'x'; i % 17]).unwrap();
         }
         let dir_str = tmp.to_string_lossy().to_string();
-        let res = fs_ls_stat(&dir_str, false, false, false, false, false);
+        let res = fs_ls_stat(&dir_str, false, false, false, false, false, false);
         let top = as_vec_slice(&res);
         assert_eq!(top[0], Value::keyword("ok"));
         let items = as_vec_slice(&top[1]);
