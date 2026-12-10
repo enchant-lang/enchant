@@ -458,7 +458,10 @@ pub fn cmd_index(args: &[String], repo_root: &Path) -> Result<(), String> {
     let mut paths = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        if (args[i] == "--out" || args[i] == "-o") && i + 1 < args.len() {
+        if args[i] == "--out" || args[i] == "-o" {
+            if i + 1 >= args.len() {
+                return Err(format!("usage: ec index: {} requires a value", args[i]));
+            }
             out_path = PathBuf::from(&args[i + 1]);
             i += 2;
         } else if args[i] == "--json" {
@@ -546,7 +549,7 @@ pub fn cmd_radar(args: &[String], repo_root: &Path) -> Result<(), String> {
     }
     if pos.is_empty() {
         return Err(
-            "usage: enchant-native radar [--threshold 0.72] [--index <code.ecidx>] [--json] <target-file> [corpus-paths...]"
+            "usage: ec radar [--threshold 0.72] [--index <code.ecidx>] [--json] <target-file> [corpus-paths...]"
                 .into(),
         );
     }
@@ -812,7 +815,7 @@ pub fn cmd_drift(args: &[String], repo_root: &Path) -> Result<(), String> {
 
     let (old_label, old_bytes, new_label, new_bytes) = if let Some(rev) = git_rev {
         if pos.is_empty() {
-            return Err("usage: enchant-native drift [--json] --git <rev> <file>".into());
+            return Err("usage: ec drift [--json] --git <rev> <file>".into());
         }
         let fpath = &pos[0];
         let spec = format!("{}:{}", rev, fpath);
@@ -842,7 +845,7 @@ pub fn cmd_drift(args: &[String], repo_root: &Path) -> Result<(), String> {
     } else {
         if pos.len() < 2 {
             return Err(
-                "usage: enchant-native drift [--json] <old-file> <new-file> | --git <rev> <file>"
+                "usage: ec drift [--json] <old-file> <new-file> | --git <rev> <file>"
                     .into(),
             );
         }
@@ -997,6 +1000,4 @@ pub fn cmd_drift(args: &[String], repo_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn json_esc(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
+use crate::cli::json_escape as json_esc;

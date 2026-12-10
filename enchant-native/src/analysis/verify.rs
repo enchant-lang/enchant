@@ -242,18 +242,7 @@ pub fn verify_source_bytes(file_label: &str, src: &[u8]) -> Result<FileVerifyRep
     })
 }
 
-fn json_esc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c => out.push(c),
-        }
-    }
-    out
-}
+use crate::cli::json_escape as json_esc;
 
 pub fn json_verify_file(path: &Path) -> String {
     match load_source_bytes(path).and_then(|src| verify_source_bytes(&path.display().to_string(), &src)) {
