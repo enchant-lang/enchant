@@ -1288,7 +1288,9 @@ impl<'a> BcCompiler<'a> {
 
 fn op_reads_reg(op: &Op, reg: u16) -> bool {
     match *op {
-        Op::Move(_, s) | Op::MoveConsume(_, s) | Op::IsNil(_, s) | Op::IsSome(_, s) | Op::Not(_, s)
+        Op::Move(_, s) | Op::MoveConsume(_, s) | Op::IsNil(_, s) | Op::IsSome(_, s)
+        | Op::IsKeyword(_, s) | Op::IsEmpty(_, s) | Op::IsPos(_, s) | Op::ToBool(_, s)
+        | Op::Seq(_, s) | Op::NotEmpty(_, s) | Op::Not(_, s)
         | Op::Count(_, s) | Op::First(_, s) | Op::Second(_, s)
         | Op::ToVec(_, s) | Op::Deref(_, s) | Op::Return(s)
         | Op::JumpIfFalse(s, _) | Op::JumpIfTrue(s, _)
@@ -1298,7 +1300,7 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         | Op::GetKw(_, s, _) | Op::Reduced(_, s)
         | Op::IsReduced(_, s) | Op::UnwrapReduced(_, s)
         | Op::Inc(_, s) | Op::Dec(_, s) => s == reg,
-        Op::Add(_, a, b) | Op::Sub(_, a, b) | Op::Mul(_, a, b) 
+        Op::Add(_, a, b) | Op::Sub(_, a, b) | Op::Mul(_, a, b)
         | Op::Max(_, a, b) | Op::Min(_, a, b)
         | Op::Lt(_, a, b) | Op::Le(_, a, b) | Op::Gt(_, a, b) | Op::Ge(_, a, b)
         | Op::Eq(_, a, b) | Op::Neq(_, a, b) | Op::Identical(_, a, b) | Op::MapGet(_, a, b)
@@ -1306,7 +1308,8 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         | Op::Dissoc(_, a, b) | Op::DissocMove(_, a, b)
         | Op::Subvec(_, a, b) | Op::StrIndexOf(_, a, b)
         | Op::StrStartsWith(_, a, b) | Op::StrSplit(_, a, b) | Op::StrSlice2(_, a, b)
-        | Op::GetKwDefault(_, a, _, b) | Op::Contains(_, a, b) => a == reg || b == reg,
+        | Op::GetKwDefault(_, a, _, b) | Op::Contains(_, a, b)
+        | Op::ResetAtom(_, a, b) => a == reg || b == reg,
         Op::Assoc(_, m, k, v) | Op::AssocMove(_, m, k, v)
         | Op::MapGetDefault(_, m, k, v) | Op::StrSlice3(_, m, k, v)
         | Op::SubvecEnd(_, m, k, v) => {
@@ -1320,7 +1323,6 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         Op::CallDynamic(f, _, base, n) => f == reg || (reg >= base && reg < base + n as u16),
         Op::MakeMap(_, base, pairs) => reg >= base && reg < base + (pairs as u16) * 2,
         Op::LoadConst(..) | Op::LoadVar(..) | Op::DerefConst(..) | Op::Jump(..) => false,
-        _ => true,
     }
 }
 
@@ -2889,4 +2891,46 @@ fn exec_bc_loop(
     // Restore stack watermark (keep allocated capacity for zero-alloc subsequent frames!)
     rt.vm_regs.truncate(entry_sp);
     result
+}
+
+#[cfg(test)]
+mod fbip_liveness_tests {
+    use super::*;
+
+    #[test]
+    fn op_reads_reg_allows_fbip_move_across_is_pos_and_is_empty() {
+        // Previously, Op::IsPos / Op::IsEmpty / Op::Seq / Op::IsKeyword / Op::NotEmpty /
+        // Op::ToBool / Op::ResetAtom fell into `_ => true` in op_reads_reg, preventing
+        // optimize_fbip_moves from promoting Move(tmp, acc) -> MoveConsume(tmp, acc).
+        let mut code = vec![
+            Op::Move(2, 1),          // copy acc (reg 1) into arg reg 2
+            Op::IsPos(3, 0),         // reads reg 0 only (NOT reg 1!)
+            Op::ConjMove(4, 2, 3),   // conj into moved reg 2
+            Op::MoveConsume(1, 4),   // overwrites acc (reg 1)
+            Op::Jump(-4),            // loop back-edge
+        ];
+        optimize_fbip_moves(&mut code);
+        assert!(
+            matches!(code[0], Op::MoveConsume(2, 1)),
+            "expected Move(2, 1) to promote to MoveConsume(2, 1), got {:?}",
+            code[0]
+        );
+    }
+
+    #[test]
+    fn fbip_preserves_shared_vector_immutability() {
+        // When reg 1 is read again by Op::IsEmpty(_, 1) after Move(2, 1), it must NOT promote.
+        let mut code = vec![
+            Op::Move(2, 1),
+            Op::IsEmpty(3, 1),       // reads reg 1!
+            Op::ConjMove(4, 2, 3),
+            Op::Return(4),
+        ];
+        optimize_fbip_moves(&mut code);
+        assert!(
+            matches!(code[0], Op::Move(2, 1)),
+            "expected Move(2, 1) to stay Move when reg 1 is read later, got {:?}",
+            code[0]
+        );
+    }
 }
