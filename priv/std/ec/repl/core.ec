@@ -633,3 +633,17 @@
          (if (fn? code-or-thunk)
            (code-or-thunk)
            (ec.eval/eval-captured (or (:ns opts) (ec.env/current-ns)) (str code-or-thunk))))))))
+
+
+(defn install!
+  "Freeze an Enchant file or project directory into a standalone native binary via ec install."
+  ([target] (install! target {}))
+  ([target opts]
+   (let [bin (or (:ec-bin opts) "ec")
+         parts (cond-> [bin "install" (str target)]
+                 (:verify opts) (conj "--verify")
+                 (:name opts)   (conj "--name" (str (:name opts)))
+                 (:dir opts)    (conj "--dir" (str (:dir opts)))
+                 (:json opts)   (conj "--json"))
+         cmd (ec.str/join " " parts)]
+     (ec.sys/shell cmd))))

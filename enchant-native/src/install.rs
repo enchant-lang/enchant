@@ -59,6 +59,7 @@ struct InstallArgs {
     compile_bytecode: bool,
     strip_bytecode_ast: bool,
     json: bool,
+    verify: bool,
 }
 
 fn parse_install_args(args: &[String], extra_paths: &[PathBuf], core_override: Option<&Path>, global_json: bool) -> Result<InstallArgs, String> {
@@ -82,6 +83,7 @@ fn parse_install_args(args: &[String], extra_paths: &[PathBuf], core_override: O
             "--no-build" => cfg.no_build = true,
             "--no-man" => cfg.no_man = true,
             "--json" => cfg.json = true,
+            "--verify" => cfg.verify = true,
             "--shake" => {
                 cfg.shake = true;
                 cfg.keep_macros = false;
@@ -604,6 +606,32 @@ fn install_app(cfg: &InstallArgs, target_str: &str) -> Result<(), String> {
     let env_search_dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
     if let Some(env_manifest) = crate::discover_env_bl(env_search_dir) {
         crate::apply_env_bl(&mut rt, &env_manifest);
+    }
+
+    if cfg.verify {
+        let rep = crate::analysis::verify::verify_source_bytes(&entry_path.display().to_string(), &src)?;
+        let errors: Vec<_> = rep.findings.iter().filter(|f| f.severity == "ERROR").collect();
+        if !errors.is_empty() {
+            let msgs: Vec<String> = errors
+                .iter()
+                .map(|f| format!("[{}] ({}) {}", f.rule, f.fn_name, f.message))
+                .collect();
+            return Err(format!(
+                "install --verify failed ({} error(s)):\n  {}",
+                errors.len(),
+                msgs.join("\n  ")
+            ));
+        }
+        if !cfg.json {
+            eprintln!(
+                "verified: {} (defs={}, pure={}, unbox={}, warnings={})",
+                entry_path.display(),
+                rep.defs,
+                rep.pure_defs,
+                rep.unbox_eligible,
+                rep.findings.len()
+            );
+        }
     }
 
     {

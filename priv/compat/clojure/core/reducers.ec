@@ -120,3 +120,11 @@
   "Equivalent to (fold cat append! coll)."
   [coll]
   (fold cat append! coll))
+
+
+(defn fold-avx2
+  "Execute a fused affine/clamp pipeline (symbolic AST or stage vector) over a native
+   f32 TypedBuf handle via Enchant's 8-core L1-tiled AVX2 auto-dispatcher (`ec.simd`)."
+  [buf-id pipeline]
+  (require '[ec.simd :as _ec_simd])
+  (_ec_simd/auto-dispatch-sum buf-id pipeline))
