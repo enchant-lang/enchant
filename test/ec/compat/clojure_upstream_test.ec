@@ -16,10 +16,16 @@
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/clojure_walk.clj"
     :ns "clojure.test-clojure.clojure-walk"
-    :xfail #{"t-transform-keys" "walk"}}
+    :xfail #{"walk"}}
+   {:path "test/fixtures/clojure-compat/clojure/clojure_zip.clj"
+    :ns "clojure.test-clojure.clojure-zip"
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/control.clj"
     :ns "clojure.test-clojure.control"
     :xfail #{"test-do" "test-cond" "test-condp" "test-while" "test-case"}}
+   {:path "test/fixtures/clojure-compat/clojure/data.clj"
+    :ns "clojure.test-clojure.data"
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/data_structures.clj"
     :ns "clojure.test-clojure.data-structures"
     :xfail #{"test-equality" "test-count" "test-conj" "test-contains?" "test-req!" "test-map-entry?" "test-hash-set" "test-set" "test-queues" "test-duplicates" "test-assoc-some" "test-merge-deep" "test-merge-deep-with" "test-merge" "ordered-collection-equality-test" "set-equality-test" "map-equality-test" "ireduce-reduced" "test-seq-iter-match" "record-hashing" "singleton-map-in-destructure-context" "trailing-map-destructuring" "keys-bang" "syms-bang" "strs-bang" "missing-directive" "select-directive" "select-or" "all-directive" "excess" "req!-directive" "selector-test"}}
@@ -40,7 +46,7 @@
     :xfail #{"multiple-keys-in-destructuring" "empty-list-with-:as-destructuring" "keywords-in-destructuring" "namespaced-keywords-in-destructuring" "namespaced-keys-in-destructuring" "namespaced-syms-in-destructuring" "namespaced-keys-syntax" "namespaced-syms-syntax" "binding-types-not-allowed" "keywords-not-allowed-in-let-bindings" "namespaced-syms-only-allowed-in-map-destructuring" "or-doesnt-create-bindings" "amp-not-allowed-as-let-or-loop*-binding-name" "resolve-keyword-ns-alias-in-destructuring" "quote-with-multiple-args"}}
    {:path "test/fixtures/clojure-compat/clojure/string.clj"
     :ns "clojure.test-clojure.string"
-    :xfail #{"t-subs" "t-split" "t-replace" "t-replace-first" "t-join" "nil-handling" "char-sequence-handling" "t-escape" "t-index-of" "t-last-index-of" "t-starts-with?" "t-ends-with?" "t-includes?"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/transients.clj"
     :ns "clojure.test-clojure.transients"
     :xfail #{"dissocing" "empty-transient" "persistent-assoc-on-collision" "transient-mod-after-persistent" "transient-mod-ok-across-threads"}}
@@ -53,6 +59,9 @@
    {:path "test/fixtures/clojure-compat/clojure/delays.clj"
     :ns "clojure.test-clojure.delays"
     :xfail #{"calls-once" "calls-once-in-parallel" "saves-exceptions" "saves-exceptions-in-parallel" "delays-are-suppliers"}}
+   {:path "test/fixtures/clojure-compat/clojure/edn.clj"
+    :ns "clojure.test-clojure.edn"
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/errors.clj"
     :ns "clojure.test-clojure.errors"
     :xfail #{"arity-exception" "compile-error-examples" "assert-arg-messages" "extract-ex-data" "Throwable->map-test" "ex-info-allows-nil-data" "ex-info-arities-construct-equivalent-exceptions"}}
@@ -65,6 +74,9 @@
    {:path "test/fixtures/clojure-compat/clojure/math.clj"
     :ns "clojure.test-clojure.math"
     :xfail #{}}
+   {:path "test/fixtures/clojure-compat/clojure/metadata.clj"
+    :ns "clojure.test-clojure.metadata"
+    :xfail #{"interaction-of-def-with-metadata"}}
    {:path "test/fixtures/clojure-compat/clojure/numbers.clj"
     :ns "clojure.test-clojure.numbers"
     :xfail #{"test-nan-comparison" "test-add" "test-mod" "unchecked-negate-overflow" "unchecked-inc-overflow" "test-bit-flip" "clj-868" "BigInteger-conversions" "comparisons" "test-multiply-longs-at-edge" "test-unsigned-bit-shift-right" "test-multiply" "test-bit-shift-left" "test-bit-shift-right" "test-bit-test" "test-ratios" "unchecked-multiply-overflow" "unchecked-cast-num-prim" "unchecked-dec-overflow" "unchecked-cast-char" "test-subtract" "test-min-max" "test-expected-casts" "test-rem" "unchecked-add-overflow" "Coerced-BigDecimal" "test-abs" "test-prim-with-matching-hint" "test-nan-as-operand" "test-quot" "unchecked-subtract-overflow" "test-arbitrary-precision-subtract" "test-bit-clear" "test-array-types" "test-bit-set" "unchecked-cast-num-obj" "warn-on-boxed" "equality-tests"}}
@@ -74,6 +86,13 @@
    {:path "test/fixtures/clojure-compat/clojure/printer.clj"
     :ns "clojure.test-clojure.printer"
     :xfail #{"print-length-empty-seq" "print-length-seq" "print-length-empty-vec" "print-length-vec" "print-level-seq" "print-level-length-coll" "print-dup-expected" "print-dup-readable" "print-var" "print-meta" "print-throwable" "print-ns-maps" "print-symbol-values"}}
+   {:path "test/fixtures/clojure-compat/clojure/reader.cljc"
+    :ns "clojure.test-clojure.reader"
+    :xfail #{"Symbols" "Strings" "Numbers" "t-Characters" "t-Keywords" "reading-keywords" "t-line-column-numbers" "set-line-number" "t-Anonymous-function-literal" "division" "Instants" "UUID" "unknown-tag" "preserve-read-cond-test" "reader-conditionals" "eof-option" "namespaced-maps" "namespaced-map-errors" "invalid-symbol-value" "test-read+string" "t-Explicit-line-column-numbers" "unicode-in-tagged"}}
+   {:path "test/fixtures/clojure-compat/clojure/reducers.clj"
+    :ns "clojure.test-clojure.reducers"
+    :xfail #{}
+    :skip #{"test-closed-over-clearing"}}
    {:path "test/fixtures/clojure-compat/clojure/tap.clj"
     :ns "clojure.test-clojure.tap"
     :xfail #{}}
@@ -95,7 +114,7 @@
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 179)
+  (assert (>= (:passed summary) 224)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok

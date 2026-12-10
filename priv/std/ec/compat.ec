@@ -770,7 +770,100 @@
 (defn decode [s] (try [:ok (ec.json/decode s)] (catch e [:error (ex-message e)])))
 
 (ns clojure.edn)
-(defn read-string [s] (ec.edn/read-string s))
+(defn- resolve-tagged [val readers default-fn]
+  (cond
+    (tagged-literal? val)
+    (let [tag (:tag val)
+          form (resolve-tagged (:form val) readers default-fn)
+          rf (or (get readers tag)
+                 (get default-data-readers tag))]
+      (cond
+        rf (rf form)
+        default-fn (default-fn tag form)
+        :else (throw (ex-info (str "No reader function for tag " tag) {:tag tag :form form}))))
+    (vector? val)
+    (let [m (meta val)
+          res (mapv #(resolve-tagged % readers default-fn) val)]
+      (if m (with-meta res m) res))
+    (list? val)
+    (let [m (meta val)
+          res (apply list (map #(resolve-tagged % readers default-fn) val))]
+      (if m (with-meta res m) res))
+    (set? val)
+    (let [m (meta val)
+          res (into (empty val) (map #(resolve-tagged % readers default-fn) val))]
+      (if m (with-meta res m) res))
+    (map? val)
+    (let [m (meta val)
+          res (reduce (fn [acc [k v]]
+                        (assoc acc
+                               (resolve-tagged k readers default-fn)
+                               (resolve-tagged v readers default-fn)))
+                      (empty val)
+                      val)]
+      (if m (with-meta res m) res))
+    :else val))
+
+(defn read-string
+  ([s] (read-string {} s))
+  ([opts s]
+   (let [eof (get opts :eof nil)
+         readers (get opts :readers)
+         default-fn (get opts :default)]
+     (if (or (nil? s) (= "" (ec.str/trim (str s))))
+       eof
+       (let [prev-readers *data-readers*
+             prev-default *default-data-reader-fn*]
+         (try
+           (when (map? readers)
+             (set! ec.core/*data-readers* (merge prev-readers readers)))
+           (when default-fn
+             (set! ec.core/*default-data-reader-fn* default-fn))
+           (let [raw (ec.edn/read-string (str s))]
+             (if (or (map? readers) default-fn)
+               (resolve-tagged raw (or readers {}) default-fn)
+               raw))
+           (finally
+             (set! ec.core/*data-readers* prev-readers)
+             (set! ec.core/*default-data-reader-fn* prev-default))))))))
+
+(defn read
+  ([stream] (read {} stream))
+  ([opts stream] (read-string opts (if (string? stream) stream (str stream)))))
+
+(defn- quote-edn-str [s]
+  (str "\""
+       (-> s
+           (ec.str/replace "\\" "\\\\")
+           (ec.str/replace "\"" "\\\"")
+           (ec.str/replace "\n" "\\n")
+           (ec.str/replace "\r" "\\r")
+           (ec.str/replace "\t" "\\t"))
+       "\""))
+
+(defn- write-edn-val [v depth]
+  (when (> depth 256)
+    (throw (ex-info "EDN data exceeds maximum nesting depth (256)" {:depth depth})))
+  (let [sub (fn [x] (write-edn-val x (inc depth)))
+        join-with (fn [sep xs]
+                    (loop [s (seq xs) out []]
+                      (if s
+                        (recur (next s) (if (empty? out) (conj out (first s)) (conj (conj out sep) (first s))))
+                        (apply str out))))]
+    (cond
+      (nil? v) "nil"
+      (true? v) "true"
+      (false? v) "false"
+      (string? v) (quote-edn-str v)
+      (or (number? v) (keyword? v) (symbol? v)) (pr-str v)
+      (inst? v) (pr-str v)
+      (uuid? v) (pr-str v)
+      (tagged-literal? v) (str "#" (:tag v) " " (sub (:form v)))
+      (vector? v) (str "[" (join-with " " (mapv sub v)) "]")
+      (list? v) (str "(" (join-with " " (mapv sub v)) ")")
+      (set? v) (str "#{" (join-with " " (sort (mapv sub v))) "}")
+      (map? v) (str "{" (join-with ", " (sort (mapv (fn [[k val]] (str (sub k) " " (sub val))) v))) "}")
+      :else (pr-str v))))
 
 (ns Path)
 (defn join
@@ -3030,7 +3123,7 @@
 
 (ns clojure.edn)
 (defn read-string-all [s] (ec.edn/read-string-all s))
-(defn write-string [v] (pr-str v))
+(defn write-string [v] (write-edn-val v 0))
 
 (ns core)
 (defn sorted-map-of [entries] (into {} entries))
@@ -5782,8 +5875,28 @@
   ([] (ex-info "" {}))
   ([msg] (ex-info (str msg) {})))
 
+(defn RuntimeException.
+  ([] (ex-info "" {}))
+  ([msg] (ex-info (str msg) {})))
+
+(defn IndexOutOfBoundsException.
+  ([] (ex-info "IndexOutOfBoundsException" {}))
+  ([msg] (ex-info (str msg) {})))
+
 (defn Integer. [x]
   (if (string? x) (parse-long x) (int x)))
+
+(defn StringBuilder.
+  ([] "")
+  ([x] (str x)))
+
+(defn StringBuffer.
+  ([] "")
+  ([x] (str x)))
+
+(defn HashSet.
+  ([] #{})
+  ([coll] (set coll)))
 
 (ns Integer)
 (def TYPE :int)
@@ -5800,5 +5913,6 @@
 
 (ns Math)
 (defn abs [x] (if (< x 0) (- x) x))
+(defn sqrt [x] (ec.math/sqrt (double x)))
 
 (ns ec.core)

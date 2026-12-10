@@ -1,6 +1,13 @@
 (ns ec.compat.harness-test
   (:require [clojure.test :refer [deftest is are testing run-ns-report]]
             [clojure.instant :as instant]
+            [clojure.zip :as zip]
+            [clojure.data :as data]
+            [clojure.edn :as edn]
+            [clojure.pprint :as pprint]
+            [clojure.stacktrace :as stacktrace]
+            [clojure.inspector :as inspector]
+            [clojure.core.reducers :as r]
             [cljs.test :as cljs-t]
             [clojure.core-test.portability :as p]
             [sci.core :as sci]))
@@ -260,11 +267,66 @@
     (tap> :ignored)
     (is (= [:hello 42] @seen))))
 
+(deftest pure-enchant-clojure-zip
+  (let [z (zip/vector-zip [[1 2] [3 [4 5]] 6])]
+    (is (zip/branch? z))
+    (is (= [1 2] (zip/node (zip/down z))))
+    (is (= 1 (zip/node (-> z zip/down zip/down))))
+    (is (= 2 (zip/node (-> z zip/down zip/down zip/right))))
+    (is (= [1] (vec (zip/lefts (-> z zip/down zip/down zip/right)))))
+    (is (= [[1 99 2] [3 [4 5]] 6]
+           (-> z zip/down zip/down (zip/insert-right 99) zip/root)))
+    (is (= [[10 2] [3 [4 5]] 6]
+           (-> z zip/down zip/down (zip/edit * 10) zip/root)))
+    (is (= [[0 1 2 3] [3 [4 5]] 6]
+           (-> z zip/down (zip/insert-child 0) (zip/append-child 3) zip/root)))
+    (is (= [[2] [3 [4 5]] 6]
+           (-> z zip/down zip/down zip/remove zip/root)))
+    ;; Depth-first walk collecting leaves
+    (let [leaves (loop [loc z acc []]
+                   (if (zip/end? loc)
+                     acc
+                     (recur (zip/next loc)
+                            (if (zip/branch? loc) acc (conj acc (zip/node loc))))))]
+      (is (= [1 2 3 4 5 6] leaves)))))
+
+(deftest pure-enchant-data-and-reducers
+  ;; clojure.data/diff
+  (is (= [{:a 1} {:a 2 :c 3} {:b 4}]
+         (data/diff {:a 1 :b 4} {:a 2 :b 4 :c 3})))
+  (is (= [#{1} #{3} #{2}] (data/diff #{1 2} #{2 3})))
+  (is (= [nil [nil 2] [1]] (data/diff [1] [1 2])))
+  ;; clojure.core.reducers
+  (is (= [2 4 6] (into [] (r/filter even? (r/map inc (range 6))))))
+  (is (= [1 2 3 4 5] (into [] (r/flatten [1 [2 [3 4]] 5]))))
+  (is (= [10 20 30] (r/foldcat (r/map #(* % 10) [1 2 3]))))
+  (is (= 15 (r/fold + (r/map inc [0 1 2 3 4]))))
+  (is (= 6 (r/reduce + (r/take 3 [1 2 3 4 5])))))
+
+(deftest pure-enchant-edn-pprint-stacktrace-inspector
+  ;; clojure.edn with :readers, :default, :eof
+  (is (= :my-eof (edn/read-string {:eof :my-eof} "   ")))
+  (is (= {:x 42} (edn/read-string {:readers {'double #(* 2 %)}} "{:x #double 21}")))
+  (is (= ['custom/tag [1 2]]
+         (edn/read-string {:default (fn [t f] [t f])} "#custom/tag [1 2]")))
+  (is (= "{:a 1, :b [2 3]}" (edn/write-string {:b [2 3] :a 1})))
+  ;; clojure.pprint
+  (is (= "[1 2 3]" (pprint/write [1 2 3] :stream nil)))
+  (is (= "hello 42!" (pprint/cl-format nil "hello ~d!" 42)))
+  ;; clojure.stacktrace
+  (is (= {:message "root"}
+         (stacktrace/root-cause {:message "outer" :cause {:message "root"}})))
+  ;; clojure.inspector
+  (is (true? (inspector/atom? 42)))
+  (is (false? (inspector/atom? [1 2])))
+  (is (= 2 (inspector/get-child-count {:a 1 :b 2})))
+  (is (= 2 (:row-count (inspector/inspect-table [{:a 1} {:a 2}])))))
+
 (let [r (run-ns-report "ec.compat.harness-test")]
   (println (str "__EC_TEST_DETAIL__\t"
                 (count (:passed r)) " deftests, "
                 (:assertions r) " asserts"))
   (assert (= 0 (count (:failed r))))
-  (assert (= 11 (count (:passed r)))))
+  (assert (= 14 (count (:passed r)))))
 
 :ok

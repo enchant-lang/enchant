@@ -2135,7 +2135,32 @@ impl EvalRuntime {
                 "comment" | "declare" | "import" => return Ok(EvalFlow::Val(Value::nil())),
                 "set!" => {
                     if let Some(val_form) = args.last() {
-                        return self.eval_flow_tail(val_form, env, tail);
+                        let v = match self.eval_flow(val_form, env)? {
+                            EvalFlow::Val(v) => v,
+                            other => return Ok(other),
+                        };
+                        if args.len() == 2 {
+                            if let Some(sym) = args[0].as_symbol() {
+                                let name = atom_name(sym);
+                                let mut w = self.world.write().unwrap();
+                                if let Some((ns_part, short)) = name.split_once('/') {
+                                    w.globals.insert(sym, v.clone());
+                                    if matches!(ns_part, "core" | "ec.core" | "clojure.core" | "bl.core") {
+                                        w.globals.insert(intern_atom(short), v.clone());
+                                    }
+                                } else {
+                                    let qsym = intern_atom(&format!("{}/{}", self.current_ns, name));
+                                    if w.globals.contains_key(&qsym) {
+                                        w.globals.insert(qsym, v.clone());
+                                    } else {
+                                        w.globals.insert(sym, v.clone());
+                                    }
+                                }
+                                drop(w);
+                                self.world_ver.fetch_add(1, std::sync::atomic::Ordering::Release);
+                            }
+                        }
+                        return Ok(EvalFlow::Val(v));
                     }
                     return Ok(EvalFlow::Val(Value::nil()));
                 }

@@ -27,12 +27,12 @@ Exact repository URLs, branches, commit SHAs, and file counts are recorded in
 
 | Suite | Upstream source | Runner (`test/ec/compat/`) | Vendored | Wired & locked baseline |
 |---|---|---|---:|---|
-| **Clojure (full `test_clojure/`)** | `clojure/clojure` (`test/clojure/test_clojure/`) | `clojure_upstream_test.ec` | **88 files (entire tree)** | 27 files, **179 passing deftests** (`math.clj` 41/41, `for.clj` 17/17, `clojure_set.clj` 12/12, `parse.clj` 6/6, `tap.clj` 2/2, `volatiles.clj` 2/2 full-green; `transducers.clj` 18/19; 4,152 assertions); all 88 classified in `MANIFEST.edn` |
+| **Clojure (full `test_clojure/`)** | `clojure/clojure` (`test/clojure/test_clojure/`) | `clojure_upstream_test.ec` | **88 files (entire tree)** | 33 files, **224 passing deftests** (`math.clj` 41/41, `string.clj` 24/24, `for.clj` 17/17, `clojure_set.clj` 12/12, `reducers.clj` 8/8, `parse.clj` 6/6, `tap.clj` 2/2, `volatiles.clj` 2/2, `data.clj` 1/1 full-green; `transducers.clj` 18/19, `reader.cljc` 17/39, `metadata.clj` 5/6; 11,912 assertions); all 88 classified in `MANIFEST.edn` |
 | **ClojureScript** | `clojure/clojurescript` (`src/test/cljs/cljs/`) | `clojurescript_upstream_test.ec` | 9 `.cljs`/`.cljc` files | 6 files, **12 passing deftests** (413 assertions) |
 | **SCI** | `babashka/sci` (`test/sci/`) | `sci_upstream_test.ec` | 6 `.cljc` files | 4 files, **6 passing deftests** (124 assertions) |
 | **jank (`clojure-test-suite`)** | `jank-lang/clojure-test-suite` (`test/clojure/core_test/`) | `jank_cts_upstream_test.ec` | 93 `.cljc` files | 45 files, **22 full-green core files** + 23 tracked (949 assertions) |
 | **Jolt** | `jolt-lang/jolt` (`test/chez/corpus.edn` `:common` rows) | `jolt_corpus_test.ec` | 5,229 `:common` rows | 45 suites, **268 passing JVM-certified assertions** |
-| **Harness** | Enchant-native compat primitives | `harness_test.ec` | — | **11 passing deftests** (169 assertions) |
+| **Harness** | Enchant-native compat primitives | `harness_test.ec` | — | **14 passing deftests** (198 assertions) |
 
 ## Full JVM Clojure (`test_clojure/`) classification
 
@@ -87,6 +87,5 @@ Remove the test name from `:xfail` (or add the label to `:required` in `jolt_cor
 
 ## Highest-leverage next gaps to close
 
-- **Pure-Enchant Clojure stdlib namespaces**: `clojure.data`, `clojure.zip`, `clojure.edn`, `clojure.stacktrace`, `clojure.inspector`, `clojure.core.reducers`, `clojure.pprint`, `clojure.string` edge cases.
 - **Protocols, `deftype`/`defrecord`/`reify`, full multimethods, fiber-local `binding`/`with-redefs`, and `delay`/`force`**.
 - **Clojure 1.11 trailing kwargs & Clojure 1.13 destructuring** (`:keys!`, `:syms!`, `:strs!`, `:missing`, `:excess`, key-based `:or`, `selector`).
