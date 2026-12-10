@@ -2040,15 +2040,10 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::LoadVar(dst, ns_id, sym_id) => {
-                let saved_ns = rt.current_ns.clone();
-                let saved_id = rt.current_ns_id;
-                rt.current_ns_id = AtomId(ns_id);
-                rt.current_ns = atom_name(AtomId(ns_id));
+                let sym = AtomId(sym_id);
                 let val = rt
-                    .resolve_symbol_cached(AtomId(sym_id))
-                    .unwrap_or_else(|| Value::symbol(&atom_name(AtomId(sym_id))));
-                rt.current_ns = saved_ns;
-                rt.current_ns_id = saved_id;
+                    .resolve_symbol_in_ns_cached(AtomId(ns_id), sym)
+                    .unwrap_or_else(|| Value::sym_id(sym));
                 rt.vm_regs[bp + dst as usize] = val;
                 pc += 1;
             }
@@ -3076,5 +3071,29 @@ mod call_builtin_tests {
             .expect("eval from shaken bytecode");
         // 16877 & 511 = 493 = 7*64 + 45 => 7*100 + 45 + 5 = 750
         assert_eq!(res.as_int(), Some(750));
+    }
+
+    #[test]
+    fn load_var_resolves_across_namespaces_and_invalidates_on_redef() {
+        let mut rt = EvalRuntime::new(true);
+        let src = br#"
+            (ns vm.loadvar.a)
+            (def TABLE [10 20 30])
+            (defn fetch-idx [i] (nth TABLE i))
+
+            (ns vm.loadvar.b)
+            (def TABLE [99 88 77])
+            (defn sum-a [n]
+              (loop [i 0 acc 0]
+                (if (>= i n)
+                  acc
+                  (recur (inc i) (+ acc (vm.loadvar.a/fetch-idx (rem i 3)))))))
+        "#;
+        rt.eval_source(src).expect("eval source");
+        // Calling from ns `vm.loadvar.b` must read `vm.loadvar.a/TABLE`, not `b/TABLE`
+        assert_eq!(rt.eval_source(b"(vm.loadvar.b/sum-a 6)").unwrap().as_int(), Some(120));
+        // Redefining `vm.loadvar.a/TABLE` must invalidate var_cache
+        rt.eval_source(b"(ns vm.loadvar.a) (def TABLE [1 2 3])").unwrap();
+        assert_eq!(rt.eval_source(b"(vm.loadvar.b/sum-a 6)").unwrap().as_int(), Some(12));
     }
 }

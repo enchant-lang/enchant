@@ -549,6 +549,31 @@ impl EvalRuntime {
         val
     }
 
+    /// Zero-allocation cached lookup for `Op::LoadVar(dst, ns_id, sym_id)`:
+    /// hits `var_cache` directly by `(ns_id, sym)` without cloning `current_ns`
+    /// or locking `ATOM_TABLE` via `atom_name(ns_id)`. Only swaps `current_ns`
+    /// on a cold cache miss.
+    #[inline]
+    pub fn resolve_symbol_in_ns_cached(&mut self, ns_id: AtomId, sym: AtomId) -> Option<Value> {
+        self.sync_cache();
+        let key = ((ns_id.0 as u64) << 32) | (sym.0 as u64);
+        if let Some(cached) = self.var_cache.get(&key) {
+            return cached.clone();
+        }
+        let val = if ns_id == self.current_ns_id {
+            self.resolve_symbol(sym)
+        } else {
+            let saved_ns = std::mem::replace(&mut self.current_ns, atom_name(ns_id));
+            let saved_id = std::mem::replace(&mut self.current_ns_id, ns_id);
+            let v = self.resolve_symbol(sym);
+            self.current_ns = saved_ns;
+            self.current_ns_id = saved_id;
+            v
+        };
+        self.var_cache.insert(key, val.clone());
+        val
+    }
+
     #[inline]
     pub fn resolve_macro_cached(&mut self, sym: AtomId) -> Option<Arc<UserFn>> {
         self.sync_cache();
