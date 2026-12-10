@@ -563,7 +563,8 @@
         (swap! STATE assoc :file-path fp :src txt :saved-src txt :save-msg (str "Opened " fp)))))
   (portable/run! (app-spec) opts))
 
-(when-not (= "1" (ec.sys/env "ORG_STUDIO_LIBRARY"))
+(when-not (or (= "1" (ec.sys/env "ORG_STUDIO_LIBRARY"))
+              (some? (live/current-session)))
   (let [cli-args (or (ec.sys/argv) [])
         opts     (portable/parse-cli-args cli-args)]
     (start! opts)))
