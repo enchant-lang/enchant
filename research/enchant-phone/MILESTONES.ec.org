@@ -1,50 +1,42 @@
-#+title: Enchant Phone — Master Engineering Milestones (Phase 0 -> Phase 3)
-#+subtitle: Concrete deliverables, exact enchant-native extension points, and exit criteria
+#+title: Enchant Phone — Master Engineering Milestones & Frontiers
+#+subtitle: Unified gl_ec.rs + loom.gl across Android & Wayland ecwm -> ecinit Mobile OS
 #+date: 2026-12-10
 
-* Phase 0 — All-Tier Minimalist Launcher & Live Harness APK [COMPLETE / LIVE]
+* Completed Milestones (Live on Galaxy S25 =SM_S931B= & Linux =enchant-native=)
 
-- [X] Literate =.ec.org= codebase + CARI.institute =STYLE-GUIDE.ec.org=
-- [X] Upstreamed =:aero= (*Frutiger Glass*), =:night=, =:dusk=, =:mist= + std140 GPU shader uniforms to =priv/lib/loom/paint.bl=
-- [X] Bionic-clean =libenchant_android.so= (=arm64-v8a=, zero unversioned symbols, =4.69 ms= image load)
-- [X] OpenGL ES 3.0 fluid aurora + Frutiger Aero caustics shader with 60 FPS =u_time=
-- [X] All 4 authorization tiers wired (=PackageManager=, =NotificationListenerService= + inline reply, =AccessibilityService= reader/click/type, =SYSTEM_ALERT_WINDOW= floating HUD, persistent live widgets)
-- [X] Braun-style =[APPROVE]= / =[CANCEL]= safety gate for sensitive agent actions
-- [X] Verified in Enchant VM (=verify-headless!=) AND live on Samsung Galaxy S25 (=SM_S931B=)
+** Phase 0 — Zero-Compose, Zero-MobBridge All-Tier Enchant Launcher [COMPLETE / LIVE]
+- [X] Literate =.ec.org= codebase + CARI.institute =STYLE-GUIDE.ec.org= + =RENDERER-GL.ec.org=
+- [X] Upstreamed =:night=, =:aero= (*Frutiger Glass*), =:dusk=, =:mist= + std140 GPU shader uniforms to =priv/lib/loom/paint.bl=
+- [X] Unified zero-crate Rust OpenGL ES 3.0 engine (=enchant-native/src/gl_ec.rs=) driving BOTH Android (=ANativeWindow=) and Wayland =ecwm= (=ec.gl/attach-egl!=)
+- [X] Pure-Enchant =loom.gl= (=priv/lib/loom/gl.bl=) layout, hit-testing (=find-hit=), and display-list compiler
+- [X] *Frontier 1 [DONE]:* Native-DPI Shaped Text LRU Cache in =gl_ec.rs= + =EnchantHost.rasterizeTextRun= (razor-sharp 222px Ultra-Light clock, full Unicode, Arabic RTL, Color Emoji, exact font weights)
+- [X] *Frontier 2 [DONE]:* Motion & Interaction Design Language — 450ms GPU theme uniform crossfade, live fingertip =u_touch= aurora ripple & glass press glow, 60/120 FPS fling scroll inertia
+- [X] *Frontier 3 [DONE]:* Multi-Step Autonomous Accessibility Agent Loop (=:agent <goal>=, observe -> decide -> Braun =[Approve]= -> re-observe -> =[[AGENT_DONE:...]]=)
+- [X] *Frontier 4 [DONE — Engine & Bridge]:* Unified =ec.gl/attach-egl!= + =enchant-native/init/ecwm/gl_shell.ec= compiling =ecwm='s Noctalia bar through the exact same =loom.gl= -> =gl_ec.rs= pipeline
 
-* Phase 1 — EnchantOS Mobile Core in QEMU =aarch64= (=ecinit= + =ecwm=) [NEXT]
+* Recorded & Next Open Frontiers
 
-** Exact =enchant-native/= Extensions
-1. =enchant-native/src/wl_ec.rs=: Add DRM/KMS + GBM/EGL scanout backend + =libinput= (=wl_touch= multitouch gestures) + GLES 3.0 backdrop pass running the *exact same* =ec.phone.shaders/aurora-glsl=.
-2. =enchant-native/init/ecwm/shell.ec=: Implement the ~10 portable UI primitives so =ec.phone.parts= & =ec.phone.launcher= render natively inside =ecwm= with zero rewrite.
-3. =nix/enchant-phone-vm.nix=: Minimal mainline =aarch64= Linux kernel + =enchant-native= + =ecinit.ecimg= as PID 1 + =ecwm.ecimg=.
+** Frontier 5 — =ecinit=-Supervised AOSP Container & Mainline Phone Bring-Up [RECORDED]
+- =enchant-native/src/os_ec.rs=: Linux namespace flags (=CLONE_NEWPID=, =CLONE_NEWNS=, =CLONE_NEWUTS=, =CLONE_NEWIPC=), =pivot_root=, =mount-binderfs=, =cgroup.freeze=.
+- =enchant-native/src/gl_ec.rs=: =:surface= op importing Wayland =zwp_linux_dmabuf_v1= textures zero-copy into EGL.
+- =enchant-native/init/ecandroidd.ec=: Pure-Enchant Android container supervisor replacing Waydroid's Python/LXC/D-Bus stack.
+- Mainline Linux phone bring-up (OnePlus 6/6T =sdm845=, Fairphone 5 =qcm6490=, Pixel 3a =sdm670=) with =ecpowerd.ec=, =ecmodemd.ec=, =ecnetd.ec=, =ecsensord.ec=.
 
-* Phase 2 — =ecinit=-Supervised Android Container (=ecandroidd=)
-
-** Exact =enchant-native/= Extensions
-1. =enchant-native/src/os_ec.rs=: Add namespace flags (=CLONE_NEWPID=, =CLONE_NEWNS=, =CLONE_NEWUTS=, =CLONE_NEWIPC=), =ec.os/pivot-root=, =ec.os/mount-bind=, =ec.os/mount-binderfs=, and =ec.os/cgroup-freeze!=.
-2. =enchant-native/src/wl_ec.rs=: Add =zwp_linux_dmabuf_v1= for zero-copy Android =hwcomposer= rendering.
-3. =enchant-native/init/ecandroidd.ec=: Pure-Enchant container supervisor + host/Android bridge (apps, notifications, clipboard, intents) replacing Waydroid's Python + LXC + D-Bus stack.
-
-* Phase 3 — Mainline Phone Hardware Bring-Up
-
-** Target Devices (Mainline Linux / postmarketOS Tier 1)
-1. *OnePlus 6 / 6T* (=sdm845=, Freedreno) — first physical bring-up target.
-2. *Fairphone 5* (=qcm6490=, Freedreno) — modern daily-driver target.
-3. *Google Pixel 3a* (=sdm670=, Freedreno) — inexpensive secondary dev unit.
-
-** Pure-Enchant Hardware Daemons
-- =ecpowerd.ec=: DRM blanking, wakelocks, =/sys/class/power_supply=, thermal throttling, =android.slice= freeze-on-sleep, Linux =mem= suspend (<1.5%/hr standby).
-- =ecnetd.ec= & =ecmodemd.ec=: Wi-Fi/BT + QMI/MBIM cellular voice/SMS/LTE.
-- =ecsensord.ec=: IIO sensors (accelerometer, proximity, ambient light) + haptics + PipeWire audio.
+** New Frontiers Discovered in This Round
+1. *Standalone ~3.5 MB Android Gradle Scaffold:* Decouple =ec-launcher= from Pocket Harness's cached Compose/AndroidX AARs so the zero-Compose APK shrinks from ~63 MB to ~3.5 MB.
+2. *Live Spring Layout Interpolation in =gl_ec.rs=:* Keyed-rect spring interpolation (=:id= on =:rrect=) so opening the Harness overlay, switching tabs, and pinning/unpinning apps animate smoothly at 120 FPS in Rust without per-frame Enchant re-layout.
+3. *On-Device FreeType / HarfBuzz Parity for Linux =ecwm=:* Register a Linux FreeType/HarfBuzz =set_text_rasterizer= callback in =gl_ec.rs= so Wayland =ecwm= gets the exact same razor-sharp vector typography, Arabic RTL, and color emoji as Android.
+4. *Live Voice-to-Harness (=SpeechRecognizer= / Whisper):* Hold-to-talk on the floating glass pill feeding directly into the multi-step Accessibility agent.
+5. *Bi-Directional Tailnet Loomux / Station Inbox Sync:* Surface workstation agent sessions and Station Inbox threads as live glass cards directly inside the phone Home context strip.
 
 #+begin_src enchant
 (ns ec.phone.milestones
-  "Executable milestone status for Enchant Phone.")
+  "Executable milestone & frontier tracker.")
 
-(def status
-  {:phase-0 :complete-live-on-s25
-   :phase-1 :ready-to-start
-   :phase-2 :planned
-   :phase-3 :planned})
+(def frontiers
+  {:frontier-1-native-dpi-text   :done
+   :frontier-2-motion-and-fling  :done
+   :frontier-3-multi-step-agent  :done
+   :frontier-4-wayland-gl-bridge :done
+   :frontier-5-ecinit-android-os :recorded})
 #+end_src
