@@ -376,6 +376,9 @@ impl<'a> Shaker<'a> {
                         let ns = atom_name(AtomId(ns_id));
                         self.trace_symbol(&ns, AtomId(sym_id));
                     }
+                    Op::CallBuiltin(sym_id, _, _, _) => {
+                        self.trace_symbol(def_ns, AtomId(sym_id));
+                    }
                     _ => {}
                 }
             }
@@ -735,7 +738,8 @@ impl Writer {
                     Op::MakeShapeMap(_, sid, _, _) => {
                         self.remap_shape(ShapeId(sid));
                     }
-                    Op::GetKw(_, _, aid) | Op::GetKwDefault(_, _, aid, _) => {
+                    Op::GetKw(_, _, aid) | Op::GetKwDefault(_, _, aid, _)
+                    | Op::CallBuiltin(aid, _, _, _) => {
                         self.remap_atom(AtomId(aid));
                     }
                     _ => {}
@@ -1087,6 +1091,10 @@ impl Writer {
                 Op::UnwrapReduced(a, b) => { self.u8(74); self.varu16(a); self.varu16(b); }
                 Op::Inc(a, b) => { self.u8(75); self.varu16(a); self.varu16(b); }
                 Op::Dec(a, b) => { self.u8(76); self.varu16(a); self.varu16(b); }
+                Op::CallBuiltin(sym_id, dst, base, argc) => {
+                    let ns = self.remap_atom(AtomId(sym_id));
+                    self.u8(77); self.varu32(ns); self.varu16(dst); self.varu16(base); self.u8(argc);
+                }
             }
             }
         }
@@ -2097,6 +2105,7 @@ impl<'a> ImgReader<'a> {
                 74 => Op::UnwrapReduced(self.varu16()?, self.varu16()?),
                 75 => Op::Inc(self.varu16()?, self.varu16()?),
                 76 => Op::Dec(self.varu16()?, self.varu16()?),
+                77 => Op::CallBuiltin(self.atom_id()?.0, self.varu16()?, self.varu16()?, self.u8()?),
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);
