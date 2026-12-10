@@ -1,0 +1,832 @@
+;; Enchant Standard Library — Self-Describing CLI Spec & Loom TUI Formatter (`ec.cli`).
+;;
+;; Single source of truth for `ec` / `enchant-native`:
+;;   - Declarative Enchant data for every command, group, option, subcommand, and alias
+;;   - Loom Hiccup views rendered via `ec.surface.targets/render-tui` (TTY + NO_COLOR aware)
+;;   - Deterministic machine-readable JSON schema via `ec.json/encode`
+;;   - Levenshtein typo suggestions & generated roff manual page (`ec(1)`)
+(ns ec.cli
+  (:require [clojure.string :as str]
+            [ec.surface.targets :as tui]))
+
+(def schema-version 1)
+
+(def groups
+  [{:id "run"          :key :run          :title "RUN & DEVELOP"}
+   {:id "check"        :key :check        :title "CHECK & VERIFY"}
+   {:id "intelligence" :key :intelligence :title "CODE INTELLIGENCE"}
+   {:id "images"       :key :images       :title "IMAGES"}
+   {:id "servers"      :key :servers      :title "SERVERS & AGENTS"}
+   {:id "internal"     :key :internal     :title "BENCHMARKS & INTERNAL"}])
+
+(def global-options
+  [{:short "-p" :long "--path"    :arg "DIR"  :description "Add a module load path (repeatable)"}
+   {:short "-A" :long "--alias"   :arg "ALIASES" :description "Activate env.ec/env.bl :aliases (e.g. -A:dev:test or --alias dev,test)"}
+   {:short nil  :long "--core"    :arg "FILE" :description "Override path to priv/boot/core.bl (or set ENCHANT_CORE_BL)"}
+   {:short nil  :long "--json"    :arg nil    :description "Emit machine-readable JSON output where supported (also `help --json`)"}
+   {:short "-h" :long "--help"    :arg nil    :description "Show help (use `<cmd> --help` or `help <cmd>` for details)"}
+   {:short "-V" :long "--version" :arg nil    :description "Print version information"}])
+
+(def commands
+  [;; ── RUN & DEVELOP ──────────────────────────────────────────────────────
+   {:name "run"
+    :group :run
+    :summary "Run an .ec/.ec.org/.bl file, expression, or snapshot image"
+    :description "Loads and executes an Enchant/Beam-Lisp source file (.ec, .ec.org, .bl, .bl.org, .bl.md), an inline expression, or runs against a pre-built snapshot image. Arguments after `--` are passed directly to the script."
+    :usage "{cli} run [OPTIONS] <file|expr> [-- args...]"
+    :supports-json false
+    :options [{:short "-p" :long "--path"  :arg "DIR"  :description "Add a module load path (repeatable)"}
+              {:short nil  :long "--core"  :arg "FILE" :description "Path to core.bl prelude"}
+              {:short nil  :long "--image" :arg "FILE" :description "Run against a pre-built .ecimg snapshot"}
+              {:short nil  :long "--root"  :arg "DIR"  :description "Change working directory before running"}]
+    :subcommands []
+    :examples ["{cli} run hello.ec"
+               "{cli} run notebook.ec.org"
+               "{cli} run script.ec -- --arg1 value"]
+    :aliases []}
+
+   {:name "eval"
+    :group :run
+    :summary "Evaluate an expression against core.bl (or a snapshot image)"
+    :description "Evaluates one or more Enchant expressions with the standard core.bl environment booted and prints the resulting value."
+    :usage "{cli} eval [OPTIONS] <expr>"
+    :supports-json false
+    :options [{:short nil :long "--core"  :arg "FILE" :description "Path to core.bl prelude"}
+              {:short nil :long "--image" :arg "FILE" :description "Evaluate inside a pre-built .ecimg snapshot"}]
+    :subcommands []
+    :examples ["{cli} eval '(+ 20 22)'"
+               "{cli} eval '(map inc [1 2 3])'"]
+    :aliases []}
+
+
+   {:name "repl"
+    :group :run
+    :summary "Start an interactive Enchant REPL (or `--socket` for TCP/Unix)"
+    :description "Boots an interactive Enchant session with multi-line S-expression balancing, `*1`/`*2`/`*3`/`*e` history vars, and `:help`, `:ns`, `:vars`, `:load`, `:reset`, `:quit` meta-commands. Works standalone with the embedded core prelude. Pass `--socket` to start a socket REPL."
+    :usage "{cli} repl [OPTIONS]"
+    :supports-json false
+    :options [{:short "-i" :long "--init"   :arg "FILE" :description "Pre-load an .ec/.ec.org/.bl file into the REPL session"}
+              {:short nil  :long "--image"  :arg "FILE" :description "Boot the REPL from a pre-built .ecimg snapshot"}
+              {:short "-p" :long "--path"   :arg "DIR"  :description "Add a module load path (repeatable)"}
+              {:short nil  :long "--core"   :arg "FILE" :description "Override path to core.bl prelude"}
+              {:short nil  :long "--socket" :arg "ADDR" :description "Start a TCP ([host:]port) or Unix socket REPL instead of stdio"}]
+    :subcommands []
+    :examples ["{cli} repl"
+               "{cli} repl --init app.ec"
+               "{cli} repl --socket 127.0.0.1:1666"]
+    :aliases []}
+
+   {:name "tasks"
+    :group :run
+    :summary "List project tasks declared in env.ec / env.bl"
+    :description "Inspects `:tasks` and `:aliases` in the nearest `env.ec` (or legacy `env.bl`) without executing any code. Run any task with `ec <task>` or `ec task <name>`."
+    :usage "{cli} tasks [--all] [--json] [-f <manifest>]"
+    :supports-json true
+    :options [{:short "-a" :long "--all"      :arg nil    :description "Include private (`:private true` or `-`-prefixed) tasks"}
+              {:short "-f" :long "--manifest" :arg "FILE" :description "Use a specific env.ec / env.bl manifest file"}
+              {:short nil  :long "--json"     :arg nil    :description "Emit structured JSON task catalog (for agents & tools)"}]
+    :subcommands []
+    :examples ["{cli} tasks"
+               "{cli} tasks --all --json"]
+    :aliases []}
+
+   {:name "task"
+    :group :run
+    :summary "Run (or plan) a task and its :depends DAG from env.ec / env.bl"
+    :description "Executes a project task (`:run`, inline `:task`, `:shell`, or `:fn`) after running its deduplicated `:depends` DAG. Skips tasks whose `:inputs` are older than `:outputs` unless `--force` is passed. Tasks that do not shadow a built-in command can also be invoked directly as `ec <name>`."
+    :usage "{cli} task [OPTIONS] <name> [-- args...]"
+    :supports-json true
+    :options [{:short nil  :long "--plan"     :arg nil    :description "Show the resolved DAG execution plan without running (alias: --dry-run)"}
+              {:short nil  :long "--force"    :arg nil    :description "Bypass :inputs/:outputs up-to-date caching"}
+              {:short "-f" :long "--manifest" :arg "FILE" :description "Use a specific env.ec / env.bl manifest file"}
+              {:short nil  :long "--json"     :arg nil    :description "Emit structured JSON plan or execution summary"}]
+    :subcommands []
+    :examples ["{cli} task build"
+               "{cli} task --plan --json test"
+               "{cli} demo"]
+    :aliases []}
+
+   {:name "test"
+    :group :run
+    :summary "Discover and run *_test.ec / *_test.bl files"
+    :description "Discovers *_test.ec, *_test.bl, *_test.ec.org, and *_test.bl.org files (defaulting to `test/ec`) and runs each in an isolated runtime."
+    :usage "{cli} test [--json] [paths...]"
+    :supports-json true
+    :options [{:short nil :long "--json" :arg nil    :description "Emit structured JSON pass/fail report"}
+              {:short nil :long "--core" :arg "FILE" :description "Path to core.bl prelude"}]
+    :subcommands []
+    :examples ["{cli} test"
+               "{cli} test --json test/ec"]
+    :aliases []}
+
+   {:name "serve"
+    :group :run
+    :summary "Start an Enchant web or application server"
+    :description "Runs an Enchant application entry point and keeps the process alive while active HTTP/server listeners remain running."
+    :usage "{cli} serve [OPTIONS] <app.ec|app.bl> [-- args...]"
+    :supports-json false
+    :options [{:short nil  :long "--port" :arg "PORT" :description "Set PORT environment variable for the server"}
+              {:short "-p" :long "--path" :arg "DIR"  :description "Add a module load path (repeatable)"}
+              {:short nil  :long "--core" :arg "FILE" :description "Path to core.bl prelude"}]
+    :subcommands []
+    :examples ["{cli} serve --port 8080 app.ec"]
+    :aliases []}
+
+   {:name "watch"
+    :group :run
+    :summary "Watch files and run `gate` automatically on save"
+    :description "Lightweight (~4 MB RSS) save-loop watcher that runs `gate` (and optionally executes files with `--run`) whenever tracked files change."
+    :usage "{cli} watch [OPTIONS] <paths...>"
+    :supports-json false
+    :options [{:short nil :long "--run"      :arg nil   :description "Also evaluate changed files via `probe`"}
+              {:short nil :long "--git"      :arg "REV" :description "Include semantic drift check against a git revision"}
+              {:short nil :long "--no-radar" :arg nil   :description "Skip corpus overlap radar check"}]
+    :subcommands []
+    :examples ["{cli} watch src/ --run"
+               "{cli} watch --git HEAD app.ec"]
+    :aliases []}
+
+   {:name "probe"
+    :group :run
+    :summary "Boot a file and inspect return value, timing, purity, and FBIP"
+    :description "Loads a source file in a fresh runtime, optionally evaluates `--expr`, and reports return value, elapsed microseconds, ANF purity ratio, FBIP reuse hits, and peak RSS."
+    :usage "{cli} probe [OPTIONS] <file>"
+    :supports-json true
+    :options [{:short "-e" :long "--expr"    :arg "EXPR" :description "Evaluate an expression after loading the file"}
+              {:short nil  :long "--no-fuel" :arg nil    :description "Disable default 5M step evaluation fuel cap"}
+              {:short nil  :long "--json"    :arg nil    :description "Emit structured JSON telemetry"}]
+    :subcommands []
+    :examples ["{cli} probe --json hello.ec"
+               "{cli} probe app.ec --expr '(my-fn 42)'"]
+    :aliases []}
+
+   {:name "man"
+    :group :run
+    :summary "Open the built-in ec(1) manual page (or emit roff)"
+    :description "Opens the built-in ec(1) manual page in `man` when run interactively in a terminal. When piped, redirected, or passed `--roff`/`-o`, emits raw roff source so you can install it to your MANPATH."
+    :usage "{cli} man [--roff] [--out <ec.1>]"
+    :supports-json false
+    :options [{:short nil  :long "--roff" :arg nil    :description "Always print raw roff source to stdout (even on a TTY)"}
+              {:short "-o" :long "--out"  :arg "FILE" :description "Write the manual page roff source to FILE"}]
+    :subcommands []
+    :examples ["{cli} man"
+               "{cli} man -o ~/.local/share/man/man1/ec.1"
+               "{cli} man --roff | man -l -"]
+    :aliases []}
+
+   ;; ── CHECK & VERIFY ─────────────────────────────────────────────────────
+   {:name "check"
+    :group :check
+    :summary "Fast syntax, ANF lowering, and fact check"
+    :description "Parses, lowers to flat ANF, and runs the fact pass across all files/directories provided."
+    :usage "{cli} check [--json] <paths...>"
+    :supports-json true
+    :options [{:short nil :long "--json" :arg nil :description "Emit structured JSON diagnostics"}]
+    :subcommands []
+    :examples ["{cli} check app.ec"
+               "{cli} check --json src/"]
+    :aliases []}
+
+   {:name "lint"
+    :group :check
+    :summary "Static linter (including datalog N+1 read detection)"
+    :description "Scans ANF definitions for static anti-patterns such as datalog reads inside loops (`datalog/n+1-read`)."
+    :usage "{cli} lint [--json] <paths...>"
+    :supports-json true
+    :options [{:short nil :long "--json" :arg nil :description "Emit structured JSON findings"}]
+    :subcommands []
+    :examples ["{cli} lint priv/"
+               "{cli} lint --json src/"]
+    :aliases []}
+
+   {:name "verify"
+    :group :check
+    :summary "Static and deep proof verification (IC3/PDR, AARA, QTT)"
+    :description "Verifies purity, borrow eligibility, and (with `--deep`) kernel-checked loop invariants (IC3/PDR), heap bounds (AARA), QTT linearity, and concolic hazard witnesses."
+    :usage "{cli} verify [OPTIONS] <paths...>"
+    :supports-json true
+    :options [{:short nil :long "--deep"       :arg nil :description "Run deep IC3/PDR, AARA, QTT, and concolic checks"}
+              {:short nil :long "--strict"     :arg nil :description "Exit non-zero if any warnings or witnesses are found"}
+              {:short nil :long "--emit-repro" :arg nil :description "Emit executable reproducer examples for witnesses (implies --deep)"}
+              {:short nil :long "--json"       :arg nil :description "Emit structured JSON verification report"}]
+    :subcommands []
+    :examples ["{cli} verify --deep --strict app.ec"
+               "{cli} verify --json src/"]
+    :aliases []}
+
+   {:name "gate"
+    :group :check
+    :summary "Unified pre-flight check (check + lint + verify + radar/drift/run)"
+    :description "Runs check, lint, verify, optional overlap radar (when `.ecidx` exists), optional semantic drift (`--git`), and optional execution (`--run`) in a single sub-5ms invocation."
+    :usage "{cli} gate [OPTIONS] <paths...>"
+    :supports-json true
+    :options [{:short nil :long "--git"      :arg "REV" :description "Run semantic contract-drift check against git revision"}
+              {:short nil :long "--run"      :arg nil   :description "Execute target file(s) via `probe` after static gates pass"}
+              {:short nil :long "--no-radar" :arg nil   :description "Skip corpus overlap radar check"}
+              {:short nil :long "--json"     :arg nil   :description "Emit unified JSON gate report"}]
+    :subcommands []
+    :examples ["{cli} gate --json app.ec"
+               "{cli} gate --git HEAD --run --json app.ec"]
+    :aliases []}
+
+   ;; ── CODE INTELLIGENCE ──────────────────────────────────────────────────
+   {:name "ask"
+    :group :intelligence
+    :summary "Query code by natural language or call-graph question"
+    :description "Unified code-intelligence entrypoint. Accepts either a structured graph query (`callers`, `impact`, `reachable`, `symbols`, `dead-code`) or a free-form natural-language search query."
+    :usage "{cli} ask [OPTIONS] <question|callers|impact|reachable|symbols|dead-code> [target] [paths...]"
+    :supports-json true
+    :options [{:short nil  :long "--index" :arg "FILE" :description "Use a specific .ecidx index file"}
+              {:short nil  :long "--pure"  :arg nil    :description "Restrict natural-language search results to pure functions"}
+              {:short "-k" :long "--top-k" :arg "N"    :description "Maximum number of results to return (default: 8)"}
+              {:short nil  :long "--json"  :arg nil    :description "Emit structured JSON results"}]
+    :subcommands [{:name "callers"   :args "<target> [paths...]" :summary "Direct callers of a symbol" :legacy-alias nil}
+                  {:name "impact"    :args "<target> [paths...]" :summary "Transitively impacted functions" :legacy-alias nil}
+                  {:name "reachable" :args "<target> [paths...]" :summary "Transitively reachable callees" :legacy-alias nil}
+                  {:name "symbols"   :args "[paths...]"          :summary "List indexed definitions with arity & purity" :legacy-alias nil}
+                  {:name "dead-code" :args "[paths...]"          :summary "Find unreferenced private definitions" :legacy-alias nil}]
+    :examples ["{cli} ask \"validate transaction schema\" priv/"
+               "{cli} ask --json impact datom.tx/validate priv/"
+               "{cli} ask callers core/map priv/boot"]
+    :aliases []}
+
+   {:name "search"
+    :group :intelligence
+    :summary "Semantic + BM25 + ANF code search"
+    :description "Searches indexed functions using hybrid semantic embeddings, BM25 lexical matching, and ANF structural features."
+    :usage "{cli} search [OPTIONS] <query> [paths...]"
+    :supports-json true
+    :options [{:short nil  :long "--index" :arg "FILE" :description "Use a specific .ecidx index file"}
+              {:short nil  :long "--pure"  :arg nil    :description "Filter to pure functions only"}
+              {:short "-k" :long "--top-k" :arg "N"    :description "Number of top hits to return (default: 8)"}
+              {:short nil  :long "--json"  :arg nil    :description "Emit structured JSON hits"}]
+    :subcommands []
+    :examples ["{cli} search --pure -k 5 \"parse edn\" priv/"]
+    :aliases []}
+
+   {:name "similar"
+    :group :intelligence
+    :summary "Find structurally and semantically similar functions"
+    :description "Finds functions across the indexed corpus that are structurally (ANF) and semantically closest to a target function."
+    :usage "{cli} similar [OPTIONS] <fn> [paths...]"
+    :supports-json true
+    :options [{:short nil  :long "--index" :arg "FILE" :description "Use a specific .ecidx index file"}
+              {:short "-k" :long "--top-k" :arg "N"    :description "Number of matches to return (default: 8)"}
+              {:short nil  :long "--json"  :arg nil    :description "Emit structured JSON matches"}]
+    :subcommands []
+    :examples ["{cli} similar --json datom.tx/validate priv/"]
+    :aliases []}
+
+   {:name "clones"
+    :group :intelligence
+    :summary "Find cross-namespace algorithmic clone pairs"
+    :description "Detects pairs of functions in different namespaces with high ANF structural similarity."
+    :usage "{cli} clones [OPTIONS] [paths...]"
+    :supports-json true
+    :options [{:short nil  :long "--index" :arg "FILE" :description "Use a specific .ecidx index file"}
+              {:short "-k" :long "--top-k" :arg "N"    :description "Maximum clone pairs to show (default: 12)"}
+              {:short nil  :long "--json"  :arg nil    :description "Emit structured JSON clone pairs"}]
+    :subcommands []
+    :examples ["{cli} clones --json priv/"]
+    :aliases []}
+
+   {:name "index"
+    :group :intelligence
+    :summary "Build or incrementally update a persistent .ecidx code index"
+    :description "Builds or incrementally refreshes the `.enchant-cache/code.ecidx` semantic + ANF index for sub-5ms queries across the workspace."
+    :usage "{cli} index [--out <path.ecidx>] [--json] <paths...>"
+    :supports-json true
+    :options [{:short "-o" :long "--out"  :arg "FILE" :description "Output index path (default: .enchant-cache/code.ecidx)"}
+              {:short nil  :long "--json" :arg nil    :description "Emit structured JSON index summary"}]
+    :subcommands []
+    :examples ["{cli} index priv/ apps/"
+               "{cli} index --json priv/"]
+    :aliases []}
+
+   {:name "radar"
+    :group :intelligence
+    :summary "Detect structural/semantic overlap of a file against the corpus"
+    :description "Compares definitions in a target file against the indexed corpus to flag near-duplicate implementations before they land."
+    :usage "{cli} radar [OPTIONS] <target-file> [corpus-paths...]"
+    :supports-json true
+    :options [{:short nil :long "--threshold" :arg "FLOAT" :description "Similarity threshold (default: 0.72)"}
+              {:short nil :long "--index"     :arg "FILE"  :description "Use a specific .ecidx index file"}
+              {:short nil :long "--json"      :arg nil     :description "Emit structured JSON overlap alerts"}]
+    :subcommands []
+    :examples ["{cli} radar --json src/new_feature.ec priv/"]
+    :aliases []}
+
+   {:name "drift"
+    :group :intelligence
+    :summary "Detect semantic contract drift between two versions of a file"
+    :description "Compares ANF signatures, purity, arity, and structure between two files or against a git revision to surface breaking contract changes."
+    :usage "{cli} drift [--json] (<old> <new> | --git <rev> <file>)"
+    :supports-json true
+    :options [{:short nil :long "--git"  :arg "REV" :description "Compare current file against git revision REV"}
+              {:short nil :long "--json" :arg nil   :description "Emit structured JSON drift findings"}]
+    :subcommands []
+    :examples ["{cli} drift --json --git HEAD src/app.ec"
+               "{cli} drift old.ec new.ec"]
+    :aliases []}
+
+   ;; ── IMAGES ─────────────────────────────────────────────────────────────
+   {:name "image"
+    :group :images
+    :summary "Build, run, or exec pre-compiled .ecimg snapshot images"
+    :description "Compiles an Enchant entrypoint into a portable, demand-paged `.ecimg` bytecode snapshot, or runs/executes expressions inside an existing image. Legacy `run-image` and `exec-image` aliases remain supported."
+    :usage "{cli} image <build|run|exec> [ARGS...]"
+    :supports-json false
+    :options [{:short "-o" :long "--out"       :arg "FILE"  :description "(build) Output .ecimg file (default: world.ecimg)"}
+              {:short "-I" :long "--include"   :arg "DIR"   :description "(build) Add load path directory"}
+              {:short nil  :long "--shake"     :arg nil     :description "(build) Tree-shake unreachable functions (pair with --root=ns/fn)"}
+              {:short nil  :long "--keep-repl" :arg nil     :description "(build) Retain all definitions and macros for interactive eval"}
+              {:short nil  :long "--root"      :arg "NS/FN" :description "(build) Keep root entrypoint when shaking (--root=ns/fn)"}
+              {:short nil  :long "--prewarm"   :arg "NS/FN" :description "(build) Invoke a function before snapshotting (--prewarm=ns/fn)"}
+              {:short nil  :long "--core"      :arg "FILE"  :description "(build) Override core.bl path (--core=path)"}]
+    :subcommands [{:name "build" :args "<entry.ec> [-o out.ecimg] [opts...]" :summary "Compile & snapshot an entrypoint into an .ecimg file" :legacy-alias nil}
+                  {:name "run"   :args "<file.ecimg> [expr]"                 :summary "Load a snapshot and optionally evaluate an expression" :legacy-alias "run-image"}
+                  {:name "exec"  :args "<file.ecimg> <expr> [-- args...]"    :summary "Execute an expression in a snapshot with script argv" :legacy-alias "exec-image"}]
+    :examples ["{cli} image build app.ec -o app.ecimg"
+               "{cli} image run app.ecimg '(main)'"
+               "{cli} image exec app.ecimg '(main)' -- --port 8080"]
+    :aliases ["run-image" "exec-image"]}
+
+   ;; ── SERVERS & AGENTS ───────────────────────────────────────────────────
+   {:name "socket-repl"
+    :group :servers
+    :summary "Start a plain-text TCP or Unix-socket shared REPL server"
+    :description "Exposes a shared Enchant REPL over TCP (default 127.0.0.1:1666) or a Unix domain socket (`--socket`) for `nc`, `socat`, `inf-clojure`, or custom clients."
+    :usage "{cli} socket-repl [OPTIONS] [[HOST:]PORT | SOCKET_PATH]"
+    :supports-json false
+    :options [{:short nil  :long "--host"   :arg "HOST" :description "TCP bind host (default: 127.0.0.1)"}
+              {:short nil  :long "--port"   :arg "PORT" :description "TCP bind port (default: 1666; 0 for ephemeral)"}
+              {:short nil  :long "--socket" :arg "PATH" :description "Bind a Unix domain socket instead of TCP"}
+              {:short "-i" :long "--init"   :arg "FILE" :description "Pre-load an .ec/.ec.org/.bl file on startup"}
+              {:short nil  :long "--image"  :arg "FILE" :description "Boot from a pre-built .ecimg snapshot"}
+              {:short "-p" :long "--path"   :arg "DIR"  :description "Add a module load path (repeatable)"}]
+    :subcommands []
+    :examples ["{cli} socket-repl"
+               "{cli} socket-repl 127.0.0.1:1666"
+               "{cli} socket-repl --socket /tmp/enchant-repl.sock"]
+    :aliases []}
+
+   {:name "nrepl-server"
+    :group :servers
+    :summary "Start a native bencode nREPL server (CIDER, Calva, Conjure, brepl)"
+    :description "Zero-dependency bencode nREPL server supporting `clone`, `close`, `describe`, `eval`, `load-file`, `ls-sessions`, `completions`/`complete`, `info`/`lookup`, `interrupt`, and `stdin`. Listens on TCP (default 127.0.0.1:1667, writing `.nrepl-port`) or a Unix domain socket (`--socket`)."
+    :usage "{cli} nrepl-server [OPTIONS] [[HOST:]PORT | SOCKET_PATH]"
+    :supports-json false
+    :options [{:short nil  :long "--host"         :arg "HOST" :description "TCP bind host (default: 127.0.0.1)"}
+              {:short nil  :long "--port"         :arg "PORT" :description "TCP bind port (default: 1667; 0 for ephemeral)"}
+              {:short nil  :long "--socket"       :arg "PATH" :description "Bind a Unix domain socket (`nrepl+unix://`) instead of TCP"}
+              {:short nil  :long "--port-file"    :arg "FILE" :description "Write bound TCP port to FILE (default: .nrepl-port)"}
+              {:short nil  :long "--no-port-file" :arg nil    :description "Do not write a .nrepl-port file"}
+              {:short "-i" :long "--init"         :arg "FILE" :description "Pre-load an .ec/.ec.org/.bl file on startup"}
+              {:short nil  :long "--image"        :arg "FILE" :description "Boot from a pre-built .ecimg snapshot"}
+              {:short "-p" :long "--path"         :arg "DIR"  :description "Add a module load path (repeatable)"}]
+    :subcommands []
+    :examples ["{cli} nrepl-server"
+               "{cli} nrepl-server 127.0.0.1:7888"
+               "{cli} nrepl-server --socket /tmp/enchant-nrepl.sock"]
+    :aliases ["nrepl"]}
+
+   {:name "lsp"
+    :group :servers
+    :summary "Run Language Server Protocol (LSP) server over stdio"
+    :description "Zero-dependency LSP JSON-RPC 2.0 server backed by the flat Reader, ANF Arena, FactTable, and verifier (live diagnostics, proof hover, outline, definitions, references, codeLens)."
+    :usage "{cli} lsp [--self-test]"
+    :supports-json false
+    :options [{:short nil :long "--self-test" :arg nil :description "Run built-in end-to-end LSP self-test and exit"}]
+    :subcommands []
+    :examples ["{cli} lsp"
+               "{cli} lsp --self-test"]
+    :aliases []}
+
+   {:name "mcp"
+    :group :servers
+    :summary "Run Model Context Protocol (MCP) JSON-RPC server over stdio"
+    :description "Exposes Enchant code-intelligence and verification tools to AI coding agents over newline-delimited JSON-RPC 2.0 stdio."
+    :usage "{cli} mcp [OPTIONS]"
+    :supports-json false
+    :options [{:short nil :long "--index"     :arg "FILE" :description "Path to .ecidx code index"}
+              {:short nil :long "--root"      :arg "DIR"  :description "Workspace root directory"}
+              {:short nil :long "--self-test" :arg nil    :description "Run built-in MCP stdio self-test and exit"}]
+    :subcommands []
+    :examples ["{cli} mcp --root ."
+               "{cli} mcp --self-test"]
+    :aliases []}
+
+   {:name "daemon"
+    :group :servers
+    :summary "Run persistent epoll HTTP + MCP code-intelligence daemon"
+    :description "Keeps the .ecidx index and reverse call graph hot in memory, serving sub-5ms HTTP endpoints (/health, /ask, /impact, /radar) and POST /mcp."
+    :usage "{cli} daemon [OPTIONS] [paths...]"
+    :supports-json false
+    :options [{:short nil :long "--port"      :arg "PORT" :description "HTTP listen port (default: 7420)"}
+              {:short nil :long "--index"     :arg "FILE" :description "Path to .ecidx index"}
+              {:short nil :long "--self-test" :arg nil    :description "Run built-in daemon self-test and exit"}]
+    :subcommands []
+    :examples ["{cli} daemon --port 7420"
+               "{cli} daemon --self-test"]
+    :aliases []}
+
+   {:name "realm"
+    :group :servers
+    :summary "Run multi-tenant isolated Enchant realm daemon"
+    :description "Starts a Unix-socket multi-tenant realm process capable of mounting and hot-reloading isolated Enchant tenant worlds."
+    :usage "{cli} realm start [OPTIONS]"
+    :supports-json false
+    :options []
+    :subcommands [{:name "start" :args "[--root DIR] [--socket PATH] [--entry FILE]" :summary "Start the realm Unix-socket supervisor" :legacy-alias nil}]
+    :examples ["{cli} realm start --root . --entry app.ec"]
+    :aliases []}
+
+   ;; ── BENCHMARKS & INTERNAL ──────────────────────────────────────────────
+   {:name "bench"
+    :group :internal
+    :summary "Run compiler & runtime benchmarks (reader|corpus|kernels|memory)"
+    :description "Grouped benchmark suite for reader throughput, full corpus compilation, Tier-0/Tier-1 JIT kernels, and FBIP/actor memory behavior. Legacy top-level `bench-*` names remain supported as aliases."
+    :usage "{cli} bench <reader|corpus|kernels|memory> [ARGS...]"
+    :supports-json false
+    :options []
+    :subcommands [{:name "reader"  :args "[priv/boot/reader.bl]"         :summary "Matched reader + ANF + Core Erlang benchmark" :legacy-alias "bench-reader"}
+                  {:name "corpus"  :args "[priv]"                        :summary "Compile full Enchant corpus front-to-Core" :legacy-alias "bench-corpus"}
+                  {:name "kernels" :args "<kernels.bl> <compiler.bl>"    :summary "Tier-0 VM + Tier-1 x86_64 JIT kernel benchmark" :legacy-alias "bench-kernels"}
+                  {:name "memory"  :args "[priv/boot/reader.bl]"         :summary "Perceus FBIP, lazy ANF map view, and 100k actor benchmark" :legacy-alias "bench-memory"}]
+    :examples ["{cli} bench reader priv/boot/reader.bl"
+               "{cli} bench corpus priv"]
+    :aliases ["bench-reader" "bench-corpus" "bench-kernels" "bench-memory"]}
+
+   {:name "dev"
+    :group :internal
+    :summary "Internal compiler diagnostics & research verification tracks"
+    :description "Internal development harnesses, core bootstrap checks, demand-paging fixture builder, and research tracks. Legacy top-level names remain supported as hidden aliases."
+    :usage "{cli} dev <subcommand> [ARGS...]"
+    :supports-json false
+    :options []
+    :subcommands [{:name "boot-core"   :args "[priv/boot/core.bl]" :summary "Verify native core.bl bootstrap" :legacy-alias "boot-core"}
+                  {:name "build-image" :args "<out.ecimg>"         :summary "Build 16 MB demand-paging benchmark fixture image" :legacy-alias "build-image"}
+                  {:name "horizons"    :args "[repo-root]"         :summary "Run all Horizons verification probes" :legacy-alias "horizons"}
+                  {:name "track3a"     :args ""                    :summary "Run Track 3a verification harness" :legacy-alias "track3a"}
+                  {:name "track3b"     :args ""                    :summary "Run Track 3b AOT comparison harness" :legacy-alias "track3b"}
+                  {:name "track4"      :args ""                    :summary "Run Track 4 evaluation harness" :legacy-alias "track4"}
+                  {:name "track6"      :args "[--no-gpu]"          :summary "Run Track 6 dispatch harness" :legacy-alias "track6"}]
+    :examples ["{cli} dev boot-core priv/boot/core.bl"
+               "{cli} dev track4"]
+    :aliases ["boot-core" "build-image" "horizons" "track3a" "track3b" "track4" "track6"]}])
+
+(def env-vars
+  [["ENCHANT_CORE_BL"    "Override path to priv/boot/core.bl (optional; a copy is embedded in the binary)."]
+   ["ENCHANT_COMPAT_EC"  "Override path to priv/std/ec/compat.ec (optional; embedded in the binary)."]
+   ["ENCHANT_CLI_NAME"   "Display name shown in help and usage output (set to `ec` by bin/ec)."]
+   ["ENCHANT_NATIVE_BIN" "Override path to the compiled enchant-native binary used by bin/ec."]
+   ["NO_COLOR"           "When set, disables ANSI colors in terminal help output."]
+   ["PORT"               "Default HTTP port used by `serve`."]])
+
+(def files-info
+  [["*.ec, *.bl"                "Plain Enchant / Beam-Lisp source files."]
+   ["*.ec.org, *.bl.org"        "Literate Org-mode files; code inside `#+begin_src enchant` blocks is extracted with line-number preservation."]
+   ["*_test.ec, *_test.bl"      "Test files discovered automatically by `test`."]
+   ["env.ec, env.bl"            "Optional project manifest in the working directory or parent directory providing `:paths`, `:deps` (`:local/root`), `:aliases`, `:tasks`, and `:env`."]
+   [".enchant-cache/code.ecidx" "Default incremental semantic + ANF index generated by `index`."]
+   ["*.ecimg"                   "Pre-compiled snapshot images produced by `image build`."]])
+
+;; ── Lookup & Typo Suggestions ───────────────────────────────────────────────
+
+(defn find-command [cmd-name]
+  (first (filter (fn [c]
+                   (or (= (:name c) cmd-name)
+                       (some #(= % cmd-name) (:aliases c))))
+                 commands)))
+
+(defn levenshtein [a b]
+  (let [na (count a)
+        nb (count b)]
+    (cond
+      (zero? na) nb
+      (zero? nb) na
+      :else
+      (loop [i 1
+             prev (vec (range (inc nb)))]
+        (if (> i na)
+          (nth prev nb)
+          (let [ca (subs a (dec i) i)
+                curr (loop [j 1
+                            row [i]]
+                       (if (> j nb)
+                         row
+                         (let [cb (subs b (dec j) j)
+                               cost (if (= ca cb) 0 1)
+                               v (min (inc (nth prev j))
+                                      (inc (nth row (dec j)))
+                                      (+ (nth prev (dec j)) cost))]
+                           (recur (inc j) (conj row v)))))]
+            (recur (inc i) curr)))))))
+
+(defn suggest-command [input]
+  (let [candidates (concat (map :name commands)
+                           ["help" "version"]
+                           (mapcat :aliases commands))
+        scored (map (fn [c] [(levenshtein input c) c]) candidates)
+        [best-d best-c] (reduce (fn [[bd bc] [d c]]
+                                  (if (< d bd) [d c] [bd bc]))
+                                [999 nil]
+                                scored)]
+    (when (and best-c (<= best-d 2))
+      best-c)))
+
+(defn- expand-cli [cli s]
+  (str/replace s "{cli}" cli))
+
+(defn- format-option-label [opt]
+  (let [base (if (:short opt)
+               (str (:short opt) ", " (:long opt))
+               (:long opt))]
+    (if (:arg opt)
+      (str base " <" (:arg opt) ">")
+      base)))
+
+;; ── Loom Hiccup Views (rendered via ec.surface.targets/render-tui) ──────────
+
+(defn- section-heading [title]
+  [:div {:look {:type :heading :tone :warning}} title])
+
+(defn root-help-view [cli]
+  (let [qs [[(str cli " repl") "Start an interactive REPL immediately"]
+            [(str cli " eval '(map inc [1 2 3])'") "Evaluate a one-shot expression"]
+            [(str cli " run hello.ec")              "Run an .ec or literate .ec.org file"]
+            [(str cli " tasks") "List project tasks from env.ec / env.bl"]
+            [(str cli " nrepl-server") "Start an nREPL server for CIDER/Calva/brepl"]
+            [(str cli " gate --json app.ec")        "Run check + lint + verify as JSON"]
+            [(str cli " man")                       "Open the full built-in manual page"]]]
+    [:div {:look [:stack :gap :tight]}
+     [:div {:look [:stack]}
+      [:row {:look [:row :gap :tight]}
+       [:span {:look {:type :title :tone :accent}} cli]
+       [:span {:look {:type :title}} "— Enchant native runtime, verifier, and code-intelligence CLI"]]
+      [:div {:look {:ink :muted}}
+       "Runs plain .ec and literate .ec.org (Org-mode) files standalone with an embedded core prelude."]]
+     ""
+     (section-heading "USAGE:")
+     [:div {:look [:stack :pad [:none :tight]]}
+      (str cli " [GLOBAL OPTIONS] <COMMAND> [ARGS...]")]
+     ""
+     (section-heading "QUICK START (works anywhere, no local repo required):")
+     [:div {:look [:stack :pad [:none :tight]]}
+      (for [[cmd-str desc] qs]
+        [:row {:look [:row :gap :tight]}
+         [:span {:look {:type :mono :tone :info} :width 34} cmd-str]
+         [:span desc]])]
+     ""
+     (for [g groups]
+       [:div {:look [:stack]}
+        (section-heading (str (:title g) ":"))
+        [:div {:look [:stack :pad [:none :tight]]}
+         (for [c (filter #(= (:group %) (:key g)) commands)]
+           [:row {:look [:row :gap :tight]}
+            [:span {:look {:type :mono :tone :info} :width 13} (:name c)]
+            [:span (:summary c)]
+            (when (:supports-json c)
+              [:span {:look {:ink :muted}} "[--json]"])])]
+        ""])
+     (section-heading "GLOBAL OPTIONS:")
+     [:div {:look [:stack :pad [:none :tight]]}
+      (for [opt global-options]
+        [:row {:look [:row :gap :tight]}
+         [:span {:look {:type :mono :tone :success} :width 22} (format-option-label opt)]
+         [:span (:description opt)]])]
+     ""
+     (section-heading "FILES & ENVIRONMENT:")
+     [:div {:look [:stack :pad [:none :tight]]}
+      "*.ec / *.bl            Plain Enchant / Beam-Lisp source files"
+      "*.ec.org / *.bl.org    Literate Org-mode files (#+begin_src enchant)"
+      "env.ec / env.bl        Optional project manifest (:paths, :deps, :aliases, :tasks, :env)"
+      "ENCHANT_CORE_BL        Optional override for embedded priv/boot/core.bl"
+      "NO_COLOR               Disable ANSI color styling"]
+     ""
+     (section-heading "AGENTS & AUTOMATION:")
+     [:div {:look [:stack :pad [:none :tight]]}
+      [:row {:look [:row :gap :tight]}
+       [:span {:look {:type :mono :tone :info}} (str cli " help --json")]
+       [:span "Machine-readable CLI schema for all commands & flags"]]
+      [:row {:look [:row :gap :tight]}
+       [:span {:look {:type :mono :tone :info}} (str cli " <cmd> --help --json")]
+       [:span "JSON schema for a single command"]]
+      [:row {:look [:row :gap :tight]}
+       [:span {:look {:type :mono :tone :info}} (str cli " mcp")]
+       [:span "Start MCP JSON-RPC 2.0 server over stdio"]]
+      [:div {:look {:ink :muted}}
+       "Exit codes: 0 = ok, 1 = runtime/check error, 2 = CLI usage error"]]
+     ""
+     [:div {:look {:ink :muted}}
+      (str "Run '" cli " <command> --help' for command details, or '" cli " man' for the full manual.")]]))
+
+(defn command-help-view [cli cmd]
+  [:div {:look [:stack]}
+   [:row {:look [:row :gap :tight]}
+    [:span {:look {:type :title :tone :accent}} (str cli " " (:name cmd))]
+    [:span "—"]
+    [:span (:summary cmd)]
+    (when (:supports-json cmd)
+      [:span {:look {:ink :muted}} "[--json]"])]
+   ""
+   (section-heading "USAGE:")
+   [:div {:look [:stack :pad [:none :tight]]}
+    (expand-cli cli (:usage cmd))]
+   ""
+   (section-heading "DESCRIPTION:")
+   [:div {:look [:stack :pad [:none :tight]]}
+    (:description cmd)]
+   (when (seq (:subcommands cmd))
+     [:div {:look [:stack]}
+      ""
+      (section-heading "SUBCOMMANDS:")
+      [:div {:look [:stack :pad [:none :tight]]}
+       (for [sc (:subcommands cmd)]
+         (let [label (if (empty? (:args sc))
+                       (:name sc)
+                       (str (:name sc) " " (:args sc)))]
+           [:row {:look [:row :gap :tight]}
+            [:span {:look {:type :mono :tone :info} :width 28} label]
+            [:span (:summary sc)]
+            (when (:legacy-alias sc)
+              [:span {:look {:ink :muted}} (str "(alias: " (:legacy-alias sc) ")")])]))]])
+   (when (seq (:options cmd))
+     [:div {:look [:stack]}
+      ""
+      (section-heading "OPTIONS:")
+      [:div {:look [:stack :pad [:none :tight]]}
+       (for [opt (:options cmd)]
+         [:row {:look [:row :gap :tight]}
+          [:span {:look {:type :mono :tone :success} :width 22} (format-option-label opt)]
+          [:span (:description opt)]])]])
+   (when (seq (:examples cmd))
+     [:div {:look [:stack]}
+      ""
+      (section-heading "EXAMPLES:")
+      [:div {:look [:stack :pad [:none :tight]]}
+       (for [ex (:examples cmd)]
+         [:div {:look {:type :mono :tone :info}} (expand-cli cli ex)])]])
+   (when (seq (:aliases cmd))
+     [:div {:look [:stack]}
+      ""
+      [:div {:look {:ink :muted}}
+       (str "Legacy aliases: " (str/join ", " (:aliases cmd)))]])])
+
+(defn format-unknown-command [cli unknown]
+  (let [sugg (suggest-command unknown)]
+    (str "unknown command '" unknown "'"
+         (when sugg (str "\n\n  did you mean: " cli " " sugg))
+         "\n\nRun '" cli " --help' to list all commands.")))
+
+(defn render-root-help [cli & [opts]]
+  (tui/render-tui (root-help-view cli) opts))
+
+(defn render-command-help [cli cmd-name & [opts]]
+  (if-let [c (find-command cmd-name)]
+    {:ok true :text (tui/render-tui (command-help-view cli c) opts)}
+    {:ok false :error (format-unknown-command cli cmd-name)}))
+
+;; ── Machine-Readable JSON Schema (via native ec.json/encode) ────────────────
+
+(defn- option->json-map [opt]
+  {"short" (:short opt)
+   "long" (:long opt)
+   "arg" (:arg opt)
+   "description" (:description opt)})
+
+(defn- subcommand->json-map [sc]
+  {"name" (:name sc)
+   "args" (:args sc)
+   "summary" (:summary sc)
+   "legacy_alias" (:legacy-alias sc)})
+
+(defn- group-id [gkey]
+  (:id (first (filter #(= (:key %) gkey) groups))))
+
+(defn- command->json-map [cli c]
+  {"name" (:name c)
+   "group" (group-id (:group c))
+   "summary" (:summary c)
+   "description" (:description c)
+   "usage" (expand-cli cli (:usage c))
+   "supports_json" (:supports-json c)
+   "options" (mapv option->json-map (:options c))
+   "subcommands" (mapv subcommand->json-map (:subcommands c))
+   "examples" (mapv #(expand-cli cli %) (:examples c))
+   "aliases" (vec (:aliases c))})
+
+(defn render-version [cli version json?]
+  (if json?
+    (ec.json/encode {"name" "enchant-native"
+                     "cli" cli
+                     "version" version
+                     "schema_version" schema-version})
+    (str cli " " version " (enchant-native)")))
+
+(defn render-help-json [cli version target]
+  (if target
+    (if-let [c (find-command target)]
+      {:ok true
+       :text (ec.json/encode {"schema_version" schema-version
+                              "cli" cli
+                              "version" version
+                              "command" (command->json-map cli c)})}
+      {:ok false :error (format-unknown-command cli target)})
+    {:ok true
+     :text (ec.json/encode
+             {"schema_version" schema-version
+              "cli" cli
+              "version" version
+              "exit_codes" {"ok" 0 "runtime_or_check_error" 1 "usage_error" 2}
+              "groups" (mapv (fn [g] {"id" (:id g) "title" (:title g)}) groups)
+              "global_options" (mapv option->json-map global-options)
+              "commands" (mapv #(command->json-map cli %) commands)})}))
+
+;; ── Roff Manual Page Generator (`ec(1)`) ────────────────────────────────────
+
+(defn- roff-escape [s]
+  (-> (str s)
+      (str/replace "\\" "\\\\")
+      (str/replace "-" "\\-")))
+
+(defn render-man-page [cli version]
+  (let [cli-up (str/upper-case cli)
+        cli-r  (roff-escape cli)
+        ver-r  (roff-escape version)
+        lines  (atom [])
+        add!   (fn [s] (swap! lines conj s))]
+    (add! (str ".TH \"" (roff-escape cli-up) "\" \"1\" \"\" \"Enchant " ver-r "\" \"Enchant User Manual\""))
+    (add! ".SH NAME")
+    (add! (str cli-r " \\- Enchant native runtime, verifier, and code\\-intelligence CLI"))
+    (add! ".SH SYNOPSIS")
+    (add! (str ".B " cli-r))
+    (add! "[\\fIGLOBAL OPTIONS\\fR] \\fICOMMAND\\fR [\\fIARGS\\fR...]")
+    (add! ".SH DESCRIPTION")
+    (add! ".B Enchant")
+    (add! "is a Lisp\\-family language with a fast native runtime (tier\\-0 bytecode VM and tier\\-1 JIT), static and deep proof verification (IC3/PDR, AARA, QTT), and built\\-in semantic + ANF code intelligence.")
+    (add! ".PP")
+    (add! "It runs standalone with no local repository checkout required: the core prelude (\\fIcore.bl\\fR and \\fIcompat.ec\\fR) is embedded directly inside the binary. Both plain source files (\\fB.ec\\fR, legacy \\fB.bl\\fR) and literate Org\\-mode notebooks (\\fB.ec.org\\fR, \\fB.bl.org\\fR with \\fB#+begin_src enchant\\fR blocks) are first\\-class.")
+    (add! ".SH QUICK START")
+    (add! "Evaluate an expression with zero setup:")
+    (add! ".PP\n.RS 4\n.nf")
+    (add! (str cli-r " eval '(map inc [1 2 3])'"))
+    (add! ".fi\n.RE")
+    (add! ".PP\nCreate and run a plain Enchant file (\\fIhello.ec\\fR):")
+    (add! ".PP\n.RS 4\n.nf")
+    (add! "(ns hello)\n(println \"Hello from Enchant!\" (map inc [1 2 3]))")
+    (add! ".fi\n.RE")
+    (add! ".PP\n.RS 4\n.nf")
+    (add! (str cli-r " run hello.ec"))
+    (add! ".fi\n.RE")
+    (add! ".PP\nOr run a literate Org\\-mode notebook (\\fInotebook.ec.org\\fR):")
+    (add! ".PP\n.RS 4\n.nf")
+    (add! (str cli-r " run notebook.ec.org\n" cli-r " gate \\-\\-json hello.ec"))
+    (add! ".fi\n.RE")
+
+    (add! ".SH GLOBAL OPTIONS")
+    (doseq [opt global-options]
+      (add! (str ".TP\n.B " (roff-escape (format-option-label opt)) "\n" (roff-escape (:description opt)))))
+
+    (add! ".SH COMMANDS")
+    (doseq [g groups]
+      (add! (str ".SS " (roff-escape (:title g))))
+      (doseq [c (filter #(= (:group %) (:key g)) commands)]
+        (add! (str ".TP\n.B " (roff-escape (expand-cli cli (:usage c)))))
+        (add! (roff-escape (:description c)))
+        (when (seq (:subcommands c))
+          (add! ".RS")
+          (doseq [sc (:subcommands c)]
+            (let [lbl (if (empty? (:args sc)) (:name sc) (str (:name sc) " " (:args sc)))
+                  al  (if (:legacy-alias sc) (str " (legacy alias: " (:legacy-alias sc) ")") "")]
+              (add! (str ".TP\n.B " (roff-escape lbl) "\n" (roff-escape (str (:summary sc) al))))))
+          (add! ".RE"))
+        (when (seq (:options c))
+          (add! ".RS")
+          (doseq [opt (:options c)]
+            (add! (str ".TP\n.B " (roff-escape (format-option-label opt)) "\n" (roff-escape (:description opt)))))
+          (add! ".RE"))
+        (when (seq (:examples c))
+          (add! ".RS\n.PP\nExamples:\n.nf")
+          (doseq [ex (:examples c)]
+            (add! (str "  " (roff-escape (expand-cli cli ex)))))
+          (add! ".fi\n.RE"))))
+
+    (add! ".SH AGENT AND AUTOMATION INTERFACE")
+    (add! (str "Run \\fB" cli-r " help \\-\\-json\\fR for a complete machine\\-readable schema of every command, group, flag, subcommand, example, and exit code, or \\fB" cli-r " <command> \\-\\-help \\-\\-json\\fR for a single command."))
+    (add! ".PP")
+    (add! (str "Structured JSON output (\\fB\\-\\-json\\fR) is supported on \\fBcheck\\fR, \\fBlint\\fR, \\fBverify\\fR, \\fBgate\\fR, \\fBtest\\fR, \\fBprobe\\fR, \\fBask\\fR, \\fBsearch\\fR, \\fBsimilar\\fR, \\fBclones\\fR, \\fBindex\\fR, \\fBradar\\fR, and \\fBdrift\\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \\fB\\-\\-json\\fR is active). For persistent tool access, run \\fB" cli-r " mcp\\fR (MCP JSON\\-RPC 2.0 over stdio) or \\fB" cli-r " daemon\\fR (HTTP + MCP)."))
+
+    (add! ".SH ENVIRONMENT")
+    (doseq [[k desc] env-vars]
+      (add! (str ".TP\n.B " (roff-escape k) "\n" (roff-escape desc))))
+
+    (add! ".SH FILES")
+    (doseq [[f desc] files-info]
+      (add! (str ".TP\n.I " (roff-escape f) "\n" (roff-escape desc))))
+
+    (add! ".SH EXIT STATUS")
+    (add! ".TP\n.B 0\nSuccess (including help, version, and man output).")
+    (add! ".TP\n.B 1\nRuntime, evaluation, check, verification, or test failure.")
+    (add! ".TP\n.B 2\nCLI usage error or unknown command.")
+    (str (str/join "\n" @lines) "\n")))

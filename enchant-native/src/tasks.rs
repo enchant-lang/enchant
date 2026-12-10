@@ -498,6 +498,19 @@ pub fn apply_aliases_and_deps(
     let Ok(m) = load_manifest(manifest_path) else {
         return;
     };
+    for alias in active_aliases {
+        if !m.aliases.contains_key(alias) {
+            let avail: Vec<&str> = m.aliases.keys().map(|k| k.as_str()).collect();
+            eprintln!("[ec] warning: unknown alias '{}' (available: {})", alias, if avail.is_empty() { "none".to_string() } else { avail.join(", ") });
+        }
+    }
+    for dep in &m.deps {
+        if dep.local_root.is_none() {
+            if let Some(ref url) = dep.git_url {
+                eprintln!("[ec] warning: :git/url dep '{}' ({}) has no :local/root checkout yet", dep.name, url);
+            }
+        }
+    }
     let (paths, env) = resolve_manifest_paths_and_env(&m, active_aliases);
     for p in paths.into_iter().rev() {
         rt.add_load_path(p);
@@ -634,7 +647,7 @@ fn collect_dir_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in rd.flatten() {
         let p = entry.path();
         let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if name == ".git" || name == "target" || name == ".local" {
+        if name == ".git" || name == "target" || name == ".local" || name == "_build" || name == ".enchant-cache" || name == "node_modules" {
             continue;
         }
         if p.is_dir() {

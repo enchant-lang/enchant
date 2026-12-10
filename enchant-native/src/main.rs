@@ -1114,7 +1114,10 @@ fn main() {
                 idx += 1;
                 continue;
             }
-            if (a == "-p" || a == "--path") && idx + 1 < raw_args.len() {
+            if a == "-p" || a == "--path" {
+                if idx + 1 >= raw_args.len() {
+                    emit_cli_error(&format!("usage: {} requires a directory path", a), global_json, 2);
+                }
                 extra_paths.push(PathBuf::from(&raw_args[idx + 1]));
                 idx += 2;
                 continue;
@@ -1124,18 +1127,27 @@ fn main() {
                     extra_aliases.extend(tasks::parse_alias_spec_arg(rest));
                     idx += 1;
                     continue;
-                } else if idx + 1 < raw_args.len() {
+                } else {
+                    if idx + 1 >= raw_args.len() {
+                        emit_cli_error("usage: -A requires an alias name (e.g. -A:dev)", global_json, 2);
+                    }
                     extra_aliases.extend(tasks::parse_alias_spec_arg(&raw_args[idx + 1]));
                     idx += 2;
                     continue;
                 }
             }
-            if a == "--alias" && idx + 1 < raw_args.len() {
+            if a == "--alias" {
+                if idx + 1 >= raw_args.len() {
+                    emit_cli_error("usage: --alias requires an alias name", global_json, 2);
+                }
                 extra_aliases.extend(tasks::parse_alias_spec_arg(&raw_args[idx + 1]));
                 idx += 2;
                 continue;
             }
-            if a == "--core" && idx + 1 < raw_args.len() {
+            if a == "--core" {
+                if idx + 1 >= raw_args.len() {
+                    emit_cli_error("usage: --core requires a file path", global_json, 2);
+                }
                 core_override = Some(PathBuf::from(&raw_args[idx + 1]));
                 idx += 2;
                 continue;
@@ -1301,12 +1313,24 @@ fn main() {
             let mut explicit_core: Option<PathBuf> = core_override.clone();
             let mut img_p: Option<PathBuf> = None;
             let mut expr_parts = Vec::new();
+            let mut eval_usage_err: Option<String> = None;
             let mut i = 0;
             while i < raw_sub_args.len() {
-                if raw_sub_args[i] == "--core" && i + 1 < raw_sub_args.len() {
+                if raw_sub_args[i] == "--json" {
+                    eval_usage_err = Some(format!("usage: --json is not supported on '{} eval'", cli_name));
+                    break;
+                } else if raw_sub_args[i] == "--core" {
+                    if i + 1 >= raw_sub_args.len() {
+                        eval_usage_err = Some(format!("usage: {} eval: --core requires a file path", cli_name));
+                        break;
+                    }
                     explicit_core = Some(PathBuf::from(&raw_sub_args[i + 1]));
                     i += 2;
-                } else if raw_sub_args[i] == "--image" && i + 1 < raw_sub_args.len() {
+                } else if raw_sub_args[i] == "--image" {
+                    if i + 1 >= raw_sub_args.len() {
+                        eval_usage_err = Some(format!("usage: {} eval: --image requires a file path", cli_name));
+                        break;
+                    }
                     img_p = Some(PathBuf::from(&raw_sub_args[i + 1]));
                     i += 2;
                 } else {
@@ -1314,7 +1338,10 @@ fn main() {
                     i += 1;
                 }
             }
-            if expr_parts.is_empty() {
+            if let Some(err) = eval_usage_err {
+                is_usage_err = true;
+                Err(err)
+            } else if expr_parts.is_empty() {
                 is_usage_err = true;
                 Err(format!("usage: {} eval [--core <core.bl>] [--image <.ecimg>] <expr>", cli_name))
             } else {
@@ -1480,7 +1507,10 @@ fn main() {
             let mut force_roff = false;
             let mut i = 0;
             while i < raw_sub_args.len() {
-                if (raw_sub_args[i] == "-o" || raw_sub_args[i] == "--out") && i + 1 < raw_sub_args.len() {
+                if raw_sub_args[i] == "-o" || raw_sub_args[i] == "--out" {
+                    if i + 1 >= raw_sub_args.len() {
+                        emit_cli_error(&format!("usage: {} man: {} requires a file path", cli_name, raw_sub_args[i]), any_json, 2);
+                    }
                     out_file = Some(PathBuf::from(&raw_sub_args[i + 1]));
                     i += 2;
                 } else if raw_sub_args[i] == "--roff" || raw_sub_args[i] == "--raw" {
@@ -1542,7 +1572,7 @@ fn main() {
             dargs.extend_from_slice(raw_sub_args);
             cmd_dev(&cli_name, &dargs, core_override.as_deref())
         }
-        "horizons" => horizons::run_all_horizons(Path::new(default_or_arg(raw_sub_args, 0, ".."))),
+        "horizons" => horizons::run_all_horizons(Path::new(default_or_arg(raw_sub_args, 0, "."))),
         "track3a" => track3a::cmd_track3a(Path::new(".")),
         "track3b" => aot_cmp::cmd_track3b(Path::new(".")),
         "track4" => track4::cmd_track4(Path::new(".")),
@@ -1564,7 +1594,18 @@ fn main() {
     };
 
     if let Err(e) = res {
-        let code = if is_usage_err || e.starts_with("usage:") { 2 } else { 1 };
+        let code = if is_usage_err
+            || e.starts_with("usage:")
+            || e.starts_with("unknown bench subcommand")
+            || e.starts_with("unknown dev subcommand")
+        {
+            2
+        } else {
+            1
+        };
+        if cmd == "check" && any_json && code == 1 {
+            std::process::exit(1);
+        }
         emit_cli_error(&e, any_json, code);
     }
 }
@@ -1572,7 +1613,7 @@ fn main() {
 
 fn cmd_build_ecimg(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
-        return Err("usage: enchant-native image <entry.ec|entry.bl> [-o <out.ecimg>] [--shake|--keep-repl] [--root=ns/fn] [--prewarm=ns/fn] [--no-opt] [--no-bytecode] [--keep-ast] [--prune-pt-prefix=prefix] [--core=path/to/core.bl] [-I load_path]".into());
+        return Err("usage: ec image <entry.ec|entry.bl> [-o <out.ecimg>] [--shake|--keep-repl] [--root=ns/fn] [--prewarm=ns/fn] [--no-opt] [--no-bytecode] [--keep-ast] [--prune-pt-prefix=prefix] [--core=path/to/core.bl] [-I load_path]".into());
     }
     let mut entry: Option<String> = None;
     let mut out_path = std::path::PathBuf::from("world.ecimg");
@@ -1686,7 +1727,7 @@ fn cmd_build_ecimg(args: &[String]) -> Result<(), String> {
 
 fn cmd_run_ecimg(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
-        return Err("usage: enchant-native run-image <file.ecimg> [expr]".into());
+        return Err("usage: ec image run <file.ecimg> [expr]".into());
     }
     let bytes = std::fs::read(&args[0]).map_err(|e| format!("read {}: {}", args[0], e))?;
     let t0 = std::time::Instant::now();
@@ -1705,7 +1746,7 @@ fn cmd_run_ecimg(args: &[String]) -> Result<(), String> {
 
 fn cmd_exec_ecimg(args: &[String]) -> Result<(), String> {
     if args.len() < 2 {
-        return Err("usage: enchant-native exec-image <file.ecimg> <ns/fn|expr> [-- args...]".into());
+        return Err("usage: ec image exec <file.ecimg> <ns/fn|expr> [-- args...]".into());
     }
     let img_path = &args[0];
     let expr = &args[1];
