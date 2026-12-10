@@ -1618,5 +1618,6 @@
       (when (> total-errs 0)
         (ec.sys/exit 2)))))
 
-(when-not (= (ec.sys/env "ELS_BUILD_IMAGE") "1")
+(when-not (or (= (ec.sys/env "ELS_BUILD_IMAGE") "1")
+              (= (ec.sys/env "ENCHANT_BUILD_IMAGE") "1"))
   (main))

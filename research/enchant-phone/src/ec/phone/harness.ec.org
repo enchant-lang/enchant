@@ -1,0 +1,451 @@
+#+title: ec.phone.harness — All-Tier Agentic Live Harness (Local REPL + DeepSeek)
+#+subtitle: Auto tools + Braun-style confirmation gates for Replies, Accessibility, and External Intents
+#+date: 2026-12-10
+
+* Capability Safety Model
+
+- *Auto Tier (=:auto=):* Launch app, switch theme/shader, pin favorite, save
+  Datom note, create persistent live home widget, show floating overlay HUD,
+  read foreground screen, eval Enchant.
+- *Confirm Tier (=:confirm=):* Send inline notification reply (=REPLY=),
+  click inside another app (=CLICK=), type into another app (=TYPE=), open
+  external URL/dial/SMS intent (=OPEN_URL=). Queued into =:pending= with a
+  1-tap =[APPROVE]= / =[CANCEL]= card.
+
+#+begin_src enchant
+(ns ec.phone.harness
+  "All-tier Live Harness: <10ms Enchant REPL + DeepSeek agent with safety-gated phone tools."
+  (:require [clojure.string :as str]
+            [loom.paint :as paint]
+            [ec.phone.protocol :as proto]
+            [ec.phone.android :as droid]))
+
+(defn api-key []
+  (or (try (when (erlang/function_exported :ec.phone.config :deepseek-api-key 0)
+             (erlang/apply :ec.phone.config :deepseek-api-key (list)))
+           (catch _ nil))
+      (try (ec.sys/env "DEEPSEEK_API_KEY") (catch _ nil))
+      ""))
+
+(defn base-url []
+  (let [u (or (try (when (erlang/function_exported :ec.phone.config :deepseek-base-url 0)
+                     (erlang/apply :ec.phone.config :deepseek-base-url (list)))
+                   (catch _ nil))
+              (try (ec.sys/env "DEEPSEEK_BASE_URL") (catch _ nil))
+              "https://api.deepseek.com")]
+    (if (str/ends-with? u "/") (subs u 0 (dec (count u))) u)))
+
+(defn model-name []
+  (or (try (when (erlang/function_exported :ec.phone.config :harness-model 0)
+             (erlang/apply :ec.phone.config :harness-model (list)))
+           (catch _ nil))
+      (try (ec.sys/env "HARNESS_MODEL") (catch _ nil))
+      "deepseek-chat"))
+
+(defn configured? []
+  (not (str/blank? (str (api-key)))))
+
+(defn- parse-theme-kw [s]
+  (let [a (str/lower-case (str/trim (str (or s ""))))]
+    (cond
+      (str/includes? a "aero") :aero
+      (str/includes? a "dusk") :dusk
+      (or (str/includes? a "mist") (str/includes? a "light") (str/includes? a "paper")) :mist
+      :else :night)))
+
+(defn- split-pipe [s]
+  (let [idx (str/index-of (str s) "|")]
+    (if idx
+      [(str/trim (subs s 0 idx)) (str/trim (subs s (inc idx)))]
+      [(str/trim (str s)) ""])))
+
+(defn- split-last-pipe [s]
+  (let [idx (str/last-index-of (str s) "|")]
+    (if idx
+      [(str/trim (subs s 0 idx)) (str/trim (subs s (inc idx)))]
+      [(str/trim (str s)) ""])))
+
+;; ── Local <10ms Commands & Live Enchant REPL ────────────────────────────
+
+(defn handle-local [st input]
+  (let [raw (str/trim (str input))
+        low (str/lower-case raw)]
+    (cond
+      (= raw "")
+      {:handled? true :state st :reply nil :actions []}
+
+      (str/starts-with? raw "(")
+      (let [ans (try (pr-str (ec.sys/eval-string raw))
+                     (catch e (str "err: " (ex-message e))))
+            st' (-> st
+                    (proto/record-fact :harness/repl :repl/eval {:expr raw :out ans})
+                    (proto/add-turn :user raw [])
+                    (proto/add-turn :assistant (str "=> " ans) []))]
+        {:handled? true :state st' :reply ans :actions []})
+
+      (or (= low ":help") (= low "/help"))
+      (let [msg (str "Enchant Live Harness:\n"
+                     "• (expr) — live Enchant REPL\n"
+                     "• :theme night | aero | dusk | mist\n"
+                     "• :widget Title | Body — live home card\n"
+                     "• :hud Title | Body — float over any app\n"
+                     "• :notifs — read active notifications\n"
+                     "• :screen — read foreground screen\n"
+                     "• :note <text> · :facts · :clear\n"
+                     "• Or ask DeepSeek anything!")]
+        {:handled? true
+         :state (-> st (proto/add-turn :user raw []) (proto/add-turn :assistant msg []))
+         :reply msg :actions []})
+
+      (or (str/starts-with? low ":rule ") (str/starts-with? low "/rule "))
+      (let [body (str/trim (subs raw 6))
+            [m a] (split-pipe body)
+            st' (-> (proto/upsert-rule st m (if (= a "") "flag urgent" a))
+                    (proto/add-turn :user raw [])
+                    (proto/add-turn :assistant (str "✓ Live rule installed: when "" m "" -> " (if (= a "") "flag urgent" a)) [{:label (str "Rule: " m)}]))]
+        {:handled? true :state st' :reply (str "Rule: " m) :actions []})
+
+      (or (= low ":rules") (= low "/rules"))
+      (let [rs (or (:rules st) [])
+            txt (if (empty? rs)
+                  "No live rules yet. Try :rule urgent | float HUD"
+                  (str/join "
+" (map (fn [r] (str "• when "" (:match r) "" -> " (:action r))) rs)))]
+        {:handled? true :state (-> st (proto/add-turn :user raw []) (proto/add-turn :assistant txt [])) :reply txt :actions []})
+
+      (or (str/starts-with? low ":shader ") (str/starts-with? low "/shader "))
+      (let [arg (str/trim (subs raw 8))
+            low-a (str/lower-case arg)
+            glsl (cond
+                   (= low-a "reset") nil
+                   (= low-a "solar")
+                   "#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform vec2 u_res;
+uniform float u_time;
+uniform vec4 u_touch;
+out vec4 fragColor;
+void main(){
+  vec2 p = v_uv;
+  float w = sin(p.x*5.0 + u_time*0.7)*0.5 + cos(p.y*4.0 - u_time*0.5)*0.5;
+  vec3 c1 = vec3(0.08, 0.04, 0.03);
+  vec3 c2 = vec3(0.78, 0.42, 0.14);
+  vec3 c3 = vec3(0.96, 0.78, 0.36);
+  vec3 col = mix(c1, c2, smoothstep(0.0, 0.9, p.y + 0.18*w));
+  col = mix(col, c3, 0.38*exp(-length(p - vec2(0.55+0.15*sin(u_time*0.4), 0.72))*3.2));
+  float d = length(p - u_touch.xy);
+  col += vec3(0.98, 0.85, 0.55) * u_touch.z * 0.28 * exp(-d*6.0);
+  fragColor = vec4(col, 1.0);
+}"
+                   :else arg)
+            st' (-> (proto/set-custom-shader st glsl)
+                    (proto/add-turn :user raw [])
+                    (proto/add-turn :assistant (if glsl "✓ Hot-installed live custom GLSL shader on GPU (zero APK recompile)." "✓ Restored default CARI aurora shader.") [{:label (if glsl "Live GLSL shader" "Default shader")}]))]
+        {:handled? true :state st' :reply (if glsl "Shader live." "Shader reset.") :actions []})
+
+      (or (= low ":clear") (= low "/clear"))
+      {:handled? true :state (assoc st :turns [] :pending []) :reply "Cleared." :actions []}
+
+      (or (= low ":facts") (= low "/facts"))
+      (let [fs (proto/recent-facts st 7)
+            txt (if (empty? fs)
+                  "No Datoms yet."
+                  (str/join "\n" (map (fn [f] (str "#" (:tx f) " " (:e f) " " (:a f))) fs)))]
+        {:handled? true
+         :state (-> st (proto/add-turn :user raw []) (proto/add-turn :assistant txt []))
+         :reply txt :actions []})
+
+      (or (= low ":notifs") (= low "/notifs"))
+      (let [ns (droid/list-notifications)
+            txt (if (empty? ns)
+                  "No active notifications (check CTRL tab if permission needed)."
+                  (str/join "\n" (map (fn [n] (str "• " (:title n) ": " (:text n))) (take 8 ns))))]
+        {:handled? true
+         :state (-> st (assoc :notifs ns) (proto/add-turn :user raw []) (proto/add-turn :assistant txt []))
+         :reply txt :actions []})
+
+      (or (= low ":screen") (= low "/screen"))
+      (let [sc (droid/read-screen)
+            txt (if (empty? (:texts sc))
+                  "Screen reader empty (enable Accessibility in CTRL tab)."
+                  (str (:pkg sc) ": " (str/join " · " (take 12 (:texts sc)))))]
+        {:handled? true
+         :state (-> st (proto/add-turn :user raw []) (proto/add-turn :assistant txt []))
+         :reply txt :actions []})
+
+      (or (str/starts-with? low ":theme ") (str/starts-with? low "/theme "))
+      (let [tid (parse-theme-kw (subs raw 7))
+            st' (-> st
+                    (assoc :theme tid)
+                    (proto/record-fact :sys/ui :ui/theme tid)
+                    (proto/add-turn :user raw [])
+                    (proto/add-turn :assistant (str "Theme -> " (:label (paint/mobile-palette tid))) []))]
+        {:handled? true :state st' :reply (name tid) :actions []})
+
+      (or (str/starts-with? low ":note ") (str/starts-with? low "/note "))
+      (let [txt (str/trim (subs raw 6))
+            st' (-> st
+                    (proto/add-note txt)
+                    (proto/add-turn :user raw [])
+                    (proto/add-turn :assistant (str "Saved note: " txt) []))]
+        {:handled? true :state st' :reply txt :actions []})
+
+      (or (str/starts-with? low ":widget ") (str/starts-with? low "/widget "))
+      (let [[t b] (split-pipe (subs raw 8))
+            st' (-> st
+                    (proto/upsert-widget t b)
+                    (proto/add-turn :user raw [])
+                    (proto/add-turn :assistant (str "Pinned live widget \"" t "\" to Home.") []))]
+        {:handled? true :state st' :reply (str "Widget: " t) :actions []})
+
+      (or (str/starts-with? low ":hud ") (str/starts-with? low "/hud "))
+      (let [[t b] (split-pipe (subs raw 5))
+            pal (paint/mobile-palette (:theme st))
+            res (droid/overlay-show! "ENCHANT HUD" t b pal)
+            st' (-> st
+                    (assoc :hud-shown? (:ok res))
+                    (proto/add-turn :user raw [])
+                    (proto/add-turn :assistant (:msg res) []))]
+        {:handled? true :state st' :reply (:msg res) :actions []})
+
+      (or (str/starts-with? low ":agent ") (str/starts-with? low "/agent "))
+      (let [goal (str/trim (subs raw 7))
+            sc (droid/read-screen)
+            st' (-> st
+                    (assoc :agent {:goal goal :step 1 :max-steps 5 :active? true})
+                    (proto/record-fact :agent/loop :agent/started goal))]
+        {:handled? false :agent-start {:goal goal :screen sc} :state st'})
+
+      :else
+      {:handled? false})))
+
+;; ── DeepSeek System Prompt (Full Live Phone Context) ────────────────────
+
+(defn build-system-prompt [st]
+  (let [clk (or (:clock st) (droid/clock-snapshot))
+        bat (or (:battery st) {:pct 84 :charging? false})
+        perms (or (:perms st) {:notifications false :accessibility false :overlay false})
+        app-list (->> (take 45 (or (:apps st) []))
+                      (map (fn [a] (str (:label a) "=" (:pkg a))))
+                      (str/join ", "))
+        notifs-str (if (empty? (:notifs st))
+                     "none"
+                     (str/join "\n  "
+                               (map (fn [n]
+                                      (str "[" (:key n) "] " (:title n) " (" (:pkg n) "): " (:text n)
+                                           (when (some? (:reply-idx n)) " [REPLYABLE]")))
+                                    (take 8 (:notifs st)))))
+        widgets-str (if (empty? (:widgets st))
+                      "none"
+                      (str/join ", " (map (fn [w] (str (:title w) ": " (:body w))) (:widgets st))))
+        notes-str (if (empty? (:notes st))
+                    "none"
+                    (str/join " | " (map :text (take 5 (:notes st)))))]
+    (str "You are Enchant Harness, a live, omnipotent AI embedded inside Enchant Phone (Luminous Tactile Modernism OS).\n"
+         "Keep replies crisp, calm, and mobile-friendly (2-5 short lines).\n"
+         "Live phone state:\n"
+         "- Time: " (:time clk) " (" (:date clk) ") · Battery: " (:pct bat) "%" (if (:charging? bat) " charging" "") "\n"
+         "- Theme: " (name (or (:theme st) :night)) " (available: night, aero, dusk, mist)\n"
+         "- Authorizations: notifications=" (:notifications perms) " accessibility=" (:accessibility perms) " overlay=" (:overlay perms) "\n"
+         "- Active notifications:\n  " notifs-str "\n"
+         "- Live home widgets: " widgets-str "\n"
+         "- Notes: " notes-str "\n"
+         "- Installed apps: " app-list "\n\n"
+         "You can execute REAL live actions by placing directive tags on their own line at the end of your reply:\n"
+         "AUTO TOOLS (run immediately):\n"
+         "  [[LAUNCH:com.package.name]]          — open an app\n"
+         "  [[THEME:night|aero|dusk|mist]]       — morph GPU shader & palette\n"
+         "  [[PIN:com.package.name]]             — pin/unpin favorite on Home\n"
+         "  [[NOTE:text]]                        — save Datom note\n"
+         "  [[WIDGET:Title|Body text]]           — create/update a persistent live Home widget\n"
+         "  [[RULE:match|action]]                — install a live reactive Datom rule on the phone\n"
+         "  [[SHADER:solar|reset]]               — hot-swap the live GLES3 backdrop shader (zero recompile)\n"
+         "  [[OVERLAY:Kicker|Title|Body]]        — float a live HUD card over any app\n"
+         "  [[READ_SCREEN:]]                     — read foreground app UI tree via Accessibility\n"
+         "  [[EVAL:(+ 1 2)]]                     — evaluate Enchant live\n"
+         "CONFIRM-GATED TOOLS (ask user to tap Approve first):\n"
+         "  [[REPLY:notif_key|reply message]]    — send inline Quick Reply to a notification\n"
+         "  [[CLICK:button text]]                — click a UI element via Accessibility\n"
+         "  [[TYPE:text]]                        — type into focused field via Accessibility\n"
+         "  [[OPEN_URL:https://...]]             — open URL / tel: / sms: intent\n"
+         "MULTI-STEP AGENT LOOP (when user asks to navigate/act inside apps):\n"
+         "  [[AGENT_DONE:brief summary]]         — finish the active multi-step agent goal\n"
+         (when-let [ag (:agent st)]
+           (when (:active? ag)
+             (let [sc (droid/read-screen)]
+               (str "\nACTIVE AGENT GOAL (step " (:step ag) "/" (:max-steps ag) "): " (:goal ag)
+                    "\nForeground app: " (:pkg sc)
+                    "\nVisible screen text: " (str/join " | " (take 25 (:texts sc))) "\n"))))
+         "Only emit directives when the user asks for those actions.")))
+
+;; ── Directive Parser & Executor (Auto vs. Confirm-Gated) ────────────────
+
+(defn parse-directives [text]
+  (let [lines (str/split (str (or text "")) "\n")]
+    (reduce
+      (fn [{:keys [keep dirs]} ln]
+        (let [t (str/trim ln)]
+          (if (and (str/starts-with? t "[[") (str/ends-with? t "]]"))
+            (let [inner (subs t 2 (- (count t) 2))
+                  idx (str/index-of inner ":")]
+              (if idx
+                (let [op (keyword (str/lower-case (str/trim (subs inner 0 idx))))
+                      arg (str/trim (subs inner (inc idx)))]
+                  {:keep keep :dirs (conj dirs {:op op :arg arg})})
+                {:keep (conj keep ln) :dirs dirs}))
+            {:keep (conj keep ln) :dirs dirs})))
+      {:keep [] :dirs []}
+      lines)))
+
+(defn execute-confirmed!
+  "Execute a previously queued `:confirm` action after the user taps Approve."
+  [st item]
+  (let [{:keys [op arg]} item
+        res (case op
+              :agent_done
+        {:state (-> state
+                    (assoc :agent nil)
+                    (proto/record-fact :agent/loop :agent/completed arg))
+         :actions (conj actions {:label (str "Agent done: " arg)})}
+
+        :reply
+              (let [[k msg] (split-last-pipe arg)
+                    n (first (filter #(= (:key %) k) (or (:notifs st) [])))]
+                (droid/reply-notification! k (or (:reply-idx n) 0) msg))
+
+              :click
+              (droid/click-screen! arg)
+
+              :type
+              (droid/type-screen! arg)
+
+              :open_url
+              (droid/open-url! arg)
+
+              {:ok false :msg "Unknown confirmed op"})]
+    (-> (proto/drop-confirmation st (:id item))
+        (proto/record-fact :safety/approved op {:arg arg :ok (:ok res)})
+        (proto/add-turn :assistant (str "✓ " (:msg res)) [{:label (:msg res)}]))))
+
+(defn apply-directives
+  "Run `:auto` directives immediately; queue `:confirm` directives into `:pending`."
+  [st dirs]
+  (reduce
+    (fn [{:keys [state actions]} {:keys [op arg]}]
+      (case op
+        :launch
+        (do
+          (droid/launch-app! arg)
+          {:state (proto/record-fact state (keyword "app" arg) :app/launched :harness)
+           :actions (conj actions {:label (str "Launched " arg)})})
+
+        :theme
+        (let [tid (parse-theme-kw arg)]
+          {:state (-> state (assoc :theme tid) (proto/record-fact :sys/ui :ui/theme tid))
+           :actions (conj actions {:label (str "Theme -> " (name tid))})})
+
+        :pin
+        {:state (proto/toggle-pin state arg)
+         :actions (conj actions {:label (str "Pinned " arg)})}
+
+        :note
+        {:state (proto/add-note state arg)
+         :actions (conj actions {:label "Saved note"})}
+
+        :widget
+        (let [[t b] (split-pipe arg)]
+          {:state (proto/upsert-widget state t b)
+           :actions (conj actions {:label (str "Widget: " t)})})
+
+        :rule
+        (let [[m a] (split-pipe arg)]
+          {:state (proto/upsert-rule state m (if (= a "") "notify HUD" a))
+           :actions (conj actions {:label (str "Rule: " m)})})
+
+        :shader
+        (let [low-a (str/lower-case (str/trim (str arg)))
+              glsl (cond
+                     (= low-a "reset") nil
+                     (or (= low-a "solar") (not (str/includes? (str arg) "void main")))
+                     "#version 300 es\nprecision highp float;\nin vec2 v_uv;\nuniform vec2 u_res;\nuniform float u_time;\nuniform vec4 u_touch;\nout vec4 fragColor;\nvoid main(){\n  vec2 p = v_uv;\n  float w = sin(p.x*5.0 + u_time*0.7)*0.5 + cos(p.y*4.0 - u_time*0.5)*0.5;\n  vec3 c1 = vec3(0.08, 0.04, 0.03);\n  vec3 c2 = vec3(0.78, 0.42, 0.14);\n  vec3 c3 = vec3(0.96, 0.78, 0.36);\n  vec3 col = mix(c1, c2, smoothstep(0.0, 0.9, p.y + 0.18*w));\n  col = mix(col, c3, 0.38*exp(-length(p - vec2(0.55+0.15*sin(u_time*0.4), 0.72))*3.2));\n  float d = length(p - u_touch.xy);\n  col += vec3(0.98, 0.85, 0.55) * u_touch.z * 0.28 * exp(-d*6.0);\n  fragColor = vec4(col, 1.0);\n}"
+                     :else arg)]
+          {:state (proto/set-custom-shader state glsl)
+           :actions (conj actions {:label (if glsl "Live GLSL shader" "Default shader")})})
+
+        :overlay
+        (let [[k rest1] (split-pipe arg)
+              [t b] (split-pipe rest1)
+              pal (paint/mobile-palette (:theme state))
+              r (droid/overlay-show! k (if (= t "") k t) b pal)]
+          {:state (assoc state :hud-shown? (:ok r))
+           :actions (conj actions {:label (:msg r)})})
+
+        :read_screen
+        (let [sc (droid/read-screen)
+              summary (str/join " · " (take 8 (:texts sc)))]
+          {:state (proto/record-fact state :screen/read (:pkg sc) summary)
+           :actions (conj actions {:label (str "Read screen (" (count (:texts sc)) " nodes)")})})
+
+        :eval
+        (let [res (try (pr-str (ec.sys/eval-string arg)) (catch e (str "err: " (ex-message e))))]
+          {:state (proto/record-fact state :harness/eval :eval/result res)
+           :actions (conj actions {:label (str "=> " res)})})
+
+        :reply
+        (let [[_ m] (split-last-pipe arg)]
+          {:state (proto/queue-confirmation state {:op :reply :arg arg :label (str "Send reply: \"" m "\"")})
+           :actions (conj actions {:label "Awaiting approval: reply"})})
+
+        :click
+        {:state (proto/queue-confirmation state {:op :click :arg arg :label (str "Click \"" arg "\" on screen")})
+         :actions (conj actions {:label "Awaiting approval: click"})}
+
+        :type
+        {:state (proto/queue-confirmation state {:op :type :arg arg :label (str "Type \"" arg "\"")})
+         :actions (conj actions {:label "Awaiting approval: type"})}
+
+        :open_url
+        {:state (proto/queue-confirmation state {:op :open_url :arg arg :label (str "Open " arg)})
+         :actions (conj actions {:label "Awaiting approval: open_url"})}
+
+        {:state state :actions actions}))
+    {:state st :actions []}
+    dirs))
+
+(defn ask-deepseek! [st user-text]
+  (let [key (api-key)]
+    (if (str/blank? key)
+      {:ok false :text "DeepSeek not configured." :directives []}
+      (let [history (->> (take-last 6 (or (:turns st) []))
+                         (mapv (fn [t]
+                                 {"role" (if (= (:role t) :user) "user" "assistant")
+                                  "content" (str (:text t))})))
+            messages (vec (concat [{"role" "system" "content" (build-system-prompt st)}]
+                                  history
+                                  [{"role" "user" "content" (str user-text)}]))
+            url (str (base-url) "/v1/chat/completions")
+            resp (droid/http-post-json
+                   url
+                   {"Authorization" (str "Bearer " key)}
+                   {"model" (model-name)
+                    "messages" messages
+                    "temperature" 0.4
+                    "max_tokens" 420})]
+        (if (:ok resp)
+          (let [j (:json resp)
+                choices (when (map? j) (get j "choices"))
+                c0 (when (and (or (vector? choices) (list? choices)) (not (empty? choices)))
+                     (first choices))
+                msg (when (map? c0) (get c0 "message"))
+                raw-content (str (or (when (map? msg) (get msg "content")) ""))
+                {:keys [keep dirs]} (parse-directives raw-content)
+                clean (str/trim (str/join "\n" keep))]
+            {:ok true
+             :text (if (= clean "") "Done." clean)
+             :directives dirs})
+          {:ok false
+           :text (str "DeepSeek error (HTTP " (:status resp) "): "
+                      (subs (str (:body resp)) 0 (min 160 (count (str (:body resp))))))
+           :directives []})))))
+#+end_src

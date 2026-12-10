@@ -93,14 +93,21 @@ extern "C" {
     fn ftruncate(fd: i32, length: i64) -> i32;
     fn mmap(addr: *mut core::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut core::ffi::c_void;
     fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
+    #[cfg(not(target_os = "android"))]
     fn memfd_create(name: *const i8, flags: u32) -> i32;
     fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
     fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    #[cfg(not(target_os = "android"))]
     fn __errno_location() -> *mut i32;
+    #[cfg(target_os = "android")]
+    fn __errno() -> *mut i32;
 }
 
 fn errno() -> i32 {
-    unsafe { *__errno_location() }
+    #[cfg(not(target_os = "android"))]
+    { unsafe { *__errno_location() } }
+    #[cfg(target_os = "android")]
+    { unsafe { *__errno() } }
 }
 
 const fn cmsg_align(len: usize) -> usize {
@@ -1428,7 +1435,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             }
             let path = as_str(&args[0], "ec.wl/listen")?;
             let cpath = CString::new(path.as_str()).map_err(|_| "invalid path")?;
-            unsafe { unlink(cpath.as_ptr()) };
+            unsafe { unlink(cpath.as_ptr() as *const i8) };
             let fd = unsafe { socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
             if fd < 0 {
                 return Err(format!("ec.wl/listen socket failed: errno={}", errno()));
@@ -1446,7 +1453,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 unsafe { close(fd) };
                 return Err(format!("ec.wl/listen bind failed: errno={e}"));
             }
-            unsafe { chmod(cpath.as_ptr(), 0o777) };
+            unsafe { chmod(cpath.as_ptr() as *const i8, 0o777) };
             if unsafe { listen(fd, 64) } < 0 {
                 let e = errno();
                 unsafe { close(fd) };
@@ -1846,7 +1853,10 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
 
         "ec.wl/keymap-fd" => {
             let name = CString::new("ecwm-xkb").unwrap();
-            let fd = unsafe { memfd_create(name.as_ptr(), MFD_CLOEXEC) };
+            #[cfg(not(target_os = "android"))]
+            let fd = unsafe { memfd_create(name.as_ptr() as *const i8, MFD_CLOEXEC) };
+            #[cfg(target_os = "android")]
+            let fd: i32 = { let _ = &name; -1 };
             if fd < 0 {
                 return Err(format!("ec.wl/keymap-fd failed: errno={}", errno()));
             }

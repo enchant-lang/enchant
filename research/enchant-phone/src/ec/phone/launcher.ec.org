@@ -1,0 +1,297 @@
+#+title: ec.phone.launcher — Round 4 Polished Launcher & Zero-Dead-End Flows
+#+subtitle: Smart permission handoff (never dead-ends), edge-to-edge aurora, live persistence
+#+date: 2026-12-10
+
+* State Machine
+
+#+begin_src enchant
+(ns ec.phone.launcher
+  "Hardware-polished Enchant Phone Launcher + Live DeepSeek Harness."
+  (:require [clojure.string :as str]
+            [loom.paint :as paint]
+            [android.app :as app]
+            [android.ui :as ui]
+            [ec.phone.protocol :as proto]
+            [ec.phone.android :as droid]
+            [ec.phone.harness :as harness]
+            [ec.phone.parts :as parts]))
+
+(def ^:private theme-order [:night :aero :dusk :mist])
+
+(defn- next-theme [cur]
+  (let [idx (or (first (keep-indexed (fn [i k] (when (= k cur) i)) theme-order)) 0)]
+    (nth theme-order (mod (inc idx) (count theme-order)))))
+
+(defn- apply-android-theme! [theme-id]
+  (let [pal (paint/mobile-palette theme-id)]
+    (try
+      (Mob.Theme/set [[:mode (name (:mode pal))]
+                      [:background (:bg pal)]
+                      [:surface (:bg pal)]
+                      [:text (:ink pal)]
+                      [:accent (:accent pal)]])
+      (catch _ nil))))
+
+(defn- persist! [st]
+  (droid/save-state! (proto/export-persisted st))
+  st)
+
+;; ── Screen Lifecycle: mount ─────────────────────────────────────────────
+
+(defn mount [_params _session socket]
+  (let [apps (droid/list-apps)
+        pins (proto/default-pins apps)
+        clk (droid/clock-snapshot)
+        bat (droid/battery-status)
+        perms (droid/perm-status)
+        notifs (droid/list-notifications)
+        saved (droid/load-state)
+        base {:theme :night
+              :apps apps
+              :pins pins
+              :clock clk
+              :battery bat
+              :perms perms
+              :notifs notifs
+              :notes []
+              :widgets []
+              :turns []
+              :pending []
+              :facts []
+              :tx 0
+              :sheet nil
+              :query ""
+              :hud-shown? false
+              :thinking? false
+              :req-seq 0
+              :agent nil
+              :toast nil}
+        st (-> (proto/merge-persisted base saved)
+               (proto/record-fact :sys/launcher :launcher/booted {:apps (count apps)
+                                                                  :notifs (count notifs)
+                                                                  :perms perms}))]
+    (apply-android-theme! (:theme st))
+    (let [me (erlang/self)]
+      (erlang/spawn
+        (fn []
+          (loop []
+            (timer/sleep 20000)
+            (erlang/send me :tick)
+            (recur)))))
+    (tuple :ok (app/assign socket :st st))))
+
+;; ── Screen Rendering: render ────────────────────────────────────────────
+
+(defn render [assigns]
+  (let [st (:st assigns)
+        pid (erlang/self)
+        theme-id (or (:theme st) :night)
+        pal (paint/mobile-palette theme-id)
+        apps (or (:apps st) [])
+        pins (or (:pins st) [])
+        by-pkg (into {} (map (fn [a] [(:pkg a) a]) apps))
+        fav-apps (vec (keep #(get by-pkg %) pins))
+        matched (proto/filter-apps apps (:query st) 60)
+        last-reply (when-let [t (last (filter #(= (:role %) :assistant) (or (:turns st) [])))]
+                     (:text t))]
+    (ui/box {:fill-width true
+             :fill-height true
+             :background (:bg pal)}
+      ;; Layer 0: True Edge-to-Edge OpenGL ES 3.0 Sculptural Aurora Shader
+      (parts/aurora-backdrop theme-id (:thinking? st) (:custom-shader st))
+
+      ;; Layer 1: Calm Editorial Home Screen
+      (when (nil? (:sheet st))
+        (ui/column {:fill-width true
+                    :fill-height true
+                    :padding-left 22 :padding-right 22
+                    :padding-top 56 :padding-bottom 58
+                    :gap 14}
+          (parts/editorial-header pal
+                                  (:clock st)
+                                  (:battery st)
+                                  (count (or (:notifs st) []))
+                                  (:thinking? st)
+                                  pid)
+          (parts/widgets-zone pal (:widgets st) (:notes st) last-reply (:toast st) pid)
+          (ui/el :spacer {:weight 1})
+          (parts/favorite-rail pal fav-apps pid)
+          (ui/spacer 8)
+          (parts/harness-pill pal (:thinking? st) pid)))
+
+      ;; Layer 2: Frosted-Glass 4-Tab Overlay
+      (when (:sheet st)
+        (parts/harness-overlay pal
+                               (:sheet st)
+                               (:query st)
+                               matched
+                               pins
+                               (or (:turns st) [])
+                               (or (:pending st) [])
+                               (or (:notifs st) [])
+                               (or (:perms st) {})
+                               (:hud-shown? st)
+                               (:thinking? st)
+                               (:req-seq st)
+                               pid)))))
+
+;; ── Submission Logic ────────────────────────────────────────────────────
+
+(defn- submit-input [st raw-input pid]
+  (let [q (str/trim (str (or raw-input "")))]
+    (if (= q "")
+      st
+      (let [local (harness/handle-local st q)
+            st (or (:state local) st)]
+        (if (:handled? local)
+          (let [st' (persist! (assoc (:state local) :query "" :req-seq (inc (or (:req-seq st) 0)) :toast (:reply local)))]
+            (when (not= (:theme st') (:theme st))
+              (apply-android-theme! (:theme st')))
+            st')
+          (let [top (first (proto/filter-apps (:apps st) q 1))]
+            (if (and (= (:sheet st) :drawer) top)
+              (let [res (droid/launch-app! (:pkg top))]
+                (-> st
+                    (assoc :sheet nil :query "" :toast (:msg res))
+                    (proto/record-fact (keyword "app" (:pkg top)) :app/launched :drawer)))
+              (let [req-id (inc (or (:req-seq st) 0))
+                    notifs (droid/list-notifications)
+                    perms (droid/perm-status)
+                    st' (-> st
+                            (assoc :query "" :thinking? true :req-seq req-id :sheet :harness
+                                   :notifs notifs :perms perms :toast nil)
+                            (proto/add-turn :user q []))]
+                (erlang/spawn
+                  (fn []
+                    (let [ans (harness/ask-deepseek! st' q)]
+                      (erlang/send pid (tuple :deepseek_result req-id ans)))))
+                st'))))))))
+
+;; ── Event Loop: handle_info (Zero-Dead-End Permission Flows!) ───────────
+
+(defn- handle-tap [st tag pid]
+  (cond
+    (= tag :open-harness) (assoc st :sheet :harness :notifs (droid/list-notifications) :toast nil)
+    (= tag :open-drawer)  (assoc st :sheet :drawer :query "" :toast nil)
+    (= tag :close-sheet)  (assoc st :sheet nil :query "")
+
+    (= tag :cycle-theme)
+    (let [nt (next-theme (:theme st))]
+      (apply-android-theme! nt)
+      (persist!
+        (-> st
+            (assoc :theme nt :toast nil)
+            (proto/record-fact :sys/ui :ui/theme nt))))
+
+    ;; Smart Floating Card toggle: if Overlay isn't granted, immediately open Settings!
+    (= tag :toggle-hud)
+    (let [perms (droid/perm-status)]
+      (cond
+        (not (:overlay perms))
+        (do
+          (droid/open-settings! :overlay)
+          (assoc st :perms perms :toast "Grant 'Appear on top' for Enchant, then tap again"))
+
+        (:hud-shown? st)
+        (do (droid/overlay-hide!) (assoc st :perms perms :hud-shown? false :toast nil))
+
+        :else
+        (let [pal (paint/mobile-palette (:theme st))
+              clk (or (:clock st) (droid/clock-snapshot))
+              r (droid/overlay-show! "Enchant"
+                                     (str (:time clk) " · " (:name pal))
+                                     (str (count (or (:notifs st) [])) " unread notifications")
+                                     pal)]
+          (assoc st :perms perms :hud-shown? (:ok r) :toast nil))))
+
+    (= tag :refresh-notifs)
+    (assoc st :notifs (droid/list-notifications) :perms (droid/perm-status))
+
+    (= tag :refresh-perms)
+    (assoc st :perms (droid/perm-status) :notifs (droid/list-notifications))
+
+    (= tag :submit-query)
+    (submit-input st (:query st) pid)
+
+    (and (vector? tag) (= (first tag) :set-sheet))
+    (let [m (nth tag 1)]
+      (cond-> (assoc st :sheet m :toast nil)
+        (= m :inbox) (assoc :notifs (droid/list-notifications) :perms (droid/perm-status))
+        (= m :ctrl)  (assoc :perms (droid/perm-status))))
+
+    (and (vector? tag) (= (first tag) :quick-run))
+    (submit-input (assoc st :sheet :harness) (nth tag 1) pid)
+
+    (and (vector? tag) (= (first tag) :launch))
+    (let [pkg (nth tag 1)
+          res (droid/launch-app! pkg)]
+      (-> st
+          (assoc :sheet nil :query "" :toast nil)
+          (proto/record-fact (keyword "app" pkg) :app/launched :user)))
+
+    (and (vector? tag) (= (first tag) :toggle-pin))
+    (persist! (proto/toggle-pin st (nth tag 1)))
+
+    (and (vector? tag) (= (first tag) :remove-widget))
+    (persist! (proto/remove-widget st (nth tag 1)))
+
+    (and (vector? tag) (= (first tag) :dismiss-notif))
+    (let [k (nth tag 1)]
+      (droid/dismiss-notification! k)
+      (assoc st :notifs (vec (remove #(= (:key %) k) (or (:notifs st) [])))))
+
+    (and (vector? tag) (= (first tag) :open-settings))
+    (do (droid/open-settings! (nth tag 1)) st)
+
+    (and (vector? tag) (= (first tag) :approve))
+    (let [id (nth tag 1)
+          item (first (filter #(= (:id %) id) (or (:pending st) [])))]
+      (if item (harness/execute-confirmed! st item) st))
+
+    (and (vector? tag) (= (first tag) :cancel-confirm))
+    (proto/drop-confirmation st (nth tag 1))
+
+    :else st))
+
+(defn handle_info [msg socket]
+  (let [st (:st (app/assigns socket))
+        pid (erlang/self)
+        kind (when (tuple? msg) (elem msg 0))
+        st'
+        (cond
+          (= msg :tick)
+          (assoc st
+                 :clock (droid/clock-snapshot)
+                 :battery (droid/battery-status)
+                 :notifs (droid/list-notifications)
+                 :perms (droid/perm-status))
+
+          (= kind :deepseek_result)
+          (let [req-id (elem msg 1)
+                ans (elem msg 2)]
+            (if (not= req-id (:req-seq st))
+              st
+              (let [{:keys [state actions]} (harness/apply-directives st (:directives ans))
+                    state' (persist!
+                             (-> state
+                                 (assoc :thinking? false :toast nil)
+                                 (proto/add-turn :assistant (:text ans) actions)))]
+                (when (not= (:theme state') (:theme st))
+                  (apply-android-theme! (:theme state')))
+                state')))
+
+          (= kind :tap)        (handle-tap st (elem msg 1) pid)
+          (= kind :long_press) (let [tag (elem msg 1)]
+                                 (if (and (vector? tag) (= (first tag) :toggle-pin))
+                                   (persist! (proto/toggle-pin st (nth tag 1)))
+                                   st))
+          (= kind :change)     (if (= (elem msg 1) :query-change)
+                                 (assoc st :query (str (or (elem msg 2) "")))
+                                 st)
+          (= kind :submit)     (submit-input st (:query st) pid)
+          (= kind :dismiss)    (assoc st :sheet nil :query "")
+          :else st)]
+    (tuple :noreply (app/assign socket :st st'))))
+
+(defn handle-info [msg socket] (handle_info msg socket))
+#+end_src

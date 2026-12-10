@@ -1,0 +1,278 @@
+#+title: ec.phone.android — Full 4-Tier Android Platform Adapter
+#+subtitle: PackageManager, NotificationListener, AccessibilityService, Overlay HUD, Persistence & HTTPS
+#+date: 2026-12-10
+
+* Overview
+
+Implements all 4 authorization tiers of =ec.phone/*= over =BlBridge.kt= +
+=BlServices.kt= (=BlNotificationListener=, =BlReader=, =BlOverlay=), with a
+full desktop mock fallback for millisecond headless VM verification.
+
+#+begin_src enchant
+(ns ec.phone.android
+  "Full 4-tier Android platform adapter: apps, notifications, accessibility, overlay, persistence, HTTPS."
+  (:require [clojure.string :as str]))
+
+(defn on-android? []
+  (try (= true (ec.android/attached?)) (catch _ false)))
+
+(defn- bridge-raw! [req]
+  (when (on-android?)
+    (try
+      (let [res (ec.android/bridge-call (ec.json/encode req))]
+        (when (and (tuple? res) (= :ok (elem res 0)))
+          (ec.json/decode (str (elem res 1)))))
+      (catch _ nil))))
+
+(defn- bridge! [req]
+  (when-let [ans (bridge-raw! req)]
+    (when (and (map? ans) (not (contains? ans "error")))
+      (get ans "ok"))))
+
+;; ── Clock & Battery ─────────────────────────────────────────────────────
+
+(def ^:private month-names
+  ["" "Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec"])
+
+(defn- pad2 [n]
+  (let [i (int (or n 0))]
+    (if (< i 10) (str "0" i) (str i))))
+
+(defn clock-snapshot []
+  (try
+    (let [lt (calendar/local_time)
+          d (elem lt 0)
+          t (elem lt 1)
+          yr (elem d 0)
+          mo (elem d 1)
+          dy (elem d 2)
+          hr (elem t 0)
+          mn (elem t 1)
+          mname (nth month-names (max 1 (min 12 (int mo))))]
+      {:time (str (pad2 hr) ":" (pad2 mn))
+       :date (str dy " " mname " " yr)
+       :short-date (str dy " " mname)
+       :hour hr
+       :minute mn})
+    (catch _
+      {:time "10:42" :date "10 Dec 2026" :short-date "10 Dec" :hour 10 :minute 42})))
+
+(defn battery-status []
+  (if-let [b (bridge! {"op" "battery_info"})]
+    {:pct (int (or (get b "pct") (get b :pct) 84))
+     :charging? (boolean (or (get b "charging") (get b :charging) false))}
+    {:pct 84 :charging? false}))
+
+;; ── Tier 1: Apps, Intents & Permissions ─────────────────────────────────
+
+(def mock-apps
+  [{:label "Messages"  :pkg "com.google.android.apps.messaging"}
+   {:label "Phone"     :pkg "com.google.android.dialer"}
+   {:label "Signal"    :pkg "org.thoughtcrime.securesms"}
+   {:label "WhatsApp"  :pkg "com.whatsapp"}
+   {:label "Camera"    :pkg "com.android.camera2"}
+   {:label "Chrome"    :pkg "com.android.chrome"}
+   {:label "Notes"     :pkg "md.obsidian"}
+   {:label "Terminal"  :pkg "com.termux"}
+   {:label "Calendar"  :pkg "com.google.android.calendar"}
+   {:label "Maps"      :pkg "com.google.android.apps.maps"}
+   {:label "Spotify"   :pkg "com.spotify.music"}
+   {:label "Settings"  :pkg "com.android.settings"}])
+
+(defn list-apps []
+  (if-let [raw (bridge! {"op" "launcher_apps"})]
+    (let [items (if (or (vector? raw) (list? raw) (seq? raw)) raw [])]
+      (if (empty? items)
+        mock-apps
+        (->> items
+             (keep (fn [m]
+                     (when (map? m)
+                       (let [lbl (str (or (get m "label") (get m :label) ""))
+                             pkg (str (or (get m "pkg") (get m :pkg) ""))]
+                         (when (and (not= lbl "") (not= pkg ""))
+                           {:label lbl :pkg pkg})))))
+             (sort-by #(str/lower-case (:label %)))
+             vec)))
+    mock-apps))
+
+(defn launch-app! [pkg]
+  (if (on-android?)
+    (if (bridge! {"op" "launch_app" "pkg" (str pkg)})
+      {:ok true :msg (str "Launched " pkg)}
+      {:ok false :msg (str "Could not launch " pkg)})
+    {:ok true :msg (str "[mock] Launched " pkg)}))
+
+(defn open-url! [url]
+  (if (on-android?)
+    (if (bridge! {"op" "open_url" "url" (str url)})
+      {:ok true :msg (str "Opened " url)}
+      {:ok false :msg (str "Could not open " url)})
+    {:ok true :msg (str "[mock] Opened " url)}))
+
+(defn perm-status
+  "Return `{:notifications bool :accessibility bool :overlay bool}`."
+  []
+  (if-let [p (bridge! {"op" "perm_status"})]
+    {:notifications (boolean (get p "notifications"))
+     :accessibility (boolean (get p "accessibility"))
+     :overlay       (boolean (get p "overlay"))}
+    {:notifications true :accessibility true :overlay true}))
+
+(defn open-settings! [which]
+  (when (on-android?)
+    (bridge! {"op" "open_settings" "which" (name which)}))
+  {:ok true :msg (str "Opened " (name which) " settings")})
+
+;; ── Tier 2A: NotificationListenerService ────────────────────────────────
+
+(def mock-notifs
+  [{:key "0|org.thoughtcrime.securesms|1|null|100"
+    :pkg "org.thoughtcrime.securesms"
+    :title "Ahmed"
+    :text "Testing ecwm on ARM64 — looks super crisp!"
+    :reply-idx 0}
+   {:key "0|com.whatsapp|2|null|101"
+    :pkg "com.whatsapp"
+    :title "Family"
+    :text "Dinner at 8pm tonight?"
+    :reply-idx 0}])
+
+(defn list-notifications []
+  (if (on-android?)
+    (if-let [raw (bridge! {"op" "notifs_active"})]
+      (let [items (if (or (vector? raw) (list? raw) (seq? raw)) raw [])]
+        (->> items
+             (keep (fn [m]
+                     (when (map? m)
+                       (let [title (str (or (get m "title") ""))
+                             text (str (or (get m "text") ""))
+                             pkg (str (or (get m "package") (get m "pkg") ""))
+                             key (str (or (get m "key") ""))
+                             acts (or (get m "actions") [])
+                             ridx (first (keep-indexed
+                                           (fn [i a]
+                                             (when (and (map? a) (get a "reply")) i))
+                                           acts))]
+                         (when (and (not= key "") (or (not= title "") (not= text "")))
+                           {:key key :pkg pkg :title title :text text :reply-idx ridx})))))
+             (take 20)
+             vec))
+      [])
+    mock-notifs))
+
+(defn dismiss-notification! [key]
+  (when (on-android?)
+    (bridge! {"op" "notif_dismiss" "key" (str key)}))
+  {:ok true})
+
+(defn reply-notification! [key reply-idx text]
+  (if (on-android?)
+    (if (bridge! {"op" "notif_reply" "key" (str key) "index" (int (or reply-idx 0)) "text" (str text)})
+      {:ok true :msg "Reply sent"}
+      {:ok false :msg "Could not send reply"})
+    {:ok true :msg (str "[mock] Replied: " text)}))
+
+;; ── Tier 2B: AccessibilityService (BlReader) ────────────────────────────
+
+(defn read-screen []
+  (if (on-android?)
+    (let [raw (bridge! {"op" "screen_texts"})]
+      (if (and (map? raw) (contains? raw "texts"))
+        {:pkg (str (or (get raw "pkg") ""))
+         :texts (vec (take 40 (or (get raw "texts") [])))}
+        {:pkg "" :texts []}))
+    {:pkg "org.enchant.launcher"
+     :texts ["DEEPSEEK LIVE" "11:42" "Signal" "WhatsApp" "Chrome"]}))
+
+(defn click-screen! [label]
+  (if (on-android?)
+    (if (bridge! {"op" "screen_click" "label" (str label)})
+      {:ok true :msg (str "Clicked \"" label "\"")}
+      {:ok false :msg (str "No clickable \"" label "\"")})
+    {:ok true :msg (str "[mock] Clicked \"" label "\"")}))
+
+(defn type-screen! [text]
+  (if (on-android?)
+    (if (bridge! {"op" "screen_type" "text" (str text)})
+      {:ok true :msg (str "Typed into focused field")}
+      {:ok false :msg "No editable field focused"})
+    {:ok true :msg (str "[mock] Typed: " text)}))
+
+(defn global-action! [act]
+  (when (on-android?)
+    (bridge! {"op" "screen_global" "action" (name act)}))
+  {:ok true :msg (str "Global " (name act))})
+
+;; ── Tier 2C: Floating Overlay HUD (BlOverlay) ───────────────────────────
+
+(defn overlay-show! [kicker title body pal]
+  (if (on-android?)
+    (let [spec {"id" "ec-hud"
+                "kicker" (str (or kicker "ENCHANT HARNESS"))
+                "title" (str (or title "Live"))
+                "body" (str (or body ""))
+                "gravity" "top"
+                "y" 56
+                "bg" (str (or (:bg pal) "#060912"))
+                "fg" (str (or (:ink pal) "#F1F5F9"))
+                "border" (str (or (:accent pal) "#38BDF8"))
+                "radius" 18
+                "width" 320}]
+      (if (bridge! {"op" "overlay_show" "spec" (ec.json/encode spec)})
+        {:ok true :msg "Floating HUD shown"}
+        {:ok false :msg "Overlay permission needed"}))
+    {:ok true :msg (str "[mock] HUD: " title)}))
+
+(defn overlay-hide! []
+  (when (on-android?)
+    (bridge! {"op" "overlay_hide" "id" "ec-hud"}))
+  {:ok true :msg "Floating HUD hidden"})
+
+;; ── Tier 3: Persistent Local State (filesDir/ec-launcher-state.edn) ─────
+
+(defn save-state! [data]
+  (when (on-android?)
+    (try
+      (bridge! {"op" "state_save" "edn" (pr-str data)})
+      (catch _ nil)))
+  :ok)
+
+(defn load-state []
+  (when (on-android?)
+    (try
+      (when-let [s (bridge! {"op" "state_load"})]
+        (when (and (string? s) (not (str/blank? s)))
+          (read-string s)))
+      (catch _ nil))))
+
+;; ── Native Android HTTP (EnchantHost.httpRequest) ───────────────────────
+
+(defn http-post-json [url headers body-map]
+  (let [body-str (ec.json/encode body-map)]
+    (if (on-android?)
+      (let [req {"op" "http"
+                 "method" "POST"
+                 "url" (str url)
+                 "timeout_ms" 28000
+                 "headers" (merge {"Content-Type" "application/json"
+                                   "Accept" "application/json"}
+                                  headers)
+                 "body_b64" (base64/encode body-str)}
+            decoded (bridge-raw! req)
+            ans (when (and (map? decoded) (not (contains? decoded "error")))
+                  (get decoded "ok"))
+            err-msg (if (and (map? decoded) (contains? decoded "error"))
+                      (str (get decoded "error"))
+                      "Bridge HTTP call failed")]
+        (if (map? ans)
+          (let [st (int (or (get ans "status") 0))
+                b64 (str (or (get ans "body_b64") ""))
+                txt (if (= b64 "") "" (try (base64/decode b64) (catch _ "")))
+                parsed (try (ec.json/decode txt) (catch _ nil))]
+            {:ok (and (>= st 200) (< st 300))
+             :status st
+             :body txt
+             :json parsed})
+          {:ok false :status 0 :body err-msg :json nil}))
+      {:ok false :status 0 :body "Offline desktop mock" :json nil})))
+#+end_src

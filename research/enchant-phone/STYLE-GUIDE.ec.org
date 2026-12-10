@@ -1,0 +1,74 @@
+#+title: Enchant Phone — Visual Style Guide (Luminous Tactile Modernism)
+#+subtitle: Synthesizing CARI.institute Aesthetics with Loom Perceptual Color Math
+#+author: Enchant Team
+#+date: 2026-12-10
+
+* Manifesto: Luminous Tactile Modernism
+
+Most minimalist launchers fall into one of two traps: sterile pitch-black
+austerity (lifeless text on `#000000`) or chaotic Material bloat (rainbow icon
+soup, heavy opaque gray sheets).
+
+*Enchant Phone* establishes its own original visual language — *Luminous
+Tactile Modernism* — synthesizing four enduring design movements documented by
+*CARI.institute* (Consumer Aesthetics Research Institute) through =loom.paint='s
+OKLCH perceptual discipline:
+
+| CARI.institute Lineage | Core DNA We Adopt | How It Manifests in Enchant Phone |
+| :--- | :--- | :--- |
+| *Frutiger Aero / Glassmorphism* | Luminous translucent depth, water/sky caustics, specular glass rim light, optimistic clarity | 60 FPS OpenGL ES 3.0 liquid aurora & caustic shaders (=ec.phone.shaders=); translucent glass pills with 1dp luminous rims (=:border-hi=) |
+| *Neo-Tokyo / Y2K Cyber-Organic* | Crisp micro-telemetry numerals, jewel status dots (=●=, =◌=, =⌘=), pill-shaped precision controls | Top micro-status strip (=● DEEPSEEK LIVE= · =AERO=); monospace telemetry counters; instant action confirmation chips |
+| *Braun / Dieter Rams Industrial* | Disciplined negative space, honest hierarchy, unmistakable tactile affordances, zero decorative noise | Giant =64sp= light display clock; generous thumb-zone spacing; explicit =[APPROVE]= / =[CANCEL]= safety gates for agent actions |
+| *Wabi-Sabi Paper / Tactile Print* | Warm organic paper grain, soft atmospheric wash, razor-sharp obsidian ink | =:mist= (*Zenith Paper*) theme with micro film-grain dithering and high-contrast editorial typography |
+
+* The Four Signature Palettes (Upstreamed to =loom.paint=)
+
+1. =:night= (*Obsidian Aurora*) — Deep midnight indigo void with electric cyan
+   & violet silk aurora, smoked-glass surfaces, crisp ice-blue rims.
+2. =:aero= (*Frutiger Glass*) — CARI signature: luminous oceanic teal & glacial
+   aqua caustics, crystal-clear frost glass, mint/cyan optimism.
+3. =:dusk= (*Ember Horizon*) — Warm plum-obsidian twilight with molten amber &
+   rose-gold glow, alabaster editorial typography.
+4. =:mist= (*Zenith Paper*) — Warm e-ink stone paper with soft cerulean mist
+   and high-contrast obsidian ink for bright daylight clarity.
+
+* Six Non-Negotiable Craft Rules
+
+1. *Let the Light Breathe:* Never cover more than 55% of the home screen with
+   opaque surfaces. Negative space between the clock and the thumb-zone rail is
+   a primary design element.
+2. *Intrinsic Pill Geometry:* Every pill, badge, and chip wraps its content
+   tightly (=:fill-width false=); only primary rails and inputs span full width.
+3. *Typography Over Chrome:* Use weight (=light= 64sp clock, =normal= 21sp
+   favorites, =bold= 10sp uppercase tracked micro-labels) rather than heavy
+   boxes to establish hierarchy.
+4. *Zero OLED Banding:* Every GPU shader ends with subtle perceptual film-grain
+   dithering so dark gradients look printed, never banded.
+5. *Tactile Safety Gates:* Any agent action that sends a message, clicks inside
+   another app, or opens an external intent presents a calm, unmistakable
+   =[APPROVE]= / =[CANCEL]= card — never silent surprise mutations.
+6. *Thumb-Zone First:* The Live Harness bar, favorite apps, and primary
+   controls live in the bottom 45% of the display for effortless one-handed use.
+
+#+begin_src enchant
+(ns ec.phone.style-guide
+  "Executable style contract verifying all 4 CARI-inspired mobile palettes in loom.paint."
+  (:require [loom.paint :as paint]))
+
+(def palette-order [:night :aero :dusk :mist])
+
+(defn audit-palettes []
+  (mapv (fn [id]
+          (let [p (paint/mobile-palette id)
+                u (paint/shader-uniforms p 0.5)]
+            {:id id
+             :name (:name p)
+             :label (:label p)
+             :mode (:mode p)
+             :uniform-rows (count u)
+             :ok (and (string? (:bg p))
+                      (string? (:ink p))
+                      (string? (:accent p))
+                      (= 5 (count u)))}))
+        palette-order))
+#+end_src

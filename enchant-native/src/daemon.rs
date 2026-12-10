@@ -1646,16 +1646,50 @@ pub fn run_mcp_stdio_self_test(repo_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Entrypoint for `ec mcp [--index PATH] [--root DIR] [--self-test]`.
-/// Serves MCP JSON-RPC 2.0 over newline-delimited stdio (standard for Claude Code, Codex, Gemini/Antigravity).
+/// Run a pure-Enchant entrypoint script via EvalRuntime with standard repo load paths.
+pub fn run_pure_enchant_entry(
+    root: &Path,
+    core_path: &Path,
+    extra_paths: &[PathBuf],
+    code: &str,
+) -> Result<(), String> {
+    let mut rt = crate::macro_eval::EvalRuntime::new(false);
+    if let Some(priv_dir) = core_path.parent().and_then(|p| p.parent()) {
+        if priv_dir.is_dir() {
+            rt.add_load_path(priv_dir.join("compat"));
+            rt.add_load_path(priv_dir.join("build"));
+            rt.add_load_path(priv_dir.join("lib"));
+            rt.add_load_path(priv_dir.join("std"));
+            rt.add_load_path(priv_dir.join("boot"));
+        }
+    }
+    let root_priv = root.join("priv");
+    if root_priv.is_dir() {
+        rt.add_load_path(root_priv.join("compat"));
+        rt.add_load_path(root_priv.join("lib"));
+        rt.add_load_path(root_priv.join("std"));
+        rt.add_load_path(root_priv.join("boot"));
+    }
+    for p in extra_paths.iter().rev() {
+        rt.add_load_path(p.clone());
+    }
+    rt.boot_standard_env(core_path)?;
+    rt.eval_source(code.as_bytes()).map(|_| ())
+}
+
+/// Entrypoint for `ec mcp [--index PATH] [--root DIR] [--self-test] [--legacy]`.
+/// Serves the pure-Enchant stateful project-realm MCP JSON-RPC 2.0 server over stdio
+/// (`priv/std/ec/mcp/server.ec`), with `--legacy` fallback to the static Rust MCP loop.
 pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
     let mut index_path: Option<PathBuf> = None;
     let mut root = default_root.to_path_buf();
     let mut self_test = false;
+    let mut legacy = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--self-test" => self_test = true,
+            "--legacy" => legacy = true,
             "--index" if i + 1 < args.len() => {
                 index_path = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
@@ -1669,7 +1703,38 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
         i += 1;
     }
     if self_test {
-        return run_mcp_stdio_self_test(&root);
+        run_mcp_stdio_self_test(&root)?;
+        let core_p = crate::discover_core_bl(None);
+        if root.join("priv/std/ec/mcp/server.ec").is_file() {
+            let check_code = format!(
+                "(require [ec.mcp.server :as mcp])
+                 (let [s (mcp/new-server {:?} {{:socket \"/tmp/ec-mcp-selftest-none.sock\"}})
+                       ir (ec.json/decode (mcp/handle-jsonrpc! s \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"initialize\\\",\\\"params\\\":{{\\\"protocolVersion\\\":\\\"2024-11-05\\\"}}}}\"))]
+                   (when-not (ec.str/contains? (get (get ir \"result\") \"instructions\") \"enchant_repl_eval\")
+                     (throw \"pure-Enchant MCP missing REPL-first instructions\")))",
+                root.to_string_lossy()
+            );
+            run_pure_enchant_entry(&root, &core_p, &[], &check_code)?;
+            println!("[ec mcp --self-test] pure-Enchant stateful realm MCP (ec.mcp.server) verified!");
+        }
+        return Ok(());
+    }
+
+    if !legacy {
+        let core_p = crate::discover_core_bl(None);
+        let has_ec_mcp = root.join("priv/std/ec/mcp/server.ec").is_file()
+            || core_p
+                .parent()
+                .and_then(|p| p.parent())
+                .map(|p| p.join("std/ec/mcp/server.ec").is_file())
+                .unwrap_or(false);
+        if has_ec_mcp {
+            let boot_code = format!(
+                "(require [ec.mcp.server :as mcp]) (mcp/serve-stdio! {:?})",
+                root.to_string_lossy()
+            );
+            return run_pure_enchant_entry(&root, &core_p, &[], &boot_code);
+        }
     }
 
     let idx_p = index_path.unwrap_or_else(|| root.join(DEFAULT_ECIDX_PATH));

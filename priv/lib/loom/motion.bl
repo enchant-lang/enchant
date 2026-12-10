@@ -1,0 +1,53 @@
+;; priv/lib/loom/motion.bl — Declarative 120 FPS Spring & Motion Language for Loom.
+;;
+;; Shared across Android (`ec-launcher`), Wayland (`ecwm/gl_shell.ec`), and Loomux.
+;; Nodes declare `:id` + `:motion` (e.g. `:motion :snappy` or `{:spring :sheet}`)
+;; and `gl_ec.rs` integrates `[x y w h alpha]` natively in Rust at display refresh
+;; rate (60/120 FPS) without per-frame Enchant re-layout.
+
+(ns loom.motion)
+
+(def springs
+  "Critically-damped & expressive spring presets (`stiffness`, `damping`, `mass`)."
+  {:snappy  {:stiffness 420.0 :damping 32.0 :mass 1.0}
+   :sheet   {:stiffness 260.0 :damping 28.0 :mass 1.0}
+   :ambient {:stiffness  90.0 :damping 18.0 :mass 1.0}
+   :inertia {:stiffness 180.0 :damping 24.0 :mass 1.0}
+   :none    {:stiffness   0.0 :damping  0.0 :mass 1.0}})
+
+(defn resolve-spring
+  "Resolve a spring spec (keyword preset, `{:spring :sheet}`, or `{:stiffness k :damping c}`)
+   into `{:stiffness k :damping c}`."
+  [spec]
+  (cond
+    (nil? spec) {:stiffness 0.0 :damping 0.0}
+    (keyword? spec) (or (get springs spec) {:stiffness 0.0 :damping 0.0})
+    (map? spec)
+    (let [base (if (keyword? (:spring spec))
+                 (or (get springs (:spring spec)) {:stiffness 0.0 :damping 0.0})
+                 {:stiffness 0.0 :damping 0.0})]
+      {:stiffness (double (or (:stiffness spec) (:stiffness base) 0.0))
+       :damping   (double (or (:damping spec)   (:damping base)   0.0))})
+    :else {:stiffness 0.0 :damping 0.0}))
+
+(defn with-motion
+  "Attach keyed 120 FPS spring metadata (`:id` + `:motion`) to a Loom props map."
+  ([props id] (with-motion props id :snappy))
+  ([props id spring-spec]
+   (assoc (or props {}) :id id :motion spring-spec)))
+
+(defn step-spring
+  "Pure-Enchant symplectic Euler spring step for headless tests & non-GL consumers.
+   `state` is `{:x f :v f}`."
+  [state target stiffness damping dt]
+  (let [x (double (or (:x state) target))
+        v (double (or (:v state) 0.0))
+        k (double stiffness)
+        c (double damping)
+        h (double dt)]
+    (if (<= k 0.0)
+      {:x (double target) :v 0.0}
+      (let [acc (- (* k (- (double target) x)) (* c v))
+            nv (+ v (* acc h))
+            nx (+ x (* nv h))]
+        {:x nx :v nv}))))

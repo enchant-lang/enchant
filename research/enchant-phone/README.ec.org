@@ -1,0 +1,68 @@
+#+title: Enchant Phone (ec-phone) — Master Plan & Living Dossier
+#+subtitle: ecinit-style Mobile OS + Android Compatibility + All-Tier Live Harness
+#+author: Enchant Team
+#+date: 2026-12-10
+
+* Executive Vision
+
+An =ecinit=-style mobile phone OS where *Enchant is the "C" of userspace*,
+featuring an *omnipotent, safety-gated Live Harness* embedded directly inside
+the phone, designed in *Luminous Tactile Modernism* ([[file:STYLE-GUIDE.ec.org][STYLE-GUIDE.ec.org]],
+synthesizing CARI.institute Frutiger Aero, Neo-Tokyo Cyber-Organic, Braun
+Industrial Functionalism, and Wabi-Sabi Paper), while preserving *full Android
+app compatibility*.
+
+* Current Status (2026-12-10)
+
+*Phase 0 is LIVE on physical hardware (Samsung Galaxy S25 =SM_S931B=).*
+- 100% pure-Enchant =.ec.org -> app.ecimg= (=288.7 KB=, =4.69 ms= load, =359 ms= cold start) on Bionic-clean =libenchant_android.so= (=arm64-v8a=).
+- All 4 Android authorization tiers wired & verified:
+  1. *Tier 1 (Apps, Intents, Battery, Clock):* Real =PackageManager= discovery (291 apps), instant launch, =ACTION_VIEW= intents.
+  2. *Tier 2A (=NotificationListenerService=):* Live notification stream into Datoms + inline Quick Reply (=RemoteInput=) + DeepSeek triage.
+  3. *Tier 2B (=AccessibilityService=):* Live semantic UI tree reading (=BlReader=) + click/type/global actions with Braun-style =[APPROVE]= safety gates.
+  4. *Tier 2C (=SYSTEM_ALERT_WINDOW=):* Floating luminous Enchant HUD overlay above *any* app.
+  5. *Tier 3 (Self-Modifying Persistence):* Live DeepSeek/REPL-authored Home widgets, notes, pins, and CARI themes persisted to =filesDir/ec-launcher-state.edn=.
+- Upstreamed CARI =:aero= (*Frutiger Glass*) + =:night= + =:dusk= + =:mist= palettes and std140 GPU shader uniforms into =priv/lib/loom/paint.bl=.
+
+#+begin_src enchant
+(ns ec.phone.vision
+  "Executable master plan tracking Phase 0 (LIVE) through Phase 3 (Mainline Phone HW).")
+
+(def phases
+  [{:id :phase-0 :status :live-on-s25
+    :name "All-Tier Minimalist ec-launcher + Live DeepSeek Harness APK"
+    :target "Samsung Galaxy S25 (SM_S931B) + Tailnet APK"
+    :compat :android-host
+    :proven [:ecimg-4ms-boot :opengl-es3-aurora-caustics :loom-paint-4-palettes
+             :notification-listener-reply :accessibility-reader :floating-overlay-hud
+             :persistent-live-widgets :braun-safety-gates :deepseek-live-tools]}
+   {:id :phase-1 :status :next
+    :name "EnchantOS Mobile Core (ecinit PID 1 + ecwm DRM/KMS + libinput)"
+    :target "QEMU aarch64 (virtio-gpu-gl + virtio-tablet-pci)"
+    :compat :native-enchant-only
+    :targets [:drm-kms-gbm-egl :libinput-multitouch :portable-ec-shell-on-ecwm :sub-2s-boot]}
+   {:id :phase-2 :status :planned
+    :name "ecinit-Supervised Android Container (Waydroid-free pure Enchant)"
+    :target "QEMU aarch64 -> dev hardware"
+    :compat :aosp-container-binderfs
+    :targets [:os-namespaces-pivot-root :binderfs-mount :dmabuf-wayland-hwcomposer
+              :ecandroidd-bridge :cgroup-freeze-zero-idle-cpu]}
+   {:id :phase-3 :status :planned
+    :name "Mainline Linux Phone Hardware Bring-Up"
+    :target "OnePlus 6/6T (sdm845), Fairphone 5 (qcm6490), Pixel 3a"
+    :compat :aosp-container-frozen-on-idle
+    :targets [:ecpowerd-suspend-ram :ecmodemd-qmi-lte :ecnetd-wifi-bt :ecsensord-iio-haptics]}])
+#+end_src
+
+* Master Dossier Index
+
+- [[file:STYLE-GUIDE.ec.org][STYLE-GUIDE.ec.org]] — *Luminous Tactile Modernism* (CARI.institute synthesis + executable =loom.paint= audit).
+- [[file:ARCHITECTURE.ec.org][ARCHITECTURE.ec.org]] — Full-stack =ecinit= + =ecwm= + =ecandroidd= OS architecture & capability evolution table.
+- [[file:MILESTONES.ec.org][MILESTONES.ec.org]] — Detailed engineering milestones, exact =enchant-native/= extension points, and risk register.
+- [[file:src/ec/phone/protocol.ec.org][src/ec/phone/protocol.ec.org]] — Unifying =ec.phone/*= Datom journal, live widgets, and safety gate queue.
+- [[file:src/ec/phone/shaders.ec.org][src/ec/phone/shaders.ec.org]] — OpenGL ES 3.0 fluid aurora + Frutiger Aero caustics shader.
+- [[file:src/ec/phone/android.ec.org][src/ec/phone/android.ec.org]] — All-tier Android JNI adapter (=BlBridge= + =BlServices=).
+- [[file:src/ec/phone/harness.ec.org][src/ec/phone/harness.ec.org]] — Local =<10ms= Enchant REPL + DeepSeek agentic tool runner.
+- [[file:src/ec/phone/parts.ec.org][src/ec/phone/parts.ec.org]] — CARI-crafted 4-tab mobile Loom motifs.
+- [[file:src/ec/phone/launcher.ec.org][src/ec/phone/launcher.ec.org]] — All-tier daily-driver launcher screen & persistence loop.
+- [[file:src/ec/phone/app.ec.org][src/ec/phone/app.ec.org]] — APK entrypoint & Enchant VM headless verification suite.

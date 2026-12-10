@@ -18,14 +18,22 @@ pub mod ed25519_ec;
 pub mod facts;
 pub mod frontiers;
 pub mod host_ec;
+pub mod npu_xdna;
+#[cfg(unix)]
+pub mod npu_gemm;
+#[cfg(unix)]
+pub mod llm_gguf;
 pub mod os_ec;
 pub mod ft_font;
 pub mod wl_ec;
+pub mod wl_font8x8;
+pub mod gl_ec;
 pub mod html_ec;
 pub mod jit_cnp;
 pub mod ecidx;
 pub mod literate;
 pub mod lower_core;
+pub mod lower_js;
 pub mod semantic;
 pub mod macro_eval;
 pub mod mem;
@@ -42,3 +50,23 @@ pub mod tools;
 pub mod value;
 pub mod web_ec;
 pub mod zlib_ec;
+
+pub mod cli {
+    pub fn json_escape(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+}

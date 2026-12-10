@@ -1,0 +1,79 @@
+#+title: ec.phone.app — All-Tier Entrypoint & Enchant VM Verification Suite
+#+subtitle: Verifies all 4 tiers, CARI palettes, live widgets, notifications, and safety gates in <60ms
+#+date: 2026-12-10
+
+* Entrypoint & Verification
+
+#+begin_src enchant
+(ns ec.phone.app
+  "All-tier Enchant Phone Launcher entrypoint and headless VM verification suite."
+  (:require [ec.android.host]
+            [android.app :as app]
+            [ec.phone.launcher :as launcher]
+            [ec.phone.protocol :as proto]
+            [ec.phone.harness :as harness]
+            [ec.phone.shaders :as sh]
+            [loom.paint :as paint]
+            [loom.gl :as lgl]))
+
+(defn navigation [_platform]
+  (app/stack :launcher 'ec.phone.launcher))
+
+(defn on-start []
+  (app/start-root! 'ec.phone.launcher))
+
+(defn verify-headless! []
+  (let [;; 1. Verify all 4 CARI-inspired palettes + std140 uniforms
+        _ (doseq [tid [:night :aero :dusk :mist]]
+            (let [u (paint/shader-uniforms (paint/mobile-palette tid) 0.5)]
+              (assert (= 5 (count u)) (str "5 shader uniform rows for " tid))))
+        sock0 {:assigns {}}
+        sock1 (elem (launcher/mount {} {} sock0) 1)
+        tree-home (launcher/render (app/assigns sock1))
+        json-home (ec.json/encode (:json-map (ec.android.host/serialize-tree tree-home)))
+        _ (assert (clojure.string/includes? json-home "gpu_view") "Home has OpenGL ES 3.0 gpu_view")
+        _ (assert (clojure.string/includes? json-home "unread") "Home shows live unread INBOX pill")
+        ;; 2. Verify all 4 overlay tabs render cleanly
+        tab-sizes
+        (into {}
+              (map (fn [tab]
+                     (let [s (elem (launcher/handle_info (tuple :tap [:set-sheet tab]) sock1) 1)
+                           j (ec.json/encode (:json-map (ec.android.host/serialize-tree (launcher/render (app/assigns s)))))]
+                       [tab (count j)]))
+                   [:harness :inbox :drawer :ctrl]))
+        _ (assert (every? #(> % 1000) (vals tab-sizes)) "All 4 tabs render rich Compose JSON")
+        ;; 3. Local REPL + theme morph to :aero
+        s-h (elem (launcher/handle_info (tuple :tap [:set-sheet :harness]) sock1) 1)
+        s-q (elem (launcher/handle_info (tuple :change :query-change "(+ 20 22)") s-h) 1)
+        s-r (elem (launcher/handle_info (tuple :submit :query-change) s-q) 1)
+        _ (assert (= "42" (:toast (:st (app/assigns s-r)))) "REPL evaluates (+ 20 22) => 42")
+        ;; 4. DeepSeek AUTO + CONFIRM-GATED directives
+        parsed (harness/parse-directives
+                 (str "Switched to Frutiger Glass and drafted your reply.\n"
+                      "[[THEME:aero]]\n"
+                      "[[WIDGET:Focus|Ship Enchant Phone]]\n"
+                      "[[OVERLAY:HUD|Enchant|Live over any app]]\n"
+                      "[[REPLY:0|org.thoughtcrime.securesms|1|null|100|On my way!]]"))
+        _ (assert (= 4 (count (:dirs parsed))) "Parsed 4 directives (3 auto + 1 confirm)")
+        {:keys [state actions]} (harness/apply-directives (:st (app/assigns s-r)) (:dirs parsed))
+        _ (assert (= :aero (:theme state)) "AUTO: switched theme to :aero")
+        _ (assert (= 1 (count (:widgets state))) "AUTO: created persistent live widget")
+        _ (assert (= 1 (count (:pending state))) "CONFIRM GATE: queued REPLY for explicit approval")
+        ;; 5. Approve queued reply via handle_info
+        cid (:id (first (:pending state)))
+        s-pre (app/assign s-r :st state)
+        s-post (elem (launcher/handle_info (tuple :tap [:approve cid]) s-pre) 1)
+        st-post (:st (app/assigns s-post))
+        _ (assert (empty? (:pending st-post)) "APPROVE: executed reply and cleared pending queue")
+        ;; 6. Persistence round-trip
+        roundtrip (read-string (pr-str (proto/export-persisted st-post)))
+        _ (assert (= :aero (:theme roundtrip)) "Persistence preserves :aero theme")
+        _ (assert (= "Focus" (:title (first (:widgets roundtrip)))) "Persistence preserves live widget")]
+    {:ok true
+     :home-bytes (count json-home)
+     :tab-bytes tab-sizes
+     :actions-run (count actions)
+     :theme (:theme st-post)
+     :widgets (count (:widgets st-post))
+     :gl-ops (:submitted (lgl/render! tree-home 360 780))}))
+#+end_src

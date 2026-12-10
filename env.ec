@@ -7,10 +7,17 @@
  {:compat {:extra-paths ["test/fixtures/clojure-compat/clojure"
                          "test/fixtures/clojure-compat/jank-cts"]}
   :test   {:extra-paths ["test/ec"]}}
+ :repl
+ {:init-ns user
+  :aliases [:test]
+  :socket  ".enchant/realm.sock"}
  :tasks
  {:test
   {:doc "Run Enchant-native Clojure compatibility and core suites"
    :shell "./bin/ec test compat core"}
   :hooks
   {:doc "Install Enchant git hooks (.githooks) for this repository"
-   :shell "git config --local core.hooksPath .githooks"}}}
+   :shell "git config --local core.hooksPath .githooks"}
+  :install
+  {:doc "Build latest Enchant (enchant-native) and install standalone ec locally"
+   :shell "cargo build --release --bin enchant-native --manifest-path enchant-native/Cargo.toml && ./bin/ec install --self --no-build"}}}

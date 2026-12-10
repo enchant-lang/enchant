@@ -2603,6 +2603,15 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::Jump(off) => {
+                if off < 0 {
+                    rt.eval_ticks = rt.eval_ticks.wrapping_add(1);
+                    if (rt.eval_ticks & 0xFF) == 0
+                        && rt.self_pid > 1
+                        && crate::host_ec::procs().is_killed(rt.self_pid)
+                    {
+                        return Err("killed".into());
+                    }
+                }
                 pc = (pc as isize + off as isize) as usize;
             }
             Op::JumpIfFalse(r, off) => {

@@ -290,3 +290,145 @@
           :data    [400 13 1.5 "0" "none" :data]}
    :motion {:fast "120ms" :slow "240ms" :ease "cubic-bezier(.2,.8,.2,1)"}
    :ring "2px solid var(--i-accent)" :ring-off "2px"})
+
+;; ── Mobile & GPU Shader projection (ec-phone / ecwm / MobGpuView) ───
+
+(defn- paint-hex-nibble [c]
+  (let [i (index-of "0123456789abcdef" (lower-case c))]
+    (if (nil? i) 0 i)))
+
+(defn hex->rgba-f32
+  "Convert \"#RRGGBB\" or \"#AARRGGBB\" to `[r g b a]` floats in 0.0..1.0
+   for std140 GPU shader uniform blocks (`MobGpuView` / `ecwm`)."
+  [s]
+  (let [h (if (starts-with? (str s) "#") (subs (str s) 1) (str s))
+        b (fn [i] (/ (+ (* 16 (paint-hex-nibble (subs h i (+ i 1))))
+                        (paint-hex-nibble (subs h (+ i 1) (+ i 2))))
+                     255.0))]
+    (cond
+      (= 6 (count h)) [(b 0) (b 2) (b 4) 1.0]
+      (= 8 (count h)) [(b 2) (b 4) (b 6) (b 0)]
+      :else [0.05 0.07 0.12 1.0])))
+
+(def mobile-palettes
+  "Curated high-craft mobile palettes (Luminous Tactile Modernism: CARI.institute
+   Frutiger Aero, Braun Industrial, Neo-Tokyo Editorial, Wabi-Sabi Paper)."
+  {:night {:id        :night
+           :name      "Night"
+           :label     "Obsidian Aurora"
+           :mode      :dark
+           :bg        "#040711"
+           :surface   "#73101829"
+           :surface-2 "#A6162238"
+           :sheet     "#DE060B17"
+           :pill      "#8C111C30"
+           :badge     "#2638BDF8"
+           :border    "#24FFFFFF"
+           :border-hi "#587DD3FC"
+           :ink       "#F8FAFC"
+           :ink-2     "#B6C4D8"
+           :ink-3     "#6D7F99"
+           :accent    "#38BDF8"
+           :accent-2  "#A78BFA"
+           :ok        "#34D399"
+           :warn      "#FBBF24"
+           :danger    "#FB7185"
+           :aurora-0  "#040711"
+           :aurora-1  "#0E244D"
+           :aurora-2  "#2B1554"
+           :warmth    0.05
+           :grain     0.024}
+   :aero  {:id        :aero
+           :name      "Aero"
+           :label     "Frutiger Glass"
+           :mode      :dark
+           :bg        "#030E17"
+           :surface   "#73092334"
+           :surface-2 "#A60E3249"
+           :sheet     "#DC041320"
+           :pill      "#8C0B2B40"
+           :badge     "#2922D3EE"
+           :border    "#2AFFFFFF"
+           :border-hi "#6622D3EE"
+           :ink       "#F0FDFA"
+           :ink-2     "#B5E2F2"
+           :ink-3     "#6CA8BF"
+           :accent    "#22D3EE"
+           :accent-2  "#34D399"
+           :ok        "#34D399"
+           :warn      "#FDE047"
+           :danger    "#FB7185"
+           :aurora-0  "#030E17"
+           :aurora-1  "#083652"
+           :aurora-2  "#0D5966"
+           :warmth    0.58
+           :grain     0.022}
+   :dusk  {:id        :dusk
+           :name      "Dusk"
+           :label     "Ember Horizon"
+           :mode      :dark
+           :bg        "#0C0712"
+           :surface   "#731F1429"
+           :surface-2 "#A62D1C3B"
+           :sheet     "#DE0F0918"
+           :pill      "#8C261833"
+           :badge     "#29F59E0B"
+           :border    "#24FFFFFF"
+           :border-hi "#66FBBF24"
+           :ink       "#FCF8F3"
+           :ink-2     "#DECFC0"
+           :ink-3     "#9A8577"
+           :accent    "#F59E0B"
+           :accent-2  "#F472B6"
+           :ok        "#34D399"
+           :warn      "#FBBF24"
+           :danger    "#FB7185"
+           :aurora-0  "#0C0712"
+           :aurora-1  "#331638"
+           :aurora-2  "#54211E"
+           :warmth    0.32
+           :grain     0.026}
+   :mist  {:id        :mist
+           :name      "Mist"
+           :label     "Zenith Paper"
+           :mode      :light
+           :bg        "#F5F0E8"
+           :surface   "#C4FFFDF9"
+           :surface-2 "#E6FBF8F2"
+           :sheet     "#E8F6F1E9"
+           :pill      "#D6FFFFFF"
+           :badge     "#1F2563EB"
+           :border    "#1C1A2438"
+           :border-hi "#552563EB"
+           :ink       "#11151E"
+           :ink-2     "#4A5568"
+           :ink-3     "#7B8596"
+           :accent    "#2563EB"
+           :accent-2  "#7C3AED"
+           :ok        "#059669"
+           :warn      "#D97706"
+           :danger    "#DC2626"
+           :aurora-0  "#F5F0E8"
+           :aurora-1  "#D8E5F8"
+           :aurora-2  "#EAE0F6"
+           :warmth    0.15
+           :grain     0.018}})
+
+(defn mobile-palette
+  "Resolve a mobile palette by keyword (:night, :dusk, :mist)."
+  [id]
+  (get mobile-palettes (or id :night) (:night mobile-palettes)))
+
+(defn shader-uniforms
+  "Pack a mobile palette into std140 float4 uniform rows for `MobGpuView`
+   (`layout(std140) uniform Uniforms { vec4 c0; vec4 c1; vec4 c2; vec4 accent; vec4 params; };`)."
+  ([pal] (shader-uniforms pal 0.0))
+  ([pal energy]
+   [(hex->rgba-f32 (:aurora-0 pal))
+    (hex->rgba-f32 (:aurora-1 pal))
+    (hex->rgba-f32 (:aurora-2 pal))
+    (hex->rgba-f32 (:accent pal))
+    [(double (or (:warmth pal) 0.1))
+     (double (or (:grain pal) 0.03))
+     (double (or energy 0.0))
+     (if (= (:mode pal) :light) 1.0 0.0)]]))

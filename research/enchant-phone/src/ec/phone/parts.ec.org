@@ -1,0 +1,458 @@
+#+title: ec.phone.parts — Flagship Luminous Tactile Modernism UI (Round 5)
+#+subtitle: Crisp Retina hairlines, monogram favorites dock, equal-width segmented tabs, exact pixel alignment
+#+date: 2026-12-10
+
+* Round 5 Flagship Visual & Layout Craft
+
+- *Calm, Sculptural Home:* Generous safe-area margins (=56dp= top, =58dp= bottom),
+  whisper-quiet utility row, giant =78sp= ultra-light display clock with palette
+  subtitle, frosted-glass monogram favorites dock (Niagara meets iOS Liquid Glass),
+  and perfectly matched =52dp= floating bottom dock (=✦ Ask anything…= + =Apps=).
+- *Zero Crowding Overlay:* Dedicated header with =36×36= circular close button,
+  equal-width 4-segment glass tab control (=Ask= · =Inbox= · =Apps= · =Setup=),
+  exact =48dp=-matched input bar + =Send= pill, and zero-overflow quick actions.
+
+#+begin_src enchant
+(ns ec.phone.parts
+  "Flagship Luminous Tactile Modernism mobile UI motifs (Round 5)."
+  (:require [clojure.string :as str]
+            [loom.paint :as paint]
+            [android.ui :as ui]
+            [ec.phone.shaders :as sh]))
+
+;; ── 1. Edge-to-Edge OpenGL ES 3.0 Sculptural Aurora Backdrop ────────────
+
+(defn aurora-backdrop
+  ([theme-id thinking?] (aurora-backdrop theme-id thinking? nil))
+  ([theme-id thinking? custom-shader]
+   (let [spec (sh/backdrop-spec theme-id (if thinking? 1.0 0.0))]
+     (ui/el :gpu-view {:fill-width true
+                       :fill-height true
+                       :shader (or custom-shader (:shader spec))
+                       :uniforms (:uniforms spec)}))))
+
+;; ── 2. Frosted Glass Card & Centered Pill Chip ──────────────────────────
+
+(defn glass-card [pal props & children]
+  (apply ui/column
+         (merge {:fill-width true
+                 :padding 16
+                 :gap 8
+                 :material :frosted-glass
+                 :background (:surface pal)
+                 :corner-radius 22
+                 :border-color (:border pal)
+                 :border-width 0.5}
+                props)
+         children))
+
+(defn chip [pal label on-tap opts]
+  (let [accent? (:accent? opts)
+        ok? (:ok? opts)
+        danger? (:danger? opts)
+        h (or (:height opts) 32)
+        bg (cond accent? (:accent pal)
+                 ok? (:ok pal)
+                 danger? (:danger pal)
+                 :else (:pill pal))
+        fg (if (or accent? ok? danger?) (:bg pal) (:ink-2 pal))
+        bc (cond accent? (:accent pal)
+                 ok? (:ok pal)
+                 danger? (:danger pal)
+                 :else (:border pal))]
+    (ui/box (cond-> {:fill-width false
+                     :height h
+                     :align :center
+                     :padding-left 13 :padding-right 13
+                     :background bg
+                     :corner-radius 999
+                     :border-color bc
+                     :border-width 0.5
+                     :on-tap on-tap}
+              (:weight opts) (assoc :weight (:weight opts))
+              (:width opts)  (assoc :width (:width opts)))
+      (ui/text label {:size 12.5 :weight :semibold :color fg :max-lines 1}))))
+
+(defn- monogram-badge [pal label]
+  (let [s (str/trim (str (or label "A")))
+        ch (if (> (count s) 0) (str/upper-case (subs s 0 1)) "A")]
+    (ui/box {:width 30 :height 30
+             :align :center
+             :background (or (:badge pal) (:pill pal))
+             :corner-radius 10
+             :border-color (:border pal)
+             :border-width 0.5}
+      (ui/text ch {:size 13 :weight :semibold :color (:accent pal) :max-lines 1}))))
+
+;; ── 3. Editorial Hero Clock & Quiet Utility Bar ─────────────────────────
+
+(defn editorial-header [pal clk bat notif-cnt thinking? pid]
+  (let [bat-str (str (:pct bat) "%" (if (:charging? bat) " ⚡" ""))
+        meta-str (str (:short-date clk) " · " bat-str)]
+    (ui/column {:fill-width true :gap 18}
+      ;; Whisper-quiet top bar: Date/Battery | Unread badge + Theme pill
+      (ui/row {:fill-width true :height 30 :align :center :gap 8}
+        (ui/text meta-str {:size 12.5 :color (:ink-2 pal) :weight :medium :max-lines 1})
+        (ui/el :spacer {:weight 1})
+        (when (> notif-cnt 0)
+          (ui/box {:fill-width false
+                   :height 28
+                   :align :center
+                   :padding-left 10 :padding-right 10
+                   :background (:pill pal)
+                   :corner-radius 999
+                   :border-color (:border-hi pal)
+                   :border-width 0.5
+                   :on-tap [pid [:set-sheet :inbox]]}
+            (ui/text (str notif-cnt " unread")
+                     {:size 11.5 :color (:accent pal) :weight :semibold :max-lines 1})))
+        (ui/box {:fill-width false
+                 :height 28
+                 :align :center
+                 :padding-left 12 :padding-right 12
+                 :background (:pill pal)
+                 :corner-radius 999
+                 :border-color (:border pal)
+                 :border-width 0.5
+                 :on-tap [pid :cycle-theme]}
+          (ui/text (:name pal) {:size 12 :color (:ink-2 pal) :weight :medium :max-lines 1})))
+
+      ;; Giant ultra-light editorial display clock + calm subtitle
+      (ui/column {:fill-width true :gap 4 :padding-top 6}
+        (ui/text (:time clk) {:size 78
+                              :weight :light
+                              :color (:ink pal)
+                              :max-lines 1})
+        (ui/text (if thinking? "✦ Thinking…" (or (:label pal) "Obsidian Aurora"))
+                 {:size 13
+                  :color (if thinking? (:accent pal) (:ink-3 pal))
+                  :weight :medium
+                  :max-lines 1})))))
+
+;; ── 4. Live Persistent Widgets & Calm Context Card ──────────────────────
+
+(defn widgets-zone [pal widgets notes last-reply status-toast pid]
+  (let [has-widgets (not (empty? widgets))
+        lead (cond
+               (and status-toast (not= status-toast ""))
+               {:tag "Live" :text status-toast :col (:accent pal)}
+               (and last-reply (not= last-reply ""))
+               {:tag "Enchant" :text last-reply :col (:accent pal)}
+               (not (empty? notes))
+               {:tag "Note" :text (:text (first notes)) :col (:ok pal)}
+               :else nil)]
+    (when (or has-widgets lead)
+      (ui/column {:fill-width true :gap 10}
+        (map (fn [w]
+               (glass-card pal {:padding-left 16 :padding-right 14
+                                :padding-top 12 :padding-bottom 12
+                                :corner-radius 20
+                                :border-color (:border-hi pal)}
+                 (ui/row {:fill-width true :align :center :gap 8}
+                   (ui/box {:weight 1}
+                     (ui/text (:title w)
+                              {:size 12.5 :weight :semibold :color (:accent pal) :max-lines 1}))
+                   (ui/box {:width 26 :height 26 :align :center
+                            :on-tap [pid [:remove-widget (:id w)]]}
+                     (ui/text "✕" {:size 13 :color (:ink-3 pal)})))
+                 (when (not (str/blank? (:body w)))
+                   (ui/text (:body w) {:size 13.5 :color (:ink pal) :line-height 1.38 :max-lines 3}))))
+             (take 2 (or widgets [])))
+        (when lead
+          (glass-card pal {:padding-left 16 :padding-right 16
+                           :padding-top 12 :padding-bottom 12
+                           :corner-radius 20
+                           :on-tap [pid [:set-sheet :harness]]}
+            (ui/row {:fill-width true :align :center :gap 10}
+              (ui/text "✦" {:size 13 :color (:col lead)})
+              (ui/box {:weight 1}
+                (ui/text (:text lead) {:size 13.5 :color (:ink pal) :max-lines 2 :line-height 1.35})))))))))
+
+;; ── 5. Sculptural Monogram Favorites Dock Card ──────────────────────────
+
+(defn favorite-row [pal app pid]
+  (ui/row {:fill-width true
+           :height 46
+           :align :center
+           :gap 12
+           :padding-left 6 :padding-right 8
+           :on-tap [pid [:launch (:pkg app)]]
+           :on-long-press [pid [:toggle-pin (:pkg app)]]}
+    (monogram-badge pal (:label app))
+    (ui/box {:weight 1}
+      (ui/text (:label app) {:size 16
+                             :weight :medium
+                             :color (:ink pal)
+                             :max-lines 1}))
+    (ui/text "›" {:size 17 :color (:ink-3 pal) :weight :light})))
+
+(defn favorite-rail [pal fav-apps pid]
+  (let [shown (vec (take 5 (or fav-apps [])))]
+    (when (not (empty? shown))
+      (glass-card pal {:padding-left 12 :padding-right 12
+                       :padding-top 6 :padding-bottom 6
+                       :gap 0
+                       :corner-radius 24}
+        (map-indexed
+          (fn [idx app]
+            (ui/column {:fill-width true :gap 0}
+              (favorite-row pal app pid)
+              (when (< idx (dec (count shown)))
+                (ui/el :divider {:height 0.5 :color (:border pal)}))))
+          shown)))))
+
+;; ── 6. Floating Bottom Glass Dock (Ask anything… | Apps) ────────────────
+
+(defn harness-pill [pal thinking? pid]
+  (ui/row {:fill-width true :height 52 :align :center :gap 10}
+    (ui/box {:weight 1
+             :height 52
+             :material :pill-glass
+             :background (:pill pal)
+             :corner-radius 999
+             :border-color (if thinking? (:accent pal) (:border-hi pal))
+             :border-width 0.6
+             :padding-left 18 :padding-right 16
+             :on-tap [pid [:set-sheet :harness]]}
+      (ui/row {:fill-width true :height 52 :align :center :gap 10}
+        (ui/text "✦" {:size 16 :color (:accent pal) :weight :bold})
+        (ui/text (if thinking? "Thinking…" "Ask anything…")
+                 {:size 15 :color (:ink-2 pal) :weight :normal :max-lines 1})))
+    (ui/box {:width 82
+             :height 52
+             :align :center
+             :material :pill-glass
+             :background (:pill pal)
+             :corner-radius 999
+             :border-color (:border pal)
+             :border-width 0.5
+             :on-tap [pid [:set-sheet :drawer]]}
+      (ui/text "Apps" {:size 14.5 :color (:ink pal) :weight :semibold :max-lines 1}))))
+
+;; ── 7. Frosted Glass 4-Tab Overlay (Ask | Inbox | Apps | Setup) ─────────
+
+(defn- seg-tab [pal label active? on-tap]
+  (ui/box {:weight 1
+           :height 34
+           :align :center
+           :background (if active? (:accent pal) "#00000000")
+           :corner-radius 999
+           :on-tap on-tap}
+    (ui/text label {:size 12
+                    :weight (if active? :semibold :medium)
+                    :color (if active? (:bg pal) (:ink-2 pal))
+                    :max-lines 1})))
+
+(defn- drawer-app-row [pal app pinned? pid]
+  (ui/row {:fill-width true
+           :height 52
+           :align :center
+           :gap 12
+           :padding-left 12 :padding-right 12
+           :material :frosted-glass
+           :background (:surface pal)
+           :corner-radius 18
+           :border-color (:border pal)
+           :border-width 0.5}
+    (ui/row {:weight 1 :height 52 :align :center :gap 12
+             :on-tap [pid [:launch (:pkg app)]]}
+      (monogram-badge pal (:label app))
+      (ui/box {:weight 1}
+        (ui/text (:label app) {:size 15.5 :weight :medium :color (:ink pal) :max-lines 1})))
+    (chip pal (if pinned? "Pinned" "Pin")
+          [pid [:toggle-pin (:pkg app)]]
+          {:accent? pinned? :height 28})))
+
+(defn- turn-bubble [pal turn]
+  (let [user? (= (:role turn) :user)]
+    (glass-card pal {:padding 14
+                     :corner-radius 20
+                     :background (if user? (:surface-2 pal) (:surface pal))
+                     :border-color (if user? (:border-hi pal) (:border pal))}
+      (ui/text (if user? "You" "✦ Enchant")
+               {:size 11.5 :weight :semibold :color (if user? (:ink-3 pal) (:accent pal))})
+      (ui/text (:text turn) {:size 14 :color (:ink pal) :line-height 1.4})
+      (when (not (empty? (:actions turn)))
+        (ui/text (str/join "  ·  " (:actions turn))
+                 {:size 12 :color (:ok pal) :weight :medium})))))
+
+(defn- confirm-card [pal item pid]
+  (glass-card pal {:padding 16 :border-color (:warn pal)}
+    (ui/text "Confirm action" {:size 12 :weight :semibold :color (:warn pal)})
+    (ui/text (:summary item) {:size 14.5 :color (:ink pal) :line-height 1.38})
+    (ui/row {:fill-width true :gap 10 :padding-top 4}
+      (chip pal "Approve" [pid [:approve (:id item)]] {:ok? true :weight 1 :height 36})
+      (chip pal "Cancel" [pid [:cancel-confirm (:id item)]] {:danger? true :weight 1 :height 36}))))
+
+(defn- notif-card [pal n pid]
+  (glass-card pal {:padding 14 :corner-radius 20}
+    (ui/row {:fill-width true :align :center :gap 8}
+      (ui/box {:weight 1}
+        (ui/text (or (:app n) (:pkg n) "App")
+                 {:size 11.5 :weight :semibold :color (:accent pal) :max-lines 1}))
+      (chip pal "Dismiss" [pid [:dismiss-notif (:key n)]] {:height 26}))
+    (when (not (str/blank? (:title n)))
+      (ui/text (:title n) {:size 14.5 :weight :semibold :color (:ink pal) :max-lines 2}))
+    (when (not (str/blank? (:text n)))
+      (ui/text (:text n) {:size 13.5 :color (:ink-2 pal) :line-height 1.38 :max-lines 4}))))
+
+(defn- perm-row [pal title desc granted? which pid]
+  (glass-card pal {:padding 15 :corner-radius 20}
+    (ui/row {:fill-width true :align :center :gap 12}
+      (ui/column {:weight 1 :gap 4}
+        (ui/text title {:size 15 :weight :semibold :color (:ink pal)})
+        (ui/text desc {:size 13 :color (:ink-2 pal) :line-height 1.38}))
+      (if granted?
+        (chip pal "Active" [pid :refresh-perms] {:ok? true :height 30})
+        (chip pal "Enable" [pid [:open-settings which]] {:accent? true :height 30})))))
+
+(defn harness-overlay
+  "Frosted-glass 4-tab overlay: Ask | Inbox | Apps | Setup."
+  [pal mode query matched-apps pins turns pending notifs perms hud-shown? thinking? req-seq pid]
+  (let [pin-set (set pins)
+        show-apps (cond
+                    (= mode :drawer) (take 60 matched-apps)
+                    (and (= mode :harness) (not (str/blank? query))) (take 4 matched-apps)
+                    :else [])]
+    (ui/column {:fill-width true
+                :fill-height true
+                :background (:sheet pal)
+                :padding-left 20 :padding-right 20
+                :padding-top 54 :padding-bottom 54
+                :gap 14}
+
+      ;; 1. Clean sheet header with circular close button
+      (ui/row {:fill-width true :height 36 :align :center :gap 10}
+        (ui/text "✦ Enchant" {:size 18 :weight :semibold :color (:ink pal) :max-lines 1})
+        (ui/el :spacer {:weight 1})
+        (ui/box {:width 36 :height 36
+                 :align :center
+                 :background (:pill pal)
+                 :corner-radius 999
+                 :border-color (:border pal)
+                 :border-width 0.5
+                 :on-tap [pid :close-sheet]}
+          (ui/text "✕" {:size 14 :color (:ink-2 pal) :weight :medium})))
+
+      ;; 2. Equal-width 4-segment glass tab control (zero crowding on 360dp!)
+      (ui/row {:fill-width true
+               :height 42
+               :align :center
+               :padding 4
+               :gap 4
+               :material :pill-glass
+               :background (:pill pal)
+               :corner-radius 999
+               :border-color (:border pal)
+               :border-width 0.5}
+        (seg-tab pal "Ask" (= mode :harness) [pid [:set-sheet :harness]])
+        (seg-tab pal (if (> (count notifs) 0) (str "Inbox " (count notifs)) "Inbox")
+                 (= mode :inbox) [pid [:set-sheet :inbox]])
+        (seg-tab pal "Apps" (= mode :drawer) [pid [:set-sheet :drawer]])
+        (seg-tab pal "Setup" (= mode :ctrl) [pid [:set-sheet :ctrl]]))
+
+      ;; 3. Perfectly matched 48dp input bar + Send pill
+      (when (or (= mode :harness) (= mode :drawer))
+        (ui/row {:fill-width true :height 48 :align :center :gap 8}
+          (ui/box {:weight 1
+                   :height 48
+                   :material :pill-glass
+                   :background (:pill pal)
+                   :corner-radius 999
+                   :border-color (:border-hi pal)
+                   :border-width 0.6
+                   :padding-left 16 :padding-right 14}
+            (ui/el :text-field {:fill-width true
+                                :height 48
+                                :value (str (or query ""))
+                                :value-seq (int (or req-seq 0))
+                                :placeholder (if (= mode :drawer)
+                                               "Search apps…"
+                                               "Ask anything…")
+                                :text-color (:ink pal)
+                                :size 14.5
+                                :return-key "send"
+                                :on-change [pid :query-change]
+                                :on-submit [pid :submit-query]}))
+          (ui/box {:width 74
+                   :height 48
+                   :align :center
+                   :background (:accent pal)
+                   :corner-radius 999
+                   :on-tap [pid :submit-query]}
+            (ui/text (if thinking? "…" "Send")
+                     {:size 14 :weight :bold :color (:bg pal) :max-lines 1}))))
+
+      ;; 4. Scrollable tab body
+      (ui/scroll {:fill-width true :weight 1}
+        (ui/column {:fill-width true :gap 12 :padding-bottom 24}
+
+          ;; TAB 1: Ask (Harness)
+          (when (= mode :harness)
+            (ui/column {:fill-width true :gap 12}
+              (when (and (str/blank? query) (empty? turns))
+                (ui/column {:fill-width true :gap 8}
+                  (ui/row {:fill-width true :gap 8}
+                    (chip pal "Summarize inbox" [pid [:quick-run "Summarize my active notifications."]] {:weight 1 :height 36})
+                    (chip pal "Switch to Aero" [pid [:quick-run ":theme aero"]] {:weight 1 :height 36}))
+                  (ui/row {:fill-width true :gap 8}
+                    (chip pal "Create a widget" [pid [:quick-run "Create a daily focus widget on my home screen."]] {:weight 1 :height 36})
+                    (chip pal "Eval (+ 40 2)" [pid [:quick-run "(+ 40 2)"]] {:weight 1 :height 36}))))
+              (when (not (empty? show-apps))
+                (ui/column {:fill-width true :gap 8}
+                  (map (fn [a] (drawer-app-row pal a (contains? pin-set (:pkg a)) pid)) show-apps)))
+              (when (not (empty? pending))
+                (ui/column {:fill-width true :gap 10}
+                  (map (fn [item] (confirm-card pal item pid)) pending)))
+              (when thinking?
+                (glass-card pal {:padding 14 :border-color (:accent pal)}
+                  (ui/text "✦ Thinking…" {:size 14 :color (:accent pal) :weight :medium})))
+              (if (empty? turns)
+                (glass-card pal {:padding 18 :gap 8}
+                  (ui/text "Your live phone environment" {:size 15.5 :weight :semibold :color (:ink pal)})
+                  (ui/text "Ask to open apps, summarize notifications, create a live home widget, switch themes (Night, Aero, Dusk, Mist), or run an Enchant expression."
+                           {:size 13.5 :color (:ink-2 pal) :line-height 1.42}))
+                (map (fn [t] (turn-bubble pal t)) (reverse turns)))))
+
+          ;; TAB 2: Inbox
+          (when (= mode :inbox)
+            (ui/column {:fill-width true :gap 12}
+              (if (not (:notifications perms))
+                (glass-card pal {:padding 18 :border-color (:border-hi pal)}
+                  (ui/text "Connect your notifications" {:size 15.5 :weight :semibold :color (:ink pal)})
+                  (ui/text "Allow Enchant to read your notifications so it can triage messages and draft quick replies."
+                           {:size 13.5 :color (:ink-2 pal) :line-height 1.42})
+                  (ui/row {:fill-width true :gap 8 :padding-top 6}
+                    (chip pal "Enable Notifications" [pid [:open-settings :notifications]] {:accent? true :weight 1 :height 36})
+                    (chip pal "Refresh" [pid :refresh-perms] {:width 90 :height 36})))
+                (ui/column {:fill-width true :gap 12}
+                  (ui/row {:fill-width true :gap 8}
+                    (chip pal "Summarize all" [pid [:quick-run "Summarize all my active notifications concisely."]] {:accent? true :weight 1 :height 36})
+                    (chip pal "Refresh" [pid :refresh-notifs] {:width 90 :height 36}))
+                  (if (empty? notifs)
+                    (glass-card pal {:padding 18}
+                      (ui/text "All caught up" {:size 15.5 :weight :semibold :color (:ink pal)})
+                      (ui/text "No unread notifications right now." {:size 13.5 :color (:ink-2 pal)}))
+                    (map (fn [n] (notif-card pal n pid)) notifs))))))
+
+          ;; TAB 3: Apps
+          (when (= mode :drawer)
+            (ui/column {:fill-width true :gap 8}
+              (map (fn [a] (drawer-app-row pal a (contains? pin-set (:pkg a)) pid)) show-apps)))
+
+          ;; TAB 4: Setup
+          (when (= mode :ctrl)
+            (ui/column {:fill-width true :gap 10}
+              (perm-row pal "Notifications"
+                        "Read incoming messages & send quick replies."
+                        (:notifications perms) :notifications pid)
+              (perm-row pal "Screen Control"
+                        "Read what's on screen & act inside apps."
+                        (:accessibility perms) :accessibility pid)
+              (perm-row pal "Floating Card"
+                        "Show a live Enchant card over any app."
+                        (:overlay perms) :overlay pid)
+              (ui/row {:fill-width true :gap 8 :padding-top 4}
+                (chip pal (if hud-shown? "Hide Floating Card" "Show Floating Card") [pid :toggle-hud] {:accent? true :weight 1 :height 38})
+                (chip pal "Refresh" [pid :refresh-perms] {:width 90 :height 38})))))))))
+#+end_src

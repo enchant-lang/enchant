@@ -329,6 +329,27 @@ impl<'a> Shaker<'a> {
                     };
                     self.trace_val(def_ns, &inner, false);
                 }
+                HeapPayload::WithMeta(inner, meta) => {
+                    self.trace_val(def_ns, inner, trace_syms);
+                    self.trace_val(def_ns, meta, false);
+                }
+                HeapPayload::SortedMap { entries, cmp } => {
+                    for (k, v) in entries {
+                        self.trace_val(def_ns, k, false);
+                        self.trace_val(def_ns, v, false);
+                    }
+                    if let Some(c) = cmp {
+                        self.trace_val(def_ns, c, false);
+                    }
+                }
+                HeapPayload::SortedSet { elems, cmp } => {
+                    for e in elems {
+                        self.trace_val(def_ns, e, false);
+                    }
+                    if let Some(c) = cmp {
+                        self.trace_val(def_ns, c, false);
+                    }
+                }
                 _ => {}
             }
         }
@@ -765,6 +786,27 @@ impl Writer {
                         LazyState::Realizing => Value::nil(),
                     };
                     self.collect_val(&tv);
+                }
+                HeapPayload::WithMeta(inner, meta) => {
+                    self.collect_val(inner);
+                    self.collect_val(meta);
+                }
+                HeapPayload::SortedMap { entries, cmp } => {
+                    for (k, v) in entries {
+                        self.collect_val(k);
+                        self.collect_val(v);
+                    }
+                    if let Some(c) = cmp {
+                        self.collect_val(c);
+                    }
+                }
+                HeapPayload::SortedSet { elems, cmp } => {
+                    for e in elems {
+                        self.collect_val(e);
+                    }
+                    if let Some(c) = cmp {
+                        self.collect_val(c);
+                    }
                 }
                 _ => {}
             }
@@ -1293,7 +1335,13 @@ pub fn macroexpand_world_user_fns(rt: &mut EvalRuntime) {
     }
     rt.current_ns = saved_ns;
     rt.current_ns_id = saved_ns_id;
-    rt.world.write().unwrap().user_fns = updated;
+    {
+        let mut w = rt.world.write().unwrap();
+        for (i, uf) in updated.into_iter().enumerate() {
+            w.user_fns[i] = uf;
+        }
+        w.bc_fns.clear();
+    }
     rt.world_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
@@ -1372,10 +1420,14 @@ pub fn optimize_world_user_fns(rt: &mut EvalRuntime) {
             updated.push(uf.clone());
         }
     }
-    let mut w = rt.world.write().unwrap();
-    w.user_fns = updated;
-    drop(w);
-    rt.world_ver.fetch_add(1, std::sync::atomic::Ordering::Release);
+    {
+        let mut w = rt.world.write().unwrap();
+        for (i, uf) in updated.into_iter().enumerate() {
+            w.user_fns[i] = uf;
+        }
+        w.bc_fns.clear();
+    }
+    rt.world_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn prune_persistent_term_prefixes(rt: &mut EvalRuntime, prefixes: &[String]) {
@@ -2063,7 +2115,7 @@ impl<'a> ImgReader<'a> {
             TAG_WITH_META => {
                 let inner = self.read_val()?;
                 let meta = self.read_val()?;
-                inner.with_meta(meta)
+                inner.with_raw_meta(meta)
             }
             TAG_SORTED_MAP => {
                 let n = self.varu32()? as usize;
@@ -2541,6 +2593,7 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         loaded_ns,
         load_paths: vec![PathBuf::from(".")],
         ns_paths: HashMap::new(),
+        repl_var_meta: HashMap::new(),
         realm_id: 0,
         env_overlay: HashMap::new(),
         cwd: None,
@@ -2639,5 +2692,40 @@ mod shake_make_closure_tests {
             .eval_source(b"(shake.demo/add-offset 32 10)")
             .expect("eval shaken closure");
         assert_eq!(res.as_int(), Some(42));
+    }
+
+    #[test]
+    fn optimize_ast_preserves_dynamic_let_and_str_after_macroexpand() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let mut rt = EvalRuntime::new(false);
+                rt.boot_standard_env(std::path::Path::new("")).expect("boot");
+                rt.eval_source(br#"
+                  (ns opt.demo)
+                  (defn greet [x]
+                    (let [who (or x "world")]
+                      (str "hello, " who "!")))
+                "#)
+                .expect("eval");
+                let opts = ImageOptions {
+                    shake: true,
+                    roots: vec!["opt.demo/greet".to_string()],
+                    compile_bytecode: true,
+                    strip_bytecode_ast: true,
+                    keep_macros: false,
+                    optimize_ast: true,
+                    prune_pt_prefixes: Vec::new(),
+                };
+                let (bytes, _) = save_ecimg_with_options(&mut rt, &opts).expect("save");
+                let mut rt2 = load_ecimg(&bytes).expect("load");
+                let r1 = rt2.eval_source(b"(opt.demo/greet \"Enchant\")").expect("call1");
+                let r2 = rt2.eval_source(b"(opt.demo/greet nil)").expect("call2");
+                assert_eq!(format!("{}", r1), "hello, Enchant!");
+                assert_eq!(format!("{}", r2), "hello, world!");
+            })
+            .expect("spawn")
+            .join()
+            .expect("join");
     }
 }

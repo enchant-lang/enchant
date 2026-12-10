@@ -133,4 +133,41 @@ object EnchantHost {
     )
     @JvmStatic external fun nativeNotifyOrientation(orient: String)
     @JvmStatic external fun nativeDeliverDeviceEvent(kind: String, jsonUtf8: ByteArray)
+
+
+    /** Rasterize a single line of text at exact native pixels with full Unicode, Arabic RTL,
+     *  Color Emoji, and exact Typeface weight. Returns [w:4B BE][h:4B BE][RGBA8 premultiplied]. */
+    @JvmStatic fun rasterizeTextRun(utf8: ByteArray, sizePx: Int, weight: Int, argb: Int): ByteArray {
+        val text = String(utf8, Charsets.UTF_8)
+        if (text.isEmpty()) return ByteArray(0)
+        val tf = when (weight) {
+            0 -> android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL)
+            2 -> android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            3 -> android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+            else -> android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+        }
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = argb
+            textSize = sizePx.coerceIn(8, 360).toFloat()
+            typeface = tf
+        }
+        val fm = paint.fontMetrics
+        val tw = kotlin.math.ceil(paint.measureText(text).toDouble()).toInt().coerceIn(2, 2048)
+        val th = kotlin.math.ceil((fm.descent - fm.ascent).toDouble()).toInt().coerceIn(2, 512)
+        val bmp = android.graphics.Bitmap.createBitmap(tw, th, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        canvas.drawText(text, 0f, -fm.ascent, paint)
+        val out = java.nio.ByteBuffer.allocate(8 + tw * th * 4).order(java.nio.ByteOrder.BIG_ENDIAN)
+        out.putInt(tw).putInt(th)
+        bmp.copyPixelsToBuffer(out)
+        bmp.recycle()
+        return out.array()
+    }
+
+    // ── Unified OpenGL ES 3.0 Renderer (`gl_ec.rs`) ────────────────────────
+    @JvmStatic external fun nativeGlAttach(surface: android.view.Surface, width: Int, height: Int, density: Float): Boolean
+    @JvmStatic external fun nativeGlResize(width: Int, height: Int, density: Float)
+    @JvmStatic external fun nativeGlDetach()
+    @JvmStatic external fun nativeGlUploadFont(pixels: ByteArray, width: Int, height: Int, cols: Int, rows: Int, advancesCsv: ByteArray)
+    @JvmStatic external fun nativeGlTouch(action: Int, xDp: Float, yDp: Float)
 }

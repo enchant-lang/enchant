@@ -1,0 +1,42 @@
+#+title: Enchant Phone — Full-Stack OS Architecture (Phase 0 -> Phase 3)
+#+subtitle: How Every Phase 0 Superpower Evolves Natively into ecinit + ecwm + ecandroidd
+#+date: 2026-12-10
+
+* How Phase 0 Capabilities Become First-Class OS Primitives
+
+Every authorization tier we just built and proved in Phase 0 on Android maps
+1:1 into a *zero-permission-friction native OS primitive* once Enchant owns
+PID 1 (=ecinit=) and the Wayland compositor (=ecwm=):
+
+| Capability | Phase 0 (Android APK — LIVE) | Phases 1–3 (EnchantOS =ecinit= + =ecwm=) |
+| :--- | :--- | :--- |
+| *GPU Living Backdrop* | =MobGpuView= (=GLSurfaceView= GLES 3.0) | =ecwm= native EGL/GBM shader pass (=wl_ec.rs= + =ec.phone.shaders=) |
+| *Notification Stream & Reply* | =NotificationListenerService= (=BlNotificationListener=) | Native =ecinit= Datom bus + =ecandroidd= Android notification bridge |
+| *Cross-App Screen Reading & Action* | =AccessibilityService= (=BlReader=) | Native =ecwm= surface/AT-SPI tree + =ecandroidd= container accessibility |
+| *Floating Harness Over Any App* | =SYSTEM_ALERT_WINDOW= (=BlOverlay=) | Native =ecwm= top-layer Wayland overlay surface (always 1 gesture away, zero permission dialogs) |
+| *Live Widgets & Rules* | =filesDir/ec-launcher-state.edn= | Native =/var/lib/ecinit/phone.edn= + live hot-reloaded =.ecimg= modules |
+| *Android App Isolation & Battery* | Stock Android host | =ecinit= cgroup v2 =android.slice= with =binderfs=, =DMA-BUF=, and =cgroup.freeze= on idle (0% background CPU!) |
+
+* Target Userspace Slice Topology (Phases 1–3)
+
+#+begin_src enchant
+(ns ec.phone.architecture
+  "Declarative cgroup v2 slice topology for EnchantOS Mobile (Phases 1-3).")
+
+(def cgroup-slices
+  {:root "/sys/fs/cgroup/ecinit"
+   :slices
+   [{:name :ecwm      :role "Wayland compositor + ec.phone.launcher shell (DRM/KMS + GBM/EGL + libinput)" :priority :realtime}
+    {:name :echarness :role "Always-on Live Harness + Datom journal + local/remote LLM bridge + safety gates" :priority :high}
+    {:name :ecpower   :role "Suspend-to-RAM, wakelocks, /sys/class/power_supply, thermal, android.slice freeze" :priority :high}
+    {:name :ecnet     :role "Wi-Fi (iwd/wpa_supplicant), Bluetooth, cellular QMI/MBIM (ecmodemd)" :priority :normal}
+    {:name :ecsensor  :role "IIO sensors (accel/prox/ALS), force-feedback haptics, PipeWire audio" :priority :normal}
+    {:name :android   :role "ecandroidd + isolated AOSP/LineageOS container (binderfs + Wayland hwcomposer)" :priority :freeze-on-idle}]})
+#+end_src
+
+* Replacing Waydroid's Stack with Pure Enchant (=ecandroidd=)
+
+1. =ecinit= mounts =binderfs= at =/dev/binderfs= (=binder=, =hwbinder=, =vndbinder=).
+2. =ecandroidd= calls =ec.os/clone-exec= with =CLONE_NEWPID | CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC= and =pivot_root= inside =/sys/fs/cgroup/ecinit/android.slice=, booting Android's =/init= without Python, LXC, or D-Bus.
+3. Android's Wayland =hwcomposer= commits zero-copy =DMA-BUF= surfaces directly to =ecwm= (=zwp_linux_dmabuf_v1=), so Android apps and Enchant apps share the same gestures, Floating Harness HUD, and Launcher.
+4. When no Android window is foregrounded or the display sleeps, =ecpowerd= writes =1= to =android.slice/cgroup.freeze= — eliminating Android background battery drain.

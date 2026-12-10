@@ -1,6 +1,6 @@
 // Crisp 8x8 bitmap font (ASCII 32..126 + Noctalia/OpenBridge UI icons).
 // Each byte is one row, bit 7 = leftmost pixel.
-fn font_glyph(ch: char) -> [u8; 8] {
+pub fn font_glyph(ch: char) -> [u8; 8] {
     match ch {
         ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
         '!' => [0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x00],

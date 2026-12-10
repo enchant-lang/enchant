@@ -26,8 +26,14 @@ mod etf_cerl;
 mod facts;
 mod frontiers;
 mod gpu_ptx;
+mod npu_xdna;
+#[cfg(unix)]
+mod npu_gemm;
+#[cfg(unix)]
+mod llm_gguf;
 mod horizons;
 mod image;
+mod install;
 mod jit_cnp;
 mod jit_cnp_arm64;
 mod jit_x64;
@@ -45,6 +51,8 @@ mod host_ec;
 mod os_ec;
 mod ft_font;
 mod wl_ec;
+mod wl_font8x8;
+mod gl_ec;
 mod store_ec;
 mod web_ec;
 mod workbench;
@@ -732,7 +740,7 @@ fn split_index_flag(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
 }
 
 
-fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
+pub(crate) fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
     if let Some(p) = explicit {
         if p.is_file() {
             return p.to_path_buf();
@@ -1053,7 +1061,7 @@ fn parse_intel_flags(args: &[String], default_k: usize) -> (Option<PathBuf>, boo
     (idx_p, pure_only, json_mode, top_k, rest)
 }
 
-const STANDALONE_MAGIC: &[u8; 8] = b"ECSTND01";
+pub(crate) const STANDALONE_MAGIC: &[u8; 8] = b"ECSTND01";
 
 /// If the running binary has an appended standalone `.ecimg` trailer (`ECSTND01`),
 /// load and invoke its entry function directly in ~0.2ms and exit.
@@ -1490,7 +1498,25 @@ fn main() {
         }
         "repl" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            repl::cmd_repl(raw_sub_args, &extra_paths, &core_p)
+            let use_classic = raw_sub_args.iter().any(|a| {
+                matches!(a.as_str(), "--classic" | "--socket" | "--image" | "--init" | "-i")
+            });
+            let has_smart = Path::new("priv/std/ec/repl/terminal.ec").is_file()
+                || core_p
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.join("std/ec/repl/terminal.ec").is_file())
+                    .unwrap_or(false);
+            if !use_classic && has_smart {
+                daemon::run_pure_enchant_entry(
+                    Path::new("."),
+                    &core_p,
+                    &extra_paths,
+                    "(require [ec.repl.terminal :as term]) (term/run-repl! \".\")",
+                )
+            } else {
+                repl::cmd_repl(raw_sub_args, &extra_paths, &core_p)
+            }
         }
         "socket-repl" => {
             let core_p = discover_core_bl(core_override.as_deref());
@@ -1632,6 +1658,7 @@ fn main() {
         "radar" => ecidx::cmd_radar(&sub_args, Path::new(".")),
         "drift" => ecidx::cmd_drift(&sub_args, Path::new(".")),
         "image" => cmd_image_group(&cli_name, raw_sub_args),
+        "install" => install::cmd_install(&sub_args, &extra_paths, core_override.as_deref(), any_json),
         "run-image" => cmd_run_ecimg(raw_sub_args),
         "exec-image" => cmd_exec_ecimg(raw_sub_args),
         "lsp" => lsp::cmd_lsp(raw_sub_args),
@@ -1639,7 +1666,43 @@ fn main() {
         "daemon" => daemon::cmd_daemon(raw_sub_args, Path::new(".")),
         "realm" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            web_ec::cmd_realm(raw_sub_args, &core_p)
+            match raw_sub_args.first().map(|s| s.as_str()) {
+                Some("serve") => {
+                    let mut root = ".".to_string();
+                    let mut sock = ".enchant/realm.sock".to_string();
+                    let mut i = 1;
+                    while i < raw_sub_args.len() {
+                        match raw_sub_args[i].as_str() {
+                            "--root" if i + 1 < raw_sub_args.len() => {
+                                root = raw_sub_args[i + 1].clone();
+                                i += 2;
+                            }
+                            "--socket" if i + 1 < raw_sub_args.len() => {
+                                sock = raw_sub_args[i + 1].clone();
+                                i += 2;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    let code = format!(
+                        "(require [ec.realm.host :as rh]) (ec.fs/mkdir-p {:?}) (let [r (rh/boot-project-realm! {:?})] (println (str \"[ec realm] living project realm listening on unix://\" {:?} \" (project=\" (:project r) \", ns=\" (:init-ns r) \")\")) (rh/serve-unix! r {:?}))",
+                        Path::new(&sock).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| ".".into()),
+                        root,
+                        sock,
+                        sock
+                    );
+                    daemon::run_pure_enchant_entry(Path::new(&root), &core_p, &extra_paths, &code)
+                }
+                Some("repl") => {
+                    let root = raw_sub_args.get(1).cloned().unwrap_or_else(|| ".".into());
+                    let code = format!(
+                        "(require [ec.repl.terminal :as term]) (term/run-repl! {:?})",
+                        root
+                    );
+                    daemon::run_pure_enchant_entry(Path::new(&root), &core_p, &extra_paths, &code)
+                }
+                _ => web_ec::cmd_realm(raw_sub_args, &core_p),
+            }
         }
         "man" => {
             let mut out_file: Option<PathBuf> = None;
@@ -1835,7 +1898,14 @@ fn cmd_build_ecimg(args: &[String]) -> Result<(), String> {
         }
     }
     let src = literate::load_source_bytes(Path::new(&entry))?;
-    let _ = rt.eval_source(&src)?;
+    let prev_build_img = env::var_os("ENCHANT_BUILD_IMAGE");
+    env::set_var("ENCHANT_BUILD_IMAGE", "1");
+    let eval_res = rt.eval_source(&src);
+    match prev_build_img {
+        Some(v) => env::set_var("ENCHANT_BUILD_IMAGE", v),
+        None => env::remove_var("ENCHANT_BUILD_IMAGE"),
+    }
+    let _ = eval_res?;
     let boot_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     if let Some(ref pw) = prewarm {
