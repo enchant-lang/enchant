@@ -112,7 +112,8 @@
     :description "Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jolt, harness, core, compiler, runtime, reactive, ml, workbench, list) or explicit *_test.ec paths in isolated runtimes, rendering an aligned table for humans or structured JSON for agents."
     :usage "{cli} test [SUBCOMMAND|PATHS...] [OPTIONS]"
     :supports-json true
-    :options [{:short nil  :long "--json"      :arg nil    :description "Emit clean structured JSON report (for agents/CI)"}
+    :options [{:short nil  :long "--files"     :arg nil    :description "Expand every individual test file under each suite header"}
+              {:short nil  :long "--json"      :arg nil    :description "Emit clean structured JSON report (for agents/CI)"}
               {:short "-j" :long "--jobs"      :arg "N"    :description "Max parallel test worker processes (default: CPU cores up to 8)"}
               {:short nil  :long "--serial"    :arg nil    :description "Run all test files sequentially in one process (same as -j 1)"}
               {:short "-v" :long "--verbose"   :arg nil    :description "Stream test stdout instead of capturing (runs serially)"}
