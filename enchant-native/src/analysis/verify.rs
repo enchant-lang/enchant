@@ -425,27 +425,34 @@ pub fn verify_source_bytes(file_label: &str, src: &[u8]) -> Result<FileVerifyRep
     let facts = FactTable::analyze_and_optimize(&mut aa, &unit.defs);
 
     // Extract metadata-driven formal contracts (^:pure, ^:total) from top-level defn forms.
+    let form_txt = |fid: crate::reader::FormId| -> &str {
+        let sp = ra.spans[fid.0 as usize];
+        let s = (sp.start as usize).min(src.len());
+        let e = ((sp.start + sp.len) as usize).min(src.len());
+        std::str::from_utf8(&src[s..e]).unwrap_or("")
+    };
     let mut declared_contracts: std::collections::HashMap<String, (bool, bool)> = std::collections::HashMap::new();
     for &fid in &forms {
-        if let crate::reader::FormKind::List(items) = &ra.get(fid).kind {
-            if items.len() >= 3 {
-                let head_txt = std::str::from_utf8(ra.text(src, items[0])).unwrap_or("");
+        if let crate::reader::FormKind::List { start, len } = ra.forms[fid.0 as usize] {
+            if len >= 3 {
+                let items = &ra.children[start as usize..(start + len) as usize];
+                let head_txt = form_txt(items[0]);
                 if matches!(head_txt, "defn" | "defn-") {
                     let mut is_pure_decl = false;
                     let mut is_total_decl = false;
                     let mut cur = items[1];
-                    while let crate::reader::FormKind::Meta(meta_id, inner_id) = &ra.get(cur).kind {
-                        let mtxt = std::str::from_utf8(ra.text(src, *meta_id)).unwrap_or("");
+                    while let crate::reader::FormKind::Meta { meta, target } = ra.forms[cur.0 as usize] {
+                        let mtxt = form_txt(meta);
                         if mtxt.contains(":pure") {
                             is_pure_decl = true;
                         }
                         if mtxt.contains(":total") {
                             is_total_decl = true;
                         }
-                        cur = *inner_id;
+                        cur = target;
                     }
                     if is_pure_decl || is_total_decl {
-                        let fn_nm = std::str::from_utf8(ra.text(src, cur)).unwrap_or("").to_string();
+                        let fn_nm = form_txt(cur).to_string();
                         if !fn_nm.is_empty() {
                             declared_contracts.insert(fn_nm, (is_pure_decl, is_total_decl));
                         }
@@ -481,7 +488,7 @@ pub fn verify_source_bytes(file_label: &str, src: &[u8]) -> Result<FileVerifyRep
         );
         // Flag potential monotone-only state growth on stateful (impure) functions!
         if let Some(&(decl_pure, decl_total)) = declared_contracts.get(&summary.name) {
-            if decl_pure && !summary.is_pure {
+            if decl_pure && !summary.pure {
                 findings.push(VerifyFinding {
                     severity: "ERROR",
                     rule: "TOTALITY_CONTRACT_VIOLATION",

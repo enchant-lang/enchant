@@ -440,7 +440,7 @@ impl LspServer {
                         if let Ok(vrep) = crate::analysis::verify::verify_source_bytes(&uri, text.as_bytes()) {
                             for f in vrep.findings {
                                 let sev = if f.severity == "ERROR" { 1 } else { 2 };
-                                doc.diagnostics.push(LspDiag {
+                                doc.diagnostics.push(LspDiagnostic {
                                     line: 0,
                                     col: 0,
                                     severity: sev,
