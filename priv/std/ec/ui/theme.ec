@@ -135,7 +135,7 @@
                :raised   [22 38 48]
                :overlay  [26 44 56]
                :field    [8 14 19]
-               :hover    [24 44 54]
+               :hover    [34 62 74]
                :selected [22 64 68]
                :plain    nil}
     :inks {:text    [224 248 240]
