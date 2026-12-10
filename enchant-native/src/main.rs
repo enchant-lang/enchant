@@ -26,6 +26,11 @@ mod etf_cerl;
 mod facts;
 mod frontiers;
 mod gpu_ptx;
+mod npu_xdna;
+#[cfg(unix)]
+mod npu_gemm;
+#[cfg(unix)]
+mod llm_gguf;
 mod horizons;
 mod image;
 mod install;

@@ -18,6 +18,11 @@ pub mod ed25519_ec;
 pub mod facts;
 pub mod frontiers;
 pub mod host_ec;
+pub mod npu_xdna;
+#[cfg(unix)]
+pub mod npu_gemm;
+#[cfg(unix)]
+pub mod llm_gguf;
 pub mod os_ec;
 pub mod wl_ec;
 pub mod wl_font8x8;
