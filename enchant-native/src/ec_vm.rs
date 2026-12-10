@@ -2972,6 +2972,7 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::Str(dst, base, argc) => {
+                use std::fmt::Write as _;
                 let start = bp + base as usize;
                 let argc_u = argc as usize;
                 if argc_u == 0 {
@@ -2986,15 +2987,47 @@ fn exec_bc_loop(
                         v.clone()
                     } else {
                         let mut out = String::with_capacity(24);
-                        push_value_str_loose(v, &mut out);
+                        if let Some(a) = v.as_atom() {
+                            out.push(':');
+                            out.push_str(&atom_name(a));
+                        } else if let Some(n) = v.as_int() {
+                            let _ = write!(out, "{}", n);
+                        } else if let Some(b) = v.as_bool() {
+                            out.push_str(if b { "true" } else { "false" });
+                        } else {
+                            let _ = write!(out, "{}", v);
+                        }
                         Value::string(&out)
                     };
                 } else {
                     let mut out = String::with_capacity(32);
                     for i in 0..argc_u {
                         let v = &rt.vm_regs[start + i];
-                        if !v.is_nil() {
-                            push_value_str_loose(v, &mut out);
+                        if v.is_nil() {
+                            continue;
+                        }
+                        if v.is_short_str() {
+                            let (buf, len) = v.short_str_bytes();
+                            if let Ok(st) = std::str::from_utf8(&buf[..len]) {
+                                out.push_str(st);
+                            }
+                        } else if let Some(h) = v.as_heap() {
+                            if let HeapPayload::Str { buf, start: s0, len } = &h.payload {
+                                if let Ok(st) = std::str::from_utf8(&buf[*s0 as usize..(*s0 + *len) as usize]) {
+                                    out.push_str(st);
+                                }
+                            } else {
+                                let _ = write!(out, "{}", v);
+                            }
+                        } else if let Some(a) = v.as_atom() {
+                            out.push(':');
+                            out.push_str(&atom_name(a));
+                        } else if let Some(n) = v.as_int() {
+                            let _ = write!(out, "{}", n);
+                        } else if let Some(b) = v.as_bool() {
+                            out.push_str(if b { "true" } else { "false" });
+                        } else {
+                            let _ = write!(out, "{}", v);
                         }
                     }
                     rt.vm_regs[bp + dst as usize] = Value::string(&out);

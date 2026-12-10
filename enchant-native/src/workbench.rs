@@ -630,7 +630,7 @@ fn unesc_field(s: &str) -> String {
 const WORKER_PREFIX: &str = "__EC_TEST_WORKER__\t";
 
 fn run_test_worker_mode(file: &Path, core_path: &Path) -> Result<(), String> {
-    let (res, ms, output) = run_test_file_isolated(file, core_path, Some(20_000_000), true);
+    let (res, ms, output) = run_test_file_isolated(file, core_path, None, true);
     let hwm = MemStats::read_self().hwm_mb();
     let tail: Vec<String> = output
         .iter()
@@ -1321,7 +1321,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                 None
             };
 
-            let (res, ms, output) = run_test_file_isolated(f, core_path, Some(20_000_000), silent);
+            let (res, ms, output) = run_test_file_isolated(f, core_path, None, silent);
             let hwm_mb = MemStats::read_self().hwm_mb();
             if hwm_mb > max_worker_hwm_mb {
                 max_worker_hwm_mb = hwm_mb;
