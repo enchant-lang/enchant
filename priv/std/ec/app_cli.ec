@@ -7,7 +7,8 @@
 (ns ec.app-cli
   (:require [ec.cli :as cli]
             [ec.repl :as repl]
-            [ec.verify :as verify]))
+            [ec.verify :as verify]
+            [ec.watch :as watch]))
 
 (defn main []
   (let [argv (ec.sys/argv)
@@ -27,12 +28,21 @@
       (let [path (first rest-args)]
         (if (nil? path)
           (println "usage: ec-mini verify <file.ec>")
-          (let [src (slurp path)
-                rep (verify/audit-source path src)]
-            (verify/print-report! rep {:palette :workstation}))))
+          (let [src (ec.fs/read path)]
+            (if (not (string? src))
+              (println (str "ec-mini verify: cannot read " path))
+              (let [rep (verify/audit-source path src)]
+                (verify/print-report! rep {:palette :workstation}))))))
+
+      (= cmd "watch-once")
+      (let [root (or (first rest-args) ".")
+            t0 (ec.time/monotonic :microsecond)
+            res (watch/scan-and-verify (watch/new-watcher) root)
+            dt (- (ec.time/monotonic :microsecond) t0)]
+        (watch/print-watch-pass! root res dt))
 
       (= cmd "pre-jit-stats")
       (println (pr-str (ec.jit/pre-jit-stats)))
 
       :else
-      (println (str "ec-mini: unknown command '" cmd "' (try help, verify, repl-banner, pre-jit-stats)")))))
+      (println (str "ec-mini: unknown command '" cmd "' (try help, verify, watch-once, repl-banner, pre-jit-stats)")))))

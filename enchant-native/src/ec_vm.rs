@@ -2360,6 +2360,16 @@ pub fn pre_jit_loaded_world(rt: &mut EvalRuntime) -> PreJitStats {
                 if ch.is_variadic || ch.arity > 8 || ch.jit_slot.state.load(Ordering::Relaxed) != 0 {
                     continue;
                 }
+                let is_hot_candidate = ch.code.iter().any(|op| matches!(
+                    *op,
+                    Op::Jump(off) | Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) if off < 0
+                ) || matches!(
+                    *op,
+                    Op::BufNew(..) | Op::BufPush(..) | Op::BufPushU8(..)
+                ));
+                if !is_hot_candidate {
+                    continue;
+                }
                 let compiled_opt = ch.jit_slot.compiled.get_or_init(|| {
                     if let Some((inlined, true)) = try_inline_leaf_calls(rt, ch) {
                         crate::jit_cnp::compile_bc_arity_x64(&inlined, epoch)

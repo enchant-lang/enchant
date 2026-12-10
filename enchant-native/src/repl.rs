@@ -434,11 +434,18 @@ pub fn cmd_repl(
     let interactive = stdin_is_tty();
     let mut st = ReplState::boot(&cfg, false)?;
     if interactive {
-        println!(
-            "Enchant {} native REPL (ns: {}) — :help for commands, :quit or Ctrl-D to exit",
+        let ec_banner_cmd = format!(
+            r#"(do (require '[ec.repl :as _r]) (_r/print-banner! "{}" "{}" {{:palette :workstation}}))"#,
             crate::cli::VERSION,
             st.rt.current_ns
         );
+        if st.rt.eval_source(ec_banner_cmd.as_bytes()).is_err() {
+            println!(
+                "Enchant {} native REPL (ns: {}) — :help for commands, :quit or Ctrl-D to exit",
+                crate::cli::VERSION,
+                st.rt.current_ns
+            );
+        }
     }
 
     let stdin = io::stdin();
