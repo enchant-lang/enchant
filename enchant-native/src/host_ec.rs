@@ -8069,9 +8069,9 @@ fn fs_ls_stat(
             names = with_dots;
         }
         let base = Path::new(dir);
-        let raw_entries: Vec<RawLsEntry> = if names.len() >= 512 {
+        let raw_entries: Vec<RawLsEntry> = if names.len() >= 256 {
             let n_threads = std::thread::available_parallelism()
-                .map(|n| n.get().min(4))
+                .map(|n| n.get().min(8))
                 .unwrap_or(2)
                 .max(1);
             let chunk_size = (names.len() + n_threads - 1) / n_threads;
@@ -8189,9 +8189,9 @@ fn fs_ls_stat(
         }
 
         let base = Path::new(dir);
-        let raw_entries: Vec<RawLsEntry> = if names.len() >= 512 {
+        let raw_entries: Vec<RawLsEntry> = if names.len() >= 256 {
             let n_threads = std::thread::available_parallelism()
-                .map(|n| n.get().min(4))
+                .map(|n| n.get().min(8))
                 .unwrap_or(2)
                 .max(1);
             let chunk_size = (names.len() + n_threads - 1) / n_threads;

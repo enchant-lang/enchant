@@ -1098,23 +1098,79 @@ fn try_run_embedded_standalone(raw_args: &[String]) {
     if f.seek(SeekFrom::Start(img_start)).is_err() {
         return;
     }
-    let mut payload = vec![0u8; (img_len + entry_len) as usize];
-    if f.read_exact(&mut payload).is_err() {
-        return;
-    }
-    let (img_bytes, entry_bytes) = payload.split_at(img_len as usize);
-    let entry_sym = match std::str::from_utf8(entry_bytes) {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    host_ec::set_script_argv(raw_args.get(1..).unwrap_or(&[]).to_vec());
-    let mut rt = match ecimg::load_ecimg(img_bytes) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("standalone image load error: {}", e);
-            std::process::exit(1);
+    #[cfg(target_os = "linux")]
+    let mut rt = {
+        use std::os::unix::io::AsRawFd;
+        unsafe extern "C" {
+            fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
+            fn munmap(addr: *mut u8, len: usize) -> i32;
+        }
+        const PROT_READ: i32 = 1;
+        const MAP_PRIVATE: i32 = 2;
+        let ptr = unsafe { mmap(std::ptr::null_mut(), file_len as usize, PROT_READ, MAP_PRIVATE, f.as_raw_fd(), 0) };
+        if !ptr.is_null() && ptr as isize != -1 {
+            let full = unsafe { std::slice::from_raw_parts(ptr, file_len as usize) };
+            let start = img_start as usize;
+            let img_bytes = &full[start..start + img_len as usize];
+            let entry_bytes = &full[start + img_len as usize..start + img_len as usize + entry_len as usize];
+            let entry_sym_owned = match std::str::from_utf8(entry_bytes) {
+                Ok(s) => s.to_string(),
+                Err(_) => {
+                    unsafe { munmap(ptr, file_len as usize); }
+                    return;
+                }
+            };
+            host_ec::set_script_argv(raw_args.get(1..).unwrap_or(&[]).to_vec());
+            let loaded = match ecimg::load_ecimg(img_bytes) {
+                Ok(r) => r,
+                Err(e) => {
+                    unsafe { munmap(ptr, file_len as usize); }
+                    eprintln!("standalone image load error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            unsafe { munmap(ptr, file_len as usize); }
+            (loaded, entry_sym_owned)
+        } else {
+            let mut payload = vec![0u8; (img_len + entry_len) as usize];
+            if f.read_exact(&mut payload).is_err() { return; }
+            let (img_bytes, entry_bytes) = payload.split_at(img_len as usize);
+            let entry_sym_owned = match std::str::from_utf8(entry_bytes) {
+                Ok(s) => s.to_string(),
+                Err(_) => return,
+            };
+            host_ec::set_script_argv(raw_args.get(1..).unwrap_or(&[]).to_vec());
+            let loaded = match ecimg::load_ecimg(img_bytes) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("standalone image load error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            (loaded, entry_sym_owned)
         }
     };
+    #[cfg(not(target_os = "linux"))]
+    let mut rt = {
+        let mut payload = vec![0u8; (img_len + entry_len) as usize];
+        if f.read_exact(&mut payload).is_err() { return; }
+        let (img_bytes, entry_bytes) = payload.split_at(img_len as usize);
+        let entry_sym_owned = match std::str::from_utf8(entry_bytes) {
+            Ok(s) => s.to_string(),
+            Err(_) => return,
+        };
+        host_ec::set_script_argv(raw_args.get(1..).unwrap_or(&[]).to_vec());
+        let loaded = match ecimg::load_ecimg(img_bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("standalone image load error: {}", e);
+                std::process::exit(1);
+            }
+        };
+        (loaded, entry_sym_owned)
+    };
+    let entry_sym = rt.1.as_str();
+    let mut rt = rt.0;
     let pj = ec_vm::pre_jit_loaded_world(&mut rt);
     if std::env::var_os("EC_PREJIT_STATS").is_some() {
         eprintln!("[ec pre-jit] compiled={} arities | code={} B | time={} us", pj.compiled_arities, pj.total_code_bytes, pj.compile_us);
