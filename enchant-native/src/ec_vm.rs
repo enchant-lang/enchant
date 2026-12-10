@@ -772,7 +772,7 @@ impl<'a> BcCompiler<'a> {
                 "second" if args.len() == 1 => return self.emit_unary(args, dst, Op::Second),
                 "vec" if args.len() == 1 => return self.emit_unary(args, dst, Op::ToVec),
                 "name" if args.len() == 1 => return self.emit_unary(args, dst, Op::Name),
-                "String/length" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrLen),
+                "String/length" | "ec.str/length" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrLen),
                 "String/downcase" | "ec.str/downcase" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrDowncase),
                 "String/upcase" | "ec.str/upcase" if args.len() == 1 => return self.emit_unary(args, dst, Op::StrUpcase),
 
@@ -971,7 +971,7 @@ impl<'a> BcCompiler<'a> {
                 "=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Eq),
                 "not=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Neq),
                 "identical?" if args.len() == 2 => return self.emit_binary(args, dst, Op::Identical),
-                "index-of" | "String/index_of" | "clojure.string/index-of" if args.len() == 2 => {
+                "index-of" | "String/index_of" | "clojure.string/index-of" | "ec.str/index-of" if args.len() == 2 => {
                     return self.emit_binary(args, dst, Op::StrIndexOf)
                 }
                 "subvec" if args.len() == 2 => return self.emit_binary(args, dst, Op::Subvec),
@@ -1011,10 +1011,13 @@ impl<'a> BcCompiler<'a> {
                 "String/split" if args.len() == 2 => {
                     return self.emit_binary(args, dst, Op::StrSplit)
                 }
-                "String/slice" if args.len() == 2 => {
+                "ec.str/split" if args.len() == 2 && args[1].as_str_owned().is_some() => {
+                    return self.emit_binary(args, dst, Op::StrSplit)
+                }
+                "String/slice" | "ec.str/slice" if args.len() == 2 => {
                     return self.emit_binary(args, dst, Op::StrSlice2)
                 }
-                "String/slice" if args.len() == 3 => {
+                "String/slice" | "ec.str/slice" if args.len() == 3 => {
                     let saved = self.next_reg;
                     let r0 = self.alloc_reg();
                     let r1 = self.alloc_reg();
@@ -2721,7 +2724,14 @@ fn exec_bc_loop(
                     rt.vm_regs[bp + nr as usize].as_str(&mut sb2),
                 ) {
                     (Some(hay), Some(needle)) => match hay.find(needle) {
-                        Some(byte_idx) => Value::int(hay[..byte_idx].chars().count() as i64),
+                        Some(byte_idx) => {
+                            let ci = if hay.is_ascii() {
+                                byte_idx
+                            } else {
+                                hay[..byte_idx].chars().count()
+                            };
+                            Value::int(ci as i64)
+                        }
                         None => Value::nil(),
                     },
                     _ => Value::nil(),
@@ -3022,40 +3032,119 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::StrSplit(dst, sr, sepr) => {
-                let s = value_to_string_loose(&rt.vm_regs[bp + sr as usize]);
-                let sep = value_to_string_loose(&rt.vm_regs[bp + sepr as usize]);
+                let mut sb1 = [0u8; 5];
+                let mut sb2 = [0u8; 5];
+                let s_owned;
+                let sep_owned;
+                let s: &str = match rt.vm_regs[bp + sr as usize].as_str(&mut sb1) {
+                    Some(st) => st,
+                    None => {
+                        s_owned = value_to_string_loose(&rt.vm_regs[bp + sr as usize]);
+                        &s_owned
+                    }
+                };
+                let sep: &str = match rt.vm_regs[bp + sepr as usize].as_str(&mut sb2) {
+                    Some(st) => st,
+                    None => {
+                        sep_owned = value_to_string_loose(&rt.vm_regs[bp + sepr as usize]);
+                        &sep_owned
+                    }
+                };
                 let parts: Vec<Value> = if sep.is_empty() {
-                    s.chars().map(|c| Value::string(&c.to_string())).collect()
+                    s.chars()
+                        .map(|c| {
+                            let mut cb = [0u8; 4];
+                            Value::string(c.encode_utf8(&mut cb))
+                        })
+                        .collect()
                 } else {
-                    s.split(&sep).map(Value::string).collect()
+                    s.split(sep).map(Value::string).collect()
                 };
                 rt.vm_regs[bp + dst as usize] = Value::vec(parts);
                 pc += 1;
             }
             Op::StrSlice2(dst, sr, st) => {
-                let s = value_to_string_loose(&rt.vm_regs[bp + sr as usize]);
-                let chars: Vec<char> = s.chars().collect();
-                let mut start = rt.vm_regs[bp + st as usize].as_int().unwrap_or(0);
-                if start < 0 {
-                    start = (chars.len() as i64 + start).max(0);
-                }
-                let su = (start as usize).min(chars.len());
-                let sliced: String = chars[su..].iter().collect();
-                rt.vm_regs[bp + dst as usize] = Value::string(&sliced);
+                let sv = &rt.vm_regs[bp + sr as usize];
+                let raw_start = rt.vm_regs[bp + st as usize].as_int().unwrap_or(0);
+                let out = if let Some(HeapPayload::Str { buf, start, len }) = sv.as_heap().map(|h| &h.payload) {
+                    let bs = &buf[*start as usize..(*start + *len) as usize];
+                    if bs.is_ascii() {
+                        let n = *len as usize;
+                        let s_i = if raw_start < 0 { (n as i64 + raw_start).max(0) as usize } else { (raw_start as usize).min(n) };
+                        Value::str_slice(Arc::clone(buf), *start + s_i as u32, (n - s_i) as u32)
+                    } else {
+                        let s = std::str::from_utf8(bs).unwrap_or("");
+                        let chars: Vec<char> = s.chars().collect();
+                        let s_i = if raw_start < 0 { (chars.len() as i64 + raw_start).max(0) as usize } else { (raw_start as usize).min(chars.len()) };
+                        let sliced: String = chars[s_i..].iter().collect();
+                        Value::string(&sliced)
+                    }
+                } else if sv.is_short_str() {
+                    let (buf, len) = sv.short_str_bytes();
+                    let bs = &buf[..len];
+                    if bs.is_ascii() {
+                        let s_i = if raw_start < 0 { (len as i64 + raw_start).max(0) as usize } else { (raw_start as usize).min(len) };
+                        Value::string(std::str::from_utf8(&bs[s_i..]).unwrap_or(""))
+                    } else {
+                        let s = std::str::from_utf8(bs).unwrap_or("");
+                        let chars: Vec<char> = s.chars().collect();
+                        let s_i = if raw_start < 0 { (chars.len() as i64 + raw_start).max(0) as usize } else { (raw_start as usize).min(chars.len()) };
+                        let sliced: String = chars[s_i..].iter().collect();
+                        Value::string(&sliced)
+                    }
+                } else {
+                    let s = value_to_string_loose(sv);
+                    let chars: Vec<char> = s.chars().collect();
+                    let s_i = if raw_start < 0 { (chars.len() as i64 + raw_start).max(0) as usize } else { (raw_start as usize).min(chars.len()) };
+                    let sliced: String = chars[s_i..].iter().collect();
+                    Value::string(&sliced)
+                };
+                rt.vm_regs[bp + dst as usize] = out;
                 pc += 1;
             }
             Op::StrSlice3(dst, sr, st, ln) => {
-                let s = value_to_string_loose(&rt.vm_regs[bp + sr as usize]);
-                let chars: Vec<char> = s.chars().collect();
-                let mut start = rt.vm_regs[bp + st as usize].as_int().unwrap_or(0);
-                if start < 0 {
-                    start = (chars.len() as i64 + start).max(0);
-                }
-                let su = (start as usize).min(chars.len());
-                let len = rt.vm_regs[bp + ln as usize].as_int().unwrap_or(0).max(0) as usize;
-                let eu = (su + len).min(chars.len());
-                let sliced: String = chars[su..eu].iter().collect();
-                rt.vm_regs[bp + dst as usize] = Value::string(&sliced);
+                let sv = &rt.vm_regs[bp + sr as usize];
+                let raw_start = rt.vm_regs[bp + st as usize].as_int().unwrap_or(0);
+                let take = rt.vm_regs[bp + ln as usize].as_int().unwrap_or(0).max(0) as usize;
+                let out = if let Some(HeapPayload::Str { buf, start, len }) = sv.as_heap().map(|h| &h.payload) {
+                    let bs = &buf[*start as usize..(*start + *len) as usize];
+                    if bs.is_ascii() {
+                        let n = *len as usize;
+                        let s_i = if raw_start < 0 { (n as i64 + raw_start).max(0) as usize } else { (raw_start as usize).min(n) };
+                        let e_i = (s_i + take).min(n);
+                        Value::str_slice(Arc::clone(buf), *start + s_i as u32, (e_i - s_i) as u32)
+                    } else {
+                        let s = std::str::from_utf8(bs).unwrap_or("");
+                        let chars: Vec<char> = s.chars().collect();
+                        let s_i = if raw_start < 0 { (chars.len() as i64 + raw_start).max(0) as usize } else { (raw_start as usize).min(chars.len()) };
+                        let e_i = (s_i + take).min(chars.len());
+                        let sliced: String = chars[s_i..e_i].iter().collect();
+                        Value::string(&sliced)
+                    }
+                } else if sv.is_short_str() {
+                    let (buf, len) = sv.short_str_bytes();
+                    let bs = &buf[..len];
+                    if bs.is_ascii() {
+                        let s_i = if raw_start < 0 { (len as i64 + raw_start).max(0) as usize } else { (raw_start as usize).min(len) };
+                        let e_i = (s_i + take).min(len);
+                        Value::string(std::str::from_utf8(&bs[s_i..e_i]).unwrap_or(""))
+                    } else {
+                        let s = std::str::from_utf8(bs).unwrap_or("");
+                        let chars: Vec<char> = s.chars().collect();
+                        let s_i = if raw_start < 0 { (chars.len() as i64 + raw_start).max(0) as usize } else { (raw_start as usize).min(chars.len()) };
+                        let e_i = (s_i + take).min(chars.len());
+                        let sliced: String = chars[s_i..e_i].iter().collect();
+                        Value::string(&sliced)
+                    }
+                } else {
+                    let s = value_to_string_loose(sv);
+                    let chars: Vec<char> = s.chars().collect();
+                    let s_i = if raw_start < 0 { (chars.len() as i64 + raw_start).max(0) as usize } else { (raw_start as usize).min(chars.len()) };
+                    let e_i = (s_i + take).min(chars.len());
+                    let sliced: String = chars[s_i..e_i].iter().collect();
+                    Value::string(&sliced)
+                };
+                rt.vm_regs[bp + dst as usize] = out;
                 pc += 1;
             }
             Op::Name(dst, src) => {
@@ -3312,7 +3401,7 @@ mod call_builtin_tests {
             (let [perms (bit-and mode 511)
                   q (quot perms 64)
                   r (rem perms 64)
-                  n (ec.str/length s)]
+                  n (ec.str/length (ec.str/trim s))]
               (+ (+ (* q 100) r) n)))
         "#;
         rt.eval_source(src).expect("eval source");
@@ -3513,5 +3602,53 @@ mod call_builtin_tests {
             rt2.eval_source(b"[493 53 9 4 -3 -2 \"els\" \"ELS\" true]").unwrap()
         );
         assert!(rt2.eval_source(b"(vm.bitops.demo/divz 10)").is_err());
+    }
+
+    #[test]
+    fn ec_str_ops_emit_inline_opcodes_and_zero_copy_ascii_slices() {
+        let mut rt = EvalRuntime::new(true);
+        let src = r#"
+            (ns vm.ecstr.demo)
+            (defn run [s u]
+              [(ec.str/length s)
+               (ec.str/length u)
+               (ec.str/index-of s "world")
+               (ec.str/index-of u "é")
+               (ec.str/split "a:b:c" ":")
+               (ec.str/slice s 6)
+               (ec.str/slice s -5)
+               (ec.str/slice s 0 5)
+               (ec.str/slice "abc" 1 1)
+               (ec.str/slice u 1 2)])
+        "#;
+        rt.eval_source(src.as_bytes()).expect("eval source");
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("vm.ecstr.demo").unwrap().get(&intern_atom("run")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = compile_user_fn(&mut rt, &uf).expect("compile run");
+        assert!(bc.arities[0].code.iter().any(|op| matches!(op, Op::StrLen(..))));
+        assert!(bc.arities[0].code.iter().any(|op| matches!(op, Op::StrIndexOf(..))));
+        assert!(bc.arities[0].code.iter().any(|op| matches!(op, Op::StrSplit(..))));
+        assert!(bc.arities[0].code.iter().any(|op| matches!(op, Op::StrSlice2(..))));
+        assert!(bc.arities[0].code.iter().any(|op| matches!(op, Op::StrSlice3(..))));
+
+        // Promote & execute in Tier-0 bytecode
+        for _ in 0..5 {
+            rt.eval_source("(vm.ecstr.demo/run \"hello world\" \"café\")".as_bytes()).unwrap();
+        }
+        let res = rt
+            .eval_source("(vm.ecstr.demo/run \"hello world\" \"café\")".as_bytes())
+            .expect("eval run");
+        assert_eq!(
+            res,
+            rt.eval_source("[11 4 6 3 [\"a\" \"b\" \"c\"] \"world\" \"world\" \"hello\" \"b\" \"af\"]".as_bytes())
+                .unwrap()
+        );
     }
 }
