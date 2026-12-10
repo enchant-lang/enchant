@@ -8283,16 +8283,16 @@ impl EvalRuntime {
         }
         if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
             let uf = self.get_user_fn_cached(*func_id as usize);
-            if matches!(uf.def_ns.as_str(), "ec.core" | "core" | "bl.core") {
+            if matches!(uf.def_ns.as_str(), "ec.core" | "core" | "bl.core" | "clojure.core") {
                 if let Some(nm) = uf.name {
-                    return atom_name(nm) == "compare";
+                    return matches!(atom_name(nm).as_str(), "compare" | "<");
                 }
             }
         }
         false
     }
 
-    fn is_default_desc_cmp(&self, f: &Value) -> bool {
+    fn is_default_desc_cmp(&mut self, f: &Value) -> bool {
         if let Some(sym) = f.as_symbol() {
             let name = atom_name(sym);
             let short = name
@@ -8302,6 +8302,14 @@ impl EvalRuntime {
                 .or_else(|| name.strip_prefix("clojure.core/"))
                 .unwrap_or(&name);
             return short == ">";
+        }
+        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+            let uf = self.get_user_fn_cached(*func_id as usize);
+            if matches!(uf.def_ns.as_str(), "ec.core" | "core" | "bl.core" | "clojure.core") {
+                if let Some(nm) = uf.name {
+                    return atom_name(nm) == ">";
+                }
+            }
         }
         false
     }
