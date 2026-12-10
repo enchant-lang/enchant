@@ -1832,11 +1832,17 @@ fn try_inline_leaf_calls(rt: &mut EvalRuntime, ch: &ArityChunk) -> Option<(Arity
 
 #[inline]
 #[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
-fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> Option<Value> {
+fn try_auto_tier_call_inner(
+    rt: &mut EvalRuntime,
+    ch: &ArityChunk,
+    args_opt: Option<&[Value]>,
+    reg_range: (usize, usize),
+) -> Option<Value> {
     use std::sync::atomic::Ordering;
+    let argc = args_opt.map(|a| a.len()).unwrap_or(reg_range.1);
     let slot = &ch.jit_slot;
     let st = slot.state.load(Ordering::Relaxed);
-    if st == 2 || ch.is_variadic || args.len() > 8 {
+    if st == 2 || ch.is_variadic || argc > 8 {
         return None;
     }
     let calls = slot.calls.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1861,6 +1867,7 @@ fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> 
     if slot.state.load(Ordering::Acquire) == 1 {
         if let Some(Some(ref jit)) = slot.compiled.get() {
             let mut raw_args = [0i64; 8];
+            let args = args_opt.unwrap_or_else(|| &rt.vm_regs[reg_range.0..reg_range.0 + reg_range.1]);
             if jit.is_value_mode {
                 for (i, v) in args.iter().enumerate() {
                     raw_args[i] = v.raw_bits() as i64;
@@ -1900,8 +1907,36 @@ fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> 
 }
 
 #[inline]
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> Option<Value> {
+    try_auto_tier_call_inner(rt, ch, Some(args), (0, 0))
+}
+
+#[inline]
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+fn try_auto_tier_call_regs(
+    rt: &mut EvalRuntime,
+    ch: &ArityChunk,
+    arg_start: usize,
+    argc: usize,
+) -> Option<Value> {
+    try_auto_tier_call_inner(rt, ch, None, (arg_start, argc))
+}
+
+#[inline]
 #[cfg(not(all(not(target_arch = "wasm32"), target_arch = "x86_64")))]
 fn try_auto_tier_call(_rt: &mut EvalRuntime, _ch: &ArityChunk, _args: &[Value]) -> Option<Value> {
+    None
+}
+
+#[inline]
+#[cfg(not(all(not(target_arch = "wasm32"), target_arch = "x86_64")))]
+fn try_auto_tier_call_regs(
+    _rt: &mut EvalRuntime,
+    _ch: &ArityChunk,
+    _arg_start: usize,
+    _argc: usize,
+) -> Option<Value> {
     None
 }
 
@@ -2736,36 +2771,136 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::Str(dst, base, argc) => {
-                let mut out = String::with_capacity(32);
                 let start = bp + base as usize;
-                for i in 0..argc as usize {
-                    let v = &rt.vm_regs[start + i];
-                    if !v.is_nil() {
-                        out.push_str(&value_to_string_loose(v));
+                let argc_u = argc as usize;
+                if argc_u == 0 {
+                    rt.vm_regs[bp + dst as usize] = Value::string("");
+                } else if argc_u == 1 {
+                    let v = &rt.vm_regs[start];
+                    rt.vm_regs[bp + dst as usize] = if v.is_nil() {
+                        Value::string("")
+                    } else if v.is_short_str()
+                        || matches!(v.as_heap().map(|h| &h.payload), Some(HeapPayload::Str { .. }))
+                    {
+                        v.clone()
+                    } else {
+                        let mut out = String::with_capacity(24);
+                        push_value_str_loose(v, &mut out);
+                        Value::string(&out)
+                    };
+                } else {
+                    let mut out = String::with_capacity(32);
+                    for i in 0..argc_u {
+                        let v = &rt.vm_regs[start + i];
+                        if !v.is_nil() {
+                            push_value_str_loose(v, &mut out);
+                        }
                     }
+                    rt.vm_regs[bp + dst as usize] = Value::string(&out);
                 }
-                rt.vm_regs[bp + dst as usize] = Value::string(&out);
                 pc += 1;
             }
             Op::StrLen(dst, src) => {
-                let s = value_to_string_loose(&rt.vm_regs[bp + src as usize]);
-                rt.vm_regs[bp + dst as usize] = Value::int(s.chars().count() as i64);
+                let v = &rt.vm_regs[bp + src as usize];
+                let cnt = if v.is_short_str() {
+                    let (buf, len) = v.short_str_bytes();
+                    let bs = &buf[..len];
+                    if bs.is_ascii() {
+                        len
+                    } else {
+                        std::str::from_utf8(bs).map(|s| s.chars().count()).unwrap_or(len)
+                    }
+                } else if let Some(HeapPayload::Str { buf, start, len }) = v.as_heap().map(|h| &h.payload) {
+                    let bs = &buf[*start as usize..(*start + *len) as usize];
+                    if bs.is_ascii() {
+                        *len as usize
+                    } else {
+                        std::str::from_utf8(bs).map(|s| s.chars().count()).unwrap_or(*len as usize)
+                    }
+                } else {
+                    value_to_string_loose(v).chars().count()
+                };
+                rt.vm_regs[bp + dst as usize] = Value::int(cnt as i64);
                 pc += 1;
             }
             Op::StrDowncase(dst, src) => {
-                let s = value_to_string_loose(&rt.vm_regs[bp + src as usize]).to_lowercase();
-                rt.vm_regs[bp + dst as usize] = Value::string(&s);
+                let v = &rt.vm_regs[bp + src as usize];
+                let out = if v.is_short_str() {
+                    let (buf, len) = v.short_str_bytes();
+                    let bs = &buf[..len];
+                    if bs.is_ascii() && !bs.iter().any(|b| b.is_ascii_uppercase()) {
+                        v.clone()
+                    } else {
+                        let s = std::str::from_utf8(bs).unwrap_or("").to_lowercase();
+                        Value::string(&s)
+                    }
+                } else if let Some(HeapPayload::Str { buf, start, len }) = v.as_heap().map(|h| &h.payload) {
+                    let bs = &buf[*start as usize..(*start + *len) as usize];
+                    if bs.is_ascii() && !bs.iter().any(|b| b.is_ascii_uppercase()) {
+                        v.clone()
+                    } else {
+                        let s = std::str::from_utf8(bs).unwrap_or("").to_lowercase();
+                        Value::string(&s)
+                    }
+                } else {
+                    Value::string(&value_to_string_loose(v).to_lowercase())
+                };
+                rt.vm_regs[bp + dst as usize] = out;
                 pc += 1;
             }
             Op::StrUpcase(dst, src) => {
-                let s = value_to_string_loose(&rt.vm_regs[bp + src as usize]).to_uppercase();
-                rt.vm_regs[bp + dst as usize] = Value::string(&s);
+                let v = &rt.vm_regs[bp + src as usize];
+                let out = if v.is_short_str() {
+                    let (buf, len) = v.short_str_bytes();
+                    let bs = &buf[..len];
+                    if bs.is_ascii() && !bs.iter().any(|b| b.is_ascii_lowercase()) {
+                        v.clone()
+                    } else {
+                        let s = std::str::from_utf8(bs).unwrap_or("").to_uppercase();
+                        Value::string(&s)
+                    }
+                } else if let Some(HeapPayload::Str { buf, start, len }) = v.as_heap().map(|h| &h.payload) {
+                    let bs = &buf[*start as usize..(*start + *len) as usize];
+                    if bs.is_ascii() && !bs.iter().any(|b| b.is_ascii_lowercase()) {
+                        v.clone()
+                    } else {
+                        let s = std::str::from_utf8(bs).unwrap_or("").to_uppercase();
+                        Value::string(&s)
+                    }
+                } else {
+                    Value::string(&value_to_string_loose(v).to_uppercase())
+                };
+                rt.vm_regs[bp + dst as usize] = out;
                 pc += 1;
             }
             Op::StrStartsWith(dst, sr, pr) => {
-                let s = value_to_string_loose(&rt.vm_regs[bp + sr as usize]);
-                let p = value_to_string_loose(&rt.vm_regs[bp + pr as usize]);
-                rt.vm_regs[bp + dst as usize] = Value::bool(s.starts_with(&p));
+                let sv = &rt.vm_regs[bp + sr as usize];
+                let pv = &rt.vm_regs[bp + pr as usize];
+                let s_short;
+                let p_short;
+                let s_owned;
+                let p_owned;
+                let sb: &[u8] = if sv.is_short_str() {
+                    let (buf, len) = sv.short_str_bytes();
+                    s_short = buf;
+                    &s_short[..len]
+                } else if let Some(HeapPayload::Str { buf, start, len }) = sv.as_heap().map(|h| &h.payload) {
+                    &buf[*start as usize..(*start + *len) as usize]
+                } else {
+                    s_owned = value_to_string_loose(sv);
+                    s_owned.as_bytes()
+                };
+                let pb: &[u8] = if pv.is_short_str() {
+                    let (buf, len) = pv.short_str_bytes();
+                    p_short = buf;
+                    &p_short[..len]
+                } else if let Some(HeapPayload::Str { buf, start, len }) = pv.as_heap().map(|h| &h.payload) {
+                    &buf[*start as usize..(*start + *len) as usize]
+                } else {
+                    p_owned = value_to_string_loose(pv);
+                    p_owned.as_bytes()
+                };
+                rt.vm_regs[bp + dst as usize] = Value::bool(sb.starts_with(pb));
                 pc += 1;
             }
             Op::StrSplit(dst, sr, sepr) => {
@@ -2832,9 +2967,8 @@ fn exec_bc_loop(
                 if let Some(callee_bc) = callee_bc_opt {
                     if let Some(callee_ai) = callee_bc.select_index(argc_u) {
                         let callee_ch = &callee_bc.arities[callee_ai];
-                        // Hot leaf Option C x86_64 fast-path: zero VmFrame push!
-                        let call_slice: Vec<Value> = rt.vm_regs[arg_start..arg_start + argc_u].to_vec();
-                        if let Some(val) = try_auto_tier_call(rt, callee_ch, &call_slice) {
+                        // Hot leaf Option C x86_64 fast-path: zero VmFrame push and zero Vec alloc!
+                        if let Some(val) = try_auto_tier_call_regs(rt, callee_ch, arg_start, argc_u) {
                             rt.vm_regs[bp + dst as usize] = val;
                             pc += 1;
                             continue;
@@ -2928,6 +3062,36 @@ fn exec_bc_loop(
     // Restore stack watermark (keep allocated capacity for zero-alloc subsequent frames!)
     rt.vm_regs.truncate(entry_sp);
     result
+}
+
+#[inline]
+fn push_value_str_loose(v: &Value, out: &mut String) {
+    use std::fmt::Write as _;
+    if v.is_nil() {
+        return;
+    }
+    if v.is_short_str() {
+        let (buf, len) = v.short_str_bytes();
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            out.push_str(s);
+            return;
+        }
+    }
+    if let Some(i) = v.as_int() {
+        let _ = write!(out, "{}", i);
+        return;
+    }
+    if let Some(b) = v.as_bool() {
+        out.push_str(if b { "true" } else { "false" });
+        return;
+    }
+    if let Some(HeapPayload::Str { buf, start, len }) = v.as_heap().map(|h| &h.payload) {
+        if let Ok(s) = std::str::from_utf8(&buf[*start as usize..(*start + *len) as usize]) {
+            out.push_str(s);
+            return;
+        }
+    }
+    out.push_str(&value_to_string_loose(v));
 }
 
 #[cfg(test)]
@@ -3095,5 +3259,42 @@ mod call_builtin_tests {
         // Redefining `vm.loadvar.a/TABLE` must invalidate var_cache
         rt.eval_source(b"(ns vm.loadvar.a) (def TABLE [1 2 3])").unwrap();
         assert_eq!(rt.eval_source(b"(vm.loadvar.b/sum-a 6)").unwrap().as_int(), Some(12));
+    }
+
+    #[test]
+    fn zero_copy_vm_string_ops_and_call_user_fn_hot_loop() {
+        let mut rt = EvalRuntime::new(true);
+        let src = r#"
+            (ns vm.str.demo)
+            (defn leaf-add [a b] (+ a b))
+            (defn exercise [n]
+              (loop [i 0 acc 0]
+                (if (>= i n)
+                  [acc
+                   (str "hi" " " 42 nil " world" " " true)
+                   (str "abc")
+                   (ec.str/length "hi")
+                   (ec.str/length "hello world")
+                   (ec.str/length "café")
+                   (ec.str/downcase "already")
+                   (ec.str/downcase "MiXeD")
+                   (ec.str/upcase "UPPER")
+                   (ec.str/upcase "abc")
+                   (ec.str/starts-with? ".hidden" ".")
+                   (ec.str/starts-with? "visible" ".")]
+                  (recur (inc i) (leaf-add acc i)))))
+        "#;
+        rt.eval_source(src.as_bytes()).expect("eval source");
+        // Run 100 iterations to cross the 60-call auto-tier JIT threshold on leaf-add
+        let res = rt
+            .eval_source(b"(vm.str.demo/exercise 100)")
+            .expect("eval exercise");
+        assert_eq!(
+            res,
+            rt.eval_source(
+                b"[4950 \"hi 42 world true\" \"abc\" 2 11 4 \"already\" \"mixed\" \"UPPER\" \"ABC\" true false]"
+            )
+            .unwrap()
+        );
     }
 }
