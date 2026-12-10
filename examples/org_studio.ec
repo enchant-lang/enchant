@@ -202,23 +202,25 @@
 
 ;; ── Live REPL-Addressable State & Overridable View Helpers ──────────────────
 
-(defonce STATE
-  (atom {:src sample-welcome
-         :saved-src sample-welcome
-         :file-path nil
-         :save-msg nil
-         :doc-id :welcome
-         :mode :split
-         :filter :all
-         :folded #{}
-         :theme :loom
-         :style :modern
-         :palette/open? false
-         :palette/query ""
-         :palette/cursor 0
-         :repl/expr "(gui/theme! :reactor)"
-         :repl/last nil
-         :block-results {}}))
+(def STATE
+  (or (when-let [s (live/current-session)]
+        (when (= (:id s) :org-studio) (:state s)))
+      (atom {:src sample-welcome
+             :saved-src sample-welcome
+             :file-path nil
+             :save-msg nil
+             :doc-id :welcome
+             :mode :split
+             :filter :all
+             :folded #{}
+             :theme :loom
+             :style :modern
+             :palette/open? false
+             :palette/query ""
+             :palette/cursor 0
+             :repl/expr "(gui/theme! :reactor)"
+             :repl/last nil
+             :block-results {}})))
 
 ;; Redefine live in the REPL (`(defn brand-title [] "...")`) for instant update!
 (defn brand-title [] "Org Studio")

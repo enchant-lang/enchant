@@ -467,6 +467,11 @@
       gui-now (gpu-gui/render-headless sess {:width 1024 :height 680})
       ;; 6c. Eval an executable #+begin_src enchant block directly from the Org doc!
       _       (live/dispatch! sess [:org/eval-block 99 "(+ 40 2)"])
+      ;; 6d. Live (gui/reload!) reloads modules in-place preserving session state & keymap!
+      _       (km/bind! :editor "ctrl-j" :keep/me)
+      rel-res (gui/reload! "priv/std/ec/ui/layout.ec" "examples/org_studio.ec")
+      kept-k  (km/resolve-action [:editor :global] {:type :key :key :char :ch "j" :ctrl? true})
+      _       (km/unbind! :editor "ctrl-j")
       ;; Restore original title for cleanliness
       _       (live/eval-code! sess "(defn brand-title [] \"Org Studio\")")]
   (assert! "REPL eval succeeds and mutates live theme to :reactor"
@@ -480,7 +485,12 @@
   (assert! "Redefining view helper in REPL immediately updates GPU scene"
            (some (fn [t] (str/includes? (:text t) "REPL LIVE MAGIC")) (:texts (:scene gui-now))))
   (assert! "In-document #+begin_src enchant eval stores live result"
-           (= "42" (get-in @(:state sess) [:block-results 99 :text]))))
+           (= "42" (get-in @(:state sess) [:block-results 99 :text])))
+  (assert! "gui/reload! hot-reloads UI & app files live while preserving state, session, and keymap"
+           (and (:ok rel-res)
+                (= 2 (count (:reloaded rel-res)))
+                (= :reactor @(:theme sess))
+                (= :keep/me kept-k))))
 
 (println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
 (when (pos? @fail-count)

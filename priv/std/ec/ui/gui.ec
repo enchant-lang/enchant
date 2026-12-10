@@ -19,12 +19,14 @@
 ;;   (gui/set-view! (fn [s] ...))        ;; hot-swap root view fn live
 ;;   (gui/stats)                         ;; window size, GPU info, focus, rev
 (ns ec.ui.gui
-  (:require [clojure.string :as str]
-            [ec.ui.gpu-gui  :as gpu-gui]
-            [ec.ui.keymap   :as km]
-            [ec.ui.layout   :as layout]
-            [ec.ui.live     :as live]
-            [ec.ui.tui      :as tui]))
+  (:require [clojure.string       :as str]
+            [ec.ui.editor         :as ed]
+            [ec.ui.gpu-gui        :as gpu-gui]
+            [ec.ui.keymap         :as km]
+            [ec.ui.layout         :as layout]
+            [ec.ui.live           :as live]
+            [ec.ui.tui            :as tui]
+            [ec.ui.wayland-client :as wl]))
 
 (defn- active-session! []
   (or (live/current-session)
@@ -273,6 +275,48 @@
       (do (set-sc (double sc)) {:ok true :scale (double sc)})
       {:ok false :error "active surface does not support dynamic scale"})))
 
+(def ^:private core-ui-files
+  ["priv/std/ec/ui/theme.ec"
+   "priv/std/ec/ui/layout.ec"
+   "priv/std/ec/ui/editor.ec"
+   "priv/std/ec/ui/keymap.ec"
+   "priv/std/ec/ui/parts.ec"
+   "priv/std/ec/ui/motifs.ec"
+   "priv/std/ec/ui/wayland_client.ec"
+   "priv/std/ec/ui/tui.ec"
+   "priv/std/ec/ui/gpu_gui.ec"])
+
+(defn reload!
+  "Hot-reload UI and/or app `.ec` source files LIVE inside the running window
+   with ZERO restart, preserving live session state, editor history, keymap,
+   and Wayland connection, then repainting immediately.
+   Usage:
+     (gui/reload!)                                 ;; reload all core UI modules
+     (gui/reload! \"priv/std/ec/ui/layout.ec\")     ;; reload one or more files"
+  [& paths]
+  (let [sess   (active-session!)
+        sf     (surface-of sess)
+        tx0    @ed/TX-HISTORY
+        clip0  @ed/CLIPBOARD
+        km0    @km/KEYMAP
+        files  (if (seq paths) (vec paths) core-ui-files)
+        loaded (atom [])]
+    (doseq [p files]
+      (when (ec.fs/exists? p)
+        (ec.sys/load-file p)
+        (swap! loaded conj p)))
+    ;; Preserve live session, undo stack, clipboard, and custom keybindings across defonce reloads
+    (reset! live/ACTIVE sess)
+    (swap! live/SESSIONS assoc (:id sess) sess)
+    (reset! ed/TX-HISTORY tx0)
+    (reset! ed/CLIPBOARD clip0)
+    (reset! km/KEYMAP km0)
+    (reset! ed/SHAPED-CACHE {})
+    (when-let [wlc (:wlc sf)]
+      (swap! wlc assoc :cursor-shape nil))
+    (repaint!)
+    {:ok true :reloaded @loaded :rev @(:rev sess)}))
+
 (defn bind-key!
   "Live-bind a key chord (e.g. `\"ctrl-l\"`) in context (`:global`, `:editor`, `:input`, `:palette`)
    to an action keyword or event vector — immediately active with zero restart!"
@@ -320,6 +364,7 @@
     "(gui/type! \"text\") / (gui/key! :enter) / (gui/key! :char \"k\" {:ctrl? true})"
     "(gui/state) / (gui/swap-state! assoc :theme :reactor) / (gui/dispatch! [:ev ...])"
     "(gui/theme! :loom|:ledger|:reactor) / (gui/style! :modern|:retro) / (gui/scale! 1.5) / (gui/mode! :split|:edit|:preview)"
+    "(gui/reload!) / (gui/reload! \"priv/std/ec/ui/layout.ec\")"
     "(gui/bind-key! :editor \"ctrl-l\" :editor/select-line) / (gui/keymap)"
     "(gui/set-view! (fn [s] ...)) / (gui/repaint!) / (gui/stats)"]})
 

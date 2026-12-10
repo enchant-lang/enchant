@@ -604,6 +604,15 @@
          (swap! c assoc :buf-slot (- 1 slot))
          true)))))
 
+(defn rebind-globals!
+  "Request a fresh `wl_display.get_registry` on an already-open Wayland connection
+   so newly added Wayland protocol bindings take effect LIVE without restarting the window."
+  [c]
+  (let [reg (alloc-id! c)]
+    (swap! c assoc :registry-id reg :cursor-shape nil)
+    (wl-send! c 1 1 [reg])
+    reg))
+
 (defn disconnect! [c]
   (let [st @c]
     (when-let [pid (:pool-id st)]

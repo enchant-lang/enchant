@@ -911,6 +911,7 @@
                                (repaint! true))
                  :nodes-atom nodes-a
                  :editor-cache ecache-a
+                 :wlc wlc
                  :repaint! repaint!
                  :handle-event! (fn [ev]
                                   (let [res (handle-gui-event! session @nodes-a ev)]
