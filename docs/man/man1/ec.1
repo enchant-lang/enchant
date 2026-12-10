@@ -1,0 +1,722 @@
+.TH "EC" "1" "" "Enchant 0.1.0" "Enchant User Manual"
+.SH NAME
+ec \- Enchant native runtime, verifier, and code\-intelligence CLI
+.SH SYNOPSIS
+.B ec
+[\fIGLOBAL OPTIONS\fR] \fICOMMAND\fR [\fIARGS\fR...]
+.SH DESCRIPTION
+.B Enchant
+is a Lisp\-family language with a fast native runtime (tier\-0 bytecode VM and tier\-1 JIT), static and deep proof verification (IC3/PDR, AARA, QTT), and built\-in semantic + ANF code intelligence.
+.PP
+It runs standalone with no local repository checkout required: the core prelude (\fIcore.bl\fR and \fIcompat.ec\fR) is embedded directly inside the binary. Both plain source files (\fB.ec\fR, legacy \fB.bl\fR) and literate Org\-mode notebooks (\fB.ec.org\fR, \fB.bl.org\fR with \fB#+begin_src enchant\fR blocks) are first\-class.
+.SH QUICK START
+Evaluate an expression with zero setup:
+.PP
+.RS 4
+.nf
+ec eval '(map inc [1 2 3])'
+.fi
+.RE
+.PP
+Create and run a plain Enchant file (\fIhello.ec\fR):
+.PP
+.RS 4
+.nf
+(ns hello)
+(defn greet [who] (str "Hello, " who "!"))
+(println (greet "world"))
+.fi
+.RE
+.PP
+Run, check, and probe it:
+.PP
+.RS 4
+.nf
+ec run hello.ec
+ec check hello.ec
+ec gate --json hello.ec
+.fi
+.RE
+.PP
+Read this manual anytime without installing it:
+.PP
+.RS 4
+.nf
+ec man | man -l -
+.fi
+.RE
+.SH GLOBAL OPTIONS
+.TP
+.B \-p, \-\-path <DIR>
+Add a module load path (repeatable)
+.TP
+.B \-\-core <FILE>
+Override path to priv/boot/core.bl (or set ENCHANT_CORE_BL)
+.TP
+.B \-\-json
+Emit machine\-readable JSON output where supported (also `help \-\-json`)
+.TP
+.B \-h, \-\-help
+Show help (use `<cmd> \-\-help` or `help <cmd>` for details)
+.TP
+.B \-V, \-\-version
+Print version information
+.SH COMMANDS
+.SS RUN & DEVELOP
+.TP
+.B ec run [OPTIONS] <file|expr> [\-\- args...]
+Loads and executes an Enchant/Beam\-Lisp source file (.ec, .ec.org, .bl, .bl.org, .bl.md), an inline expression, or runs against a pre\-built snapshot image. Arguments after `\-\-` are passed directly to the script.
+.RS 4
+.TP
+.B \-p, \-\-path <DIR>
+Add a module load path (repeatable)
+.TP
+.B \-\-core <FILE>
+Path to core.bl prelude
+.TP
+.B \-\-image <FILE>
+Run against a pre\-built .ecimg snapshot
+.TP
+.B \-\-root <DIR>
+Change working directory before running
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec run hello.ec
+  ec run notebook.ec.org
+  ec run script.ec \-\- \-\-arg1 value
+.fi
+.RE
+.TP
+.B ec eval [OPTIONS] <expr>
+Evaluates one or more Enchant expressions with the standard core.bl environment booted and prints the resulting value.
+.RS 4
+.TP
+.B \-\-core <FILE>
+Path to core.bl prelude
+.TP
+.B \-\-image <FILE>
+Evaluate inside a pre\-built .ecimg snapshot
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec eval '(+ 20 22)'
+  ec eval '(map inc [1 2 3])'
+.fi
+.RE
+.TP
+.B ec test [\-\-json] [paths...]
+Discovers *_test.ec, *_test.bl, *_test.ec.org, and *_test.bl.org files (defaulting to `test/ec`) and runs each in an isolated runtime.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-\-json
+Emit structured JSON pass/fail report
+.TP
+.B \-\-core <FILE>
+Path to core.bl prelude
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec test
+  ec test \-\-json test/ec
+.fi
+.RE
+.TP
+.B ec serve [OPTIONS] <app.ec|app.bl> [\-\- args...]
+Runs an Enchant application entry point and keeps the process alive while active HTTP/server listeners remain running.
+.RS 4
+.TP
+.B \-\-port <PORT>
+Set PORT environment variable for the server
+.TP
+.B \-p, \-\-path <DIR>
+Add a module load path (repeatable)
+.TP
+.B \-\-core <FILE>
+Path to core.bl prelude
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec serve \-\-port 8080 app.ec
+.fi
+.RE
+.TP
+.B ec watch [OPTIONS] <paths...>
+Lightweight (~4 MB RSS) save\-loop watcher that runs `gate` (and optionally executes files with `\-\-run`) whenever tracked files change.
+.RS 4
+.TP
+.B \-\-run
+Also evaluate changed files via `probe`
+.TP
+.B \-\-git <REV>
+Include semantic drift check against a git revision
+.TP
+.B \-\-no\-radar
+Skip corpus overlap radar check
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec watch src/ \-\-run
+  ec watch \-\-git HEAD app.ec
+.fi
+.RE
+.TP
+.B ec probe [OPTIONS] <file>
+Loads a source file in a fresh runtime, optionally evaluates `\-\-expr`, and reports return value, elapsed microseconds, ANF purity ratio, FBIP reuse hits, and peak RSS.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-e, \-\-expr <EXPR>
+Evaluate an expression after loading the file
+.TP
+.B \-\-no\-fuel
+Disable default 5M step evaluation fuel cap
+.TP
+.B \-\-json
+Emit structured JSON telemetry
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec probe \-\-json hello.ec
+  ec probe app.ec \-\-expr '(my\-fn 42)'
+.fi
+.RE
+.TP
+.B ec man [\-\-roff] [\-\-out <ec.1>]
+Opens the built\-in ec(1) manual page in `man` when run interactively in a terminal. When piped, redirected, or passed `\-\-roff`/`\-o`, emits raw roff source so you can install it to your MANPATH.
+.RS 4
+.TP
+.B \-\-roff
+Always print raw roff source to stdout (even on a TTY)
+.TP
+.B \-o, \-\-out <FILE>
+Write the manual page roff source to FILE
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec man
+  ec man \-o ~/.local/share/man/man1/ec.1
+  ec man \-\-roff | man \-l \-
+.fi
+.RE
+.SS CHECK & VERIFY
+.TP
+.B ec check [\-\-json] <paths...>
+Parses, lowers to flat ANF, and runs the fact pass across all files/directories provided.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-\-json
+Emit structured JSON diagnostics
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec check app.ec
+  ec check \-\-json src/
+.fi
+.RE
+.TP
+.B ec lint [\-\-json] <paths...>
+Scans ANF definitions for static anti\-patterns such as datalog reads inside loops (`datalog/n+1\-read`).
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-\-json
+Emit structured JSON findings
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec lint priv/
+  ec lint \-\-json src/
+.fi
+.RE
+.TP
+.B ec verify [OPTIONS] <paths...>
+Verifies purity, borrow eligibility, and (with `\-\-deep`) kernel\-checked loop invariants (IC3/PDR), heap bounds (AARA), QTT linearity, and concolic hazard witnesses.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-\-deep
+Run deep IC3/PDR, AARA, QTT, and concolic checks
+.TP
+.B \-\-strict
+Exit non\-zero if any warnings or witnesses are found
+.TP
+.B \-\-emit\-repro
+Emit executable reproducer examples for witnesses (implies \-\-deep)
+.TP
+.B \-\-json
+Emit structured JSON verification report
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec verify \-\-deep \-\-strict app.ec
+  ec verify \-\-json src/
+.fi
+.RE
+.TP
+.B ec gate [OPTIONS] <paths...>
+Runs check, lint, verify, optional overlap radar (when .ecidx exists), optional git drift, and optional live execution in one fast call.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-\-git <REV>
+Check semantic drift against git revision (e.g. HEAD)
+.TP
+.B \-\-run
+Also execute target files via `probe`
+.TP
+.B \-\-no\-radar
+Skip corpus overlap radar check
+.TP
+.B \-\-json
+Emit structured JSON summary
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec gate \-\-git HEAD \-\-run \-\-json app.ec
+.fi
+.RE
+.SS CODE INTELLIGENCE
+.TP
+.B ec ask [OPTIONS] <question|callers|impact|reachable|symbols|dead\-code> [target] [paths...]
+Unified code\-intelligence entrypoint. Accepts either a structured graph query (`callers`, `impact`, `reachable`, `symbols`, `dead\-code`) or a free\-form natural\-language search query.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B callers <target> [paths...]
+Direct callers of a symbol
+.TP
+.B impact <target> [paths...]
+Transitively impacted functions
+.TP
+.B reachable <target> [paths...]
+Transitively reachable callees
+.TP
+.B symbols [paths...]
+List indexed definitions with arity & purity
+.TP
+.B dead\-code [paths...]
+Find unreferenced private definitions
+.RE
+.RS 4
+.TP
+.B \-\-index <FILE>
+Use a specific .ecidx index file
+.TP
+.B \-\-pure
+Restrict natural\-language search results to pure functions
+.TP
+.B \-k, \-\-top\-k <N>
+Maximum number of results to return (default: 8)
+.TP
+.B \-\-json
+Emit structured JSON results
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec ask "validate transaction schema" priv/
+  ec ask \-\-json impact datom.tx/validate priv/
+  ec ask callers core/map priv/boot
+.fi
+.RE
+.TP
+.B ec search [OPTIONS] <query> [paths...]
+Searches indexed functions using hybrid semantic embeddings, BM25 lexical matching, and ANF structural features.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-\-index <FILE>
+Use a specific .ecidx index file
+.TP
+.B \-\-pure
+Filter to pure functions only
+.TP
+.B \-k, \-\-top\-k <N>
+Number of top hits to return (default: 8)
+.TP
+.B \-\-json
+Emit structured JSON hits
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec search \-\-pure \-k 5 "parse edn" priv/
+.fi
+.RE
+.TP
+.B ec similar [OPTIONS] <fn> [paths...]
+Finds functions across the indexed corpus that are structurally (ANF) and semantically closest to a target function.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-\-index <FILE>
+Use a specific .ecidx index file
+.TP
+.B \-k, \-\-top\-k <N>
+Number of matches to return (default: 8)
+.TP
+.B \-\-json
+Emit structured JSON matches
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec similar \-\-json datom.tx/validate priv/
+.fi
+.RE
+.TP
+.B ec clones [OPTIONS] [paths...]
+Detects pairs of functions in different namespaces with high ANF structural similarity.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-\-index <FILE>
+Use a specific .ecidx index file
+.TP
+.B \-k, \-\-top\-k <N>
+Maximum clone pairs to show (default: 12)
+.TP
+.B \-\-json
+Emit structured JSON clone pairs
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec clones \-\-json priv/
+.fi
+.RE
+.TP
+.B ec index [OPTIONS] <paths...>
+Indexes Enchant/Beam\-Lisp source files into `.enchant\-cache/code.ecidx` (or `\-\-out`) for sub\-millisecond `ask`, `search`, `radar`, `daemon`, and `mcp` queries.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-o, \-\-out <FILE>
+Output .ecidx path (default: .enchant\-cache/code.ecidx)
+.TP
+.B \-\-json
+Emit structured JSON index stats
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec index priv/
+  ec index \-\-json \-o code.ecidx src/
+.fi
+.RE
+.TP
+.B ec radar [OPTIONS] <file> [corpus\-paths...]
+Scans every function in `<file>` against the indexed corpus to flag duplicated or overlapping functionality before committing.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-\-threshold <FLOAT>
+Similarity threshold (default: 0.72)
+.TP
+.B \-\-index <FILE>
+Use a specific .ecidx index file
+.TP
+.B \-\-json
+Emit structured JSON overlap report
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec radar \-\-threshold 0.75 \-\-json new_module.ec
+.fi
+.RE
+.TP
+.B ec drift [\-\-json] (<old> <new> | \-\-git <rev> <file>)
+Compares ANF signatures, purity, arity, and structure between two files or between a git revision and the current working copy.
+.br
+Supports \fB\-\-json\fR structured output.
+.RS 4
+.TP
+.B \-\-git <REV>
+Compare <file> against git revision <rev>
+.TP
+.B \-\-json
+Emit structured JSON drift report
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec drift \-\-git HEAD \-\-json src/app.ec
+  ec drift old.ec new.ec
+.fi
+.RE
+.SS IMAGES
+.TP
+.B ec image <build|run|exec> [ARGS...]
+Manages pre\-compiled `.ecimg` world snapshots for instant cold start. Passing an entry file directly (`image <entry.ec>`) is shorthand for `image build <entry.ec>`.
+.RS 4
+.TP
+.B build <entry.ec> [\-o out.ecimg] [opts...]
+Compile & snapshot an entrypoint into an .ecimg file
+.TP
+.B run <file.ecimg> [expr]
+Load a snapshot and optionally evaluate an expression (compat alias: run\-image)
+.TP
+.B exec <file.ecimg> <expr> [\-\- args...]
+Execute an expression in a snapshot with script argv (compat alias: exec\-image)
+.RE
+.RS 4
+.TP
+.B \-o, \-\-out <FILE>
+(build) Output .ecimg file (default: world.ecimg)
+.TP
+.B \-I, \-\-include <DIR>
+(build) Add load path directory
+.TP
+.B \-\-shake
+(build) Tree\-shake unreachable functions (pair with \-\-root=ns/fn)
+.TP
+.B \-\-keep\-repl
+(build) Retain all definitions and macros for interactive eval
+.TP
+.B \-\-root <NS/FN>
+(build) Keep root entrypoint when shaking (\-\-root=ns/fn)
+.TP
+.B \-\-prewarm <NS/FN>
+(build) Invoke a function before snapshotting (\-\-prewarm=ns/fn)
+.TP
+.B \-\-core <FILE>
+(build) Override core.bl path (\-\-core=path)
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec image build app.ec \-o app.ecimg
+  ec image run app.ecimg '(main)'
+  ec image exec app.ecimg '(main)' \-\- \-\-port 8080
+.fi
+.RE
+.SS SERVERS & AGENTS
+.TP
+.B ec lsp [\-\-self\-test]
+Zero\-dependency LSP JSON\-RPC 2.0 server backed by the flat Reader, ANF Arena, FactTable, and verifier (live diagnostics, proof hover, outline, definitions, references, codeLens).
+.RS 4
+.TP
+.B \-\-self\-test
+Run built\-in end\-to\-end LSP self\-test and exit
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec lsp
+  ec lsp \-\-self\-test
+.fi
+.RE
+.TP
+.B ec mcp [OPTIONS]
+Exposes Enchant code\-intelligence and verification tools to AI coding agents over newline\-delimited JSON\-RPC 2.0 stdio.
+.RS 4
+.TP
+.B \-\-index <FILE>
+Path to .ecidx code index
+.TP
+.B \-\-root <DIR>
+Workspace root directory
+.TP
+.B \-\-self\-test
+Run built\-in MCP stdio self\-test and exit
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec mcp \-\-root .
+  ec mcp \-\-self\-test
+.fi
+.RE
+.TP
+.B ec daemon [OPTIONS] [paths...]
+Keeps the .ecidx index and reverse call graph hot in memory, serving sub\-5ms HTTP endpoints (/health, /ask, /impact, /radar) and POST /mcp.
+.RS 4
+.TP
+.B \-\-port <PORT>
+HTTP listen port (default: 7420)
+.TP
+.B \-\-index <FILE>
+Path to .ecidx index
+.TP
+.B \-\-self\-test
+Run built\-in daemon self\-test and exit
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec daemon \-\-port 7420
+  ec daemon \-\-self\-test
+.fi
+.RE
+.TP
+.B ec realm start [OPTIONS]
+Starts a Unix\-socket multi\-tenant realm process capable of mounting and hot\-reloading isolated Enchant tenant worlds.
+.RS 4
+.TP
+.B start [\-\-root DIR] [\-\-socket PATH] [\-\-entry FILE]
+Start the realm Unix\-socket supervisor
+.RE
+.RS 4
+.TP
+.B \-\-root <DIR>
+Default tenant root directory
+.TP
+.B \-\-socket <PATH>
+Unix domain socket path
+.TP
+.B \-\-entry <FILE>
+Initial tenant entry file to mount
+.TP
+.B \-p, \-\-path <DIR>
+Extra load path (repeatable)
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec realm start \-\-root . \-\-entry app.ec
+.fi
+.RE
+.SS BENCHMARKS & INTERNAL
+.TP
+.B ec bench <reader|corpus|kernels|memory> [ARGS...]
+Grouped benchmark suite for reader throughput, full corpus compilation, Tier\-0/Tier\-1 JIT kernels, and FBIP/actor memory behavior. Legacy top\-level `bench\-*` names remain supported as aliases.
+.RS 4
+.TP
+.B reader [priv/boot/reader.bl]
+Matched reader + ANF + Core Erlang benchmark (compat alias: bench\-reader)
+.TP
+.B corpus [priv]
+Compile full Enchant corpus front\-to\-Core (compat alias: bench\-corpus)
+.TP
+.B kernels <kernels.bl> <compiler.bl>
+Tier\-0 VM + Tier\-1 x86_64 JIT kernel benchmark (compat alias: bench\-kernels)
+.TP
+.B memory [priv/boot/reader.bl]
+Perceus FBIP, lazy ANF map view, and 100k actor benchmark (compat alias: bench\-memory)
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec bench reader priv/boot/reader.bl
+  ec bench corpus priv
+.fi
+.RE
+.TP
+.B ec dev <subcommand> [ARGS...]
+Internal development harnesses, core bootstrap checks, demand\-paging fixture builder, and research tracks. Legacy top\-level names remain supported as hidden aliases.
+.RS 4
+.TP
+.B boot\-core [priv/boot/core.bl]
+Verify native core.bl bootstrap (compat alias: boot\-core)
+.TP
+.B build\-image <out.ecimg>
+Build 16 MB demand\-paging benchmark fixture image (compat alias: build\-image)
+.TP
+.B horizons [repo\-root]
+Run all Horizons verification probes (compat alias: horizons)
+.TP
+.B track3a
+Run Track 3a verification harness (compat alias: track3a)
+.TP
+.B track3b
+Run Track 3b AOT comparison harness (compat alias: track3b)
+.TP
+.B track4
+Run Track 4 evaluation harness (compat alias: track4)
+.TP
+.B track6 [\-\-no\-gpu]
+Run Track 6 dispatch harness (compat alias: track6)
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec dev boot\-core priv/boot/core.bl
+  ec dev track4
+.fi
+.RE
+.SH AGENT AND AUTOMATION INTERFACE
+AI agents and scripts can discover the complete CLI contract in one call via:
+.PP
+.RS 4
+.nf
+ec help \-\-json
+ec <command> \-\-help \-\-json
+.fi
+.RE
+.PP
+Structured JSON output (\fB\-\-json\fR) is supported on \fBcheck\fR, \fBlint\fR, \fBverify\fR, \fBgate\fR, \fBtest\fR, \fBprobe\fR, \fBask\fR, \fBsearch\fR, \fBsimilar\fR, \fBclones\fR, \fBindex\fR, \fBradar\fR, and \fBdrift\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \fB\-\-json\fR is active). For persistent tool access, run \fBec mcp\fR (MCP JSON\-RPC 2.0 over stdio) or \fBec daemon\fR (HTTP + MCP).
+.SH ENVIRONMENT
+.TP
+.B ENCHANT_CORE_BL
+Override path to priv/boot/core.bl (optional; a copy is embedded in the binary).
+.TP
+.B ENCHANT_COMPAT_EC
+Override path to priv/std/ec/compat.ec (optional; embedded in the binary).
+.TP
+.B ENCHANT_CLI_NAME
+Display name shown in help and usage output (set to `ec` by bin/ec).
+.TP
+.B ENCHANT_NATIVE_BIN
+Override path to the compiled enchant\-native binary used by bin/ec.
+.TP
+.B NO_COLOR
+When set, disables ANSI colors in terminal help output.
+.TP
+.B PORT
+Default HTTP port used by `serve`.
+.SH FILES
+.TP
+.I *.ec, *.bl
+Plain Enchant / Beam\-Lisp source files.
+.TP
+.I *.ec.org, *.bl.org
+Literate Org\-mode files; code inside `#+begin_src enchant` blocks is extracted with line\-number preservation.
+.TP
+.I *_test.ec, *_test.bl
+Test files discovered automatically by `test`.
+.TP
+.I env.bl
+Optional project manifest in the working directory or parent directory providing `:paths`, `:source/imports`, and `:env`.
+.TP
+.I \&.enchant\-cache/code.ecidx
+Default incremental semantic + ANF index generated by `index`.
+.TP
+.I *.ecimg
+Pre\-compiled snapshot images produced by `image build`.
+.SH EXIT STATUS
+.TP
+.B 0
+Success (including help, version, and man output).
+.TP
+.B 1
+Runtime, evaluation, check, verification, or test failure.
+.TP
+.B 2
+CLI usage error or unknown command.

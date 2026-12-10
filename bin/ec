@@ -1,27 +1,19 @@
 #!/usr/bin/env bash
 # Enchant Native Default CLI (`ec`)
-# Sub-5ms, ~4 MB RSS native Enchant runtime & ANF-TriHybrid developer toolbelt.
+# Sub-5ms, ~4 MB RSS native Enchant runtime, verifier, and code-intelligence CLI.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
 BIN="${ENCHANT_NATIVE_BIN:-$ROOT/enchant-native/target/release/enchant-native}"
 
 if [ ! -x "$BIN" ]; then
   echo "ec: native binary not built yet at $BIN" >&2
-  echo "ec: build once with: cargo build --release --manifest-path $ROOT/enchant-native/Cargo.toml" >&2
+  echo "ec: build once with: cargo build --release --bin enchant-native --manifest-path $ROOT/enchant-native/Cargo.toml" >&2
   exit 1
 fi
 
-if [ $# -lt 1 ]; then
-  exec "$BIN"
-fi
+export ENCHANT_CLI_NAME="${ENCHANT_CLI_NAME:-ec}"
+export ENCHANT_CORE_BL="${ENCHANT_CORE_BL:-$ROOT/priv/boot/core.bl}"
 
-case "$1" in
-  eval)
-    shift
-    exec "$BIN" eval --core "$ROOT/priv/boot/core.bl" "$@"
-    ;;
-  *)
-    exec "$BIN" "$@"
-    ;;
-esac
+exec "$BIN" "$@"

@@ -242,9 +242,7 @@ pub fn cmd_eval(expr: &str, core_path: &Path, image_path: Option<&Path>) -> Resu
             rt.add_load_path(repo.to_path_buf());
         }
     }
-    if core_path.is_file() {
-        rt.boot_standard_env(core_path)?;
-    }
+    rt.boot_standard_env(core_path)?;
     let val = rt.eval_source(expr.as_bytes())?;
     println!("{}", val);
     let mem = MemStats::read_self();

@@ -62,9 +62,34 @@ fn walk_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 // `enchant-native check <paths...>`
 // ============================================================================
 
-pub fn cmd_check(paths: &[String]) -> Result<(), String> {
+fn json_esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn cmd_check(args: &[String]) -> Result<(), String> {
+    let mut json_mode = false;
+    let mut paths: Vec<String> = Vec::new();
+    for a in args {
+        if a == "--json" {
+            json_mode = true;
+        } else {
+            paths.push(a.clone());
+        }
+    }
     let t0 = Instant::now();
-    let files = collect_target_files(paths);
+    let files = collect_target_files(&paths);
     let mut r_arena = ReaderArena::new();
     let mut a_arena = AnfArena::new();
     let mut ok_files = 0usize;
@@ -100,18 +125,33 @@ pub fn cmd_check(paths: &[String]) -> Result<(), String> {
 
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     let mem = MemStats::read_self();
-    println!(
-        "[enchant-native check] {}/{} files OK | {} defs | {} ANF nodes | {} errors | {:.1} ms | VmHWM={:.2} MB",
-        ok_files,
-        files.len(),
-        total_defs,
-        total_nodes,
-        diags.len(),
-        ms,
-        mem.hwm_mb()
-    );
-    for d in diags.iter().take(20) {
-        println!("  ERROR: {}", d);
+    if json_mode {
+        let dj: Vec<String> = diags.iter().map(|d| format!("\"{}\"", json_esc(d))).collect();
+        println!(
+            "{{\"ok\":{},\"files_ok\":{},\"files_total\":{},\"defs\":{},\"anf_nodes\":{},\"errors\":[{}],\"elapsed_ms\":{:.2},\"vm_hwm_mb\":{:.2}}}",
+            diags.is_empty(),
+            ok_files,
+            files.len(),
+            total_defs,
+            total_nodes,
+            dj.join(","),
+            ms,
+            mem.hwm_mb()
+        );
+    } else {
+        println!(
+            "[ec check] {}/{} files OK | {} defs | {} ANF nodes | {} errors | {:.1} ms | VmHWM={:.2} MB",
+            ok_files,
+            files.len(),
+            total_defs,
+            total_nodes,
+            diags.len(),
+            ms,
+            mem.hwm_mb()
+        );
+        for d in diags.iter().take(20) {
+            println!("  ERROR: {}", d);
+        }
     }
     if !diags.is_empty() {
         return Err(format!("{} file(s) failed check", diags.len()));
@@ -132,9 +172,18 @@ struct LintFinding {
     detail: String,
 }
 
-pub fn cmd_lint(paths: &[String]) -> Result<(), String> {
+pub fn cmd_lint(args: &[String]) -> Result<(), String> {
+    let mut json_mode = false;
+    let mut paths: Vec<String> = Vec::new();
+    for a in args {
+        if a == "--json" {
+            json_mode = true;
+        } else {
+            paths.push(a.clone());
+        }
+    }
     let t0 = Instant::now();
-    let files = collect_target_files(paths);
+    let files = collect_target_files(&paths);
     let mut r_arena = ReaderArena::new();
     let mut a_arena = AnfArena::new();
     let mut findings = Vec::new();
@@ -165,21 +214,45 @@ pub fn cmd_lint(paths: &[String]) -> Result<(), String> {
 
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     let mem = MemStats::read_self();
-    println!(
-        "[enchant-native lint] scanned {} files in {:.1} ms | {} findings | VmHWM={:.2} MB",
-        files.len(),
-        ms,
-        findings.len(),
-        mem.hwm_mb()
-    );
-    for f in findings.iter().take(15) {
+    if json_mode {
+        let fj: Vec<String> = findings
+            .iter()
+            .map(|f| {
+                format!(
+                    "{{\"rule\":\"{}\",\"file\":\"{}\",\"line\":{},\"fn\":\"{}\",\"detail\":\"{}\"}}",
+                    json_esc(f.rule),
+                    json_esc(&f.file),
+                    f.line,
+                    json_esc(&f.fn_name),
+                    json_esc(&f.detail)
+                )
+            })
+            .collect();
         println!(
-            "  [{}] {}:{} ({}) — {}",
-            f.rule, f.file, f.line, f.fn_name, f.detail
+            "{{\"ok\":true,\"files_scanned\":{},\"finding_count\":{},\"findings\":[{}],\"elapsed_ms\":{:.2},\"vm_hwm_mb\":{:.2}}}",
+            files.len(),
+            findings.len(),
+            fj.join(","),
+            ms,
+            mem.hwm_mb()
         );
-    }
-    if findings.len() > 15 {
-        println!("  ... and {} more findings", findings.len() - 15);
+    } else {
+        println!(
+            "[ec lint] scanned {} files in {:.1} ms | {} findings | VmHWM={:.2} MB",
+            files.len(),
+            ms,
+            findings.len(),
+            mem.hwm_mb()
+        );
+        for f in findings.iter().take(15) {
+            println!(
+                "  [{}] {}:{} ({}) — {}",
+                f.rule, f.file, f.line, f.fn_name, f.detail
+            );
+        }
+        if findings.len() > 15 {
+            println!("  ... and {} more findings", findings.len() - 15);
+        }
     }
     Ok(())
 }
@@ -274,7 +347,14 @@ fn scan_lint_nplus1(
 // `enchant-native ask <question> [target] <paths...>`
 // ============================================================================
 
-pub fn cmd_ask(question: &str, target: Option<&str>, paths: &[String], repo_root: &Path, explicit_idx: Option<&Path>) -> Result<(), String> {
+pub fn cmd_ask(
+    question: &str,
+    target: Option<&str>,
+    paths: &[String],
+    repo_root: &Path,
+    explicit_idx: Option<&Path>,
+    json_mode: bool,
+) -> Result<(), String> {
     let (idx, _st) = crate::ecidx::build_or_load_for_tool(explicit_idx, paths, repo_root)?;
     let q0 = Instant::now();
 
@@ -303,16 +383,39 @@ pub fn cmd_ask(question: &str, target: Option<&str>, paths: &[String], repo_root
                     }
                 }
             }
-            println!(
-                "[enchant-native ask callers {}] {} direct callers (index {:.1} ms | query {:.2} ms | {} fns)",
-                tgt,
-                hits.len(),
-                idx.index_ms,
-                q0.elapsed().as_secs_f64() * 1000.0,
-                idx.records.len()
-            );
-            for r in hits.iter().take(20) {
-                println!("  {:<42} {}:{}", r.qname, r.file, r.line);
+            let q_ms = q0.elapsed().as_secs_f64() * 1000.0;
+            if json_mode {
+                let items: Vec<String> = hits
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "{{\"qname\":\"{}\",\"file\":\"{}\",\"line\":{}}}",
+                            json_esc(&r.qname),
+                            json_esc(&r.file),
+                            r.line
+                        )
+                    })
+                    .collect();
+                println!(
+                    "{{\"ok\":true,\"kind\":\"callers\",\"target\":\"{}\",\"count\":{},\"index_ms\":{:.2},\"query_ms\":{:.2},\"results\":[{}]}}",
+                    json_esc(tgt),
+                    hits.len(),
+                    idx.index_ms,
+                    q_ms,
+                    items.join(",")
+                );
+            } else {
+                println!(
+                    "[ec ask callers {}] {} direct callers (index {:.1} ms | query {:.2} ms | {} fns)",
+                    tgt,
+                    hits.len(),
+                    idx.index_ms,
+                    q_ms,
+                    idx.records.len()
+                );
+                for r in hits.iter().take(20) {
+                    println!("  {:<42} {}:{}", r.qname, r.file, r.line);
+                }
             }
         }
         "impact" => {
@@ -332,15 +435,38 @@ pub fn cmd_ask(question: &str, target: Option<&str>, paths: &[String], repo_root
                     }
                 }
             }
-            println!(
-                "[enchant-native ask impact {}] {} transitively impacted fns (index {:.1} ms | query {:.2} ms)",
-                tgt,
-                impacted.len(),
-                idx.index_ms,
-                q0.elapsed().as_secs_f64() * 1000.0
-            );
-            for r in impacted.iter().take(20) {
-                println!("  {:<42} {}:{}", r.qname, r.file, r.line);
+            let q_ms = q0.elapsed().as_secs_f64() * 1000.0;
+            if json_mode {
+                let items: Vec<String> = impacted
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "{{\"qname\":\"{}\",\"file\":\"{}\",\"line\":{}}}",
+                            json_esc(&r.qname),
+                            json_esc(&r.file),
+                            r.line
+                        )
+                    })
+                    .collect();
+                println!(
+                    "{{\"ok\":true,\"kind\":\"impact\",\"target\":\"{}\",\"count\":{},\"index_ms\":{:.2},\"query_ms\":{:.2},\"results\":[{}]}}",
+                    json_esc(tgt),
+                    impacted.len(),
+                    idx.index_ms,
+                    q_ms,
+                    items.join(",")
+                );
+            } else {
+                println!(
+                    "[ec ask impact {}] {} transitively impacted fns (index {:.1} ms | query {:.2} ms)",
+                    tgt,
+                    impacted.len(),
+                    idx.index_ms,
+                    q_ms
+                );
+                for r in impacted.iter().take(20) {
+                    println!("  {:<42} {}:{}", r.qname, r.file, r.line);
+                }
             }
         }
         "reachable" => {
@@ -365,35 +491,74 @@ pub fn cmd_ask(question: &str, target: Option<&str>, paths: &[String], repo_root
                     }
                 }
             }
-            println!(
-                "[enchant-native ask reachable {}] {} reachable callees (index {:.1} ms | query {:.2} ms)",
-                start,
-                out.len(),
-                idx.index_ms,
-                q0.elapsed().as_secs_f64() * 1000.0
-            );
-            for c in out.iter().take(25) {
-                println!("  {}", c);
+            let q_ms = q0.elapsed().as_secs_f64() * 1000.0;
+            if json_mode {
+                let items: Vec<String> = out.iter().map(|c| format!("\"{}\"", json_esc(c))).collect();
+                println!(
+                    "{{\"ok\":true,\"kind\":\"reachable\",\"target\":\"{}\",\"count\":{},\"index_ms\":{:.2},\"query_ms\":{:.2},\"results\":[{}]}}",
+                    json_esc(&start),
+                    out.len(),
+                    idx.index_ms,
+                    q_ms,
+                    items.join(",")
+                );
+            } else {
+                println!(
+                    "[ec ask reachable {}] {} reachable callees (index {:.1} ms | query {:.2} ms)",
+                    start,
+                    out.len(),
+                    idx.index_ms,
+                    q_ms
+                );
+                for c in out.iter().take(25) {
+                    println!("  {}", c);
+                }
             }
         }
         "symbols" => {
-            println!(
-                "[enchant-native ask symbols] {} definitions across {} files (index {:.1} ms)",
-                idx.records.len(),
-                idx.files_indexed,
-                idx.index_ms
-            );
-            for r in idx.records.iter().take(30) {
+            if json_mode {
+                let items: Vec<String> = idx
+                    .records
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "{{\"qname\":\"{}\",\"arity\":{},\"private\":{},\"pure\":{},\"nodes\":{},\"file\":\"{}\",\"line\":{}}}",
+                            json_esc(&r.qname),
+                            r.arity,
+                            r.is_private,
+                            r.pure,
+                            r.node_count,
+                            json_esc(&r.file),
+                            r.line
+                        )
+                    })
+                    .collect();
                 println!(
-                    "  {:<36} /{:<2} {:<7} pure={:<5} nodes={:<4} {}:{}",
-                    r.qname,
-                    r.arity,
-                    if r.is_private { "priv" } else { "pub" },
-                    r.pure,
-                    r.node_count,
-                    r.file,
-                    r.line
+                    "{{\"ok\":true,\"kind\":\"symbols\",\"count\":{},\"files\":{},\"index_ms\":{:.2},\"results\":[{}]}}",
+                    idx.records.len(),
+                    idx.files_indexed,
+                    idx.index_ms,
+                    items.join(",")
                 );
+            } else {
+                println!(
+                    "[ec ask symbols] {} definitions across {} files (index {:.1} ms)",
+                    idx.records.len(),
+                    idx.files_indexed,
+                    idx.index_ms
+                );
+                for r in idx.records.iter().take(30) {
+                    println!(
+                        "  {:<36} /{:<2} {:<7} pure={:<5} nodes={:<4} {}:{}",
+                        r.qname,
+                        r.arity,
+                        if r.is_private { "priv" } else { "pub" },
+                        r.pure,
+                        r.node_count,
+                        r.file,
+                        r.line
+                    );
+                }
             }
         }
         "dead-code" => {
@@ -402,14 +567,36 @@ pub fn cmd_ask(question: &str, target: Option<&str>, paths: &[String], repo_root
                 .iter()
                 .filter(|r| r.is_private && !rev.contains_key(&r.qname) && !rev.contains_key(&r.name))
                 .collect();
-            println!(
-                "[enchant-native ask dead-code] {} unreferenced private defs (index {:.1} ms | query {:.2} ms)",
-                dead.len(),
-                idx.index_ms,
-                q0.elapsed().as_secs_f64() * 1000.0
-            );
-            for r in dead.iter().take(20) {
-                println!("  {:<42} {}:{}", r.qname, r.file, r.line);
+            let q_ms = q0.elapsed().as_secs_f64() * 1000.0;
+            if json_mode {
+                let items: Vec<String> = dead
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "{{\"qname\":\"{}\",\"file\":\"{}\",\"line\":{}}}",
+                            json_esc(&r.qname),
+                            json_esc(&r.file),
+                            r.line
+                        )
+                    })
+                    .collect();
+                println!(
+                    "{{\"ok\":true,\"kind\":\"dead-code\",\"count\":{},\"index_ms\":{:.2},\"query_ms\":{:.2},\"results\":[{}]}}",
+                    dead.len(),
+                    idx.index_ms,
+                    q_ms,
+                    items.join(",")
+                );
+            } else {
+                println!(
+                    "[ec ask dead-code] {} unreferenced private defs (index {:.1} ms | query {:.2} ms)",
+                    dead.len(),
+                    idx.index_ms,
+                    q_ms
+                );
+                for r in dead.iter().take(20) {
+                    println!("  {:<42} {}:{}", r.qname, r.file, r.line);
+                }
             }
         }
         other => {
@@ -423,10 +610,18 @@ pub fn cmd_ask(question: &str, target: Option<&str>, paths: &[String], repo_root
 }
 
 // ============================================================================
-// `enchant-native search` / `similar` / `clones`
+// `ec search` / `similar` / `clones`
 // ============================================================================
 
-pub fn cmd_search(query: &str, paths: &[String], repo_root: &Path, pure_only: bool, top_k: usize, explicit_idx: Option<&Path>) -> Result<(), String> {
+pub fn cmd_search(
+    query: &str,
+    paths: &[String],
+    repo_root: &Path,
+    pure_only: bool,
+    top_k: usize,
+    explicit_idx: Option<&Path>,
+    json_mode: bool,
+) -> Result<(), String> {
     let (idx, _st) = crate::ecidx::build_or_load_for_tool(explicit_idx, paths, repo_root)?;
     let q0 = Instant::now();
     let hits = idx.search_query(
@@ -440,26 +635,67 @@ pub fn cmd_search(query: &str, paths: &[String], repo_root: &Path, pure_only: bo
     );
     let q_ms = q0.elapsed().as_secs_f64() * 1000.0;
     let mem = MemStats::read_self();
-    println!(
-        "[enchant-native ask \"{}\"] {} fns in {} files | model2vec={} | index={:.1} ms | query={:.2} ms | VmHWM={:.2} MB",
-        query,
-        idx.records.len(),
-        idx.files_indexed,
-        if idx.model_active { "mmap-safetensors" } else { "subword-256d+bm25+anf" },
-        idx.index_ms,
-        q_ms,
-        mem.hwm_mb()
-    );
-    for h in &hits {
+    let model = if idx.model_active {
+        "mmap-safetensors"
+    } else {
+        "subword-256d+bm25+anf"
+    };
+    if json_mode {
+        let items: Vec<String> = hits
+            .iter()
+            .map(|h| {
+                format!(
+                    "{{\"qname\":\"{}\",\"score\":{:.4},\"sem\":{:.4},\"bm25\":{:.4},\"pure\":{},\"file\":\"{}\",\"line\":{}}}",
+                    json_esc(&h.qname),
+                    h.score,
+                    h.sem_score,
+                    h.bm25_score,
+                    h.pure,
+                    json_esc(&h.file),
+                    h.line
+                )
+            })
+            .collect();
         println!(
-            "  {:.3}  {:<40} (sem={:.2} bm25={:.2} pure={:<5}) {}:{}",
-            h.score, h.qname, h.sem_score, h.bm25_score, h.pure, h.file, h.line
+            "{{\"ok\":true,\"query\":\"{}\",\"fns\":{},\"files\":{},\"model\":\"{}\",\"index_ms\":{:.2},\"query_ms\":{:.2},\"vm_hwm_mb\":{:.2},\"hits\":[{}]}}",
+            json_esc(query),
+            idx.records.len(),
+            idx.files_indexed,
+            model,
+            idx.index_ms,
+            q_ms,
+            mem.hwm_mb(),
+            items.join(",")
         );
+    } else {
+        println!(
+            "[ec ask \"{}\"] {} fns in {} files | model2vec={} | index={:.1} ms | query={:.2} ms | VmHWM={:.2} MB",
+            query,
+            idx.records.len(),
+            idx.files_indexed,
+            model,
+            idx.index_ms,
+            q_ms,
+            mem.hwm_mb()
+        );
+        for h in &hits {
+            println!(
+                "  {:.3}  {:<40} (sem={:.2} bm25={:.2} pure={:<5}) {}:{}",
+                h.score, h.qname, h.sem_score, h.bm25_score, h.pure, h.file, h.line
+            );
+        }
     }
     Ok(())
 }
 
-pub fn cmd_similar(target: &str, paths: &[String], repo_root: &Path, top_k: usize, explicit_idx: Option<&Path>) -> Result<(), String> {
+pub fn cmd_similar(
+    target: &str,
+    paths: &[String],
+    repo_root: &Path,
+    top_k: usize,
+    explicit_idx: Option<&Path>,
+    json_mode: bool,
+) -> Result<(), String> {
     let (idx, _st) = crate::ecidx::build_or_load_for_tool(explicit_idx, paths, repo_root)?;
     let q0 = Instant::now();
     let hits = idx.search_similar(
@@ -473,38 +709,95 @@ pub fn cmd_similar(target: &str, paths: &[String], repo_root: &Path, top_k: usiz
     )?;
     let q_ms = q0.elapsed().as_secs_f64() * 1000.0;
     let mem = MemStats::read_self();
-    println!(
-        "[enchant-native similar {}] {} fns in {} files | index={:.1} ms | query={:.2} ms | VmHWM={:.2} MB",
-        target,
-        idx.records.len(),
-        idx.files_indexed,
-        idx.index_ms,
-        q_ms,
-        mem.hwm_mb()
-    );
-    for h in &hits {
+    if json_mode {
+        let items: Vec<String> = hits
+            .iter()
+            .map(|h| {
+                format!(
+                    "{{\"qname\":\"{}\",\"score\":{:.4},\"anf_struct\":{:.4},\"sem\":{:.4},\"bm25\":{:.4},\"file\":\"{}\",\"line\":{}}}",
+                    json_esc(&h.qname),
+                    h.score,
+                    h.struct_score,
+                    h.sem_score,
+                    h.bm25_score,
+                    json_esc(&h.file),
+                    h.line
+                )
+            })
+            .collect();
         println!(
-            "  {:.3}  {:<40} (anf_struct={:.2} sem={:.2} bm25={:.2}) {}:{}",
-            h.score, h.qname, h.struct_score, h.sem_score, h.bm25_score, h.file, h.line
+            "{{\"ok\":true,\"target\":\"{}\",\"fns\":{},\"files\":{},\"index_ms\":{:.2},\"query_ms\":{:.2},\"vm_hwm_mb\":{:.2},\"hits\":[{}]}}",
+            json_esc(target),
+            idx.records.len(),
+            idx.files_indexed,
+            idx.index_ms,
+            q_ms,
+            mem.hwm_mb(),
+            items.join(",")
         );
+    } else {
+        println!(
+            "[ec similar {}] {} fns in {} files | index={:.1} ms | query={:.2} ms | VmHWM={:.2} MB",
+            target,
+            idx.records.len(),
+            idx.files_indexed,
+            idx.index_ms,
+            q_ms,
+            mem.hwm_mb()
+        );
+        for h in &hits {
+            println!(
+                "  {:.3}  {:<40} (anf_struct={:.2} sem={:.2} bm25={:.2}) {}:{}",
+                h.score, h.qname, h.struct_score, h.sem_score, h.bm25_score, h.file, h.line
+            );
+        }
     }
     Ok(())
 }
 
-pub fn cmd_clones(paths: &[String], repo_root: &Path, top_k: usize, explicit_idx: Option<&Path>) -> Result<(), String> {
+pub fn cmd_clones(
+    paths: &[String],
+    repo_root: &Path,
+    top_k: usize,
+    explicit_idx: Option<&Path>,
+    json_mode: bool,
+) -> Result<(), String> {
     let (idx, _st) = crate::ecidx::build_or_load_for_tool(explicit_idx, paths, repo_root)?;
     let q0 = Instant::now();
     let pairs = idx.find_structural_clones(20, top_k);
     let q_ms = q0.elapsed().as_secs_f64() * 1000.0;
-    println!(
-        "[enchant-native clones] {} algorithmic cross-ns clone pairs across {} fns | index={:.1} ms | scan={:.2} ms",
-        pairs.len(),
-        idx.records.len(),
-        idx.index_ms,
-        q_ms
-    );
-    for (a, b, sc, sem) in &pairs {
-        println!("  anf_struct={:.3} sem={:.2}  {}  <-->  {}", sc, sem, a, b);
+    if json_mode {
+        let items: Vec<String> = pairs
+            .iter()
+            .map(|(a, b, sc, sem)| {
+                format!(
+                    "{{\"a\":\"{}\",\"b\":\"{}\",\"anf_struct\":{:.4},\"sem\":{:.4}}}",
+                    json_esc(a),
+                    json_esc(b),
+                    sc,
+                    sem
+                )
+            })
+            .collect();
+        println!(
+            "{{\"ok\":true,\"count\":{},\"fns\":{},\"index_ms\":{:.2},\"scan_ms\":{:.2},\"pairs\":[{}]}}",
+            pairs.len(),
+            idx.records.len(),
+            idx.index_ms,
+            q_ms,
+            items.join(",")
+        );
+    } else {
+        println!(
+            "[ec clones] {} algorithmic cross-ns clone pairs across {} fns | index={:.1} ms | scan={:.2} ms",
+            pairs.len(),
+            idx.records.len(),
+            idx.index_ms,
+            q_ms
+        );
+        for (a, b, sc, sem) in &pairs {
+            println!("  anf_struct={:.3} sem={:.2}  {}  <-->  {}", sc, sem, a, b);
+        }
     }
     Ok(())
 }
