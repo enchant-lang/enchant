@@ -413,11 +413,14 @@
         is-prog?
         (let [sc     (double (or (:scale metrics) 1.0))
               cap    (str (or (:caption attrs) ""))
-              bar-w  (if (= (:unit metrics) :cell)
+              cell?  (= (:unit metrics) :cell)
+              bar-w  (if cell?
                        (+ (or (:width attrs) 8) 2)
                        (scale-px (or (:bar-w attrs) 84) sc))
-              cap-w  (if (empty? cap) 0 (+ (resolve-gap metrics :tight) (measure-str-w cap metrics ir)))
-              ph     (if (= (:unit metrics) :cell) 1 (max (scale-px 18 sc) lh))]
+              cap-gap (if cell? 1 (scale-px 8 sc))
+              cap-pad (if cell? 0 (scale-px 3 sc))
+              cap-w  (if (empty? cap) 0 (+ cap-gap (measure-str-w cap metrics ir) cap-pad))
+              ph     (if cell? 1 (max (scale-px 18 sc) lh))]
           {:kind :progress :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
            :pad [0 0 0 0] :bw 0 :gap 0 :children []
            :pref-w (+ bar-w cap-w) :pref-h ph :grow grow-v})
@@ -431,11 +434,12 @@
               gap-x  (cond (= (:unit metrics) :cell) 0
                            (= (:style metrics) :retro) (scale-px 4 sc)
                            :else (scale-px 9 sc))
+              rpad   (if (= (:unit metrics) :cell) 0 (scale-px 2 sc))
               lbl-w  (measure-str-w lbl metrics ir)
               ph     (if (= (:unit metrics) :cell) 1 (+ pt pb (max (scale-px 20 sc) lh)))]
           {:kind :checkbox :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
            :text lbl :pad pad :bw 0 :gap 0 :children []
-           :pref-w (+ pl pr box-sz gap-x lbl-w) :pref-h ph :grow grow-v})
+           :pref-w (+ pl pr box-sz gap-x lbl-w rpad) :pref-h ph :grow grow-v})
 
         is-disc?
         (let [sc (double (or (:scale metrics) 1.0))
