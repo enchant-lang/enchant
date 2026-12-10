@@ -584,11 +584,15 @@
                        (reset! prev-g nil)))
               raw  (ec.tty/read 4096)
               quit? (if (and (some? raw) (not= raw :eof))
-                      (let [events (parse-input-bytes raw)]
+                      (let [events (parse-input-bytes raw)
+                            multi? (> (count events) 1)]
                         (reduce (fn [q? e]
                                   (if q?
                                     true
-                                    (= :quit (handle-input-event! session @nodes-a e))))
+                                    (let [r (= :quit (handle-input-event! session @nodes-a e))]
+                                      (when (and (not r) multi?)
+                                        (repaint! false))
+                                      r)))
                                 false
                                 events))
                       (= raw :eof))]

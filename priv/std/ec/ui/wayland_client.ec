@@ -41,6 +41,7 @@
     14  {:type :key :key :backspace}
     15  {:type :key :key (if shift? :shift-tab :tab)}
     28  {:type :key :key :enter}
+    96  {:type :key :key :enter}
     102 {:type :key :key :home}
     103 {:type :key :key :up}
     104 {:type :key :key :pgup}
@@ -393,7 +394,7 @@
               (swap! c assoc :shift? (= st-v 1)))
             (when (or (= code 29) (= code 97))
               (swap! c assoc :ctrl? (= st-v 1)))
-            (when (= st-v 1)
+            (when (or (= st-v 1) (= st-v 2))
               (when-let [kev (evdev->key-event code (:shift? @c) (:ctrl? @c))]
                 (push-ev! c kev))))
         4 (let [dep (nth words 1 0)]

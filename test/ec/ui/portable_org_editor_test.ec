@@ -76,11 +76,27 @@
              (= (:key hit) :btn-cmd)))
   (let [e1 (layout/edit-text "hello" 5 {:key :char :ch "!" :ctrl? false} true)
         e2 (layout/edit-text (:text e1) (:cursor e1) {:key :backspace} true)
-        e3 (layout/edit-text "ab\ncd" 4 {:key :up} true)]
+        e3 (layout/edit-text "ab\ncd" 4 {:key :up} true)
+        e4 (layout/edit-text "line1" 5 {:key :enter} true)
+        e5 (layout/edit-text (:text e4) (:cursor e4) {:key :enter} true)
+        lc4 (layout/cursor->line-col (:text e4) (:cursor e4))
+        lc5 (layout/cursor->line-col (:text e5) (:cursor e5))
+        e6 (layout/edit-text (:text e5) (:cursor e5) {:key :char :ch "X" :ctrl? false} true)]
     (assert! "shared text editor inserts, backspaces, and moves cursor vertically"
              (and (= "hello!" (:text e1))
                   (= "hello" (:text e2))
-                  (= 1 (:cursor e3))))))
+                  (= 1 (:cursor e3))))
+    (assert! "split-lines preserves trailing empty lines & Enter advances cursor onto new line"
+             (and (= ["line1" ""] (layout/split-lines (:text e4)))
+                  (= ["line1" "" ""] (layout/split-lines (:text e5)))
+                  (= {:line 1 :col 0} lc4)
+                  (= {:line 2 :col 0} lc5)
+                  (= "line1\n\nX" (:text e6)))))
+  (let [cls (gpu-gui/classify-org-lines
+              ["#+title: Demo" "* Heading" "Body text" "#+begin_src enchant" "(+ 1 2)" "#+end_src" "| a | b |"])]
+    (assert! "org-modern line classifier separates variable-pitch prose/headings from mono code/meta/tables"
+             (= [:meta :heading :body :src-delim :src :src-delim :table]
+                (mapv :role cls)))))
 
 (println "=== 3. Interactive TUI Renderer, Input Parser, Palette & Undo/Redo ===")
 (let [sess (live/create-session (org-studio/app-spec))
@@ -149,7 +165,17 @@
       _    (gui/style! :modern)
       c-cmd (gui/click! :btn-cmd)
       open? (:palette/open? (gui/state))
-      _    (gui/key! :esc)]
+      _    (gui/key! :esc)
+      ;; Verify pressing Enter + typing directly inside focused :org-editor adds a new line
+      _    (gui/focus! :org-editor)
+      src0 (:src (gui/state))
+      n0   (count (layout/split-lines src0))
+      _    (gui/key! :enter)
+      src1 (:src (gui/state))
+      n1   (count (layout/split-lines src1))
+      _    (gui/type! "Added via Enter")
+      src2 (:src (gui/state))
+      _    (gui/swap-state! assoc :src src0)]
   (assert! "FreeType 2 TrueType font engine loads system fonts cleanly"
            (:freetype? ft))
   (assert! "pure-Enchant SPIR-V UI shader passes structural validation"
@@ -179,6 +205,10 @@
            (and (some? p0) (some? p1) (some? p2) (or (not= p0 p1) (not= p0 p2))))
   (assert! "gui/click! :btn-cmd opens floating Command Palette modal via REPL API"
            (and (:ok c-cmd) (= :btn-cmd (:hit c-cmd)) open?))
+  (assert! "pressing Enter in focused :org-editor inserts real trailing newline & types on new line"
+           (and (= n1 (inc n0))
+                (str/ends-with? src1 "\n")
+                (str/ends-with? src2 "\nAdded via Enter")))
   (assert! "headless PPM screenshot exported cleanly"
            (ec.fs/exists? "/tmp/enchant_org_studio_gpu.ppm")))
 

@@ -307,14 +307,26 @@
                 (recur (inc i) cand out)
                 (recur (inc i) w (conj out cur))))))))))
 
+(defn split-lines
+  "Split `text` on `\"\\n\"`, preserving EVERY empty line including trailing newlines
+   (unlike `clojure.string/split` which strips trailing empty strings)."
+  [text]
+  (let [s (str (or text ""))
+        n (count s)]
+    (loop [start 0 out []]
+      (let [idx (str/index-of s "\n" start)]
+        (if (nil? idx)
+          (conj out (subs s start n))
+          (recur (inc idx) (conj out (subs s start idx))))))))
+
 (defn wrap-text
   "Split text on newlines and word-wrap each line to `max-w` (chars or px)."
   ([text max-chars]
-   (let [raw-lines (str/split (str (or text "")) "\n")]
+   (let [raw-lines (split-lines text)]
      (reduce (fn [acc ln] (into acc (wrap-line ln max-chars))) [] raw-lines)))
   ([text max-w metrics ir]
    (if (:proportional? metrics)
-     (let [raw-lines (str/split (str (or text "")) "\n")]
+     (let [raw-lines (split-lines text)]
        (reduce (fn [acc ln] (into acc (wrap-line-px ln max-w metrics ir))) [] raw-lines))
      (let [cw (max 1 (char-width metrics ir))]
        (wrap-text text (max 1 (quot (max cw max-w) cw)))))))
@@ -463,7 +475,7 @@
 
         text-only?
         (let [txt    (collect-inline-text raw-kids)
-              lines  (str/split txt "\n")
+              lines  (split-lines txt)
               max-w  (reduce (fn [m l] (max m (measure-str-w l metrics ir))) 0 lines)
               n-ln   (max 1 (count lines))
               exp-w  (:width ir)
@@ -591,7 +603,7 @@
                   [(str (or (:text node) ""))]
                   (wrap-text (:text node) (max cw iw) metrics ir))
                 (= kind :textarea)
-                (str/split (str (or (:value node) "")) "\n")
+                (split-lines (:value node))
                 :else nil)
         entry {:kind kind
                :path (:path node)
@@ -781,7 +793,7 @@
   (let [s   (str (or text ""))
         p   (clamp-cursor s pos)
         pre (subs s 0 p)
-        lns (str/split pre "\n")]
+        lns (split-lines pre)]
     {:line (max 0 (dec (count lns)))
      :col  (if (empty? lns) 0 (count (last lns)))}))
 
@@ -789,7 +801,7 @@
   "Convert `{:line L :col C}` back to linear char offset in `text`."
   [text line col]
   (let [s   (str (or text ""))
-        lns (str/split s "\n")
+        lns (split-lines s)
         n   (count lns)
         l   (max 0 (min (dec n) (int line)))]
     (loop [i 0 off 0]
@@ -859,7 +871,7 @@
 
       (or (= k :end) (and ctl (= ch "e")))
       (let [{:keys [line]} (cursor->line-col s pos)
-            lns (str/split s "\n")
+            lns (split-lines s)
             ln  (if (< line (count lns)) (nth lns line) "")]
         {:text s :cursor (line-col->cursor s line (count ln)) :changed? false})
 

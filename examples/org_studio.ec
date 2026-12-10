@@ -15,6 +15,7 @@
 ;;   (defn brand-title [] "Enchant Live!")
 (ns org-studio
   (:require [clojure.string  :as str]
+            [ec.ui.layout    :as layout]
             [ec.ui.live      :as live]
             [ec.ui.motifs    :as motifs]
             [ec.ui.parts     :as p]
@@ -67,7 +68,7 @@
 (defn parse-org
   "Parse an Org-mode string into `{:meta {...} :blocks [...] :headings [...] :stats {...}}`."
   [src]
-  (let [lines (str/split (str (or src "")) "\n")
+  (let [lines (layout/split-lines src)
         n     (count lines)]
     (loop [i 0 meta {} blocks [] headings [] cur-sec nil todos 0 dones 0 checks-done 0 checks-tot 0]
       (if (>= i n)
@@ -167,7 +168,7 @@
 (defn toggle-todo-line
   "Cycle `TODO` <-> `DONE` on line `line-idx` directly inside the Org source."
   [src line-idx]
-  (let [lines (str/split (str (or src "")) "\n")]
+  (let [lines (layout/split-lines src)]
     (if (and (>= line-idx 0) (< line-idx (count lines)))
       (let [ln   (nth lines line-idx)
             lvl  (count-leading-stars ln)
@@ -183,7 +184,7 @@
 (defn toggle-check-line
   "Toggle `- [ ]` <-> `- [X]` on line `line-idx` directly inside the Org source."
   [src line-idx]
-  (let [lines (str/split (str (or src "")) "\n")]
+  (let [lines (layout/split-lines src)]
     (if (and (>= line-idx 0) (< line-idx (count lines)))
       (let [ln  (nth lines line-idx)
             nxt (cond
@@ -389,9 +390,8 @@
                     :on-click [:org/toggle-todo (:line b)]}
                    todo))
        [:span {:look {:type ty :ink :text :grow true}}
-        (str (when (> lvl 1) (str (apply str (repeat lvl "*")) " "))
-             (:title b)
-             (when folded? " ..."))]])
+        (str (:title b)
+             (when folded? " …"))]])
 
     :check
     (p/check {:key (keyword (str "chk-" (:line b)))
@@ -413,8 +413,9 @@
                   (:code b))
 
     :quote
-    [:div {:look [:stack {:surface :inset :border :subtle :radius :control :pad :tight}]}
-     [:span {:look {:type :small :ink :text-2}} (str "> " (:text b))]]
+    [:div {:data-part "blockquote"
+           :look [:stack {:surface :sunken :border :subtle :radius :control :pad [:tight :related]}]}
+     [:span {:look {:type :body :ink :text-2}} (:text b)]]
 
     :hr
     (p/divider)
@@ -458,6 +459,7 @@
                          :on-click [:file/save]} "Save")))
           [:textarea {:key :org-editor
                       :id "org-editor"
+                      :syntax :org
                       :value (:src state)
                       :rows 14
                       :on-input [:editor/set]}]

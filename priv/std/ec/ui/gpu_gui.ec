@@ -240,6 +240,103 @@
     (let [[fk px _] (layout/font-spec-for metrics ir)]
       (ec.gfx/draw-text-aa fb-id x y (str text) argb fk px cx cy cw ch))))
 
+(defn classify-org-lines
+  "Classify every line of an Org-mode document for `org-modern` mixed-pitch
+   rendering: variable-pitch sans for prose/headings/lists/quotes, monospace
+   for `#+begin_src` code blocks, `#+...` directives, tables, and drawers."
+  [lines]
+  (let [n (count lines)]
+    (loop [i 0 in-src? false in-q? false out []]
+      (if (>= i n)
+        out
+        (let [ln  (str (or (nth lines i) ""))
+              tr  (str/trim ln)
+              trl (str/lower-case tr)]
+          (cond
+            in-src?
+            (if (str/starts-with? trl "#+end_src")
+              (recur (inc i) false false (conj out {:role :src-delim :level 0}))
+              (recur (inc i) true  false (conj out {:role :src :level 0})))
+
+            in-q?
+            (if (str/starts-with? trl "#+end_quote")
+              (recur (inc i) false false (conj out {:role :quote-delim :level 0}))
+              (recur (inc i) false true  (conj out {:role :quote :level 0})))
+
+            (str/starts-with? trl "#+begin_src")
+            (recur (inc i) true false (conj out {:role :src-delim :level 0}))
+
+            (str/starts-with? trl "#+begin_quote")
+            (recur (inc i) false true (conj out {:role :quote-delim :level 0}))
+
+            (str/starts-with? tr "#+")
+            (recur (inc i) false false (conj out {:role :meta :level 0}))
+
+            (str/starts-with? tr "|")
+            (recur (inc i) false false (conj out {:role :table :level 0}))
+
+            (and (str/starts-with? tr ":") (str/ends-with? tr ":") (> (count tr) 2))
+            (recur (inc i) false false (conj out {:role :drawer :level 0}))
+
+            (str/starts-with? tr "* ")
+            (recur (inc i) false false (conj out {:role :heading :level 1}))
+
+            (str/starts-with? tr "** ")
+            (recur (inc i) false false (conj out {:role :heading :level 2}))
+
+            (str/starts-with? tr "*** ")
+            (recur (inc i) false false (conj out {:role :heading :level 3}))
+
+            (or (str/starts-with? tr "- [ ] ") (str/starts-with? tr "- [X] ") (str/starts-with? tr "- [x] "))
+            (recur (inc i) false false (conj out {:role :check :level 0}))
+
+            (or (str/starts-with? tr "- ") (str/starts-with? tr "+ "))
+            (recur (inc i) false false (conj out {:role :bullet :level 0}))
+
+            :else
+            (recur (inc i) false false (conj out {:role :body :level 0}))))))))
+
+(defn- org-line-style
+  "Return `[font-kind px ink-key code-bg? quote-bar?]` for an Org line classification."
+  [cls sc]
+  (let [role (:role cls)
+        lvl  (:level cls)]
+    (case role
+      :heading     ["sans-bold" (sc-px (case lvl 1 16 2 15 14) sc) :text   false false]
+      :src         ["mono"      (sc-px 13 sc)                      :text   true  false]
+      :src-delim   ["mono"      (sc-px 12 sc)                      :text-3 true  false]
+      :quote-delim ["mono"      (sc-px 12 sc)                      :text-3 false false]
+      :quote       ["sans"      (sc-px 14 sc)                      :text-2 false true]
+      :meta        ["mono"      (sc-px 12 sc)                      :text-3 false false]
+      :table       ["mono"      (sc-px 13 sc)                      :text-2 false false]
+      :drawer      ["mono"      (sc-px 12 sc)                      :text-3 false false]
+      :check       ["sans"      (sc-px 14 sc)                      :text   false false]
+      :bullet      ["sans"      (sc-px 14 sc)                      :text   false false]
+      ["sans" (sc-px 14 sc) :text false false])))
+
+(defn- textarea-eff-scroll
+  [sy0 cur-ln vis-rows]
+  (cond
+    (< cur-ln sy0) cur-ln
+    (>= cur-ln (+ sy0 vis-rows)) (- cur-ln vis-rows -1)
+    :else sy0))
+
+(defn- pixel-x->col
+  "Find the character column in `line` whose proportional FreeType width is
+   closest to pixel offset `target-x`."
+  [line target-x fk px]
+  (let [n (count line)]
+    (if (or (<= target-x 0) (zero? n))
+      0
+      (loop [col 1 prev-w 0]
+        (if (> col n)
+          n
+          (let [w (:w (try (ec.gfx/measure-text (subs line 0 col) fk px)
+                           (catch _ {:w (* col (max 6 (quot px 2)))})))]
+            (if (>= w target-x)
+              (if (< (- target-x prev-w) (- w target-x)) (dec col) col)
+              (recur (inc col) w))))))))
+
 (defn paint-modern-to-fb!
   "Render laid-out nodes in the default shadcn/ui-inspired `:modern` style:
    crisp 1px borders, translucent focus rings, FreeType 2 TrueType fonts,
@@ -311,6 +408,15 @@
          (when (and (not (contains? #{:progress :checkbox :disclosure :icon} kind))
                     (or (pos? fill-u32) (and (pos? bw) (pos? border-u32))))
            (ec.gfx/rounded-rect fb-id rx ry rw rh rad fill-u32 border-u32 bw cx cy cw ch))
+
+         ;; 3b. Sleek org-modern left bar for blockquotes
+         (when (= (:data-part attrs) "blockquote")
+           (let [bar-col (theme/rgb->argb (get-in th [:lines :strong]))
+                 bar-w   (sc-px 2 sc)
+                 pad-y   (sc-px 4 sc)]
+             (ec.gfx/rounded-rect fb-id (+ rx (sc-px 1 sc)) (+ ry pad-y)
+                                  bar-w (max 2 (- rh (* 2 pad-y))) 1
+                                  bar-col 0 0 cx cy cw ch)))
 
          ;; 4. Content & Semantic Modern (shadcn) Primitives
          (cond
@@ -432,32 +538,35 @@
                  (ec.gfx/rounded-rect fb-id cx-px (+ iy (sc-px 1 sc)) cw-c
                                       (max (sc-px 14 sc) (- ih (sc-px 2 sc))) 1 caret 0 0 icx icy icw ich))))
 
-           ;; ── Antialiased JetBrains Mono Multiline Org Source Editor ──────
+           ;; ── Org-Modern Mixed-Pitch (or Mono) Multiline Editor ───────────
            (= kind :textarea)
            (let [val-s    (str (or (:value nd) ""))
                  lines    (or (:lines nd) [""])
+                 org?     (= (:syntax attrs) :org)
+                 classes  (when org? (classify-org-lines lines))
                  cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
                  lc       (layout/cursor->line-col val-s cur)
                  cur-ln   (:line lc)
                  cur-col  (:col lc)
                  vis-rows (max 1 (quot ih (max 1 lh)))
-                 sy0      (or (:scroll-y nd) 0)
-                 sy       (cond
-                            (< cur-ln sy0) cur-ln
-                            (>= cur-ln (+ sy0 vis-rows)) (- cur-ln vis-rows -1)
-                            :else sy0)
-                 [fk px _] (layout/font-spec-for metrics ir)
-                 tm       (try (ec.gfx/measure-text "Ag" fk px) (catch _ {:h px}))
-                 mcw      (max 7 (:w (try (ec.gfx/measure-text "M" fk px) (catch _ {:w (sc-px 8 sc)}))))
+                 sy       (textarea-eff-scroll (or (:scroll-y nd) 0) cur-ln vis-rows)
+                 [gfk gpx _] (layout/font-spec-for metrics {:type :mono})
+                 gpx-sm   (sc-px 12 sc)
+                 mcw      (max 6 (:w (try (ec.gfx/measure-text "0" gfk gpx-sm) (catch _ {:w (sc-px 7 sc)}))))
                  gutter-px (+ (* 3 mcw) (sc-px 14 sc))
                  text-x    (+ ix gutter-px)
                  text-w    (max mcw (- iw gutter-px))
-                 vis-cols  (max 1 (quot text-w mcw))
-                 y-off     (quot (max 0 (- lh (or (:h tm) px))) 2)
+                 ;; Text clip keeps horizontal pixel scrolling cleanly inside text column
+                 tclip     (layout/intersect-rect iclip [text-x iy text-w ih])
+                 [tcx tcy tcw tch] tclip
+                 g-tm      (try (ec.gfx/measure-text "0" gfk gpx-sm) (catch _ {:h gpx-sm}))
+                 gy-off    (quot (max 0 (- lh (or (:h g-tm) gpx-sm))) 2)
                  ln-fg     (theme/rgb->argb (get-in th [:inks :text-3]))
-                 act-fg    (theme/rgb->argb (get-in th [:inks :accent]))
+                 act-fg    (theme/rgb->argb (get-in th [:inks :text]))
                  hl-bg     (theme/rgb->argb (get-in th [:surfaces :inset]))
-                 sep-col   (theme/rgb->argb (get-in th [:lines :subtle]))]
+                 code-bg   (theme/rgb->argb (get-in th [:surfaces :sunken]))
+                 sep-col   (theme/rgb->argb (get-in th [:lines :subtle]))
+                 qbar-col  (theme/rgb->argb (get-in th [:lines :strong]))]
              ;; Subtle vertical gutter hairline
              (ec.gfx/fill-rect fb-id (+ ix gutter-px (- (sc-px 7 sc))) iy (sc-px 1 sc) ih sep-col)
              (loop [row 0]
@@ -465,30 +574,51 @@
                  (let [li (+ sy row)
                        py (+ iy (* row lh))]
                    (when (< li (count lines))
-                     (let [ln-s (nth lines li)
-                           lnum (str (inc li))
-                           pad-l (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum)
-                           act? (and focused? (= li cur-ln))
-                           hscr (if act? (max 0 (- cur-col (max 0 (- vis-cols 2)))) 0)
-                           vis0 (if (< hscr (count ln-s)) (subs ln-s hscr) "")
-                           ovf? (> (count vis0) vis-cols)
-                           vis  (if ovf? (str (subs vis0 0 (max 0 (dec vis-cols))) "…") vis0)]
+                     (let [ln-s   (nth lines li)
+                           lnum   (str (inc li))
+                           pad-l  (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum)
+                           act?   (and focused? (= li cur-ln))
+                           [lfk lpx ink-k code-bg? qbar?]
+                           (if org?
+                             (org-line-style (nth classes li) sc)
+                             [gfk gpx :text false false])
+                           l-tm   (try (ec.gfx/measure-text "Ag" lfk lpx) (catch _ {:h lpx}))
+                           ly-off (quot (max 0 (- lh (or (:h l-tm) lpx))) 2)
+                           l-fg   (theme/rgb->argb (or (get-in th [:inks ink-k]) (get-in th [:inks :text])))
+                           pre    (if act? (subs ln-s 0 (min cur-col (count ln-s))) "")
+                           pre-w  (if act?
+                                    (:w (try (ec.gfx/measure-text pre lfk lpx)
+                                             (catch _ {:w (* (count pre) mcw)})))
+                                    0)
+                           hpx    (if (and act? (> pre-w (- text-w (sc-px 16 sc))))
+                                    (- pre-w (- text-w (sc-px 24 sc)))
+                                    0)
+                           draw-x (- text-x hpx)]
+                       ;; Subtle sunken tint behind code block lines (org-modern)
+                       (when (and code-bg? (not act?))
+                         (ec.gfx/fill-rect fb-id (- text-x (sc-px 4 sc)) py (+ text-w (sc-px 4 sc)) lh code-bg))
+                       ;; Active line highlight
                        (when act?
                          (ec.gfx/rounded-rect fb-id ix py iw lh (sc-px 4 sc) hl-bg 0 0 icx icy icw ich))
-                       (ec.gfx/draw-text-aa fb-id ix (+ py y-off) pad-l
-                                            (if act? act-fg ln-fg) fk px icx icy icw ich)
-                       (when (not (empty? vis))
-                         (ec.gfx/draw-text-aa fb-id text-x (+ py y-off) vis
-                                              fg-u32 fk px icx icy icw ich)
-                         (swap! texts-log conj {:text vis}))
+                       ;; Subtle left quote accent bar on blockquote lines
+                       (when qbar?
+                         (ec.gfx/fill-rect fb-id (- text-x (sc-px 2 sc)) (+ py (sc-px 2 sc))
+                                           (sc-px 2 sc) (max 2 (- lh (sc-px 4 sc))) qbar-col))
+                       ;; Fixed-pitch line number in gutter
+                       (ec.gfx/draw-text-aa fb-id ix (+ py gy-off) pad-l
+                                            (if act? act-fg ln-fg) gfk gpx-sm icx icy icw ich)
+                       ;; Mixed-pitch line text (variable sans for prose/headings, mono for code/meta)
+                       (when (not (empty? ln-s))
+                         (ec.gfx/draw-text-aa fb-id (+ draw-x (if qbar? (sc-px 6 sc) 0))
+                                              (+ py ly-off) ln-s l-fg lfk lpx tcx tcy tcw tch)
+                         (swap! texts-log conj {:text ln-s}))
+                       ;; Pixel-exact caret
                        (when act?
-                         (let [pre   (if (> cur-col hscr) (subs ln-s hscr cur-col) "")
-                               pre-w (:w (try (ec.gfx/measure-text pre fk px) (catch _ {:w (* (count pre) mcw)})))
-                               cx-px (+ text-x pre-w)
+                         (let [cx-px (+ draw-x (if qbar? (sc-px 6 sc) 0) pre-w)
                                cw-c  (max 2 (sc-px 2 sc))
                                caret (theme/rgb->argb (get-in th [:lines :focus]))]
                            (ec.gfx/rounded-rect fb-id cx-px (+ py (sc-px 2 sc)) cw-c
-                                                (max (sc-px 14 sc) (- lh (sc-px 4 sc))) 1 caret 0 0 icx icy icw ich))))))
+                                                (max (sc-px 14 sc) (- lh (sc-px 4 sc))) 1 caret 0 0 tcx tcy tcw tch))))))
                  (recur (inc row)))))
 
            :else nil)))
@@ -563,23 +693,49 @@
               (when k (swap! ui-atom assoc :focus k))
               (cond
                 (= kind :textarea)
-                (let [[ix iy _ _] (:inner nd)
-                      cw (max 1 (:char-w nd))
-                      lh (max 1 (:line-h nd))
-                      sy (or (:scroll-y nd) 0)
-                      ln (+ sy (quot (max 0 (- my iy)) lh))
-                      sc (if-let [sa (:scale-atom @(:surface session))] @sa 1.0)
-                      gutter-px (if (= (active-style session) :retro)
-                                  (* 4 cw)
-                                  (+ (* 3 cw) (sc-px 14 sc)))
-                      col (quot (max 0 (- mx ix gutter-px)) cw)
-                      pos (layout/line-col->cursor (:value nd) ln col)]
+                (let [[ix iy _ ih] (:inner nd)
+                      cw    (max 1 (:char-w nd))
+                      lh    (max 1 (:line-h nd))
+                      val-s (str (or (:value nd) ""))
+                      lines (or (:lines nd) (layout/split-lines val-s))
+                      cur0  (layout/clamp-cursor val-s (or (get-in @ui-atom [:cursors k]) (count val-s)))
+                      cur-ln (:line (layout/cursor->line-col val-s cur0))
+                      vis-rows (max 1 (quot ih lh))
+                      sy    (textarea-eff-scroll (or (:scroll-y nd) 0) cur-ln vis-rows)
+                      ln    (min (max 0 (dec (count lines))) (+ sy (quot (max 0 (- my iy)) lh)))
+                      sc    (if-let [sa (:scale-atom @(:surface session))] @sa 1.0)
+                      st-kw (active-style session)
+                      pos   (if (= st-kw :retro)
+                              (let [gutter-px (* 4 cw)
+                                    col (quot (max 0 (- mx ix gutter-px)) cw)]
+                                (layout/line-col->cursor val-s ln col))
+                              (let [metrics   (layout/gui-metrics-for :modern sc)
+                                    [gfk gpx _] (layout/font-spec-for metrics {:type :mono})
+                                    gpx-sm    (sc-px 12 sc)
+                                    mcw       (max 6 (:w (try (ec.gfx/measure-text "0" gfk gpx-sm)
+                                                              (catch _ {:w (sc-px 7 sc)}))))
+                                    gutter-px (+ (* 3 mcw) (sc-px 14 sc))
+                                    text-x    (+ ix gutter-px)
+                                    org?      (= (:syntax attrs) :org)
+                                    [lfk lpx _ _ qbar?]
+                                    (if org?
+                                      (org-line-style (nth (classify-org-lines lines) ln) sc)
+                                      [gfk gpx :text false false])
+                                    rel-x     (max 0 (- mx (+ text-x (if qbar? (sc-px 6 sc) 0))))
+                                    col       (pixel-x->col (nth lines ln) rel-x lfk lpx)]
+                                (layout/line-col->cursor val-s ln col)))]
                   (swap! ui-atom assoc-in [:cursors k] pos))
 
                 (= kind :input)
                 (let [[ix _ _ _] (:inner nd)
-                      cw (max 1 (:char-w nd))
-                      pos (layout/clamp-cursor (:value nd) (quot (max 0 (- mx ix)) cw))]
+                      val-s (str (or (:value nd) ""))
+                      sc    (if-let [sa (:scale-atom @(:surface session))] @sa 1.0)
+                      pos   (if (= (active-style session) :retro)
+                              (let [cw (max 1 (:char-w nd))]
+                                (layout/clamp-cursor val-s (quot (max 0 (- mx ix)) cw)))
+                              (let [metrics (layout/gui-metrics-for :modern sc)
+                                    [fk px _] (layout/font-spec-for metrics (:ir nd))]
+                                (pixel-x->col val-s (max 0 (- mx ix)) fk px)))]
                   (swap! ui-atom assoc-in [:cursors k] pos))
 
                 (:on-click attrs)
@@ -728,7 +884,12 @@
                                     (= (:type e) :scale)
                                     (do (sync-fb! @lw-a @lh-a (:scale e)) false)
                                     :else
-                                    (= :quit (handle-gui-event! session @nodes-a e))))
+                                    (let [r (= :quit (handle-gui-event! session @nodes-a e))]
+                                      (when (and (not r)
+                                                 (or (= (:type e) :key)
+                                                     (and (= (:type e) :mouse) (= (:action e) :down))))
+                                        (repaint! false))
+                                      r)))
                                 false
                                 evs)]
               (if (or quit? (:closed? @wlc))
