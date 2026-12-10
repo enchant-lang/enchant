@@ -560,8 +560,23 @@
                           (-> acc
                               (assoc-in [:svc sn :frozen] true)
                               (record-fact sn :cgroup/auto-freeze true)))
-                        st cands)]
-        [st2 {:ok true :frozen (vec cands) :msg (str "frozen " (count cands) " idle transient units")}])
+                        st cands)
+            ;; Also freeze idle work-agy-session-*.service cgroups under system.slice
+            sys-cands (keep (fn [[sname info]]
+                              (let [cg (str "/sys/fs/cgroup/system.slice/" sname)]
+                                (when (and (ec.fs/exists? (str cg "/cgroup.freeze"))
+                                           (not= "1" (read-trim (str cg "/cgroup.freeze")))
+                                           (>= (- t (or (:last-active-ms info) t)) idle-ms))
+                                  sname)))
+                            (:ext-idle st2 {}))
+            st3 (reduce (fn [acc sname]
+                          (let [cg (str "/sys/fs/cgroup/system.slice/" sname)]
+                            (try (ec.fs/write (str cg "/cgroup.freeze") "1") (catch e nil))
+                            (try (ec.fs/write (str cg "/memory.reclaim") "128M") (catch e nil))
+                            (record-fact acc sname :cgroup/auto-freeze true)))
+                        st2 sys-cands)
+            all-frz (vec (concat cands sys-cands))]
+        [st3 {:ok true :frozen all-frz :msg (str "frozen " (count all-frz) " idle units")}])
       :switch
       (let [target (:toplevel req)
             prev (try (str/trim (first (ec.sys/cmd "readlink" ["-f" "/run/current-system"] {}))) (catch e nil))
@@ -907,31 +922,64 @@
       st)
     st))
 
+(defn read-cg-cpu-ms [cg-dir]
+  (when-let [txt (read-trim (str cg-dir "/cpu.stat"))]
+    (when-let [m (re-find #"usage_usec\s+(\d+)" txt)]
+      (quot (to-int (second m)) 1000))))
+
 (defn check-auto-freeze [st]
   (let [t (now)]
     (if (< (- t (:last-idle-check st 0)) 60000)
       st
-      (let [st1 (assoc st :last-idle-check t)]
+      (let [st1 (assoc st :last-idle-check t)
+            ;; 1. Watch ecinit-managed transient units (<100ms CPU/min = <0.16% core => idle)
+            st2 (reduce
+                 (fn [acc [sn sv]]
+                   (if (and (= :running (:status sv))
+                            (not (:frozen sv))
+                            (or (str/starts-with? sn "work-agy-terminal-")
+                                (str/starts-with? sn "run-")))
+                     (let [cur-cpu (or (:cpu-ms (cgroup-stats sn)) 0)
+                           prev-cpu (:last-cpu-ms sv -1)
+                           delta (if (>= prev-cpu 0) (- cur-cpu prev-cpu) 1000)
+                           last-act (if (>= delta 100) t (or (:last-active-ms sv) (:since sv) t))
+                           acc2 (update-in acc [:svc sn] assoc :last-cpu-ms cur-cpu :last-active-ms last-act)]
+                       (if (>= (- t last-act) 600000)
+                         (do (when (:cgroups acc2)
+                               (freeze-cgroup! sn true)
+                               (reclaim-cgroup! sn))
+                             (-> acc2
+                                 (assoc-in [:svc sn :frozen] true)
+                                 (record-fact sn :cgroup/auto-freeze true)))
+                         acc2))
+                     acc))
+                 st1 (:svc st1))
+            ;; 2. Watch system.slice/work-agy-session-*.service sandboxes (<100ms CPU/min for >=10m => freeze+reclaim)
+            sys-dir "/sys/fs/cgroup/system.slice"
+            entries (if (ec.fs/exists? sys-dir)
+                      (try (filter #(and (str/starts-with? % "work-agy-session-")
+                                         (str/ends-with? % ".service"))
+                                   (ec.fs/list-dir sys-dir))
+                           (catch e []))
+                      [])]
         (reduce
-         (fn [acc [sn sv]]
-           (if (and (= :running (:status sv))
-                    (not (:frozen sv))
-                    (or (str/starts-with? sn "work-agy-terminal-")
-                        (str/starts-with? sn "run-")))
-             (let [cur-cpu (or (:cpu-ms (cgroup-stats sn)) 0)
-                   prev-cpu (:last-cpu-ms sv -1)
-                   last-act (if (not= cur-cpu prev-cpu) t (or (:last-active-ms sv) (:since sv) t))
-                   acc2 (update-in acc [:svc sn] assoc :last-cpu-ms cur-cpu :last-active-ms last-act)]
-               (if (>= (- t last-act) 600000)
-                 (do (when (:cgroups acc2)
-                       (freeze-cgroup! sn true)
-                       (reclaim-cgroup! sn))
-                     (-> acc2
-                         (assoc-in [:svc sn :frozen] true)
-                         (record-fact sn :cgroup/auto-freeze true)))
-                 acc2))
-             acc))
-         st1 (:svc st1))))))
+         (fn [acc sname]
+           (let [cg (str sys-dir "/" sname)
+                 frz-p (str cg "/cgroup.freeze")]
+             (if (and (ec.fs/exists? frz-p) (not= "1" (read-trim frz-p)))
+               (let [cur-cpu (or (read-cg-cpu-ms cg) 0)
+                     prev (get-in acc [:ext-idle sname])
+                     prev-cpu (if prev (:cpu-ms prev) -1)
+                     delta (if (>= prev-cpu 0) (- cur-cpu prev-cpu) 1000)
+                     last-act (if (>= delta 100) t (or (:last-active-ms prev) t))
+                     acc2 (assoc-in acc [:ext-idle sname] {:cpu-ms cur-cpu :last-active-ms last-act})]
+                 (if (>= (- t last-act) 600000)
+                   (do (try (ec.fs/write frz-p "1") (catch e nil))
+                       (try (ec.fs/write (str cg "/memory.reclaim") "128M") (catch e nil))
+                       (record-fact acc2 sname :cgroup/auto-freeze true))
+                   acc2))
+               acc)))
+         st2 entries)))))
 
 (defn ping-watchdog [st]
   (if-let [wfd (:watchdog-fd st)]
