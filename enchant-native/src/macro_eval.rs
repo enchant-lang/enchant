@@ -55,6 +55,7 @@ fn offset_to_line(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|&s| s <= offset)
 }
 
+pub const EMBEDDED_CORE_BL: &[u8] = include_bytes!("../../priv/boot/core.bl");
 pub const EMBEDDED_COMPAT_EC: &str = include_str!("../../priv/std/ec/compat.ec");
 pub const EMBEDDED_PURE_COMPAT_EC: &str = include_str!("../../priv/std/ec/compat/pure.ec");
 
@@ -888,17 +889,23 @@ impl EvalRuntime {
         None
     }
 
-    /// Boot `priv/boot/core.bl` + embedded `priv/std/ec/compat.ec` into this runtime.
+    /// Boot `priv/boot/core.bl` (falling back to the embedded copy when no repo
+    /// checkout is present) + embedded `priv/std/ec/compat.ec` into this runtime.
     pub fn boot_standard_env(&mut self, core_bl_path: &std::path::Path) -> Result<(), String> {
         let saved_ns = self.current_ns.clone();
         self.set_current_ns("core".to_string());
-        if core_bl_path.is_file() {
-            let src = crate::literate::load_source_bytes(core_bl_path)?;
+        let core_owned = if core_bl_path.is_file() {
+            Some(crate::literate::load_source_bytes(core_bl_path)?)
+        } else {
+            None
+        };
+        let core_bytes: &[u8] = core_owned.as_deref().unwrap_or(EMBEDDED_CORE_BL);
+        {
             let mut ra = ReaderArena::new();
-            let forms = Reader::read_all(&src, &mut ra).map_err(|e| e.msg)?;
+            let forms = Reader::read_all(core_bytes, &mut ra).map_err(|e| e.msg)?;
             let env = EnvFrame::default();
             for fid in &forms {
-                let v = Self::form_to_value(&src, &ra, *fid);
+                let v = Self::form_to_value(core_bytes, &ra, *fid);
                 let _ = self.eval_val(&v, &env);
             }
         }

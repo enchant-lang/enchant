@@ -18,6 +18,7 @@ mod query_jit_ec;
 mod slab_ec;
 mod aot_cmp;
 mod boot_rt;
+mod cli;
 mod daemon;
 mod dispatch;
 mod ecidx;
@@ -753,7 +754,6 @@ fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
     for cand in [
         "priv/boot/core.bl",
         "../priv/boot/core.bl",
-        "/home/othman/code/undefine/beam-lisp--execution-protocol/priv/boot/core.bl",
     ] {
         let pb = PathBuf::from(cand);
         if pb.is_file() {
@@ -941,6 +941,135 @@ fn cmd_run_source(
     Ok(())
 }
 
+fn default_or_arg<'a>(args: &'a [String], idx: usize, default: &'a str) -> &'a str {
+    args.get(idx).map(|s| s.as_str()).unwrap_or(default)
+}
+
+fn cmd_bench(cli_name: &str, args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        let _ = cli::print_command_help(cli_name, "bench");
+        return Ok(());
+    }
+    match args[0].as_str() {
+        "reader" => cmd_bench_reader(Path::new(default_or_arg(args, 1, "priv/boot/reader.bl"))),
+        "corpus" => cmd_bench_corpus(Path::new(default_or_arg(args, 1, "priv"))),
+        "kernels" => {
+            let k = args.get(1).ok_or_else(|| {
+                format!("usage: {} bench kernels <kernels.bl> <priv/boot/compiler.bl>", cli_name)
+            })?;
+            let c = args.get(2).ok_or_else(|| {
+                format!("usage: {} bench kernels <kernels.bl> <priv/boot/compiler.bl>", cli_name)
+            })?;
+            cmd_bench_kernels(Path::new(k), Path::new(c))
+        }
+        "memory" => cmd_bench_memory(Path::new(default_or_arg(args, 1, "priv/boot/reader.bl"))),
+        other => Err(format!(
+            "unknown bench subcommand '{}' (available: reader, corpus, kernels, memory)\n\nRun '{} bench --help' for details.",
+            other, cli_name
+        )),
+    }
+}
+
+fn cmd_dev(cli_name: &str, args: &[String], core_override: Option<&Path>) -> Result<(), String> {
+    if args.is_empty() {
+        let _ = cli::print_command_help(cli_name, "dev");
+        return Ok(());
+    }
+    match args[0].as_str() {
+        "boot-core" => {
+            let p = args
+                .get(1)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| discover_core_bl(core_override));
+            boot_rt::cmd_boot_core(&p)
+        }
+        "build-image" => {
+            let out = args
+                .get(1)
+                .ok_or_else(|| format!("usage: {} dev build-image <out.ecimg>", cli_name))?;
+            cmd_build_image(Path::new(out))
+        }
+        "horizons" => horizons::run_all_horizons(Path::new(default_or_arg(args, 1, "."))),
+        "track3a" => track3a::cmd_track3a(Path::new(".")),
+        "track3b" => aot_cmp::cmd_track3b(Path::new(".")),
+        "track4" => track4::cmd_track4(Path::new(".")),
+        "track6" => {
+            let no_gpu = args[1..].iter().any(|a| a == "--no-gpu");
+            dispatch::cmd_track6(Path::new("."), no_gpu)
+        }
+        other => Err(format!(
+            "unknown dev subcommand '{}' (available: boot-core, build-image, horizons, track3a, track3b, track4, track6)\n\nRun '{} dev --help' for details.",
+            other, cli_name
+        )),
+    }
+}
+
+fn cmd_image_group(cli_name: &str, args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        let _ = cli::print_command_help(cli_name, "image");
+        return Ok(());
+    }
+    match args[0].as_str() {
+        "build" => cmd_build_ecimg(&args[1..]),
+        "run" => cmd_run_ecimg(&args[1..]),
+        "exec" => cmd_exec_ecimg(&args[1..]),
+        _ => cmd_build_ecimg(args),
+    }
+}
+
+fn with_global_json(args: &[String], global_json: bool) -> Vec<String> {
+    if !global_json || cli::has_json_flag(args) {
+        return args.to_vec();
+    }
+    let mut out = Vec::with_capacity(args.len() + 1);
+    out.push("--json".to_string());
+    out.extend_from_slice(args);
+    out
+}
+
+fn parse_intel_flags(args: &[String], default_k: usize) -> (Option<PathBuf>, bool, bool, usize, Vec<String>) {
+    let (idx_p, filtered) = split_index_flag(args);
+    let mut pure_only = false;
+    let mut json_mode = false;
+    let mut top_k = default_k;
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < filtered.len() {
+        match filtered[i].as_str() {
+            "--pure" => {
+                pure_only = true;
+                i += 1;
+            }
+            "--json" => {
+                json_mode = true;
+                i += 1;
+            }
+            "-k" | "--top-k" if i + 1 < filtered.len() => {
+                top_k = filtered[i + 1].parse().unwrap_or(default_k);
+                i += 2;
+            }
+            _ => {
+                rest.push(filtered[i].clone());
+                i += 1;
+            }
+        }
+    }
+    (idx_p, pure_only, json_mode, top_k, rest)
+}
+
+fn emit_cli_error(msg: &str, json_mode: bool, exit_code: i32) -> ! {
+    if json_mode {
+        eprintln!(
+            "{{\"ok\":false,\"error\":\"{}\",\"exit_code\":{}}}",
+            cli::json_escape(msg),
+            exit_code
+        );
+    } else {
+        eprintln!("error: {}", msg);
+    }
+    std::process::exit(exit_code);
+}
+
 fn main() {
     os_ec::early_block_signals();
     host_ec::init_allocator_tuning();
@@ -950,8 +1079,14 @@ fn main() {
         signal(13, 0); // SIGPIPE -> SIG_DFL for clean piping to head/grep
     }
     let raw_args: Vec<String> = env::args().collect();
+    let cli_name = cli::detect_cli_name(raw_args.first().map(|s| s.as_str()).unwrap_or("ec"));
+
     let mut extra_paths: Vec<PathBuf> = Vec::new();
     let mut core_override: Option<PathBuf> = None;
+    let mut global_json = false;
+    let mut want_help = false;
+    let mut want_version = false;
+
     let mut args: Vec<String> = vec![raw_args[0].clone()];
     let mut idx = 1usize;
     let mut after_sep = false;
@@ -965,6 +1100,21 @@ fn main() {
         }
         if !after_sep && args.len() == 1 {
             if a == "--cold" || a == "--share-vm" {
+                idx += 1;
+                continue;
+            }
+            if a == "-h" || a == "--help" {
+                want_help = true;
+                idx += 1;
+                continue;
+            }
+            if a == "-V" || a == "--version" {
+                want_version = true;
+                idx += 1;
+                continue;
+            }
+            if a == "--json" {
+                global_json = true;
                 idx += 1;
                 continue;
             }
@@ -982,66 +1132,116 @@ fn main() {
         args.push(a.clone());
         idx += 1;
     }
-    if args.len() < 2 {
-        eprintln!("Usage:");
-        eprintln!("  enchant-native build-image <out.ecimg>");
-        eprintln!("  enchant-native run [--image <file.ecimg>] <file.ec|file.ec.org|expr>");
-        eprintln!("  enchant-native bench-reader <priv/boot/reader.bl>");
-        eprintln!("  enchant-native bench-corpus <priv/>");
-        eprintln!("  enchant-native bench-kernels <kernels.bl> <priv/boot/compiler.bl>");
-        eprintln!("  enchant-native bench-memory <priv/boot/reader.bl>");
-        eprintln!("  enchant-native check <paths...>");
-        eprintln!("  enchant-native lint <paths...>");
-        eprintln!("  enchant-native ask [--index <.ecidx>] [--pure] [-k N] <question | callers|impact|reachable|symbols|dead-code> [target] [paths...]");
-        eprintln!("  enchant-native similar <fn> <paths...>");
-        eprintln!("  enchant-native clones <paths...>");
-        eprintln!("  enchant-native index [--out <code.ecidx>] <paths...>");
-        eprintln!("  enchant-native radar [--threshold 0.72] [--index <code.ecidx>] [--json] <file> [paths...]");
-        eprintln!("  enchant-native drift [--json] (<old> <new> | --git <rev> <file>)");
-        eprintln!("  enchant-native boot-core <priv/boot/core.bl>");
-        eprintln!("  enchant-native track3a");
-        eprintln!("  enchant-native eval [--core <core.bl>] [--image <.ecimg>] <expr>");
-        eprintln!("  enchant-native track3b");
-        eprintln!("  enchant-native track4");
-        eprintln!("  enchant-native track6 [--no-gpu]");
-        std::process::exit(1);
+
+    if want_version {
+        let j = global_json || cli::has_json_flag(&args[1..]);
+        cli::print_version(&cli_name, j);
+        return;
     }
 
-    let res = match args[1].as_str() {
-        "build-image" => cmd_build_image(Path::new(&args[2])),
+    // Bare invocation (`ec`), `ec --help`, `ec -h`, `ec --help --json`, `ec --help <cmd>`
+    if args.len() < 2 || want_help {
+        let target = args.get(1).map(|s| s.as_str()).filter(|s| !s.starts_with('-'));
+        let j = global_json || cli::has_json_flag(&args[1..]);
+        let r = if j {
+            cli::print_help_json(&cli_name, target)
+        } else if let Some(cmd) = target {
+            cli::print_command_help(&cli_name, cmd)
+        } else {
+            cli::print_root_help(&cli_name);
+            Ok(())
+        };
+        if let Err(e) = r {
+            emit_cli_error(&e, j, 2);
+        }
+        return;
+    }
+
+    let cmd = args[1].as_str();
+    let raw_sub_args = &args[2..];
+
+    if cmd == "help" {
+        if raw_sub_args.iter().any(|a| a == "--man") {
+            print!("{}", cli::render_man_page(&cli_name));
+            return;
+        }
+        let j = global_json || cli::has_json_flag(raw_sub_args);
+        let target = raw_sub_args
+            .iter()
+            .find(|a| !a.starts_with('-'))
+            .map(|s| s.as_str());
+        let r = if j {
+            cli::print_help_json(&cli_name, target)
+        } else if let Some(t) = target {
+            cli::print_command_help(&cli_name, t)
+        } else {
+            cli::print_root_help(&cli_name);
+            Ok(())
+        };
+        if let Err(e) = r {
+            emit_cli_error(&e, j, 2);
+        }
+        return;
+    }
+
+    if cmd == "version" {
+        let j = global_json || cli::has_json_flag(raw_sub_args);
+        cli::print_version(&cli_name, j);
+        return;
+    }
+
+    // Per-command `--help` / `-h` (respecting `--` passthrough!)
+    if cli::has_help_flag(raw_sub_args) {
+        let j = global_json || cli::has_json_flag(raw_sub_args);
+        let r = if j {
+            cli::print_help_json(&cli_name, Some(cmd))
+        } else {
+            cli::print_command_help(&cli_name, cmd)
+        };
+        if let Err(e) = r {
+            emit_cli_error(&e, j, 2);
+        }
+        return;
+    }
+
+    let sub_args = with_global_json(raw_sub_args, global_json);
+    let any_json = global_json || cli::has_json_flag(raw_sub_args);
+    let mut is_usage_err = false;
+
+    let res = match cmd {
         "run" => {
             let mut script_paths = extra_paths.clone();
             let mut img_opt: Option<PathBuf> = None;
             let mut target: Option<String> = None;
             let mut script_args: Vec<String> = Vec::new();
-            let mut i = 2usize;
+            let mut i = 0usize;
             let mut passthrough = false;
-            while i < args.len() {
+            while i < raw_sub_args.len() {
                 if passthrough {
-                    script_args.push(args[i].clone());
+                    script_args.push(raw_sub_args[i].clone());
                     i += 1;
-                } else if args[i] == "--" {
+                } else if raw_sub_args[i] == "--" {
                     passthrough = true;
                     i += 1;
-                } else if args[i] == "--image" && i + 1 < args.len() {
-                    img_opt = Some(PathBuf::from(&args[i + 1]));
+                } else if raw_sub_args[i] == "--image" && i + 1 < raw_sub_args.len() {
+                    img_opt = Some(PathBuf::from(&raw_sub_args[i + 1]));
                     i += 2;
-                } else if (args[i] == "-p" || args[i] == "--path") && i + 1 < args.len() {
-                    script_paths.push(PathBuf::from(&args[i + 1]));
+                } else if (raw_sub_args[i] == "-p" || raw_sub_args[i] == "--path") && i + 1 < raw_sub_args.len() {
+                    script_paths.push(PathBuf::from(&raw_sub_args[i + 1]));
                     i += 2;
-                } else if args[i] == "--core" && i + 1 < args.len() {
-                    core_override = Some(PathBuf::from(&args[i + 1]));
+                } else if raw_sub_args[i] == "--core" && i + 1 < raw_sub_args.len() {
+                    core_override = Some(PathBuf::from(&raw_sub_args[i + 1]));
                     i += 2;
-                } else if args[i] == "--cold" || args[i] == "--no-dev" {
+                } else if raw_sub_args[i] == "--cold" || raw_sub_args[i] == "--no-dev" {
                     i += 1;
-                } else if args[i] == "--root" && i + 1 < args.len() {
-                    let _ = std::env::set_current_dir(&args[i + 1]);
+                } else if raw_sub_args[i] == "--root" && i + 1 < raw_sub_args.len() {
+                    let _ = std::env::set_current_dir(&raw_sub_args[i + 1]);
                     i += 2;
                 } else if target.is_none() {
-                    target = Some(args[i].clone());
+                    target = Some(raw_sub_args[i].clone());
                     i += 1;
                 } else {
-                    script_args.push(args[i].clone());
+                    script_args.push(raw_sub_args[i].clone());
                     i += 1;
                 }
             }
@@ -1061,105 +1261,70 @@ fn main() {
                         cmd_run(None, &tgt)
                     }
                 }
-                _ => Err("usage: ec [-p <dir>]... run <script.bl|script.ec> [-- args...]".into()),
-            }
-        }
-        "bench-reader" => cmd_bench_reader(Path::new(&args[2])),
-        "bench-corpus" => cmd_bench_corpus(Path::new(&args[2])),
-        "bench-kernels" => cmd_bench_kernels(Path::new(&args[2]), Path::new(&args[3])),
-        "bench-memory" => cmd_bench_memory(Path::new(&args[2])),
-        "horizons" => horizons::run_all_horizons(Path::new(args.get(2).map(|s| s.as_str()).unwrap_or(".."))),
-        "check" => tools::cmd_check(&args[2..]),
-        "lint" => tools::cmd_lint(&args[2..]),
-        "verify" => analysis::verify::cmd_verify(&args[2..]),
-        "lsp" => lsp::cmd_lsp(&args[2..]),
-        "index" => ecidx::cmd_index(&args[2..], Path::new(".")),
-        "radar" => ecidx::cmd_radar(&args[2..], Path::new(".")),
-        "drift" => ecidx::cmd_drift(&args[2..], Path::new(".")),
-        "gate" => {
-            let core_p = discover_core_bl(core_override.as_deref());
-            workbench::cmd_gate(&args[2..], Path::new("."), &core_p)
-        }
-        "probe" => {
-            let core_p = discover_core_bl(core_override.as_deref());
-            workbench::cmd_probe(&args[2..], &core_p)
-        }
-        "watch" => {
-            let core_p = discover_core_bl(core_override.as_deref());
-            workbench::cmd_watch(&args[2..], Path::new("."), &core_p)
-        }
-        "test" => {
-            let core_p = discover_core_bl(core_override.as_deref());
-            workbench::cmd_test(&args[2..], &core_p)
-        }
-        "ask" => {
-            let (idx_p, filtered) = split_index_flag(&args[2..]);
-            let mut pure_only = false;
-            let mut top_k = 8usize;
-            let mut rest_all = Vec::new();
-            let mut i = 0;
-            while i < filtered.len() {
-                if filtered[i] == "--pure" { pure_only = true; i += 1; }
-                else if filtered[i] == "-k" && i + 1 < filtered.len() { top_k = filtered[i+1].parse().unwrap_or(8); i += 2; }
-                else { rest_all.push(filtered[i].clone()); i += 1; }
-            }
-            if rest_all.is_empty() {
-                Err("usage: enchant-native ask [--index <.ecidx>] [--pure] [-k N] <question | callers|impact|reachable|symbols|dead-code> [target] [paths...]".into())
-            } else {
-                let q = rest_all[0].as_str();
-                if matches!(q, "callers" | "impact" | "reachable" | "symbols" | "dead-code") {
-                    let needs_target = matches!(q, "callers" | "impact" | "reachable");
-                    if needs_target && rest_all.len() < 2 {
-                        Err("usage: enchant-native ask <callers|impact|reachable> <target> [paths...]".into())
-                    } else {
-                        let (tgt, rest) = if needs_target {
-                            (Some(rest_all[1].as_str()), &rest_all[2..])
-                        } else {
-                            (None, &rest_all[1..])
-                        };
-                        tools::cmd_ask(q, tgt, rest, Path::new("."), idx_p.as_deref())
-                    }
-                } else {
-                    // Unified natural-language ANF-TriHybrid query under `ask`!
-                    tools::cmd_search(q, &rest_all[1..], Path::new("."), pure_only, top_k, idx_p.as_deref())
+                _ => {
+                    is_usage_err = true;
+                    Err(format!("usage: {} run [OPTIONS] <file|expr> [-- args...]", cli_name))
                 }
             }
         }
-        "daemon" => daemon::cmd_daemon(&args[2..], Path::new(".")),
-        "mcp" => daemon::cmd_mcp(&args[2..], Path::new(".")),
-        "realm" => {
+        "eval" => {
+            let mut explicit_core: Option<PathBuf> = core_override.clone();
+            let mut img_p: Option<PathBuf> = None;
+            let mut expr_parts = Vec::new();
+            let mut i = 0;
+            while i < raw_sub_args.len() {
+                if raw_sub_args[i] == "--core" && i + 1 < raw_sub_args.len() {
+                    explicit_core = Some(PathBuf::from(&raw_sub_args[i + 1]));
+                    i += 2;
+                } else if raw_sub_args[i] == "--image" && i + 1 < raw_sub_args.len() {
+                    img_p = Some(PathBuf::from(&raw_sub_args[i + 1]));
+                    i += 2;
+                } else {
+                    expr_parts.push(raw_sub_args[i].clone());
+                    i += 1;
+                }
+            }
+            if expr_parts.is_empty() {
+                is_usage_err = true;
+                Err(format!("usage: {} eval [--core <core.bl>] [--image <.ecimg>] <expr>", cli_name))
+            } else {
+                let resolved_core = discover_core_bl(explicit_core.as_deref());
+                track4::cmd_eval(&expr_parts.join(" "), &resolved_core, img_p.as_deref())
+            }
+        }
+        "test" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            web_ec::cmd_realm(&args[2..], &core_p)
+            workbench::cmd_test(&sub_args, &core_p)
         }
         "serve" => {
             let mut script_paths = extra_paths.clone();
             let mut target: Option<String> = None;
             let mut script_args: Vec<String> = Vec::new();
-            let mut i = 2usize;
+            let mut i = 0usize;
             let mut passthrough = false;
-            while i < args.len() {
+            while i < raw_sub_args.len() {
                 if passthrough {
-                    script_args.push(args[i].clone());
+                    script_args.push(raw_sub_args[i].clone());
                     i += 1;
-                } else if args[i] == "--" {
+                } else if raw_sub_args[i] == "--" {
                     passthrough = true;
                     i += 1;
-                } else if (args[i] == "-p" || args[i] == "--path") && i + 1 < args.len() {
-                    script_paths.push(PathBuf::from(&args[i + 1]));
+                } else if (raw_sub_args[i] == "-p" || raw_sub_args[i] == "--path") && i + 1 < raw_sub_args.len() {
+                    script_paths.push(PathBuf::from(&raw_sub_args[i + 1]));
                     i += 2;
-                } else if args[i] == "--port" && i + 1 < args.len() {
-                    std::env::set_var("PORT", &args[i + 1]);
+                } else if raw_sub_args[i] == "--port" && i + 1 < raw_sub_args.len() {
+                    std::env::set_var("PORT", &raw_sub_args[i + 1]);
                     i += 2;
-                } else if args[i] == "--core" && i + 1 < args.len() {
-                    core_override = Some(PathBuf::from(&args[i + 1]));
+                } else if raw_sub_args[i] == "--core" && i + 1 < raw_sub_args.len() {
+                    core_override = Some(PathBuf::from(&raw_sub_args[i + 1]));
                     i += 2;
-                } else if args[i] == "--cold" {
+                } else if raw_sub_args[i] == "--cold" {
                     i += 1;
                 } else if target.is_none() {
-                    target = Some(args[i].clone());
+                    target = Some(raw_sub_args[i].clone());
                     i += 1;
                 } else {
-                    script_args.push(args[i].clone());
+                    script_args.push(raw_sub_args[i].clone());
                     i += 1;
                 }
             }
@@ -1167,75 +1332,186 @@ fn main() {
                 cmd_run_source(Path::new(&tgt), &script_paths, core_override.as_deref(), script_args)
                     .map(|()| web_ec::wait_while_servers_active())
             } else {
-                Err("usage: ec serve [--port N] [-p <dir>]... <app.bl|app.ec> [-- args...]".into())
+                is_usage_err = true;
+                Err(format!("usage: {} serve [--port N] [-p <dir>]... <app.ec|app.bl> [-- args...]", cli_name))
             }
         }
-        "track3a" => track3a::cmd_track3a(Path::new(".")),
-        "track3b" => aot_cmp::cmd_track3b(Path::new(".")),
-        "track4" => track4::cmd_track4(Path::new(".")),
-        "track6" => {
-            let no_gpu = args[2..].iter().any(|a| a == "--no-gpu");
-            dispatch::cmd_track6(Path::new("."), no_gpu)
+        "watch" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            workbench::cmd_watch(raw_sub_args, Path::new("."), &core_p)
         }
-        "eval" => {
-            let mut core_p = PathBuf::from("priv/boot/core.bl");
-            let mut img_p: Option<PathBuf> = None;
-            let mut expr_parts = Vec::new();
-            let mut i = 2;
-            while i < args.len() {
-                if args[i] == "--core" && i + 1 < args.len() {
-                    core_p = PathBuf::from(&args[i + 1]);
-                    i += 2;
-                } else if args[i] == "--image" && i + 1 < args.len() {
-                    img_p = Some(PathBuf::from(&args[i + 1]));
-                    i += 2;
-                } else {
-                    expr_parts.push(args[i].clone());
-                    i += 1;
-                }
-            }
-            if expr_parts.is_empty() {
-                Err("usage: enchant-native eval [--core <core.bl>] [--image <.ecimg>] <expr>".into())
+        "probe" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            workbench::cmd_probe(&sub_args, &core_p)
+        }
+        "check" => {
+            if sub_args.iter().all(|a| a.starts_with('-')) {
+                is_usage_err = true;
+                Err(format!("usage: {} check [--json] <paths...>", cli_name))
             } else {
-                {
-                    let resolved_core = if core_p.is_file() { core_p } else { discover_core_bl(core_override.as_deref()) };
-                    track4::cmd_eval(&expr_parts.join(" "), &resolved_core, img_p.as_deref())
+                tools::cmd_check(&sub_args)
+            }
+        }
+        "lint" => {
+            if sub_args.iter().all(|a| a.starts_with('-')) {
+                is_usage_err = true;
+                Err(format!("usage: {} lint [--json] <paths...>", cli_name))
+            } else {
+                tools::cmd_lint(&sub_args)
+            }
+        }
+        "verify" => analysis::verify::cmd_verify(&sub_args),
+        "gate" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            workbench::cmd_gate(&sub_args, Path::new("."), &core_p)
+        }
+        "ask" => {
+            let (idx_p, pure_only, json_mode, top_k, rest_all) = parse_intel_flags(&sub_args, 8);
+            if rest_all.is_empty() {
+                is_usage_err = true;
+                Err(format!(
+                    "usage: {} ask [--index <.ecidx>] [--pure] [-k N] [--json] <question | callers|impact|reachable|symbols|dead-code> [target] [paths...]",
+                    cli_name
+                ))
+            } else {
+                let q = rest_all[0].as_str();
+                if matches!(q, "callers" | "impact" | "reachable" | "symbols" | "dead-code") {
+                    let needs_target = matches!(q, "callers" | "impact" | "reachable");
+                    if needs_target && rest_all.len() < 2 {
+                        is_usage_err = true;
+                        Err(format!("usage: {} ask {} <target> [paths...]", cli_name, q))
+                    } else {
+                        let (tgt, rest) = if needs_target {
+                            (Some(rest_all[1].as_str()), &rest_all[2..])
+                        } else {
+                            (None, &rest_all[1..])
+                        };
+                        tools::cmd_ask(q, tgt, rest, Path::new("."), idx_p.as_deref(), json_mode)
+                    }
+                } else {
+                    tools::cmd_search(q, &rest_all[1..], Path::new("."), pure_only, top_k, idx_p.as_deref(), json_mode)
                 }
             }
         }
         "search" => {
-            let (idx_p, filtered) = split_index_flag(&args[2..]);
-            let mut pure_only = false;
-            let mut top_k = 8usize;
-            let mut rest = Vec::new();
-            let mut i = 0;
-            while i < filtered.len() {
-                if filtered[i] == "--pure" { pure_only = true; i += 1; }
-                else if filtered[i] == "-k" && i + 1 < filtered.len() { top_k = filtered[i+1].parse().unwrap_or(8); i += 2; }
-                else { rest.push(filtered[i].clone()); i += 1; }
+            let (idx_p, pure_only, json_mode, top_k, rest) = parse_intel_flags(&sub_args, 8);
+            if rest.is_empty() {
+                is_usage_err = true;
+                Err(format!("usage: {} search [--index <.ecidx>] [--pure] [-k N] [--json] <query> [paths...]", cli_name))
+            } else {
+                tools::cmd_search(&rest[0], &rest[1..], Path::new("."), pure_only, top_k, idx_p.as_deref(), json_mode)
             }
-            if rest.is_empty() { Err("usage: enchant-native search [--index <.ecidx>] [--pure] [-k N] <query> [paths...]".into()) }
-            else { tools::cmd_search(&rest[0], &rest[1..], Path::new("."), pure_only, top_k, idx_p.as_deref()) }
         }
         "similar" => {
-            let (idx_p, rest) = split_index_flag(&args[2..]);
-            if rest.is_empty() { Err("usage: enchant-native similar [--index <.ecidx>] <fn> [paths...]".into()) }
-            else { tools::cmd_similar(&rest[0], &rest[1..], Path::new("."), 8, idx_p.as_deref()) }
+            let (idx_p, _, json_mode, top_k, rest) = parse_intel_flags(&sub_args, 8);
+            if rest.is_empty() {
+                is_usage_err = true;
+                Err(format!("usage: {} similar [--index <.ecidx>] [-k N] [--json] <fn> [paths...]", cli_name))
+            } else {
+                tools::cmd_similar(&rest[0], &rest[1..], Path::new("."), top_k, idx_p.as_deref(), json_mode)
+            }
         }
         "clones" => {
-            let (idx_p, rest) = split_index_flag(&args[2..]);
-            tools::cmd_clones(&rest, Path::new("."), 12, idx_p.as_deref())
+            let (idx_p, _, json_mode, top_k, rest) = parse_intel_flags(&sub_args, 12);
+            tools::cmd_clones(&rest, Path::new("."), top_k, idx_p.as_deref(), json_mode)
         }
-        "boot-core" => boot_rt::cmd_boot_core(Path::new(args.get(2).map(|s| s.as_str()).unwrap_or("../priv/boot/core.bl"))),
-        "image" => cmd_build_ecimg(&args[2..]),
-        "run-image" => cmd_run_ecimg(&args[2..]),
-        "exec-image" => cmd_exec_ecimg(&args[2..]),
-        other => Err(format!("unknown command: {}", other)),
+        "index" => ecidx::cmd_index(&sub_args, Path::new(".")),
+        "radar" => ecidx::cmd_radar(&sub_args, Path::new(".")),
+        "drift" => ecidx::cmd_drift(&sub_args, Path::new(".")),
+        "image" => cmd_image_group(&cli_name, raw_sub_args),
+        "run-image" => cmd_run_ecimg(raw_sub_args),
+        "exec-image" => cmd_exec_ecimg(raw_sub_args),
+        "lsp" => lsp::cmd_lsp(raw_sub_args),
+        "mcp" => daemon::cmd_mcp(raw_sub_args, Path::new(".")),
+        "daemon" => daemon::cmd_daemon(raw_sub_args, Path::new(".")),
+        "realm" => {
+            let core_p = discover_core_bl(core_override.as_deref());
+            web_ec::cmd_realm(raw_sub_args, &core_p)
+        }
+        "man" => {
+            let mut out_file: Option<PathBuf> = None;
+            let mut force_roff = false;
+            let mut i = 0;
+            while i < raw_sub_args.len() {
+                if (raw_sub_args[i] == "-o" || raw_sub_args[i] == "--out") && i + 1 < raw_sub_args.len() {
+                    out_file = Some(PathBuf::from(&raw_sub_args[i + 1]));
+                    i += 2;
+                } else if raw_sub_args[i] == "--roff" || raw_sub_args[i] == "--raw" {
+                    force_roff = true;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+            let page = cli::render_man_page(&cli_name);
+            if let Some(p) = out_file {
+                if let Some(parent) = p.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                }
+                fs::write(&p, page)
+                    .map(|()| eprintln!("Wrote manual page to {}", p.display()))
+                    .map_err(|e| format!("write {}: {}", p.display(), e))
+            } else if !force_roff && cli::stdout_is_tty() {
+                use std::io::Write;
+                use std::process::{Command, Stdio};
+                match Command::new("man").args(["-l", "-"]).stdin(Stdio::piped()).spawn() {
+                    Ok(mut child) => {
+                        if let Some(mut stdin) = child.stdin.take() {
+                            let _ = stdin.write_all(page.as_bytes());
+                        }
+                        let _ = child.wait();
+                        Ok(())
+                    }
+                    Err(_) => {
+                        print!("{}", page);
+                        Ok(())
+                    }
+                }
+            } else {
+                print!("{}", page);
+                Ok(())
+            }
+        }
+        "bench" => cmd_bench(&cli_name, raw_sub_args),
+        "dev" => cmd_dev(&cli_name, raw_sub_args, core_override.as_deref()),
+        // Backwards-compatible legacy top-level aliases
+        "bench-reader" => cmd_bench_reader(Path::new(default_or_arg(raw_sub_args, 0, "priv/boot/reader.bl"))),
+        "bench-corpus" => cmd_bench_corpus(Path::new(default_or_arg(raw_sub_args, 0, "priv"))),
+        "bench-kernels" => {
+            let mut bargs = vec!["kernels".to_string()];
+            bargs.extend_from_slice(raw_sub_args);
+            cmd_bench(&cli_name, &bargs)
+        }
+        "bench-memory" => cmd_bench_memory(Path::new(default_or_arg(raw_sub_args, 0, "priv/boot/reader.bl"))),
+        "build-image" => {
+            let mut dargs = vec!["build-image".to_string()];
+            dargs.extend_from_slice(raw_sub_args);
+            cmd_dev(&cli_name, &dargs, core_override.as_deref())
+        }
+        "boot-core" => {
+            let mut dargs = vec!["boot-core".to_string()];
+            dargs.extend_from_slice(raw_sub_args);
+            cmd_dev(&cli_name, &dargs, core_override.as_deref())
+        }
+        "horizons" => horizons::run_all_horizons(Path::new(default_or_arg(raw_sub_args, 0, ".."))),
+        "track3a" => track3a::cmd_track3a(Path::new(".")),
+        "track3b" => aot_cmp::cmd_track3b(Path::new(".")),
+        "track4" => track4::cmd_track4(Path::new(".")),
+        "track6" => {
+            let no_gpu = raw_sub_args.iter().any(|a| a == "--no-gpu");
+            dispatch::cmd_track6(Path::new("."), no_gpu)
+        }
+        other => {
+            is_usage_err = true;
+            Err(cli::format_unknown_command(&cli_name, other))
+        }
     };
 
     if let Err(e) = res {
-        eprintln!("error: {}", e);
-        std::process::exit(1);
+        let code = if is_usage_err || e.starts_with("usage:") { 2 } else { 1 };
+        emit_cli_error(&e, any_json, code);
     }
 }
 

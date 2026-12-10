@@ -454,36 +454,57 @@ pub fn build_or_load_for_tool(
 
 pub fn cmd_index(args: &[String], repo_root: &Path) -> Result<(), String> {
     let mut out_path = PathBuf::from(DEFAULT_ECIDX_PATH);
+    let mut json_mode = false;
     let mut paths = Vec::new();
     let mut i = 0;
     while i < args.len() {
         if (args[i] == "--out" || args[i] == "-o") && i + 1 < args.len() {
             out_path = PathBuf::from(&args[i + 1]);
             i += 2;
+        } else if args[i] == "--json" {
+            json_mode = true;
+            i += 1;
         } else {
             paths.push(args[i].clone());
             i += 1;
         }
     }
     if paths.is_empty() && !out_path.is_file() {
-        return Err("usage: enchant-native index [--out <path.ecidx>] <paths...>".into());
+        return Err("usage: ec index [--out <path.ecidx>] [--json] <paths...>".into());
     }
     let (idx, st) = load_or_update(&out_path, &paths, repo_root, true)?;
     let mem = MemStats::read_self();
-    println!(
-        "[enchant-native index] {} | {} fns in {} files ({} cached, {} reindexed) | load={:.1} ms reindex={:.1} ms save={:.1} ms total={:.1} ms | size={:.2} MB | VmHWM={:.2} MB",
-        out_path.display(),
-        st.total_fns,
-        st.total_files,
-        st.cached_files,
-        st.reindexed_files,
-        st.load_ms,
-        st.reindex_ms,
-        st.save_ms,
-        idx.index_ms,
-        st.index_bytes as f64 / (1024.0 * 1024.0),
-        mem.hwm_mb()
-    );
+    if json_mode {
+        println!(
+            "{{\"ok\":true,\"path\":\"{}\",\"fns\":{},\"files\":{},\"cached_files\":{},\"reindexed_files\":{},\"load_ms\":{:.2},\"reindex_ms\":{:.2},\"save_ms\":{:.2},\"total_ms\":{:.2},\"size_bytes\":{},\"vm_hwm_mb\":{:.2}}}",
+            json_esc(&out_path.display().to_string()),
+            st.total_fns,
+            st.total_files,
+            st.cached_files,
+            st.reindexed_files,
+            st.load_ms,
+            st.reindex_ms,
+            st.save_ms,
+            idx.index_ms,
+            st.index_bytes,
+            mem.hwm_mb()
+        );
+    } else {
+        println!(
+            "[ec index] {} | {} fns in {} files ({} cached, {} reindexed) | load={:.1} ms reindex={:.1} ms save={:.1} ms total={:.1} ms | size={:.2} MB | VmHWM={:.2} MB",
+            out_path.display(),
+            st.total_fns,
+            st.total_files,
+            st.cached_files,
+            st.reindexed_files,
+            st.load_ms,
+            st.reindex_ms,
+            st.save_ms,
+            idx.index_ms,
+            st.index_bytes as f64 / (1024.0 * 1024.0),
+            mem.hwm_mb()
+        );
+    }
     Ok(())
 }
 
