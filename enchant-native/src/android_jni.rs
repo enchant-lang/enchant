@@ -719,6 +719,7 @@ pub extern "C" fn Java_io_beamlisp_android_EnchantHost_nativeGlAttach(
     {
         let win = unsafe { android_native_window_from_surface(env, surface) };
         if win.is_null() { return 0; }
+        crate::gl_ec::set_text_rasterizer(android_rasterize_text);
         if crate::gl_ec::attach_native_window(win as usize, width, height, density) { 1 } else { 0 }
     }
     #[cfg(not(target_os = "android"))]
@@ -778,6 +779,7 @@ pub extern "C" fn Java_io_beamlisp_android_EnchantHost_nativeGlTouch(
     x_dp: JFloat,
     y_dp: JFloat,
 ) {
+    crate::gl_ec::on_touch(action, x_dp, y_dp);
     let act_kw = match action {
         0 => "down",
         1 => "move",
@@ -792,4 +794,48 @@ pub extern "C" fn Java_io_beamlisp_android_EnchantHost_nativeGlTouch(
         Value::float(y_dp as f64),
     ]);
     send_to_registered("android_ui", msg);
+}
+
+fn android_rasterize_text(text: &str, size_px: i32, weight: i32, argb: i32) -> Option<(i32, i32, Vec<u8>)> {
+    let cls = G_UI_CLS.load(Ordering::Acquire);
+    if cls.is_null() { return None; }
+    unsafe {
+        let (env, attached) = attach_thread()?;
+        let mid = jni_get_static_method(env, cls, "rasterizeTextRun", "([BIII)[B");
+        if mid.is_null() {
+            if jni_exception_check(env) { jni_clear_exception(env); }
+            detach_thread(attached);
+            return None;
+        }
+        let jbytes = bytes_to_jbytearray(env, text.as_bytes());
+        if jbytes.is_null() { detach_thread(attached); return None; }
+        let call_obj: unsafe extern "C" fn(JNIEnv, JClass, JMethodID, *const JValue) -> JObject =
+            std::mem::transmute(env_slot(env, SLOT_CALL_STATIC_OBJECT_METHOD_A));
+        let args = [
+            JValue { l: jbytes },
+            JValue { i: size_px },
+            JValue { i: weight },
+            JValue { i: argb },
+        ];
+        let jres = call_obj(env, cls, mid, args.as_ptr());
+        let out = if jni_exception_check(env) {
+            jni_clear_exception(env);
+            None
+        } else if jres.is_null() {
+            None
+        } else {
+            let raw = jbytearray_to_bytes(env, jres);
+            jni_delete_local_ref(env, jres);
+            if raw.len() >= 8 {
+                let w = i32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                let h = i32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]);
+                if w > 0 && h > 0 && raw.len() >= 8 + (w * h * 4) as usize {
+                    Some((w, h, raw[8..8 + (w * h * 4) as usize].to_vec()))
+                } else { None }
+            } else { None }
+        };
+        jni_delete_local_ref(env, jbytes);
+        detach_thread(attached);
+        out
+    }
 }

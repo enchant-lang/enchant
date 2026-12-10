@@ -200,7 +200,7 @@
               step (* sz lh)]
           (emit-bg-and-hits! ops-atom hits-atom p x y w h)
           (doseq [[i ln] (map-indexed vector lines)]
-            (swap! ops-atom conj {:op :text :x ix :y (+ iy (* i step)) :size sz :color col :text ln})))
+            (swap! ops-atom conj {:op :text :x ix :y (+ iy (* i step)) :size sz :weight (or (get p :font_weight) :normal) :color col :text ln})))
 
         (= t "text_field")
         (let [val-s (str (or (get p :value) ""))
