@@ -38,6 +38,15 @@ use crate::cli::json_escape as json_esc;
 
 fn boot_runtime_for_file(file: &Path, core_path: &Path, silent: bool) -> Result<EvalRuntime, String> {
     let mut rt = EvalRuntime::new(silent);
+    // Prioritize local workspace `priv/` over global `ENCHANT_CORE_BL` (e.g. Nix store)
+    let local_priv = Path::new("priv");
+    if local_priv.is_dir() {
+        rt.add_load_path(local_priv.join("compat"));
+        rt.add_load_path(local_priv.join("build"));
+        rt.add_load_path(local_priv.join("lib"));
+        rt.add_load_path(local_priv.join("std"));
+        rt.add_load_path(local_priv.join("boot"));
+    }
     if let Some(priv_dir) = core_path.parent().and_then(|p| p.parent()) {
         rt.add_load_path(priv_dir.join("compat"));
         rt.add_load_path(priv_dir.join("build"));
