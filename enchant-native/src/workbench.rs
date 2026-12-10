@@ -719,7 +719,13 @@ fn run_test_file_isolated(
     rt.fuel_limit = fuel;
     let env = EnvFrame::default();
     for fid in &forms {
-        let v = EvalRuntime::form_to_value(&src, &ra, *fid);
+        let v = match rt.form_to_value_rt(&src, &ra, *fid, None) {
+            Ok(v) => v,
+            Err(e) => {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                return (Err(e), ms, rt.output_log);
+            }
+        };
         if let Err(e) = rt.eval_val(&v, &env) {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             return (Err(e), ms, rt.output_log);

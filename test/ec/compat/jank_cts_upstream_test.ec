@@ -57,7 +57,7 @@
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/assoc.cljc"
     :ns "clojure.core-test.assoc"
-    :xfail #{"test-assoc"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/assoc_in.cljc"
     :ns "clojure.core-test.assoc-in"
     :xfail #{"test-assoc-in"}}
@@ -123,7 +123,7 @@
     :xfail #{"test-reverse"}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/second.cljc"
     :ns "clojure.core-test.second"
-    :xfail #{"test-second"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/set.cljc"
     :ns "clojure.core-test.set"
     :xfail #{"test-set"}}
@@ -145,7 +145,7 @@
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 16)
+  (assert (>= (:passed summary) 18)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok

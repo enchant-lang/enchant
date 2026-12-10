@@ -930,7 +930,7 @@ fn cmd_run_source(
         .map_err(|e| format!("{}: {}", script.display(), e.msg))?;
     let env = macro_eval::EnvFrame::default();
     for fid in &forms {
-        let v = macro_eval::EvalRuntime::form_to_value(&src, &ra, *fid);
+        let v = rt.form_to_value_rt(&src, &ra, *fid, None)?;
         let _ = rt.eval_val(&v, &env)?;
     }
     Ok(())

@@ -13,16 +13,16 @@
   [
    {:path "test/fixtures/clojure-compat/clojure/clojure_set.clj"
     :ns "clojure.test-clojure.clojure-set"
-    :xfail #{"test-rename" "test-join" "test-map-invert"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/clojure_walk.clj"
     :ns "clojure.test-clojure.clojure-walk"
-    :xfail #{"t-transform-keys" "walk" "retain-meta"}}
+    :xfail #{"t-transform-keys" "walk"}}
    {:path "test/fixtures/clojure-compat/clojure/control.clj"
     :ns "clojure.test-clojure.control"
     :xfail #{"test-do" "test-cond" "test-condp" "test-while" "test-case"}}
    {:path "test/fixtures/clojure-compat/clojure/data_structures.clj"
     :ns "clojure.test-clojure.data-structures"
-    :xfail #{"test-equality" "test-count" "test-conj" "test-peek" "test-pop" "test-find" "test-contains?" "test-keys" "test-vals" "test-sorted-map-keys" "test-get" "test-req!" "test-map-entry?" "test-hash-set" "test-sorted-set" "test-sorted-set-by" "test-set" "test-disj" "test-queues" "test-duplicates" "test-assoc-some" "test-merge-deep" "test-merge-deep-with" "test-merge" "ordered-collection-equality-test" "set-equality-test" "map-equality-test" "ireduce-reduced" "test-seq-iter-match" "record-hashing" "singleton-map-in-destructure-context" "trailing-map-destructuring" "keys-bang" "syms-bang" "strs-bang" "missing-directive" "select-directive" "select-or" "all-directive" "excess" "req!-directive" "selector-test"}}
+    :xfail #{"test-equality" "test-count" "test-conj" "test-contains?" "test-req!" "test-map-entry?" "test-hash-set" "test-set" "test-queues" "test-duplicates" "test-assoc-some" "test-merge-deep" "test-merge-deep-with" "test-merge" "ordered-collection-equality-test" "set-equality-test" "map-equality-test" "ireduce-reduced" "test-seq-iter-match" "record-hashing" "singleton-map-in-destructure-context" "trailing-map-destructuring" "keys-bang" "syms-bang" "strs-bang" "missing-directive" "select-directive" "select-or" "all-directive" "excess" "req!-directive" "selector-test"}}
    {:path "test/fixtures/clojure-compat/clojure/evaluation.clj"
     :ns "clojure.test-clojure.evaluation"
     :xfail #{"Eval" "Literals" "SymbolResolution" "Metadata" "Collections"}}
@@ -34,7 +34,7 @@
     :xfail #{"cycles-are-forbidden" "derivation-world-bridges-to-java-inheritance" "global-hierarchy-test" "basic-multimethod-test" "isA-multimethod-test" "preferences-multimethod-test" "indirect-preferences-mulitmethod-test" "remove-all-methods-test" "methods-test" "get-method-test"}}
    {:path "test/fixtures/clojure-compat/clojure/other_functions.clj"
     :ns "clojure.test-clojure.other-functions"
-    :xfail #{"test-fnil" "test-complement" "test-juxt" "test-every-pred" "test-some-fn" "test-max-min-key" "test-regex-matcher" "test-update-vals" "test-update-keys"}}
+    :xfail #{"test-fnil" "test-juxt" "test-every-pred" "test-some-fn" "test-max-min-key" "test-regex-matcher" "test-update-vals" "test-update-keys"}}
    {:path "test/fixtures/clojure-compat/clojure/special.clj"
     :ns "clojure.test-clojure.special"
     :xfail #{"multiple-keys-in-destructuring" "empty-list-with-:as-destructuring" "keywords-in-destructuring" "namespaced-keywords-in-destructuring" "namespaced-keys-in-destructuring" "namespaced-syms-in-destructuring" "namespaced-keys-syntax" "namespaced-syms-syntax" "binding-types-not-allowed" "keywords-not-allowed-in-let-bindings" "namespaced-syms-only-allowed-in-map-destructuring" "or-doesnt-create-bindings" "amp-not-allowed-as-let-or-loop*-binding-name" "resolve-keyword-ns-alias-in-destructuring" "quote-with-multiple-args"}}
@@ -43,10 +43,10 @@
     :xfail #{"t-subs" "t-split" "t-reverse" "t-replace" "t-replace-first" "t-join" "nil-handling" "char-sequence-handling" "t-escape" "t-index-of" "t-last-index-of" "t-starts-with?" "t-ends-with?" "t-includes?"}}
    {:path "test/fixtures/clojure-compat/clojure/transients.clj"
     :ns "clojure.test-clojure.transients"
-    :xfail #{"popping-off" "dissocing" "test-disj!" "empty-transient" "persistent-assoc-on-collision" "transient-mod-after-persistent" "transient-mod-ok-across-threads" "transient-lookups" "metadata-propagation-across-growing-transient-map"}}
+    :xfail #{"dissocing" "empty-transient" "persistent-assoc-on-collision" "transient-mod-after-persistent" "transient-mod-ok-across-threads"}}
    {:path "test/fixtures/clojure-compat/clojure/vectors.clj"
     :ns "clojure.test-clojure.vectors"
-    :xfail #{"test-reversed-vec" "test-vecseq" "test-primitive-subvector-reduce" "test-large-primitive-vector-reduce" "test-vec-compare" "test-vec-associative" "test-vec-creation" "empty-vector-equality" "test-subvec" "test-vec" "test-reduce-kv-prim-vectors" "test-vector-eqv-to-non-counted-types" "test-empty-vector-spliterator" "test-spliterator-trySplit" "test-vector-parallel-stream"}}
+    :xfail #{"test-reversed-vec" "test-vecseq" "test-primitive-subvector-reduce" "test-large-primitive-vector-reduce" "test-vec-compare" "test-vec-associative" "test-vec-creation" "empty-vector-equality" "test-vec" "test-reduce-kv-prim-vectors" "test-vector-eqv-to-non-counted-types" "test-empty-vector-spliterator" "test-spliterator-trySplit" "test-vector-parallel-stream"}}
    {:path "test/fixtures/clojure-compat/clojure/atoms.clj"
     :ns "clojure.test-clojure.atoms"
     :xfail #{"swap-vals-returns-old-value" "deref-swap-arities" "deref-reset-returns-old-value" "reset-on-deref-reset-equality" "atoms-are-suppliers"}}
@@ -89,7 +89,7 @@
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 117)
+  (assert (>= (:passed summary) 137)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok
