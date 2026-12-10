@@ -180,9 +180,11 @@ impl EnvFrame {
 #[derive(Clone, Copy)]
 enum FastOp {
     NilP, SomeP, Not, Eq, NotEq,
-    Add, Sub, Mul, Lt, Gt, Le, Ge, Inc, Dec,
+    Add, Sub, Mul, Quot, Rem, Lt, Gt, Le, Ge, Inc, Dec,
+    BitAnd, BitOr, BitXor, BitShiftLeft, BitShiftRight, Compare,
     Get, Assoc, Conj, Count, First, Second, Rest, Nth,
     Str, StringP, VectorP, MapP, KeywordP, EmptyP,
+    StrLen, StrStartsWith, StrEndsWith,
     HtmlRender, HtmlEscape, HtmlRealize,
 }
 
@@ -193,13 +195,20 @@ fn fast_op_table() -> &'static HashMap<AtomId, FastOp> {
             ("nil?", FastOp::NilP), ("some?", FastOp::SomeP), ("not", FastOp::Not),
             ("=", FastOp::Eq), ("not=", FastOp::NotEq),
             ("+", FastOp::Add), ("-", FastOp::Sub), ("*", FastOp::Mul),
+            ("quot", FastOp::Quot), ("rem", FastOp::Rem),
             ("<", FastOp::Lt), (">", FastOp::Gt), ("<=", FastOp::Le), (">=", FastOp::Ge),
             ("inc", FastOp::Inc), ("dec", FastOp::Dec),
+            ("bit-and", FastOp::BitAnd), ("bit-or", FastOp::BitOr), ("bit-xor", FastOp::BitXor),
+            ("bit-shift-left", FastOp::BitShiftLeft), ("bit-shift-right", FastOp::BitShiftRight),
+            ("compare", FastOp::Compare),
             ("get", FastOp::Get), ("assoc", FastOp::Assoc), ("conj", FastOp::Conj),
             ("count", FastOp::Count), ("first", FastOp::First), ("second", FastOp::Second),
             ("rest", FastOp::Rest), ("nth", FastOp::Nth),
             ("str", FastOp::Str), ("string?", FastOp::StringP), ("vector?", FastOp::VectorP),
             ("map?", FastOp::MapP), ("keyword?", FastOp::KeywordP), ("empty?", FastOp::EmptyP),
+            ("ec.str/length", FastOp::StrLen),
+            ("ec.str/starts-with?", FastOp::StrStartsWith),
+            ("ec.str/ends-with?", FastOp::StrEndsWith),
             ("ec.html/render", FastOp::HtmlRender),
             ("ec.html/escape", FastOp::HtmlEscape),
             ("ec.html/realize", FastOp::HtmlRealize),
@@ -3093,6 +3102,151 @@ impl EvalRuntime {
                         Err(_) => Ok(Some(Value::bytes(&out))),
                     }
                 }
+            }
+            FastOp::Quot if args.len() == 2 => {
+                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
+                    if b == 0 {
+                        return Err("division by zero".into());
+                    }
+                    return Ok(Some(Value::int(a / b)));
+                }
+                Ok(None)
+            }
+            FastOp::Rem if args.len() == 2 => {
+                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
+                    if b == 0 {
+                        return Err("division by zero".into());
+                    }
+                    return Ok(Some(Value::int(a % b)));
+                }
+                Ok(None)
+            }
+            FastOp::BitAnd if args.len() == 2 => {
+                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Some(Value::int(a & b)));
+                }
+                Ok(None)
+            }
+            FastOp::BitOr if args.len() == 2 => {
+                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Some(Value::int(a | b)));
+                }
+                Ok(None)
+            }
+            FastOp::BitXor if args.len() == 2 => {
+                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Some(Value::int(a ^ b)));
+                }
+                Ok(None)
+            }
+            FastOp::BitShiftLeft if args.len() == 2 => {
+                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Some(Value::int(a.wrapping_shl(b as u32))));
+                }
+                Ok(None)
+            }
+            FastOp::BitShiftRight if args.len() == 2 => {
+                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Some(Value::int(a.wrapping_shr(b as u32))));
+                }
+                Ok(None)
+            }
+            FastOp::Compare if args.len() == 2 => {
+                let c = match cmp_vals(&args[0], &args[1]) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                };
+                Ok(Some(Value::int(c)))
+            }
+            FastOp::StrLen if args.len() == 1 => {
+                let v = &args[0];
+                if v.is_short_str() {
+                    let (buf, len) = v.short_str_bytes();
+                    let bytes = &buf[..len];
+                    let cnt = if bytes.is_ascii() {
+                        len
+                    } else {
+                        std::str::from_utf8(bytes).map(|s| s.chars().count()).unwrap_or(len)
+                    };
+                    return Ok(Some(Value::int(cnt as i64)));
+                }
+                if let Some(h) = v.as_heap() {
+                    if let HeapPayload::Str { buf, start, len } = &h.payload {
+                        let bytes = &buf[*start as usize..(*start + *len) as usize];
+                        let cnt = if bytes.is_ascii() {
+                            *len as usize
+                        } else {
+                            std::str::from_utf8(bytes).map(|s| s.chars().count()).unwrap_or(*len as usize)
+                        };
+                        return Ok(Some(Value::int(cnt as i64)));
+                    }
+                }
+                Ok(None)
+            }
+            FastOp::StrStartsWith if args.len() == 2 => {
+                let sb0;
+                let b0: Option<&[u8]> = if args[0].is_short_str() {
+                    let (buf, len) = args[0].short_str_bytes();
+                    sb0 = buf;
+                    Some(&sb0[..len])
+                } else if let Some(h) = args[0].as_heap() {
+                    match &h.payload {
+                        HeapPayload::Str { buf, start, len } => Some(&buf[*start as usize..(*start + *len) as usize]),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let sb1;
+                let b1: Option<&[u8]> = if args[1].is_short_str() {
+                    let (buf, len) = args[1].short_str_bytes();
+                    sb1 = buf;
+                    Some(&sb1[..len])
+                } else if let Some(h) = args[1].as_heap() {
+                    match &h.payload {
+                        HeapPayload::Str { buf, start, len } => Some(&buf[*start as usize..(*start + *len) as usize]),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let (Some(s), Some(p)) = (b0, b1) {
+                    return Ok(Some(Value::bool(s.starts_with(p))));
+                }
+                Ok(None)
+            }
+            FastOp::StrEndsWith if args.len() == 2 => {
+                let sb0;
+                let b0: Option<&[u8]> = if args[0].is_short_str() {
+                    let (buf, len) = args[0].short_str_bytes();
+                    sb0 = buf;
+                    Some(&sb0[..len])
+                } else if let Some(h) = args[0].as_heap() {
+                    match &h.payload {
+                        HeapPayload::Str { buf, start, len } => Some(&buf[*start as usize..(*start + *len) as usize]),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let sb1;
+                let b1: Option<&[u8]> = if args[1].is_short_str() {
+                    let (buf, len) = args[1].short_str_bytes();
+                    sb1 = buf;
+                    Some(&sb1[..len])
+                } else if let Some(h) = args[1].as_heap() {
+                    match &h.payload {
+                        HeapPayload::Str { buf, start, len } => Some(&buf[*start as usize..(*start + *len) as usize]),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let (Some(s), Some(p)) = (b0, b1) {
+                    return Ok(Some(Value::bool(s.ends_with(p))));
+                }
+                Ok(None)
             }
             FastOp::HtmlRender if args.len() == 1 => {
                 let html = crate::html_ec::render_hiccup(self, &args[0])?;
@@ -6344,5 +6498,31 @@ fn i128_to_val(n: i128) -> Value {
         Value::int(n as i64)
     } else {
         Value::bigint(BigInt::parse_decimal(&n.to_string()).unwrap())
+    }
+}
+
+#[cfg(test)]
+mod fast_op_ext_tests {
+    use super::*;
+
+    #[test]
+    fn fast_ops_arithmetic_bitwise_and_string_predicates() {
+        let mut rt = EvalRuntime::new(false);
+        assert_eq!(rt.eval_source(b"(quot 17 5)").unwrap().as_int(), Some(3));
+        assert_eq!(rt.eval_source(b"(rem 17 5)").unwrap().as_int(), Some(2));
+        assert_eq!(rt.eval_source(b"(bit-and 16877 511)").unwrap().as_int(), Some(493));
+        assert_eq!(rt.eval_source(b"(bit-or 6 3)").unwrap().as_int(), Some(7));
+        assert_eq!(rt.eval_source(b"(bit-xor 6 3)").unwrap().as_int(), Some(5));
+        assert_eq!(rt.eval_source(b"(bit-shift-left 1 8)").unwrap().as_int(), Some(256));
+        assert_eq!(rt.eval_source(b"(bit-shift-right 256 4)").unwrap().as_int(), Some(16));
+        assert_eq!(rt.eval_source(b"(compare 10 2)").unwrap().as_int(), Some(1));
+        assert_eq!(rt.eval_source(b"(ec.str/length \"hi\")").unwrap().as_int(), Some(2));
+        assert_eq!(rt.eval_source(b"(ec.str/length \"hello world\")").unwrap().as_int(), Some(11));
+        assert_eq!(rt.eval_source("(ec.str/length \"café\")".as_bytes()).unwrap().as_int(), Some(4));
+        assert_eq!(rt.eval_source(b"(ec.str/starts-with? \".hidden\" \".\")").unwrap().as_bool(), Some(true));
+        assert_eq!(rt.eval_source(b"(ec.str/starts-with? \"abc\" \".\")").unwrap().as_bool(), Some(false));
+        assert_eq!(rt.eval_source(b"(ec.str/ends-with? \"els.ec\" \".ec\")").unwrap().as_bool(), Some(true));
+        assert_eq!(rt.eval_source(b"(ec.str/ends-with? \"els.ec\" \".rs\")").unwrap().as_bool(), Some(false));
+        assert!(rt.eval_source(b"(quot 1 0)").is_err());
     }
 }

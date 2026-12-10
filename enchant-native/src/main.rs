@@ -1705,7 +1705,7 @@ fn cmd_run_ecimg(args: &[String]) -> Result<(), String> {
 
 fn cmd_exec_ecimg(args: &[String]) -> Result<(), String> {
     if args.len() < 2 {
-        return Err("usage: enchant-native exec-image <file.ecimg> <expr> [-- args...]".into());
+        return Err("usage: enchant-native exec-image <file.ecimg> <ns/fn|expr> [-- args...]".into());
     }
     let img_path = &args[0];
     let expr = &args[1];
@@ -1721,6 +1721,27 @@ fn cmd_exec_ecimg(args: &[String]) -> Result<(), String> {
     host_ec::set_script_argv(script_args);
     let bytes = std::fs::read(img_path).map_err(|e| format!("read {}: {}", img_path, e))?;
     let mut rt = ecimg::load_ecimg(&bytes)?;
+    let trimmed = expr.trim();
+    // Fast path: bare qualified entry symbol (e.g. `els/main` or `--entry=els/main`)
+    // invokes the compiled closure directly without booting the UTF-8 reader or AST evaluator.
+    let direct_sym = trimmed.strip_prefix("--entry=").or_else(|| {
+        if !trimmed.is_empty()
+            && !trimmed.starts_with('(')
+            && !trimmed.contains(char::is_whitespace)
+            && trimmed.contains('/')
+        {
+            Some(trimmed)
+        } else {
+            None
+        }
+    });
+    if let Some(sym) = direct_sym {
+        let entry_fn = rt
+            .resolve_symbol(value::intern_atom(sym))
+            .ok_or_else(|| format!("exec-image: entry symbol '{}' not found", sym))?;
+        let _ = rt.apply_value(&entry_fn, &[])?;
+        return Ok(());
+    }
     let _ = rt.eval_source(expr.as_bytes())?;
     Ok(())
 }
