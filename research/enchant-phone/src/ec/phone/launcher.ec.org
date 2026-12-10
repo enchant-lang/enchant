@@ -98,7 +98,7 @@
              :fill-height true
              :background (:bg pal)}
       ;; Layer 0: True Edge-to-Edge OpenGL ES 3.0 Sculptural Aurora Shader
-      (parts/aurora-backdrop theme-id (:thinking? st))
+      (parts/aurora-backdrop theme-id (:thinking? st) (:custom-shader st))
 
       ;; Layer 1: Calm Editorial Home Screen
       (when (nil? (:sheet st))

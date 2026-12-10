@@ -23,12 +23,14 @@
 
 ;; ── 1. Edge-to-Edge OpenGL ES 3.0 Sculptural Aurora Backdrop ────────────
 
-(defn aurora-backdrop [theme-id thinking?]
-  (let [spec (sh/backdrop-spec theme-id (if thinking? 1.0 0.0))]
-    (ui/el :gpu-view {:fill-width true
-                      :fill-height true
-                      :shader (:shader spec)
-                      :uniforms (:uniforms spec)})))
+(defn aurora-backdrop
+  ([theme-id thinking?] (aurora-backdrop theme-id thinking? nil))
+  ([theme-id thinking? custom-shader]
+   (let [spec (sh/backdrop-spec theme-id (if thinking? 1.0 0.0))]
+     (ui/el :gpu-view {:fill-width true
+                       :fill-height true
+                       :shader (or custom-shader (:shader spec))
+                       :uniforms (:uniforms spec)}))))
 
 ;; ── 2. Frosted Glass Card & Intrinsic Pill Chip ─────────────────────────
 
@@ -37,6 +39,7 @@
          (merge {:fill-width true
                  :padding 16
                  :gap 8
+                 :material :frosted-glass
                  :background (:surface pal)
                  :corner-radius 22
                  :border-color (:border pal)

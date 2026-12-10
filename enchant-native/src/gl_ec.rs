@@ -281,6 +281,9 @@ pub enum GlOp {
         radius: f32,
     },
     RRect {
+        id: u64,
+        stiffness: f32,
+        damping: f32,
         x: f32,
         y: f32,
         w: f32,
@@ -293,6 +296,9 @@ pub enum GlOp {
         specular: f32,
     },
     Text {
+        id: u64,
+        stiffness: f32,
+        damping: f32,
         x: f32,
         y: f32,
         size: f32,
@@ -669,6 +675,36 @@ struct CachedTextTex {
     last_used: u64,
 }
 
+#[derive(Clone, Copy)]
+struct RectSpring {
+    x: f32, y: f32, w: f32, h: f32, a: f32,
+    vx: f32, vy: f32, vw: f32, vh: f32, va: f32,
+    last_frame: u64,
+}
+
+impl RectSpring {
+    fn new(x: f32, y: f32, w: f32, h: f32, frame: u64) -> Self {
+        Self { x, y, w, h, a: 0.0, vx: 0.0, vy: 0.0, vw: 0.0, vh: 0.0, va: 0.0, last_frame: frame }
+    }
+    fn step(&mut self, tx: f32, ty: f32, tw: f32, th: f32, k: f32, c: f32, dt: f32, frame: u64) {
+        self.last_frame = frame;
+        let sub_dt = (dt * 0.5).min(0.016);
+        for _ in 0..2 {
+            let ax = k * (tx - self.x) - c * self.vx;
+            let ay = k * (ty - self.y) - c * self.vy;
+            let aw = k * (tw - self.w) - c * self.vw;
+            let ah = k * (th - self.h) - c * self.vh;
+            let aa = k * (1.0 - self.a) - c * self.va;
+            self.vx += ax * sub_dt; self.x += self.vx * sub_dt;
+            self.vy += ay * sub_dt; self.y += self.vy * sub_dt;
+            self.vw += aw * sub_dt; self.w += self.vw * sub_dt;
+            self.vh += ah * sub_dt; self.h += self.vh * sub_dt;
+            self.va += aa * sub_dt; self.a += self.va * sub_dt;
+        }
+        self.a = self.a.clamp(0.0, 1.0);
+    }
+}
+
 fn rgba_to_argb_i32(c: [f32; 4]) -> i32 {
     let a = (c[3].clamp(0.0, 1.0) * 255.0) as u32;
     let r = (c[0].clamp(0.0, 1.0) * 255.0) as u32;
@@ -736,6 +772,7 @@ fn run_gl_loop(native_win: *mut c_void) {
         let mut uploaded_atlas_ver = 0u64;
 
         let mut text_cache: HashMap<TextCacheKey, CachedTextTex> = HashMap::new();
+        let mut springs: HashMap<u64, RectSpring> = HashMap::new();
         let mut smooth_uniforms: Vec<f32> = Vec::new();
 
         let mut cur_w = 1080; let mut cur_h = 2340;
@@ -877,8 +914,15 @@ fn run_gl_loop(native_win: *mut c_void) {
                         }
                     }
 
-                    GlOp::RRect { x, y, w, h, radius, bg, border, border_w, glass, specular } => {
-                        if prog_rrect != 0 && *w > 0.0 && *h > 0.0 {
+                    GlOp::RRect { id, stiffness, damping, x, y, w, h, radius, bg, border, border_w, glass, specular } => {
+                        let (rx, ry, rw, rh, ra) = if *id != 0 && *stiffness > 0.0 {
+                            let sp = springs.entry(*id).or_insert_with(|| RectSpring::new(*x, *y, *w, *h, frame_id));
+                            sp.step(*x, *y, *w, *h, *stiffness, *damping, dt, frame_id);
+                            (sp.x, sp.y, sp.w.max(0.0), sp.h.max(0.0), sp.a)
+                        } else {
+                            (*x, *y, *w, *h, 1.0)
+                        };
+                        if prog_rrect != 0 && rw > 0.0 && rh > 0.0 && ra > 0.005 {
                             (gl.enable)(GL_BLEND);
                             (gl.blend_func)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                             (gl.use_program)(prog_rrect);
@@ -886,9 +930,9 @@ fn run_gl_loop(native_win: *mut c_void) {
                             (gl.bind_texture)(GL_TEXTURE_2D, tex_b1);
                             (gl.uniform1i)(uloc(&gl, prog_rrect, b"u_blur_tex\0"), 0);
                             (gl.uniform2f)(uloc(&gl, prog_rrect, b"u_viewport\0"), cur_w as f32, cur_h as f32);
-                            (gl.uniform4f)(uloc(&gl, prog_rrect, b"u_rect\0"), x * density, y * density, w * density, h * density);
-                            (gl.uniform4f)(uloc(&gl, prog_rrect, b"u_bg\0"), bg[0], bg[1], bg[2], bg[3]);
-                            (gl.uniform4f)(uloc(&gl, prog_rrect, b"u_border\0"), border[0], border[1], border[2], border[3]);
+                            (gl.uniform4f)(uloc(&gl, prog_rrect, b"u_rect\0"), rx * density, ry * density, rw * density, rh * density);
+                            (gl.uniform4f)(uloc(&gl, prog_rrect, b"u_bg\0"), bg[0], bg[1], bg[2], bg[3] * ra);
+                            (gl.uniform4f)(uloc(&gl, prog_rrect, b"u_border\0"), border[0], border[1], border[2], border[3] * ra);
                             (gl.uniform4f)(uloc(&gl, prog_rrect, b"u_style\0"), radius * density, border_w * density, *glass, *specular);
                             (gl.uniform4f)(uloc(&gl, prog_rrect, b"u_touch\0"), touch_px[0], touch_px[1], touch_px[2], touch_px[3]);
                             (gl.bind_vertex_array)(quad_vao);
@@ -896,8 +940,20 @@ fn run_gl_loop(native_win: *mut c_void) {
                         }
                     }
 
-                    GlOp::Text { x, y, size, weight, color, text } => {
+                    GlOp::Text { id, stiffness, damping, x, y, size, weight, color, text } => {
                         if text.is_empty() { continue; }
+                        let (tx, ty, ta) = if *id != 0 && *stiffness > 0.0 {
+                            let sp = springs.entry(*id).or_insert_with(|| RectSpring::new(*x, *y, 0.0, 0.0, frame_id));
+                            sp.step(*x, *y, 0.0, 0.0, *stiffness, *damping, dt, frame_id);
+                            (sp.x, sp.y, sp.a)
+                        } else {
+                            (*x, *y, 1.0)
+                        };
+                        if ta <= 0.005 { continue; }
+                        let x = &tx;
+                        let y = &ty;
+                        let eff_color = [color[0], color[1], color[2], color[3] * ta];
+                        let color = &eff_color;
                         let size_px = (size * density).round().max(8.0) as i32;
                         let argb = rgba_to_argb_i32(*color);
                         let key = TextCacheKey { text: text.clone(), size_px, weight: *weight, argb };
@@ -1005,6 +1061,9 @@ fn run_gl_loop(native_win: *mut c_void) {
                 }
             }
 
+            if frame_id % 120 == 0 && springs.len() > 64 {
+                springs.retain(|_, sp| frame_id.saturating_sub(sp.last_frame) < 180);
+            }
             (egl.swap_buffers)(dpy, surf);
         }
 
@@ -1067,6 +1126,23 @@ fn map_get(m: &Value, kw: &str) -> Option<Value> {
     if v.is_nil() { None } else { Some(v) }
 }
 
+fn parse_id(v: Option<&Value>) -> u64 {
+    match v {
+        None => 0,
+        Some(x) => {
+            if let Some(i) = x.as_int() {
+                i as u64
+            } else if let Some(a) = x.as_atom() {
+                fnv64(crate::value::atom_name(a).as_bytes())
+            } else if let Some(s) = x.as_str_owned() {
+                if s.is_empty() { 0 } else { fnv64(s.as_bytes()) }
+            } else {
+                0
+            }
+        }
+    }
+}
+
 fn parse_weight(v: Option<&Value>) -> i32 {
     let s = v.and_then(|x| x.as_atom().map(|a| crate::value::atom_name(a).to_string()).or_else(|| x.as_str_owned())).unwrap_or_default();
     match s.as_str() {
@@ -1097,6 +1173,9 @@ fn parse_gl_ops(val: &Value) -> Vec<GlOp> {
             }
             "blur" => out.push(GlOp::Blur { radius: val_f32(map_get(&item, "radius").as_ref(), 2.5) }),
             "rrect" => out.push(GlOp::RRect {
+                id: parse_id(map_get(&item, "id").as_ref()),
+                stiffness: val_f32(map_get(&item, "stiffness").as_ref(), 0.0),
+                damping: val_f32(map_get(&item, "damping").as_ref(), 0.0),
                 x: val_f32(map_get(&item, "x").as_ref(), 0.0), y: val_f32(map_get(&item, "y").as_ref(), 0.0),
                 w: val_f32(map_get(&item, "w").as_ref(), 0.0), h: val_f32(map_get(&item, "h").as_ref(), 0.0),
                 radius: val_f32(map_get(&item, "radius").as_ref(), 0.0),
@@ -1107,6 +1186,9 @@ fn parse_gl_ops(val: &Value) -> Vec<GlOp> {
                 specular: val_f32(map_get(&item, "specular").as_ref(), 0.0),
             }),
             "text" => out.push(GlOp::Text {
+                id: parse_id(map_get(&item, "id").as_ref()),
+                stiffness: val_f32(map_get(&item, "stiffness").as_ref(), 0.0),
+                damping: val_f32(map_get(&item, "damping").as_ref(), 0.0),
                 x: val_f32(map_get(&item, "x").as_ref(), 0.0), y: val_f32(map_get(&item, "y").as_ref(), 0.0),
                 size: val_f32(map_get(&item, "size").as_ref(), 15.0),
                 weight: parse_weight(map_get(&item, "weight").as_ref()),

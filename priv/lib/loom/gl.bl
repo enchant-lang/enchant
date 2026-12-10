@@ -11,7 +11,9 @@
 
 (ns loom.gl
   (:require [clojure.string :as str]
-            [loom.paint :as paint]))
+            [loom.paint :as paint]
+            [loom.motion :as motion]
+            [loom.material :as material]))
 
 ;; ── Color & Text Measurement Helpers ────────────────────────────────────────
 
@@ -149,21 +151,33 @@
 ;; ── Layout + Display-List Emitter ───────────────────────────────────────────
 
 (defn- emit-bg-and-hits! [ops-atom hits-atom p x y w h]
-  (let [bg (argb->rgba-f32 (get p :background))
-        bc (argb->rgba-f32 (get p :border_color))
-        bw (p-num p :border_width 0)
-        cr (p-num p :corner_radius 0)]
+  (let [mat (material/resolve-material (get p :material))
+        sp  (motion/resolve-spring (or (get p :motion) (get p :spring)))
+        id  (get p :id)
+        bg  (argb->rgba-f32 (get p :background))
+        bc  (argb->rgba-f32 (get p :border_color))
+        bw  (p-num p :border_width (if mat (or (:border_width mat) 0.0) 0.0))
+        cr  (p-num p :corner_radius (if mat (or (:corner_radius mat) 0.0) 0.0))]
     (when (or bg (and bc (> bw 0.0)))
       (let [bg-v (or bg [0.0 0.0 0.0 0.0])
             a (nth bg-v 3)
-            glass? (and (> a 0.15) (< a 0.94))]
+            glass? (and (> a 0.15) (< a 0.94))
+            glass-v (if (contains? p :glass)
+                      (p-num p :glass 0.0)
+                      (if mat (double (or (:glass mat) 0.0)) (if glass? 1.0 0.0)))
+            spec-v  (if (contains? p :specular)
+                      (p-num p :specular 0.0)
+                      (if mat (double (or (:specular mat) 0.0)) (if glass? 0.30 0.0)))]
         (swap! ops-atom conj
-               {:op :rrect :x x :y y :w w :h h :radius cr
-                :bg bg-v
-                :border (or bc [0.0 0.0 0.0 0.0])
-                :border-w bw
-                :glass (if glass? 1.0 0.0)
-                :specular (if glass? 0.30 0.0)}))))
+               (cond-> {:op :rrect :x x :y y :w w :h h :radius cr
+                        :bg bg-v
+                        :border (or bc [0.0 0.0 0.0 0.0])
+                        :border-w bw
+                        :glass glass-v
+                        :specular spec-v}
+                 id (assoc :id id
+                           :stiffness (double (:stiffness sp))
+                           :damping   (double (:damping sp))))))))
   (when (or (get p :on_tap) (get p :on_long_press))
     (swap! hits-atom conj
            {:x x :y y :w w :h h
@@ -199,8 +213,14 @@
               lines (wrap-lines (get p :text) sz iw (get p :max_lines))
               step (* sz lh)]
           (emit-bg-and-hits! ops-atom hits-atom p x y w h)
-          (doseq [[i ln] (map-indexed vector lines)]
-            (swap! ops-atom conj {:op :text :x ix :y (+ iy (* i step)) :size sz :weight (or (get p :font_weight) :normal) :color col :text ln})))
+          (let [sp (motion/resolve-spring (or (get p :motion) (get p :spring)))
+                id (get p :id)]
+            (doseq [[i ln] (map-indexed vector lines)]
+              (swap! ops-atom conj
+                     (cond-> {:op :text :x ix :y (+ iy (* i step)) :size sz :weight (or (get p :font_weight) :normal) :color col :text ln}
+                       id (assoc :id (str id ":" i)
+                                 :stiffness (double (:stiffness sp))
+                                 :damping   (double (:damping sp))))))))
 
         (= t "text_field")
         (let [val-s (str (or (get p :value) ""))

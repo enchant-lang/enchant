@@ -154,11 +154,36 @@ and clean state transitions.
 
 ;; ── Persistence Projection (survives restarts in filesDir) ──────────────
 
+(defn upsert-rule
+  "Add or update a live reactive Datom rule `{:id :match :action}`."
+  [st match-s action-s]
+  (let [m (str/trim (str (or match-s "")))
+        a (str/trim (str (or action-s "")))
+        id (str/lower-case (str/replace m #"[^a-zA-Z0-9]+" "-"))
+        existing (vec (remove #(= (:id %) id) (or (:rules st) [])))
+        rules (vec (take 5 (cons {:id id :match m :action a :ts (now-ms)} existing)))]
+    (-> st
+        (assoc :rules rules)
+        (record-fact (keyword "rule" id) :rule/upsert {:match m :action a}))))
+
+(defn set-custom-shader
+  "Hot-author or clear (`nil`) a live custom GLES3 backdrop shader without recompiling the APK."
+  [st glsl]
+  (let [s (when glsl (str/trim (str glsl)))
+        v (if (or (nil? s) (= s "") (= (str/lower-case s) "reset")) nil s)]
+    (-> st
+        (assoc :custom-shader v)
+        (record-fact :sys/shader :shader/custom (if v :live :default)))))
+
+;; ── Persistence Projection (survives restarts in filesDir) ──────────────
+
 (defn export-persisted [st]
   {:theme (or (:theme st) :night)
    :pins (vec (or (:pins st) []))
    :notes (vec (take 10 (or (:notes st) [])))
-   :widgets (vec (take 3 (or (:widgets st) [])))})
+   :widgets (vec (take 3 (or (:widgets st) [])))
+   :rules (vec (take 5 (or (:rules st) [])))
+   :custom-shader (:custom-shader st)})
 
 (defn merge-persisted [st saved]
   (if (map? saved)
@@ -166,6 +191,8 @@ and clean state transitions.
       (keyword? (:theme saved)) (assoc :theme (:theme saved))
       (and (vector? (:pins saved)) (not (empty? (:pins saved)))) (assoc :pins (:pins saved))
       (vector? (:notes saved)) (assoc :notes (:notes saved))
-      (vector? (:widgets saved)) (assoc :widgets (:widgets saved)))
+      (vector? (:widgets saved)) (assoc :widgets (:widgets saved))
+      (vector? (:rules saved)) (assoc :rules (:rules saved))
+      (string? (:custom-shader saved)) (assoc :custom-shader (:custom-shader saved)))
     st))
 #+end_src
