@@ -67,14 +67,20 @@
     (into #{} coll)))
 
 (defn empty [coll]
-  (cond
-    (nil? coll) nil
-    (list? coll) (list)
-    (seq? coll) (list)
-    (vector? coll) []
-    (set? coll) #{}
-    (map? coll) {}
-    :else nil))
+  (let [m (meta coll)
+        base (cond
+               (nil? coll) nil
+               (ec.coll/sorted-map? coll) (ec.coll/sorted-map-raw [] (ec.coll/sorted-cmp coll))
+               (ec.coll/sorted-set? coll) (ec.coll/sorted-set-raw [] (ec.coll/sorted-cmp coll))
+               (list? coll) (list)
+               (seq? coll) (list)
+               (vector? coll) []
+               (set? coll) #{}
+               (map? coll) {}
+               :else nil)]
+    (if (and (some? base) (some? m))
+      (with-meta base m)
+      base)))
 
 (defn not-empty [x]
   (when (seq x) x))
@@ -1417,9 +1423,8 @@
 (defn from-json [s] (ec.json/decode s))
 
 (ns ec.core)
-(defn sorted-map? [_] false)
-(defn sorted-set? [_] false)
-(defn sorted? [_] false)
+(defn sorted-map? [x] (ec.coll/sorted-map? x))
+(defn sorted-set? [x] (ec.coll/sorted-set? x))
 (defn coll? [x] (or (vector? x) (list? x) (seq? x) (map? x) (set? x)))
 (defn sequential? [x] (or (vector? x) (list? x) (seq? x)))
 (defn associative? [x] (or (map? x) (vector? x)))
@@ -1505,8 +1510,30 @@
 
 (ns ec.core)
 (defn disj
-  ([s] s)
-  ([s k] (if (nil? s) nil (set (remove #(= % k) s))))
+  ([s]
+   (when-not (or (nil? s) (set? s))
+     (throw (ex-info "ClassCastException: disj requires a set or nil" {:value s})))
+   s)
+  ([s k]
+   (cond
+     (nil? s) nil
+     (not (set? s))
+     (throw (ex-info "ClassCastException: disj requires a set or nil" {:value s}))
+     (ec.coll/sorted-set? s)
+     (let [cmp (ec.coll/sorted-cmp s)
+           m (meta s)
+           cmp-fn (or cmp compare)
+           kept (vec (remove (fn [x] (zero? (let [r (cmp-fn x k)]
+                                              (cond
+                                                (boolean? r) (if r -1 (if (cmp-fn k x) 1 0))
+                                                :else r))))
+                             s))
+           res (ec.coll/sorted-set-raw kept cmp)]
+       (if m (with-meta res m) res))
+     :else
+     (let [m (meta s)
+           res (set (remove #(= % k) s))]
+       (if m (with-meta res m) res))))
   ([s k & ks] (reduce disj (disj s k) ks)))
 
 (ns ec.core)
@@ -4642,3 +4669,330 @@
     (throw (ex-info "parse-uuid requires a string" {:value s})))
   (when (ec.re/find #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" s)
     (uuid s)))
+
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant Sorted Collections, Metadata-Preserving Core Ops & Tagged Readers
+;; ---------------------------------------------------------------------------
+
+(defn comparator [pred]
+  (fn [x y]
+    (cond
+      (pred x y) -1
+      (pred y x) 1
+      :else 0)))
+
+(defn sorted-map [& keyvals]
+  (when (odd? (count keyvals))
+    (throw (ex-info "sorted-map requires an even number of arguments" {:count (count keyvals)})))
+  (loop [m (ec.coll/sorted-map-raw [] nil)
+         xs (seq keyvals)]
+    (if xs
+      (recur (assoc m (first xs) (second xs)) (nnext xs))
+      m)))
+
+(defn sorted-map-by [cmp & keyvals]
+  (when (odd? (count keyvals))
+    (throw (ex-info "sorted-map-by requires an even number of arguments" {:count (count keyvals)})))
+  (loop [m (ec.coll/sorted-map-raw [] cmp)
+         xs (seq keyvals)]
+    (if xs
+      (recur (assoc m (first xs) (second xs)) (nnext xs))
+      m)))
+
+(defn sorted-set [& keys]
+  (reduce conj (ec.coll/sorted-set-raw [] nil) keys))
+
+(defn sorted-set-by [cmp & keys]
+  (reduce conj (ec.coll/sorted-set-raw [] cmp) keys))
+
+(defn rseq [rev]
+  (when (seq rev)
+    (reverse rev)))
+
+(defn- cmp-num [cmp a b]
+  (let [r (cmp a b)]
+    (if (boolean? r)
+      (if r -1 (if (cmp b a) 1 0))
+      r)))
+
+(defn- subseq-test-pred [cmp test key]
+  (cond
+    (= test >)  (fn [k] (>  (cmp-num cmp k key) 0))
+    (= test >=) (fn [k] (>= (cmp-num cmp k key) 0))
+    (= test <)  (fn [k] (<  (cmp-num cmp k key) 0))
+    (= test <=) (fn [k] (<= (cmp-num cmp k key) 0))
+    :else (throw (ex-info "subseq/rsubseq test must be one of >, >=, <, <=" {:test test}))))
+
+(defn subseq
+  ([sc test key]
+   (let [cmp (or (ec.coll/sorted-cmp sc) compare)
+         pred (subseq-test-pred cmp test key)
+         kfn (if (ec.coll/sorted-map? sc) first identity)
+         res (filter (fn [entry] (pred (kfn entry))) (seq sc))]
+     (when (seq res) res)))
+  ([sc start-test start-key end-test end-key]
+   (let [cmp (or (ec.coll/sorted-cmp sc) compare)
+         p1 (subseq-test-pred cmp start-test start-key)
+         p2 (subseq-test-pred cmp end-test end-key)
+         kfn (if (ec.coll/sorted-map? sc) first identity)
+         res (filter (fn [entry] (let [k (kfn entry)] (and (p1 k) (p2 k)))) (seq sc))]
+     (when (seq res) res))))
+
+(defn rsubseq
+  ([sc test key]
+   (when-let [s (subseq sc test key)]
+     (reverse s)))
+  ([sc start-test start-key end-test end-key]
+   (when-let [s (subseq sc start-test start-key end-test end-key)]
+     (reverse s))))
+
+(defn find [m k]
+  (cond
+    (nil? m) nil
+    (map? m) (when (contains? m k) [k (get m k)])
+    (vector? m) (when (and (int? k) (>= k 0) (< k (count m))) [k (nth m k)])
+    :else nil))
+
+(defn select-keys [m ks]
+  (let [meta-m (meta m)
+        res (reduce (fn [acc k]
+                      (if (contains? m k) (assoc acc k (get m k)) acc))
+                    {} ks)]
+    (if meta-m (with-meta res meta-m) res)))
+
+(defn merge [& maps]
+  (when (some identity maps)
+    (reduce (fn [acc m]
+              (cond
+                (nil? m) acc
+                (nil? acc) m
+                :else (conj acc m)))
+            nil maps)))
+
+(defn merge-with [f & maps]
+  (when (some identity maps)
+    (reduce (fn [acc m]
+              (cond
+                (nil? m) acc
+                (nil? acc) m
+                :else
+                (reduce (fn [a e]
+                          (let [k (key e) v (val e)]
+                            (if (contains? a k)
+                              (assoc a k (f (get a k) v))
+                              (assoc a k v))))
+                        acc (seq m))))
+            nil maps)))
+
+(defn peek [coll]
+  (cond
+    (nil? coll) nil
+    (sorted? coll)
+    (throw (ex-info "peek: not supported on sorted collections" {:coll coll}))
+    (vector? coll) (when (pos? (count coll)) (nth coll (dec (count coll))))
+    (list? coll) (first coll)
+    (seq? coll) (first coll)
+    :else (throw (ex-info "peek: unsupported collection" {:coll coll}))))
+
+(defn pop [coll]
+  (cond
+    (nil? coll) nil
+    (sorted? coll)
+    (throw (ex-info "pop: not supported on sorted collections" {:coll coll}))
+    (not (or (vector? coll) (list? coll)))
+    (throw (ex-info "ClassCastException: pop requires a vector or list" {:coll coll}))
+    (empty? coll)
+    (throw (ex-info (if (vector? coll) "Can't pop empty vector" "Can't pop empty list") {}))
+    (vector? coll)
+    (let [m (meta coll)
+          res (subvec coll 0 (dec (count coll)))]
+      (if m (with-meta res m) res))
+    :else
+    (let [m (meta coll)
+          res (rest coll)]
+      (if m (with-meta res m) res))))
+
+(defn get-in
+  ([m ks] (get-in m ks nil))
+  ([m ks not-found]
+   (when-not (or (nil? ks) (sequential? ks))
+     (throw (ex-info "IllegalArgumentException: get-in requires sequential keys" {:ks ks})))
+   (loop [sentinel :__ec_get_in_not_found__
+          m m
+          ks (seq ks)]
+     (if ks
+       (let [m (get m (first ks) sentinel)]
+         (if (= sentinel m)
+           not-found
+           (recur sentinel m (next ks))))
+       m))))
+
+(defn assoc!
+  ([coll k v] (assoc coll k v))
+  ([coll k v & kvs] (apply assoc coll k v kvs)))
+(defn dissoc!
+  ([coll] coll)
+  ([coll k] (dissoc coll k))
+  ([coll k & ks] (apply dissoc coll k ks)))
+(defn disj!
+  ([coll] coll)
+  ([coll k] (disj coll k))
+  ([coll k & ks] (apply disj coll k ks)))
+(defn pop! [coll] (pop coll))
+
+(defn replace [smap coll]
+  (if (vector? coll)
+    (let [m (meta coll)
+          res (mapv (fn [x] (if (contains? smap x) (get smap x) x)) coll)]
+      (if m (with-meta res m) res))
+    (map (fn [x] (if (contains? smap x) (get smap x) x)) coll)))
+
+(defn vary-meta [obj f & args]
+  (with-meta obj (apply f (meta obj) args)))
+
+(defn tagged-literal [tag form]
+  {:__type :tagged-literal :tag tag :form form})
+
+(defn tagged-literal? [x]
+  (and (map? x) (= :tagged-literal (:__type x))))
+
+(defn inst? [x]
+  (and (map? x) (= :inst (:__type x))))
+
+(defn inst-ms [x]
+  (cond
+    (inst? x) (:ms x)
+    (int? x) x
+    :else (throw (ex-info "inst-ms requires an instant" {:value x}))))
+
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant clojure.instant (RFC-3339 parser + calendar validator)
+;; ---------------------------------------------------------------------------
+(ns clojure.instant)
+
+(defn- leap-year? [y]
+  (and (zero? (mod y 4))
+       (or (not (zero? (mod y 100)))
+           (zero? (mod y 400)))))
+
+(defn- days-in-month [y m]
+  (cond
+    (= m 2) (if (leap-year? y) 29 28)
+    (or (= m 4) (= m 6) (= m 9) (= m 11)) 30
+    :else 31))
+
+(defn- days-from-civil [y m d]
+  (let [yr (if (<= m 2) (dec y) y)
+        era (quot (if (>= yr 0) yr (- yr 399)) 400)
+        yoe (- yr (* era 400))
+        doy (+ (quot (+ (* 153 (+ m (if (> m 2) -3 9))) 2) 5) (dec d))
+        doe (+ (* yoe 365) (quot yoe 4) (- (quot yoe 100)) doy)]
+    (+ (* era 146097) doe -719468)))
+
+(defn- parse-int-opt [s default]
+  (if (or (nil? s) (= s ""))
+    default
+    (parse-long s)))
+
+(defn- parse-frac-nanos [frac]
+  (if (or (nil? frac) (= frac ""))
+    0
+    (let [n (count frac)
+          padded (cond
+                   (> n 9) (ec.str/subs frac 0 9)
+                   (< n 9) (str frac (apply str (repeat (- 9 n) "0")))
+                   :else frac)]
+      (parse-long padded))))
+
+(defn validated [new-instant]
+  (fn [years months days hours minutes seconds nanoseconds offset-sign offset-hours offset-minutes]
+    (when-not (and (<= 1 months 12))
+      (throw (ex-info (str "Invalid month: " months) {:month months})))
+    (when-not (<= 1 days (days-in-month years months))
+      (throw (ex-info (str "Invalid day " days " for " years "-" months) {:year years :month months :day days})))
+    (when-not (<= 0 hours 23)
+      (throw (ex-info (str "Invalid hour: " hours) {:hour hours})))
+    (when-not (<= 0 minutes 59)
+      (throw (ex-info (str "Invalid minute: " minutes) {:minute minutes})))
+    (when-not (<= 0 seconds 60)
+      (throw (ex-info (str "Invalid second: " seconds) {:second seconds})))
+    (when-not (<= 0 offset-hours 23)
+      (throw (ex-info (str "Invalid offset hour: " offset-hours) {:offset-hours offset-hours})))
+    (when-not (<= 0 offset-minutes 59)
+      (throw (ex-info (str "Invalid offset minute: " offset-minutes) {:offset-minutes offset-minutes})))
+    (new-instant years months days hours minutes seconds nanoseconds offset-sign offset-hours offset-minutes)))
+
+(def ^:private timestamp-re
+  #"^(\d\d\d\d)(?:-(\d\d)(?:-(\d\d)(?:[Tt ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(?:[Zz]|([+-])(\d\d):(\d\d))?)?)?)?$")
+
+(defn parse-timestamp [new-instant cs]
+  (when-not (string? cs)
+    (throw (ex-info "parse-timestamp requires a string" {:value cs})))
+  (let [m (ec.re/find timestamp-re cs)]
+    (when-not m
+      (throw (ex-info (str "Unrecognized date/time syntax: " cs) {:value cs})))
+    (let [years (parse-long (nth m 1 nil))
+          months (parse-int-opt (nth m 2 nil) 1)
+          days (parse-int-opt (nth m 3 nil) 1)
+          hours (parse-int-opt (nth m 4 nil) 0)
+          minutes (parse-int-opt (nth m 5 nil) 0)
+          seconds (parse-int-opt (nth m 6 nil) 0)
+          nanos (parse-frac-nanos (nth m 7 nil))
+          sign-str (nth m 8 nil)
+          offset-sign (if (= sign-str "-") -1 1)
+          offset-hours (parse-int-opt (nth m 9 nil) 0)
+          offset-minutes (parse-int-opt (nth m 10 nil) 0)]
+      (new-instant years months days hours minutes seconds nanos offset-sign offset-hours offset-minutes))))
+
+(defn- construct-instant [years months days hours minutes seconds nanoseconds offset-sign offset-hours offset-minutes]
+  (let [offset-secs (* offset-sign (+ (* offset-hours 3600) (* offset-minutes 60)))
+        epoch-secs (+ (* (days-from-civil years months days) 86400)
+                      (* hours 3600)
+                      (* minutes 60)
+                      seconds
+                      (- offset-secs))
+        ms (+ (* epoch-secs 1000) (quot nanoseconds 1000000))]
+    {:__type :inst :ms ms :nanos nanoseconds}))
+
+(def read-instant-date
+  (let [f (validated construct-instant)]
+    (fn [cs] (parse-timestamp f cs))))
+
+(def read-instant-calendar read-instant-date)
+(def read-instant-timestamp read-instant-date)
+
+(ns ec.core)
+(defn class [x]
+  (cond
+    (nil? x) nil
+    (boolean? x) :ec/Boolean
+    (int? x) :ec/Long
+    (float? x) :ec/Double
+    (ratio? x) :ec/Ratio
+    (decimal? x) :ec/BigDecimal
+    (string? x) :ec/String
+    (keyword? x) :ec/Keyword
+    (symbol? x) :ec/Symbol
+    (vector? x) :ec/PersistentVector
+    (list? x) :ec/PersistentList
+    (ec.coll/sorted-map? x) :ec/PersistentTreeMap
+    (ec.coll/sorted-set? x) :ec/PersistentTreeSet
+    (inst? x) :ec/Instant
+    (uuid? x) :ec/UUID
+    (tagged-literal? x) :ec/TaggedLiteral
+    (map? x) :ec/PersistentHashMap
+    (set? x) :ec/PersistentHashSet
+    (fn? x) :ec/Fn
+    (seq? x) :ec/LazySeq
+    :else :ec/Object))
+
+(defn array-map [& keyvals]
+  (apply hash-map keyvals))
+
+(def default-data-readers
+  {'inst clojure.instant/read-instant-date
+   'uuid (fn [s]
+           (or (parse-uuid s)
+               (throw (ex-info (str "Invalid UUID string: " s) {:value s}))))})
+(def *data-readers* {})
+(def *default-data-reader-fn* nil)
