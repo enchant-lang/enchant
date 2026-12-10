@@ -3011,7 +3011,7 @@ fn is_eager_vm_builtin(full_name: &str, short_name: &str) -> bool {
             | "merge" | "keys" | "vals" | "contains?" | "count" | "empty?"
             | "not-empty" | "seq" | "reverse" | "sort" | "sort-by" | "range"
             | "repeat" | "take" | "drop" | "subvec" | "map" | "mapv" | "filter"
-            | "filterv" | "remove" | "keep" | "reduce" | "apply" | "some" | "every?"
+            | "filterv" | "remove" | "keep" | "reduce" | "apply" | "some" | "every?" | "group-by"
             | "atom" | "reset!" | "swap!" | "type" | "meta" | "with-meta" | "ex-info"
     )
 }
