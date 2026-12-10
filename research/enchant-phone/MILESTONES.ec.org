@@ -40,3 +40,30 @@
    :frontier-4-wayland-gl-bridge :done
    :frontier-5-ecinit-android-os :recorded})
 #+end_src
+
+
+* Wave 2 Completed (2026-12-10): Unified Motion, Material, 3.4 MB Zero-Compose Builder & Self-Authoring
+
+| Deliverable | Status | Concrete Evidence |
+|---|---|---|
+| =loom.motion= (=priv/lib/loom/motion.bl=) | DONE | Spring presets (=:snappy=, =:sheet=, =:ambient=, =:inertia=) + pure-Enchant =step-spring= |
+| =loom.material= (=priv/lib/loom/material.bl=) | DONE | Optical tokens (=:frosted-glass=, =:liquid-aero=, =:tactile-paper=, =:braun-matte=, =:obsidian-veil=, =:pill-glass=) |
+| Keyed 120 FPS Springs (=gl_ec.rs=) | DONE | =HashMap<u64, RectSpring>= integrating =[x y w h alpha]= at display refresh rate in Rust |
+| Zero-Compose APK Builder (=scripts/build-enchant-android-minimal.sh=) | DONE | *3.4 MB* APK (down from 63 MB — 18.5x smaller!), built in 20s, ZERO Compose/AndroidX/Gradle, *135 ms* launch on Galaxy S25 |
+| Self-Authoring Personal Computing | DONE | Live DeepSeek =[[WIDGET:...]]=, =[[RULE:...]]=, =[[SHADER:...]]= hot-installed & persisted in =ec-launcher-state.edn= without APK recompile |
+| =ecinit= VM Unified GLES3 Showcase | DONE | =ecwm/gl_shell.ec= + =workstation/ecinit/desktop.nix= wired to =loom.gl= + =loom.motion= + =loom.material= + =mesa= |
+| Team Machine Next & Roster Backlog | DONE | Roadmap + cross-repo instructions published in =enchant-loom= & =loomux-notes=; =ec.voice/*= + =loom.motif.voice= logged in roster backlog |
+| Loomux Frontier #5 (Tailnet Sync) | IN PROGRESS (Loomux =t2=) | Running live in Loomux tab =t2= (=Agy · workstation=), authoring =tailnet_sync.ec= + frosted-glass cards |
+
+* Follow-Up EnchantOS Phases (Phases 1–3)
+
+** Phase 1 — Unified =ecinit= + =ecwm= Mobile/Desktop Shell
+- Promote =ecwm/gl_shell.ec= from Noctalia bar prototype to full DRM/GBM + Wayland compositor chrome driven by =gl_ec.rs= + =loom.motion= + =loom.material=.
+- Share =ec.phone.protocol= Datom journal over Tailnet with Loomux (=tailnet_sync.ec=) so desktop and mobile share live sessions, inbox threads, and reactive rules.
+
+** Phase 2 — Waydroid / Containerized Android Compatibility on =ecinit=
+- Run pure-Enchant PID 1 (=ecinit.ecimg=) on Linux mobile hardware (or ARM64 VM) with =ecwm= owning the DRM/KMS display via =ec.gl/attach-egl!=.
+- Host Android APKs inside a cgroup-isolated Waydroid container whose surfaces composite as first-class =ecwm= windows alongside native Enchant apps.
+
+** Phase 3 — Self-Authoring Personal OS
+- Extend =ec.phone.harness= from launcher widgets/rules/shaders to system-wide =ecinit= service supervision, live-authored cgroup applets, and future =ec.voice/*= ambient voice control (tracked in Team Machine Next roster backlog).

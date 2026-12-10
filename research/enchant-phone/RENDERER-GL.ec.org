@@ -64,3 +64,10 @@ Harness Copilot overlay as pure Enchant data + =find-hit= rectangles, switching
 2. Calling =(loom.gl/render! tree viewport)= instead of CPU pixel blitting.
 3. Passing Wayland client =DMA-BUF= textures as =:surface= ops in the exact
    same =ec.gl= display list.
+
+
+* Wave 2 Upgrades: =loom.motion=, =loom.material=, Keyed 120 FPS Springs & 3.4 MB Builder
+
+- *Keyed 120 FPS Springs (=gl_ec.rs=):* Every =:rrect= and =:text= op accepts optional =:id=, =:stiffness=, and =:damping=. =run_gl_loop= maintains a =HashMap<u64, RectSpring>= that integrates =[x y w h alpha]= via 2-substep critically-damped symplectic Euler at 60/120 FPS in Rust without per-frame Enchant re-layout.
+- *Declarative Vocabularies:* =priv/lib/loom/motion.bl= (=:snappy=, =:sheet=, =:ambient=, =:inertia=) and =priv/lib/loom/material.bl= (=:frosted-glass=, =:liquid-aero=, =:tactile-paper=, =:braun-matte=, =:obsidian-veil=, =:pill-glass=) compile transparently through =priv/lib/loom/gl.bl= into =ec.gl/submit!=.
+- *3.4 MB Zero-Compose APK (=scripts/build-enchant-android-minimal.sh=):* Replaces the 63 MB Gradle/Compose scaffold with direct =kotlinc= + =d8= + =aapt2= + =zipalign= + =apksigner= on plain =android.app.Activity=, producing a 10-file, *3.4 MB* APK (=app.ecimg= 312 KB + stripped =libenchant_android.so= 2.58 MB).
