@@ -3821,6 +3821,151 @@ fn write_value_bytes<W: Write>(v: &Value, mut out: W) -> std::io::Result<()> {
     out.flush()
 }
 
+fn with_value_bytes<R>(v: &Value, f: impl FnOnce(&[u8]) -> R) -> R {
+    if v.is_short_str() {
+        let (buf, len) = v.short_str_bytes();
+        return f(&buf[..len]);
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
+                return f(&buf[*start as usize..(*start + *len) as usize]);
+            }
+            _ => {}
+        }
+    }
+    let owned = value_bytes(v);
+    f(&owned)
+}
+
+fn iolist_byte_len_hint(v: &Value) -> usize {
+    if v.is_nil() || v.is_empty_list() {
+        return 0;
+    }
+    if v.is_short_str() {
+        return v.short_str_bytes().1;
+    }
+    if v.as_int().is_some() {
+        return 1;
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Str { len, .. } | HeapPayload::Bytes { len, .. } => return *len as usize,
+            HeapPayload::Vec(xs) => return xs.iter().map(iolist_byte_len_hint).sum(),
+            HeapPayload::Cons(hd, tl) => {
+                let mut total = iolist_byte_len_hint(hd);
+                let mut cur = tl;
+                while let Some(ch) = cur.as_heap() {
+                    if let HeapPayload::Cons(h2, t2) = &ch.payload {
+                        total += iolist_byte_len_hint(h2);
+                        cur = t2;
+                    } else {
+                        total += iolist_byte_len_hint(cur);
+                        return total;
+                    }
+                }
+                if !cur.is_nil() && !cur.is_empty_list() {
+                    total += iolist_byte_len_hint(cur);
+                }
+                return total;
+            }
+            _ => {}
+        }
+    }
+    8
+}
+
+fn flatten_iolist_into(v: &Value, out: &mut Vec<u8>) {
+    if v.is_nil() || v.is_empty_list() {
+        return;
+    }
+    if v.is_short_str() {
+        let (buf, len) = v.short_str_bytes();
+        out.extend_from_slice(&buf[..len]);
+        return;
+    }
+    if let Some(i) = v.as_int() {
+        out.push((i & 0xFF) as u8);
+        return;
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
+                out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+                return;
+            }
+            HeapPayload::Vec(xs) => {
+                for x in xs {
+                    flatten_iolist_into(x, out);
+                }
+                return;
+            }
+            HeapPayload::Cons(hd, tl) => {
+                flatten_iolist_into(hd, out);
+                let mut cur = tl;
+                while let Some(ch) = cur.as_heap() {
+                    if let HeapPayload::Cons(h2, t2) = &ch.payload {
+                        flatten_iolist_into(h2, out);
+                        cur = t2;
+                    } else {
+                        flatten_iolist_into(cur, out);
+                        return;
+                    }
+                }
+                if !cur.is_nil() && !cur.is_empty_list() {
+                    flatten_iolist_into(cur, out);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    out.extend_from_slice(value_to_string_loose(v).as_bytes());
+}
+
+fn write_iolist_bytes<W: Write>(v: &Value, mut out: W) -> std::io::Result<()> {
+    if v.is_nil() || v.is_empty_list() {
+        return Ok(());
+    }
+    if v.is_short_str() {
+        let (buf, len) = v.short_str_bytes();
+        out.write_all(&buf[..len])?;
+        return out.flush();
+    }
+    if let Some(i) = v.as_int() {
+        out.write_all(&[(i & 0xFF) as u8])?;
+        return out.flush();
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
+                out.write_all(&buf[*start as usize..(*start + *len) as usize])?;
+                return out.flush();
+            }
+            _ => {}
+        }
+    }
+    let mut buf = Vec::with_capacity(iolist_byte_len_hint(v));
+    flatten_iolist_into(v, &mut buf);
+    if !buf.is_empty() {
+        out.write_all(&buf)?;
+    }
+    out.flush()
+}
+
+fn borrow_str_loose<'a>(
+    v: &'a Value,
+    short_buf: &'a mut [u8; 5],
+    owned: &'a mut String,
+) -> &'a str {
+    if let Some(s) = v.as_str(short_buf) {
+        s
+    } else {
+        *owned = value_to_string_loose(v);
+        owned.as_str()
+    }
+}
+
 // ============================================================================
 // 10. Unified Enchant-Native Primitive Dispatcher (`ec.*`)
 // ============================================================================
@@ -4454,6 +4599,16 @@ pub fn dispatch_ec_native(
             let _ = write_value_bytes(a0, std::io::stderr().lock());
             Value::keyword("ok")
         }
+        "ec.sys/write-iolist" => {
+            let a0 = args.first().ok_or_else(|| "ec.sys/write-iolist requires 1 argument".to_string())?;
+            let _ = write_iolist_bytes(a0, std::io::stdout().lock());
+            Value::keyword("ok")
+        }
+        "ec.sys/write-iolist-err" => {
+            let a0 = args.first().ok_or_else(|| "ec.sys/write-iolist-err requires 1 argument".to_string())?;
+            let _ = write_iolist_bytes(a0, std::io::stderr().lock());
+            Value::keyword("ok")
+        }
         "ec.sys/unique-id" => Value::int(next_unique_int()),
         "ec.sys/pid" => Value::string(&std::process::id().to_string()),
         "ec.sys/tmp-dir" => Value::string(&std::env::temp_dir().to_string_lossy()),
@@ -4490,19 +4645,18 @@ pub fn dispatch_ec_native(
         }
         "ec.fs/write" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
-            let data = value_bytes(&args[1]);
-            fs::write(&p, &data).map_err(|e| format!("ec.fs/write({}): {}", p, e))?;
+            with_value_bytes(&args[1], |data| fs::write(&p, data))
+                .map_err(|e| format!("ec.fs/write({}): {}", p, e))?;
             Value::keyword("ok")
         }
         "ec.fs/append" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
-            let data = value_bytes(&args[1]);
             let mut f = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&p)
                 .map_err(|e| format!("ec.fs/append({}): {}", p, e))?;
-            f.write_all(&data).map_err(|e| e.to_string())?;
+            with_value_bytes(&args[1], |data| f.write_all(data)).map_err(|e| e.to_string())?;
             Value::keyword("ok")
         }
         "ec.fs/exists?" => {
@@ -4702,36 +4856,44 @@ pub fn dispatch_ec_native(
             }
         }
         "ec.str/split" => {
-            let s = value_to_string_loose(&args[0]);
+            let mut s_buf = [0u8; 5];
+            let mut s_owned = String::new();
+            let s = borrow_str_loose(&args[0], &mut s_buf, &mut s_owned);
             if args.len() == 1 {
                 let parts: Vec<Value> = s.split_whitespace().map(Value::string).collect();
                 Value::vec(parts)
             } else if let Some(pat) = args[1].as_regex() {
                 let re = get_or_compile_regex(pat, "")?;
                 let limit = args.get(2).and_then(|v| v.as_int()).map(|n| n as usize);
-                Value::vec(re.split(&s, limit).into_iter().map(|p| Value::string(&p)).collect())
+                Value::vec(re.split(s, limit).into_iter().map(|p| Value::string(&p)).collect())
             } else {
-                let sep = value_to_string_loose(&args[1]);
-                let trim = args
-                    .get(2)
-                    .map(|o| o.map_get(&Value::keyword("trim")).is_truthy())
-                    .unwrap_or(false);
-                let parts_lim = args
-                    .get(2)
-                    .and_then(|o| o.map_get(&Value::keyword("parts")).as_int())
-                    .map(|n| n as usize);
-                let raw: Vec<String> = if let Some(n) = parts_lim {
-                    s.splitn(n, &sep).map(|x| x.to_string()).collect()
-                } else if sep.is_empty() {
-                    s.chars().map(|c| c.to_string()).collect()
+                let mut sep_buf = [0u8; 5];
+                let mut sep_owned = String::new();
+                let sep = borrow_str_loose(&args[1], &mut sep_buf, &mut sep_owned);
+                let (trim, parts_lim) = if let Some(o) = args.get(2) {
+                    (
+                        o.map_get(&Value::keyword("trim")).is_truthy(),
+                        o.map_get(&Value::keyword("parts")).as_int().map(|n| n as usize),
+                    )
                 } else {
-                    s.split(&sep).map(|x| x.to_string()).collect()
+                    (false, None)
                 };
-                let vals: Vec<Value> = raw
-                    .into_iter()
-                    .filter(|p| !trim || !p.is_empty())
-                    .map(|p| Value::string(&p))
-                    .collect();
+                let vals: Vec<Value> = if let Some(n) = parts_lim {
+                    s.splitn(n, sep)
+                        .filter(|p| !trim || !p.is_empty())
+                        .map(Value::string)
+                        .collect()
+                } else if sep.is_empty() {
+                    let mut cbuf = [0u8; 4];
+                    s.chars()
+                        .map(|c| Value::string(c.encode_utf8(&mut cbuf)))
+                        .collect()
+                } else {
+                    s.split(sep)
+                        .filter(|p| !trim || !p.is_empty())
+                        .map(Value::string)
+                        .collect()
+                };
                 Value::vec(vals)
             }
         }
@@ -7148,6 +7310,31 @@ mod host_perf_tests {
         write_value_bytes(&Value::string(" world from heap"), &mut out).unwrap();
         write_value_bytes(&Value::bytes(b"\xff\x00!"), &mut out).unwrap();
         assert_eq!(out, b"hi world from heap\xff\x00!");
+    }
+
+    #[test]
+    fn write_iolist_bytes_flattens_nested_vecs_cons_and_leaves() {
+        let mut out = Vec::new();
+        // Flat leaf fast paths
+        write_iolist_bytes(&Value::string("ok"), &mut out).unwrap();
+        write_iolist_bytes(&Value::int(b':' as i64), &mut out).unwrap();
+        write_iolist_bytes(&Value::string(" heap "), &mut out).unwrap();
+        write_iolist_bytes(&Value::bytes(b"\xfe\xff"), &mut out).unwrap();
+        // Nested Vec + Cons + Nil + ShortStr + HeapStr + Int
+        let nested = Value::vec(vec![
+            Value::nil(),
+            Value::string("["),
+            Value::list_from_slice(&[
+                Value::string("a"),
+                Value::string(", "),
+                Value::string("longer"),
+            ]),
+            Value::int(b']' as i64),
+            Value::empty_list(),
+        ]);
+        assert_eq!(iolist_byte_len_hint(&nested), 11);
+        write_iolist_bytes(&nested, &mut out).unwrap();
+        assert_eq!(out, b"ok: heap \xfe\xff[a, longer]");
     }
 
     #[test]
