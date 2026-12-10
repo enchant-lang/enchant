@@ -40,13 +40,13 @@
     :xfail #{"multiple-keys-in-destructuring" "empty-list-with-:as-destructuring" "keywords-in-destructuring" "namespaced-keywords-in-destructuring" "namespaced-keys-in-destructuring" "namespaced-syms-in-destructuring" "namespaced-keys-syntax" "namespaced-syms-syntax" "binding-types-not-allowed" "keywords-not-allowed-in-let-bindings" "namespaced-syms-only-allowed-in-map-destructuring" "or-doesnt-create-bindings" "amp-not-allowed-as-let-or-loop*-binding-name" "resolve-keyword-ns-alias-in-destructuring" "quote-with-multiple-args"}}
    {:path "test/fixtures/clojure-compat/clojure/string.clj"
     :ns "clojure.test-clojure.string"
-    :xfail #{"t-subs" "t-split" "t-reverse" "t-replace" "t-replace-first" "t-join" "nil-handling" "char-sequence-handling" "t-escape" "t-index-of" "t-last-index-of" "t-starts-with?" "t-ends-with?" "t-includes?"}}
+    :xfail #{"t-subs" "t-split" "t-replace" "t-replace-first" "t-join" "nil-handling" "char-sequence-handling" "t-escape" "t-index-of" "t-last-index-of" "t-starts-with?" "t-ends-with?" "t-includes?"}}
    {:path "test/fixtures/clojure-compat/clojure/transients.clj"
     :ns "clojure.test-clojure.transients"
     :xfail #{"dissocing" "empty-transient" "persistent-assoc-on-collision" "transient-mod-after-persistent" "transient-mod-ok-across-threads"}}
    {:path "test/fixtures/clojure-compat/clojure/vectors.clj"
     :ns "clojure.test-clojure.vectors"
-    :xfail #{"test-reversed-vec" "test-vecseq" "test-primitive-subvector-reduce" "test-large-primitive-vector-reduce" "test-vec-compare" "test-vec-associative" "test-vec-creation" "empty-vector-equality" "test-vec" "test-reduce-kv-prim-vectors" "test-vector-eqv-to-non-counted-types" "test-empty-vector-spliterator" "test-spliterator-trySplit" "test-vector-parallel-stream"}}
+    :xfail #{"test-reversed-vec" "test-vecseq" "test-vec-compare" "test-vec-associative" "test-vec-creation" "empty-vector-equality" "test-vec" "test-reduce-kv-prim-vectors" "test-vector-eqv-to-non-counted-types" "test-empty-vector-spliterator" "test-spliterator-trySplit" "test-vector-parallel-stream"}}
    {:path "test/fixtures/clojure-compat/clojure/atoms.clj"
     :ns "clojure.test-clojure.atoms"
     :xfail #{"swap-vals-returns-old-value" "deref-swap-arities" "deref-reset-returns-old-value" "reset-on-deref-reset-equality" "atoms-are-suppliers"}}
@@ -59,6 +59,9 @@
    {:path "test/fixtures/clojure-compat/clojure/fn.clj"
     :ns "clojure.test-clojure.fn"
     :xfail #{"fn-error-checking"}}
+   {:path "test/fixtures/clojure-compat/clojure/for.clj"
+    :ns "clojure.test-clojure.for"
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/math.clj"
     :ns "clojure.test-clojure.math"
     :xfail #{}}
@@ -73,10 +76,13 @@
     :xfail #{"print-length-empty-seq" "print-length-seq" "print-length-empty-vec" "print-length-vec" "print-level-seq" "print-level-length-coll" "print-dup-expected" "print-dup-readable" "print-var" "print-meta" "print-throwable" "print-ns-maps" "print-symbol-values"}}
    {:path "test/fixtures/clojure-compat/clojure/tap.clj"
     :ns "clojure.test-clojure.tap"
-    :xfail #{"capture-tapped" "capture-tapped-threaded"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/test_fixtures.clj"
     :ns "clojure.test-clojure.test-fixtures"
     :xfail #{"can-use-once-fixtures" "can-use-each-fixtures" "use-fixtures-replaces" "can-run-a-single-test-with-fixtures" "a-var-lacking-test-meta-should-not-trigger-fixtures"}}
+   {:path "test/fixtures/clojure-compat/clojure/transducers.clj"
+    :ns "clojure.test-clojure.transducers"
+    :xfail #{"test-dedupe"}}
    {:path "test/fixtures/clojure-compat/clojure/try_catch.clj"
     :ns "clojure.test-clojure.try-catch"
     :xfail #{"catch-receives-checked-exception-from-eval" "catch-receives-checked-exception-from-reflective-call"}}
@@ -85,11 +91,11 @@
     :xfail #{"test-binding" "test-with-local-vars" "test-with-precision" "test-settable-math-context" "test-with-redefs-fn" "test-with-redefs" "test-with-redefs-throw" "test-with-redefs-inside-binding" "test-vars-apply-lazily"}}
    {:path "test/fixtures/clojure-compat/clojure/volatiles.clj"
     :ns "clojure.test-clojure.volatiles"
-    :xfail #{"volatile-basics" "volatile-vswap!"}}
+    :xfail #{}}
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 137)
+  (assert (>= (:passed summary) 179)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok

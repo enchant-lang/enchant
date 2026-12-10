@@ -180,11 +180,91 @@
   (is (= {:user/a 1 :b 2 :other/c 3} #:user{:a 1 :_/b 2 :other/c 3}))
   (is (thrown? Exception (read-string "#no.such/tag [1 2]"))))
 
+(deftest option-a-hybrid-laziness-and-for
+  ;; Infinite streams compose lazily without forcing
+  (let [evens (filter even? (map #(* % 3) (range)))
+        big (take 5 (drop 1000 (range 100000000)))
+        cat-inf (take 7 (lazy-cat [1 2] (range)))]
+    (is (not (realized? evens)))
+    (is (= [0 6 12 18 24] (vec (take 5 evens))))
+    (is (= [1000 1001 1002 1003 1004] (vec big)))
+    (is (= [1 2 0 1 2 3 4] (vec cat-inf)))
+    ;; Streaming structural equality short-circuits on infinite seqs
+    (is (not (= (range) (cons 99 (range)))))
+    (is (= (take 4 (range)) [0 1 2 3]))
+    ;; Lazy `for` with :let / :when / :while modifiers over huge ranges
+    (is (= [0 4 16 36]
+           (vec (for [x (range 100000000)
+                      :let [sq (* x x)]
+                      :while (< sq 50)
+                      :when (even? x)]
+                  sq))))
+    ;; `doseq` with :let / :when / :while
+    (let [acc (atom [])]
+      (doseq [x (range)
+              :while (< x 6)
+              :when (odd? x)
+              :let [y (* x 10)]]
+        (swap! acc conj y))
+      (is (= [10 30 50] @acc)))
+    ;; Streaming `some`, `every?`, `zipmap`, `cycle`, `interleave`, `interpose`
+    (is (= 10 (some #(when (>= % 10) %) (range))))
+    (is (false? (every? #(< % 5) (range))))
+    (is (= {:a 0 :b 1 :c 2} (zipmap [:a :b :c] (range))))
+    (is (= [:a :b :a :b :a] (vec (take 5 (cycle [:a :b])))))
+    (is (= [0 :s 1 :s 2] (vec (take 5 (interpose :s (range))))))))
+
+(deftest complete-transducers-and-eduction
+  ;; Stateless & stateful transducers
+  (is (= [1 2 3 4] (into [] cat [[1 2] [] [3 4]])))
+  (is (= [1 2 3] (into [] (distinct) [1 2 1 3 2])))
+  (is (= [1 2 1 3] (into [] (dedupe) [1 1 2 2 2 1 3 3])))
+  (is (= [[1 2] [3 4] [5]] (into [] (partition-all 2) [1 2 3 4 5])))
+  (is (= [[1 1] [2] [3 3 3]] (into [] (partition-by identity) [1 1 2 3 3 3])))
+  (is (= [0 :x 1 :x 2] (into [] (interpose :x) [0 1 2])))
+  (is (= [[0 :a] [1 :b]] (into [] (map-indexed vector) [:a :b])))
+  (is (= [[1 :b]] (into [] (keep-indexed #(when (odd? %1) [%1 %2])) [:a :b :c])))
+  (is (= [:A 1 :b 2] (into [] (replace {:a :A}) [:a 1 :b 2])))
+  (is (= [0 2 4] (into [] (take-nth 2) (range 6))))
+  (is (= [1 2] (into [] (take-while #(< % 3)) [1 2 3 4])))
+  (is (= [3 4] (into [] (drop-while #(< % 3)) [1 2 3 4])))
+  (is (= :stop (into [] (halt-when #{:stop}) [1 2 :stop 3])))
+  (is (= {:hit :stop :seen [1 2]}
+         (into [] (halt-when #{:stop} (fn [r v] {:hit v :seen r})) [1 2 :stop 3])))
+  ;; `completing`, `eduction`, `sequence` (single & multi-coll), `run!` short-circuit
+  (let [c (atom 0)
+        rf (completing conj #(do (swap! c inc) (vec %)))
+        ed (eduction (map inc) (filter even?) (range 6))]
+    (is (= [2 4 6] ed))
+    (is (= ["2" "4" "6"] (transduce (map str) rf [] ed)))
+    (is (= 1 @c)))
+  (is (= [11 12 13] (vec (sequence (map +) [1 2 3] (repeat 10)))))
+  (is (nil? (run! reduced (range)))))
+
+(deftest volatiles-and-tap-system
+  ;; Pure-Enchant volatiles
+  (let [v (volatile! 10)]
+    (is (volatile? v))
+    (is (not (atom? v)))
+    (is (= 10 @v))
+    (is (= 20 (vreset! v 20)))
+    (is (= 25 (vswap! v + 5)))
+    (is (= 25 @v)))
+  ;; Pure-Enchant tap> / add-tap / remove-tap / tap->
+  (let [seen (atom [])
+        f (fn [x] (swap! seen conj x))]
+    (add-tap f)
+    (is (true? (tap> :hello)))
+    (is (= 42 (tap-> 42)))
+    (remove-tap f)
+    (tap> :ignored)
+    (is (= [:hello 42] @seen))))
+
 (let [r (run-ns-report "ec.compat.harness-test")]
   (println (str "__EC_TEST_DETAIL__\t"
                 (count (:passed r)) " deftests, "
                 (:assertions r) " asserts"))
   (assert (= 0 (count (:failed r))))
-  (assert (= 8 (count (:passed r)))))
+  (assert (= 11 (count (:passed r)))))
 
 :ok

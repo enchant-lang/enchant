@@ -4001,6 +4001,8 @@
 (defn duplicate [s n]
   (let [s (str s) n (max 0 (or n 0))]
     (apply str (repeat n s))))
+(defn reverse [s]
+  (apply str (ec.core/reverse (seq (str s)))))
 (defn to_integer
   ([s] (erlang/binary_to_integer (ec.str/trim (str s))))
   ([s base] (erlang/binary_to_integer (ec.str/trim (str s)) base)))
@@ -4996,3 +4998,807 @@
                (throw (ex-info (str "Invalid UUID string: " s) {:value s}))))})
 (def *data-readers* {})
 (def *default-data-reader-fn* nil)
+
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant Volatiles (zero extra Rust types — tagged atom handles)
+;; ---------------------------------------------------------------------------
+(defn volatile! [val]
+  (with-meta (atom val) {:__ec_volatile true}))
+
+(defn volatile? [x]
+  (boolean (:__ec_volatile (meta x))))
+
+(defn vreset! [vol newval]
+  (when-not (volatile? vol)
+    (throw (ex-info "vreset! requires a volatile" {:value vol})))
+  (reset! vol newval))
+
+(defn vswap! [vol f & args]
+  (when-not (volatile? vol)
+    (throw (ex-info "vswap! requires a volatile" {:value vol})))
+  (apply swap! vol f args))
+
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant Tap System (add-tap / remove-tap / tap> / tap->)
+;; ---------------------------------------------------------------------------
+(def ^:private __ec_tapset (atom #{}))
+
+(defn add-tap [f]
+  (when (ifn? f)
+    (swap! __ec_tapset conj f))
+  nil)
+
+(defn remove-tap [f]
+  (swap! __ec_tapset disj f)
+  nil)
+
+(defn tap> [x]
+  (doseq [f @__ec_tapset]
+    (try (f x) (catch _ nil)))
+  true)
+
+(defn tap-> [x]
+  (tap> x)
+  x)
+
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant Option A Hybrid Lazy Engine (`ec.lazy`)
+;; ---------------------------------------------------------------------------
+(ns ec.lazy)
+
+(defn range
+  ([end] (range 0 end 1))
+  ([start end] (range start end 1))
+  ([start end step]
+   (cond
+     (zero? step)
+     (if (= start end)
+       ()
+       (letfn [(rep [x] (lazy-seq (cons x (rep x))))]
+         (rep start)))
+     (pos? step)
+     (letfn [(go [cur]
+               (lazy-seq
+                 (when (< cur end)
+                   (cons cur (go (+ cur step))))))]
+       (go start))
+     :else
+     (letfn [(go [cur]
+               (lazy-seq
+                 (when (> cur end)
+                   (cons cur (go (+ cur step))))))]
+       (go start)))))
+
+(defn concat
+  ([] (lazy-seq nil))
+  ([x] (lazy-seq x))
+  ([x y]
+   (lazy-seq
+     (let [s (seq x)]
+       (if s
+         (cons (first s) (concat (rest s) y))
+         (seq y)))))
+  ([x y & zs]
+   (letfn [(cat-all [xys zs]
+             (lazy-seq
+               (let [s (seq xys)]
+                 (if s
+                   (cons (first s) (cat-all (rest s) zs))
+                   (when zs
+                     (cat-all (first zs) (next zs)))))))]
+     (cat-all (concat x y) zs))))
+
+(defn map
+  ([f coll]
+   (lazy-seq
+     (when-let [s (seq coll)]
+       (cons (f (first s)) (map f (rest s))))))
+  ([f c1 c2]
+   (lazy-seq
+     (let [s1 (seq c1) s2 (seq c2)]
+       (when (and s1 s2)
+         (cons (f (first s1) (first s2))
+               (map f (rest s1) (rest s2)))))))
+  ([f c1 c2 c3]
+   (lazy-seq
+     (let [s1 (seq c1) s2 (seq c2) s3 (seq c3)]
+       (when (and s1 s2 s3)
+         (cons (f (first s1) (first s2) (first s3))
+               (map f (rest s1) (rest s2) (rest s3)))))))
+  ([f c1 c2 c3 & colls]
+   (letfn [(step [cs]
+             (lazy-seq
+               (let [ss (ec.core/mapv seq cs)]
+                 (when (every? identity ss)
+                   (cons (apply f (ec.core/mapv first ss))
+                         (step (ec.core/mapv rest ss)))))))]
+     (step (cons c1 (cons c2 (cons c3 colls)))))))
+
+(defn filter [pred coll]
+  (lazy-seq
+    (loop [s (seq coll)]
+      (when s
+        (let [f (first s) r (rest s)]
+          (if (pred f)
+            (cons f (filter pred r))
+            (recur (seq r))))))))
+
+(defn keep [f coll]
+  (lazy-seq
+    (loop [s (seq coll)]
+      (when s
+        (let [v (f (first s)) r (rest s)]
+          (if (nil? v)
+            (recur (seq r))
+            (cons v (keep f r))))))))
+
+(defn take [n coll]
+  (lazy-seq
+    (when (pos? n)
+      (when-let [s (seq coll)]
+        (cons (first s) (take (dec n) (rest s)))))))
+
+(defn drop [n coll]
+  (lazy-seq
+    (loop [i n s (seq coll)]
+      (if (and (pos? i) s)
+        (recur (dec i) (next s))
+        s))))
+
+(defn eduction-reduce
+  ([f ed]
+   (eduction-reduce f (f) ed))
+  ([f init ed]
+   (let [xf (apply comp (:xforms ed))
+         ;; Complete inner stateful transducers without double-completing outer `f`.
+         no-complete-f (fn
+                         ([] (f))
+                         ([acc] acc)
+                         ([acc x] (f acc x)))
+         step-fn (xf no-complete-f)
+         acc (reduce step-fn init (:coll ed))]
+     (step-fn acc))))
+
+(defn eduction-seq [ed]
+  (let [xf (apply comp (:xforms ed))
+        out (transduce xf conj [] (:coll ed))]
+    (seq out)))
+
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant Lazy Seqs, Lazy `for`/`doseq`, and Full Clojure Transducers
+;; ---------------------------------------------------------------------------
+(ns ec.core)
+
+(defn realized? [x]
+  (ec.val/realized? x))
+
+(defmacro lazy-cat [& colls]
+  `(ec.lazy/concat ~@(map (fn [c] (list 'lazy-seq c)) colls)))
+
+(defn- parse-for-groups [seq-exprs]
+  (when (odd? (count seq-exprs))
+    (throw (ex-info "for/doseq requires an even number of forms in binding vector" {:forms seq-exprs})))
+  (loop [xs (seq seq-exprs)
+         groups []]
+    (if (nil? xs)
+      groups
+      (let [k (first xs)
+            v (second xs)
+            nxt (nnext xs)]
+        (cond
+          (or (= k :let) (= k :when) (= k :while))
+          (if (empty? groups)
+            (throw (ex-info (str "for/doseq modifier " k " must follow a binding") {:forms seq-exprs}))
+            (let [idx (dec (count groups))
+                  last-g (nth groups idx)]
+              (recur nxt (assoc groups idx (update last-g :mods conj [k v])))))
+          :else
+          (recur nxt (conj groups {:bind k :expr v :mods []})))))))
+
+(defn- emit-for-mods [mods step-sym rest-sym inner-form]
+  (if (empty? mods)
+    inner-form
+    (let [[mk mv] (first mods)
+          cont (emit-for-mods (subvec mods 1) step-sym rest-sym inner-form)]
+      (cond
+        (= mk :let)   `(let ~mv ~cont)
+        (= mk :when)  `(if ~mv ~cont (~step-sym ~rest-sym))
+        (= mk :while) `(when ~mv ~cont)
+        :else cont))))
+
+(defn- emit-for-groups [groups body-expr]
+  (let [g (first groups)
+        more (next groups)
+        step-sym (gensym "for_step_")
+        s-sym (gensym "for_s_")
+        r-sym (gensym "for_r_")
+        inner (if more
+                `(ec.lazy/concat ~(emit-for-groups more body-expr) (~step-sym ~r-sym))
+                `(cons ~body-expr (~step-sym ~r-sym)))
+        wrapped (emit-for-mods (:mods g) step-sym r-sym inner)]
+    `((fn ~step-sym [~s-sym]
+        (lazy-seq
+          (when-let [~s-sym (seq ~s-sym)]
+            (let [~(:bind g) (first ~s-sym)
+                  ~r-sym (rest ~s-sym)]
+              ~wrapped))))
+      ~(:expr g))))
+
+(defmacro for [seq-exprs body-expr]
+  (let [groups (parse-for-groups seq-exprs)]
+    (if (empty? groups)
+      `(list ~body-expr)
+      (emit-for-groups groups body-expr))))
+
+(defn- emit-doseq-mods [mods rest-sym inner-form]
+  (if (empty? mods)
+    inner-form
+    (let [[mk mv] (first mods)
+          cont (emit-doseq-mods (subvec mods 1) rest-sym inner-form)]
+      (cond
+        (= mk :let)   `(let ~mv ~cont)
+        (= mk :when)  `(if ~mv ~cont (recur (seq ~rest-sym)))
+        (= mk :while) `(when ~mv ~cont)
+        :else cont))))
+
+(defn- emit-doseq-groups [groups body]
+  (let [g (first groups)
+        more (next groups)
+        s-sym (gensym "doseq_s_")
+        r-sym (gensym "doseq_r_")
+        inner (if more
+                `(do ~(emit-doseq-groups more body) (recur (seq ~r-sym)))
+                `(do ~@body (recur (seq ~r-sym))))
+        wrapped (emit-doseq-mods (:mods g) r-sym inner)]
+    `(loop [~s-sym (seq ~(:expr g))]
+       (when ~s-sym
+         (let [~(:bind g) (first ~s-sym)
+               ~r-sym (rest ~s-sym)]
+           ~wrapped)))))
+
+(defmacro doseq [seq-exprs & body]
+  (let [groups (parse-for-groups seq-exprs)]
+    (if (empty? groups)
+      `(do ~@body nil)
+      (emit-doseq-groups groups body))))
+
+;; Option A hybrid lazy sequence combinators + complete transducer arities
+(defn- preserving-reduced [rf]
+  (fn [a b]
+    (let [ret (rf a b)]
+      (if (reduced? ret)
+        (reduced ret)
+        ret))))
+
+(defn completing
+  ([f] (completing f identity))
+  ([f cf]
+   (fn
+     ([] (f))
+     ([x] (cf x))
+     ([x y] (f x y)))))
+
+(defn cat [rf]
+  (let [rrf (preserving-reduced rf)]
+    (fn
+      ([] (rf))
+      ([result] (rf result))
+      ([result input]
+       (reduce rrf result input)))))
+
+(defn halt-when
+  ([pred] (halt-when pred nil))
+  ([pred retf]
+   (fn [rf]
+     (fn
+       ([] (rf))
+       ([result]
+        (if (and (map? result) (contains? result ::halt))
+          (::halt result)
+          (rf result)))
+       ([result input]
+        (if (pred input)
+          (reduced {::halt (if retf (retf (rf result) input) input)})
+          (rf result input)))))))
+
+(defn eduction [& xforms-and-coll]
+  (when (empty? xforms-and-coll)
+    (throw (ex-info "eduction requires at least a collection" {})))
+  {:__type :eduction
+   :xforms (vec (butlast xforms-and-coll))
+   :coll (last xforms-and-coll)})
+
+(defn remove
+  ([pred] (filter (complement pred)))
+  ([pred coll] (filter (complement pred) coll)))
+
+(defn take-while
+  ([pred]
+   (fn [rf]
+     (fn
+       ([] (rf))
+       ([result] (rf result))
+       ([result input]
+        (if (pred input)
+          (rf result input)
+          (ensure-reduced result))))))
+  ([pred coll]
+   (if (ec.val/lazy-seq? coll)
+     (letfn [(step [s]
+               (lazy-seq
+                 (when-let [s (seq s)]
+                   (when (pred (first s))
+                     (cons (first s) (step (rest s)))))))]
+       (step coll))
+     (loop [s (seq coll) acc []]
+       (if (and s (pred (first s)))
+         (recur (next s) (conj acc (first s)))
+         (apply list acc))))))
+
+(defn drop-while
+  ([pred]
+   (fn [rf]
+     (let [dv (volatile! true)]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (let [drop? @dv]
+            (if (and drop? (pred input))
+              result
+              (do
+                (vreset! dv nil)
+                (rf result input)))))))))
+  ([pred coll]
+   (letfn [(step [s]
+             (let [s (seq s)]
+               (if (and s (pred (first s)))
+                 (recur (rest s))
+                 s)))]
+     (if (ec.val/lazy-seq? coll)
+       (lazy-seq (step coll))
+       (or (step coll) ())))))
+
+(defn take-nth
+  ([n]
+   (fn [rf]
+     (let [iv (volatile! -1)]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (let [i (vswap! iv inc)]
+            (if (or (<= n 0) (zero? (rem i n)))
+              (rf result input)
+              result)))))))
+  ([n coll]
+   (if (<= n 0)
+     (if (seq coll) (repeat (first coll)) ())
+     (letfn [(step [s]
+               (lazy-seq
+                 (when-let [s (seq s)]
+                   (cons (first s) (step (drop n s))))))]
+       (if (ec.val/lazy-seq? coll)
+         (step coll)
+         (loop [s (seq coll) acc []]
+           (if s
+             (recur (seq (drop n s)) (conj acc (first s)))
+             (apply list acc))))))))
+
+(defn mapcat
+  ([f] (comp (map f) cat))
+  ([f & colls]
+   (let [mapped (apply map f colls)]
+     (if (some ec.val/lazy-seq? colls)
+       (letfn [(step [s]
+                 (lazy-seq
+                   (when-let [s (seq s)]
+                     (ec.lazy/concat (first s) (step (rest s))))))]
+         (step mapped))
+       (apply concat mapped)))))
+
+(defn map-indexed
+  ([f]
+   (fn [rf]
+     (let [iv (volatile! -1)]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (rf result (f (vswap! iv inc) input)))))))
+  ([f coll]
+   (letfn [(step [idx s]
+             (lazy-seq
+               (when-let [s (seq s)]
+                 (cons (f idx (first s)) (step (inc idx) (rest s))))))]
+     (if (ec.val/lazy-seq? coll)
+       (step 0 coll)
+       (loop [idx 0 s (seq coll) acc []]
+         (if s
+           (recur (inc idx) (next s) (conj acc (f idx (first s))))
+           (apply list acc)))))))
+
+(defn keep-indexed
+  ([f]
+   (fn [rf]
+     (let [iv (volatile! -1)]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (let [v (f (vswap! iv inc) input)]
+            (if (nil? v)
+              result
+              (rf result v))))))))
+  ([f coll]
+   (letfn [(step [idx s]
+             (lazy-seq
+               (when-let [s (seq s)]
+                 (let [v (f idx (first s))]
+                   (if (nil? v)
+                     (step (inc idx) (rest s))
+                     (cons v (step (inc idx) (rest s))))))))]
+     (if (ec.val/lazy-seq? coll)
+       (step 0 coll)
+       (loop [idx 0 s (seq coll) acc []]
+         (if s
+           (let [v (f idx (first s))]
+             (recur (inc idx) (next s) (if (nil? v) acc (conj acc v))))
+           (apply list acc)))))))
+
+(defn distinct
+  ([]
+   (fn [rf]
+     (let [seen (volatile! #{})]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (if (contains? @seen input)
+            result
+            (do
+              (vswap! seen conj input)
+              (rf result input))))))))
+  ([coll]
+   (letfn [(step [xs seen]
+             (lazy-seq
+               (loop [s (seq xs)]
+                 (when s
+                   (let [f (first s)]
+                     (if (contains? seen f)
+                       (recur (next s))
+                       (cons f (step (rest s) (conj seen f)))))))))]
+     (step coll #{}))))
+
+(defn dedupe
+  ([]
+   (fn [rf]
+     (let [pv (volatile! ::none)]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (let [prior @pv]
+            (vreset! pv input)
+            (if (= prior input)
+              result
+              (rf result input))))))))
+  ([coll]
+   (letfn [(step [xs prior]
+             (lazy-seq
+               (loop [s (seq xs)]
+                 (when s
+                   (let [f (first s)]
+                     (if (= prior f)
+                       (recur (next s))
+                       (cons f (step (rest s) f))))))))]
+     (if (ec.val/lazy-seq? coll)
+       (step coll ::none)
+       (loop [s (seq coll) prior ::none acc []]
+         (if s
+           (let [f (first s)]
+             (if (= prior f)
+               (recur (next s) f acc)
+               (recur (next s) f (conj acc f))))
+           (apply list acc)))))))
+
+(defn nthrest [coll n]
+  (loop [n n xs coll]
+    (let [s (seq xs)]
+      (if (and (pos? n) s)
+        (recur (dec n) (rest s))
+        xs))))
+
+(defn interleave
+  ([] ())
+  ([c1] (if (ec.val/lazy-seq? c1) (lazy-seq c1) (seq c1)))
+  ([c1 c2]
+   (letfn [(step [a b]
+             (lazy-seq
+               (let [s1 (seq a) s2 (seq b)]
+                 (when (and s1 s2)
+                   (cons (first s1) (cons (first s2) (step (rest s1) (rest s2))))))))]
+     (if (or (ec.val/lazy-seq? c1) (ec.val/lazy-seq? c2))
+       (step c1 c2)
+       (loop [s1 (seq c1) s2 (seq c2) acc []]
+         (if (and s1 s2)
+           (recur (next s1) (next s2) (conj (conj acc (first s1)) (first s2)))
+           (apply list acc))))))
+  ([c1 c2 & colls]
+   (letfn [(step [cs]
+             (lazy-seq
+               (let [ss (mapv seq cs)]
+                 (when (every? identity ss)
+                   (ec.lazy/concat (mapv first ss) (step (mapv rest ss)))))))]
+     (step (cons c1 (cons c2 colls))))))
+
+(defn interpose
+  ([sep]
+   (fn [rf]
+     (let [started (volatile! false)]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (if @started
+            (let [sepr (rf result sep)]
+              (if (reduced? sepr)
+                sepr
+                (rf sepr input)))
+            (do
+              (vreset! started true)
+              (rf result input))))))))
+  ([sep coll]
+   (if (ec.val/lazy-seq? coll)
+     (drop 1 (interleave (repeat sep) coll))
+     (loop [s (seq coll) acc []]
+       (if s
+         (recur (next s) (if (empty? acc) (conj acc (first s)) (conj (conj acc sep) (first s))))
+         (apply list acc))))))
+
+(defn partition
+  ([n coll] (partition n n coll))
+  ([n step coll]
+   (letfn [(go [s]
+             (lazy-seq
+               (when-let [s (seq s)]
+                 (let [p (doall (take n s))]
+                   (when (= n (count p))
+                     (cons p (go (drop step s))))))))]
+     (go coll)))
+  ([n step pad coll]
+   (letfn [(go [s]
+             (lazy-seq
+               (when-let [s (seq s)]
+                 (let [p (doall (take n s))]
+                   (if (= n (count p))
+                     (cons p (go (drop step s)))
+                     (list (take n (concat p pad))))))))]
+     (go coll))))
+
+(defn partition-all
+  ([n]
+   (fn [rf]
+     (let [a (volatile! [])]
+       (fn
+         ([] (rf))
+         ([result]
+          (let [v @a
+                result (if (empty? v)
+                         result
+                         (do (vreset! a [])
+                             (unreduced (rf result v))))]
+            (rf result)))
+         ([result input]
+          (let [v (vswap! a conj input)]
+            (if (= n (count v))
+              (do (vreset! a [])
+                  (rf result v))
+              result)))))))
+  ([n coll] (partition-all n n coll))
+  ([n step coll]
+   (letfn [(go [s]
+             (lazy-seq
+               (when-let [s (seq s)]
+                 (let [seg (doall (take n s))]
+                   (cons seg (go (nthrest s step)))))))]
+     (go coll))))
+
+(defn partition-by
+  ([f]
+   (fn [rf]
+     (let [a (volatile! [])
+           pv (volatile! ::none)]
+       (fn
+         ([] (rf))
+         ([result]
+          (let [v @a
+                result (if (empty? v)
+                         result
+                         (do (vreset! a [])
+                             (unreduced (rf result v))))]
+            (rf result)))
+         ([result input]
+          (let [pval @pv
+                val (f input)]
+            (vreset! pv val)
+            (if (or (= pval ::none) (= val pval))
+              (do (vswap! a conj input) result)
+              (let [v @a]
+                (vreset! a [])
+                (let [ret (rf result v)]
+                  (when-not (reduced? ret)
+                    (vswap! a conj input))
+                  ret)))))))))
+  ([f coll]
+   (letfn [(go [s]
+             (lazy-seq
+               (when-let [s (seq s)]
+                 (let [fst (first s)
+                       fv (f fst)
+                       run (cons fst (take-while #(= fv (f %)) (next s)))]
+                   (cons run (go (drop (count run) s)))))))]
+     (go coll))))
+
+(defn replace
+  ([smap]
+   (map #(if (contains? smap %) (get smap %) %)))
+  ([smap coll]
+   (if (vector? coll)
+     (let [m (meta coll)
+           res (mapv (fn [x] (if (contains? smap x) (get smap x) x)) coll)]
+       (if m (with-meta res m) res))
+     (map (fn [x] (if (contains? smap x) (get smap x) x)) coll))))
+
+(defn random-sample
+  ([prob]
+   (filter (fn [_] (< (ec.rand/float) prob))))
+  ([prob coll]
+   (filter (fn [_] (< (ec.rand/float) prob)) coll)))
+
+(defn sequence
+  ([coll]
+   (if (seq? coll)
+     coll
+     (or (seq coll) ())))
+  ([xform coll]
+   (let [step-fn (xform conj)]
+     (if (ec.val/lazy-seq? coll)
+       (letfn [(drive [s]
+                 (lazy-seq
+                   (if-let [s (seq s)]
+                     (let [buf (step-fn [] (first s))]
+                       (if (reduced? buf)
+                         (let [done (step-fn (unreduced buf))]
+                           (seq done))
+                         (ec.lazy/concat buf (drive (rest s)))))
+                     (seq (step-fn [])))))]
+         (or (drive coll) ()))
+       (apply list (transduce xform conj [] coll)))))
+  ([xform coll & colls]
+   (let [all-colls (cons coll colls)
+         step-fn (xform conj)]
+     (letfn [(drive [cs]
+               (lazy-seq
+                 (let [ss (mapv seq cs)]
+                   (if (every? identity ss)
+                     (let [buf (apply step-fn [] (mapv first ss))]
+                       (if (reduced? buf)
+                         (seq (step-fn (unreduced buf)))
+                         (ec.lazy/concat buf (drive (mapv rest ss)))))
+                     (seq (step-fn []))))))]
+       (or (drive all-colls) ())))))
+
+(defn cycle [coll]
+  (when (seq coll)
+    (letfn [(go [s]
+              (lazy-seq
+                (if-let [s (seq s)]
+                  (cons (first s) (go (rest s)))
+                  (go coll))))]
+      (go coll))))
+
+(defn zipmap [keys vals]
+  (loop [m {}
+         ks (seq keys)
+         vs (seq vals)]
+    (if (and ks vs)
+      (recur (assoc m (first ks) (first vs)) (next ks) (next vs))
+      m)))
+
+(defn not-every? [pred coll]
+  (not (every? pred coll)))
+
+(defn not-any? [pred coll]
+  (not (some pred coll)))
+
+(defn run! [proc coll]
+  (reduce (fn [_ x] (proc x)) nil coll)
+  nil)
+
+(defn to-array [coll]
+  (vec coll))
+
+(defn object-array
+  ([size-or-seq]
+   (if (number? size-or-seq)
+     (vec (repeat (int size-or-seq) nil))
+     (vec size-or-seq))))
+
+(defn long-array
+  ([size-or-seq]
+   (if (number? size-or-seq)
+     (vec (repeat (int size-or-seq) 0))
+     (mapv long size-or-seq)))
+  ([size init-val-or-seq]
+   (if (sequential? init-val-or-seq)
+     (let [v (mapv long (take size init-val-or-seq))]
+       (into v (repeat (- size (count v)) 0)))
+     (vec (repeat (int size) (long init-val-or-seq))))))
+
+(defn int-array
+  ([size-or-seq]
+   (if (number? size-or-seq)
+     (vec (repeat (int size-or-seq) 0))
+     (mapv int size-or-seq)))
+  ([size init-val-or-seq]
+   (if (sequential? init-val-or-seq)
+     (let [v (mapv int (take size init-val-or-seq))]
+       (into v (repeat (- size (count v)) 0)))
+     (vec (repeat (int size) (int init-val-or-seq))))))
+
+(defn double-array
+  ([size-or-seq]
+   (if (number? size-or-seq)
+     (vec (repeat (int size-or-seq) 0.0))
+     (mapv double size-or-seq)))
+  ([size init-val-or-seq]
+   (if (sequential? init-val-or-seq)
+     (let [v (mapv double (take size init-val-or-seq))]
+       (into v (repeat (- size (count v)) 0.0)))
+     (vec (repeat (int size) (double init-val-or-seq))))))
+
+(defn float-array
+  ([size-or-seq] (double-array size-or-seq))
+  ([size init-val-or-seq] (double-array size init-val-or-seq)))
+
+(defn byte-array
+  ([size-or-seq] (int-array size-or-seq))
+  ([size init-val-or-seq] (int-array size init-val-or-seq)))
+
+(defn char-array
+  ([size-or-seq] (int-array size-or-seq))
+  ([size init-val-or-seq] (int-array size init-val-or-seq)))
+
+(defn into-array
+  ([aseq] (vec aseq))
+  ([_type aseq] (vec aseq)))
+
+(defn vector-of
+  ([_t] [])
+  ([_t & xs] (vec xs)))
+
+(defn Exception.
+  ([] (ex-info "" {}))
+  ([msg] (ex-info (str msg) {})))
+
+(defn Integer. [x]
+  (if (string? x) (parse-long x) (int x)))
+
+(ns Integer)
+(def TYPE :int)
+(ns Long)
+(def TYPE :long)
+(ns Float)
+(def TYPE :float)
+(ns Double)
+(def TYPE :double)
+(ns Byte)
+(def TYPE :byte)
+(ns Character)
+(def TYPE :char)
+
+(ns Math)
+(defn abs [x] (if (< x 0) (- x) x))
+
+(ns ec.core)

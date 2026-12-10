@@ -78,10 +78,10 @@
     :xfail #{"test-dissoc"}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/distinct.cljc"
     :ns "clojure.core-test.distinct"
-    :xfail #{"test-distinct"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/drop.cljc"
     :ns "clojure.core-test.drop"
-    :xfail #{"test-drop"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/empty_qmark.cljc"
     :ns "clojure.core-test.empty-qmark"
     :xfail #{"test-empty?"}}
@@ -108,10 +108,10 @@
     :xfail #{"test-next"}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/partition.cljc"
     :ns "clojure.core-test.partition"
-    :xfail #{"test-partition"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/range.cljc"
     :ns "clojure.core-test.range"
-    :xfail #{"test-range"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/jank-cts/clojure/core_test/reduce.cljc"
     :ns "clojure.core-test.reduce"
     :xfail #{"test-reduce"}}
@@ -145,7 +145,7 @@
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 18)
+  (assert (>= (:passed summary) 22)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok

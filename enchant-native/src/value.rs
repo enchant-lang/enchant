@@ -650,7 +650,7 @@ pub fn atom_alloc(init: Value, realm_id: u64) -> Value {
 }
 
 pub fn atom_deref(v: &Value) -> Result<Value, String> {
-    let (gen, slot) = decode_atom_ref(v.0).ok_or_else(|| "deref expects atom".to_string())?;
+    let (gen, slot) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "deref expects atom".to_string())?;
     let hub = atom_hub().lock().unwrap();
     let s = hub.slots.get(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
     if !s.alive || s.gen != gen {
@@ -660,7 +660,7 @@ pub fn atom_deref(v: &Value) -> Result<Value, String> {
 }
 
 pub fn atom_reset(v: &Value, new_val: Value) -> Result<(Value, Vec<(Value, Value)>), String> {
-    let (gen, slot) = decode_atom_ref(v.0).ok_or_else(|| "reset! expects atom".to_string())?;
+    let (gen, slot) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "reset! expects atom".to_string())?;
     let mut hub = atom_hub().lock().unwrap();
     let s = hub.slots.get_mut(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
     if !s.alive || s.gen != gen {
@@ -673,7 +673,7 @@ pub fn atom_reset(v: &Value, new_val: Value) -> Result<(Value, Vec<(Value, Value
 }
 
 pub fn atom_deref_versioned(v: &Value) -> Result<(Value, u64), String> {
-    let (gen, slot) = decode_atom_ref(v.0).ok_or_else(|| "swap! expects atom".to_string())?;
+    let (gen, slot) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "swap! expects atom".to_string())?;
     let hub = atom_hub().lock().unwrap();
     let s = hub.slots.get(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
     if !s.alive || s.gen != gen {
@@ -687,7 +687,7 @@ pub fn atom_cas_versioned(
     expected_version: u64,
     new_val: Value,
 ) -> Result<Option<(Value, Vec<(Value, Value)>)>, String> {
-    let (gen, slot) = decode_atom_ref(v.0).ok_or_else(|| "swap! expects atom".to_string())?;
+    let (gen, slot) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "swap! expects atom".to_string())?;
     let mut hub = atom_hub().lock().unwrap();
     let s = hub.slots.get_mut(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
     if !s.alive || s.gen != gen {
@@ -703,7 +703,7 @@ pub fn atom_cas_versioned(
 }
 
 pub fn atom_add_watch(v: &Value, key: Value, f: Value) -> Result<(), String> {
-    let (gen, slot) = decode_atom_ref(v.0).ok_or_else(|| "add-watch expects atom".to_string())?;
+    let (gen, slot) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "add-watch expects atom".to_string())?;
     let mut hub = atom_hub().lock().unwrap();
     let s = hub.slots.get_mut(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
     if !s.alive || s.gen != gen {
@@ -718,7 +718,7 @@ pub fn atom_add_watch(v: &Value, key: Value, f: Value) -> Result<(), String> {
 }
 
 pub fn atom_remove_watch(v: &Value, key: &Value) {
-    let Some((gen, slot)) = decode_atom_ref(v.0) else { return; };
+    let Some((gen, slot)) = decode_atom_ref(v.unwrap_meta().0) else { return; };
     let mut hub = atom_hub().lock().unwrap();
     if let Some(s) = hub.slots.get_mut(slot as usize) {
         if s.alive && s.gen == gen {
@@ -728,7 +728,7 @@ pub fn atom_remove_watch(v: &Value, key: &Value) {
 }
 
 pub fn atom_dispose(v: &Value) -> bool {
-    let Some((gen, slot)) = decode_atom_ref(v.0) else { return false; };
+    let Some((gen, slot)) = decode_atom_ref(v.unwrap_meta().0) else { return false; };
     let (old_val, old_watches) = {
         let mut hub = atom_hub().lock().unwrap();
         let Some(s) = hub.slots.get_mut(slot as usize) else { return false; };
@@ -1271,7 +1271,7 @@ impl Value {
 
     #[inline]
     pub fn is_atom_ref(&self) -> bool {
-        (self.0 & TAG_MASK) == TAG_ATOM_REF
+        (self.unwrap_meta().0 & TAG_MASK) == TAG_ATOM_REF
     }
 
     pub fn lazy_seq(thunk: Value) -> Self {
@@ -1348,7 +1348,7 @@ impl Value {
 
     pub fn can_have_meta(&self) -> bool {
         let v = self.unwrap_meta();
-        if v.is_empty_list() || v.as_symbol().is_some() {
+        if v.is_empty_list() || v.as_symbol().is_some() || v.is_atom_ref() {
             return true;
         }
         matches!(
@@ -2367,6 +2367,28 @@ unsafe fn drop_heap_obj_iterative(root: *mut HeapObj) {
                 let v = std::mem::replace(inner, Value::nil());
                 drop(boxed);
                 push_val(v, &mut cur, &mut worklist);
+            }
+            HeapPayload::WithMeta(ref mut inner, ref mut meta) => {
+                let a = std::mem::replace(inner, Value::nil());
+                let b = std::mem::replace(meta, Value::nil());
+                drop(boxed);
+                push_val(a, &mut cur, &mut worklist);
+                push_val(b, &mut cur, &mut worklist);
+            }
+            HeapPayload::LazySeq(ref mut cell_arc) => {
+                let mut taken = Value::nil();
+                if Arc::strong_count(cell_arc) == 1 {
+                    if let Ok(mut g) = cell_arc.lock() {
+                        match std::mem::replace(&mut *g, LazyState::Realizing) {
+                            LazyState::Thunk(v) | LazyState::Realized(v) => {
+                                taken = v;
+                            }
+                            LazyState::Realizing => {}
+                        }
+                    }
+                }
+                drop(boxed);
+                push_val(taken, &mut cur, &mut worklist);
             }
             HeapPayload::Vec(ref mut xs) => {
                 let taken = std::mem::take(xs);

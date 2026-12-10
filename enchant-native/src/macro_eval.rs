@@ -1911,6 +1911,13 @@ impl EvalRuntime {
                     HeapPayload::ChampMap(_)
                     | HeapPayload::ShapeMap { .. }
                     | HeapPayload::SortedMap { .. } => {
+                        if forced.map_get(&Value::keyword("__type")) == Value::keyword("eduction") {
+                            if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                                let eseq = self.apply_value(&f, &[forced])?;
+                                out.extend(self.seq_to_vec_forced(&eseq)?);
+                                break;
+                            }
+                        }
                         for (k, v) in forced.map_entries() {
                             out.push(Value::vec(vec![k, v]));
                         }
@@ -2740,6 +2747,10 @@ impl EvalRuntime {
         if v.as_atom().is_some() {
             return argc == 1 || argc == 2;
         }
+        if let Some(s) = v.as_symbol() {
+            let nm = atom_name(s);
+            return self.is_known_builtin(&nm);
+        }
         if let Some(p) = v.payload_ref() {
             match p {
                 HeapPayload::Closure { func_id, .. } => {
@@ -3464,13 +3475,159 @@ impl EvalRuntime {
 
 
     #[inline]
+    fn is_eduction_val(v: &Value) -> bool {
+        v.is_map_like()
+            && v.map_len() == 3
+            && v.map_get(&Value::keyword("__type")) == Value::keyword("eduction")
+    }
+
+    #[inline]
+    fn is_seq_like_for_eq(v: &Value) -> bool {
+        v.is_empty_list()
+            || matches!(
+                v.payload_ref(),
+                Some(HeapPayload::Cons(_, _) | HeapPayload::Vec(_) | HeapPayload::LazySeq(_))
+            )
+            || Self::is_eduction_val(v)
+    }
+
+    #[inline]
+    pub(crate) fn needs_lazy_eq(a: &Value, b: &Value) -> bool {
+        matches!(
+            a.payload_ref(),
+            Some(HeapPayload::LazySeq(_) | HeapPayload::Cons(_, _))
+        ) || matches!(
+            b.payload_ref(),
+            Some(HeapPayload::LazySeq(_) | HeapPayload::Cons(_, _))
+        ) || Self::is_eduction_val(a)
+            || Self::is_eduction_val(b)
+    }
+
+    /// Clojure structural equality with streaming `LazySeq` support (short-circuits
+    /// on first mismatch, never treats empty `LazySeq` as equal to `nil`).
+    pub(crate) fn values_eq(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
+        if a.raw_bits() == b.raw_bits() {
+            return Ok(!a.is_nan_float());
+        }
+        if !a.is_heap_ref() && !b.is_heap_ref() {
+            return Ok(a == b);
+        }
+        if a.is_nil() || b.is_nil() {
+            return Ok(a.is_nil() && b.is_nil());
+        }
+        let a_seq = Self::is_seq_like_for_eq(a);
+        let b_seq = Self::is_seq_like_for_eq(b);
+        if a_seq || b_seq {
+            if !(a_seq && b_seq) {
+                return Ok(false);
+            }
+            if !Self::needs_lazy_eq(a, b) {
+                if let (Some(HeapPayload::Vec(xa)), Some(HeapPayload::Vec(xb))) =
+                    (a.payload_ref(), b.payload_ref())
+                {
+                    if xa.len() != xb.len() {
+                        return Ok(false);
+                    }
+                    let xa = xa.clone();
+                    let xb = xb.clone();
+                    for (ea, eb) in xa.iter().zip(xb.iter()) {
+                        if !self.values_eq(ea, eb)? {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+                return Ok(a == b);
+            }
+            let mut ca = if Self::is_eduction_val(a) {
+                if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                    self.apply_value(&f, &[a.clone()])?
+                } else {
+                    a.clone()
+                }
+            } else {
+                a.clone()
+            };
+            let mut cb = if Self::is_eduction_val(b) {
+                if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                    self.apply_value(&f, &[b.clone()])?
+                } else {
+                    b.clone()
+                }
+            } else {
+                b.clone()
+            };
+            let mut ia: usize = 0;
+            let mut ib: usize = 0;
+            loop {
+                let fa = self.force_lazy(&ca)?;
+                let fb = self.force_lazy(&cb)?;
+                let (ea, next_a) = match fa.payload_ref() {
+                    Some(HeapPayload::Vec(xs)) => {
+                        if ia < xs.len() {
+                            let elem = xs[ia].clone();
+                            ia += 1;
+                            (Some(elem), None)
+                        } else {
+                            (None, None)
+                        }
+                    }
+                    Some(HeapPayload::Cons(hd, tl)) => (Some(hd.clone()), Some(tl.clone())),
+                    _ => (None, None),
+                };
+                let (eb, next_b) = match fb.payload_ref() {
+                    Some(HeapPayload::Vec(xs)) => {
+                        if ib < xs.len() {
+                            let elem = xs[ib].clone();
+                            ib += 1;
+                            (Some(elem), None)
+                        } else {
+                            (None, None)
+                        }
+                    }
+                    Some(HeapPayload::Cons(hd, tl)) => (Some(hd.clone()), Some(tl.clone())),
+                    _ => (None, None),
+                };
+                match (ea, eb) {
+                    (None, None) => return Ok(true),
+                    (Some(ha), Some(hb)) => {
+                        if !self.values_eq(&ha, &hb)? {
+                            return Ok(false);
+                        }
+                        if let Some(na) = next_a {
+                            ca = na;
+                        }
+                        if let Some(nb) = next_b {
+                            cb = nb;
+                        }
+                    }
+                    _ => return Ok(false),
+                }
+            }
+        }
+        Ok(a == b)
+    }
+
+    #[inline]
     fn try_fast_op(&mut self, op: FastOp, args: &[Value]) -> Result<Option<Value>, String> {
         match op {
             FastOp::NilP => Ok(Some(Value::bool(args.first().map(|v| v.is_nil()).unwrap_or(true)))),
             FastOp::SomeP => Ok(Some(Value::bool(args.first().map(|v| !v.is_nil()).unwrap_or(false)))),
             FastOp::Not => Ok(Some(Value::bool(args.first().map(|v| !v.is_truthy()).unwrap_or(true)))),
-            FastOp::Eq if args.len() == 2 => Ok(Some(Value::bool(args[0] == args[1]))),
-            FastOp::NotEq if args.len() == 2 => Ok(Some(Value::bool(args[0] != args[1]))),
+            FastOp::Eq if args.len() == 2 => {
+                if Self::needs_lazy_eq(&args[0], &args[1]) {
+                    Ok(Some(Value::bool(self.values_eq(&args[0], &args[1])?)))
+                } else {
+                    Ok(Some(Value::bool(args[0] == args[1])))
+                }
+            }
+            FastOp::NotEq if args.len() == 2 => {
+                if Self::needs_lazy_eq(&args[0], &args[1]) {
+                    Ok(Some(Value::bool(!self.values_eq(&args[0], &args[1])?)))
+                } else {
+                    Ok(Some(Value::bool(args[0] != args[1])))
+                }
+            }
             FastOp::Add if args.len() == 2 => {
                 if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
                     if let Some(s) = a.checked_add(b) {
@@ -4226,7 +4383,17 @@ impl EvalRuntime {
             "=" | "erlang/==" | "erlang/=:=" => {
                 if args.is_empty() { return Err("= requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
-                Ok(Value::bool(args.windows(2).all(|w| w[0] == w[1])))
+                for w in args.windows(2) {
+                    let eq = if Self::needs_lazy_eq(&w[0], &w[1]) {
+                        self.values_eq(&w[0], &w[1])?
+                    } else {
+                        w[0] == w[1]
+                    };
+                    if !eq {
+                        return Ok(Value::bool(false));
+                    }
+                }
+                Ok(Value::bool(true))
             }
             "==" => {
                 if args.is_empty() { return Err("== requires at least 1 arg".into()); }
@@ -4239,7 +4406,17 @@ impl EvalRuntime {
             }
             "not=" | "erlang/=/=" | "erlang//=" => {
                 if args.len() < 2 { return Err("not= requires at least 2 args".into()); }
-                Ok(Value::bool(!args.windows(2).all(|w| w[0] == w[1])))
+                for w in args.windows(2) {
+                    let eq = if Self::needs_lazy_eq(&w[0], &w[1]) {
+                        self.values_eq(&w[0], &w[1])?
+                    } else {
+                        w[0] == w[1]
+                    };
+                    if !eq {
+                        return Ok(Value::bool(true));
+                    }
+                }
+                Ok(Value::bool(false))
             }
             "not" | "erlang/not" => {
                 if args.is_empty() { return Err("not requires 1 arg".into()); }
@@ -4408,7 +4585,14 @@ impl EvalRuntime {
                 }
                 Ok(Value::atom_cell_in_realm(args[0].clone(), self.realm_id))
             }
-            "atom?" => Ok(Value::bool(args.first().map(|v| v.is_atom_ref()).unwrap_or(false))),
+            "atom?" => Ok(Value::bool(
+                args.first()
+                    .map(|v| {
+                        v.is_atom_ref()
+                            && !v.meta().map_get(&Value::keyword("__ec_volatile")).is_truthy()
+                    })
+                    .unwrap_or(false),
+            )),
             "reset!" => {
                 if args.len() != 2 {
                     return Err("reset! expects 2 arguments".into());
@@ -4577,6 +4761,11 @@ impl EvalRuntime {
                         HeapPayload::ChampMap(_)
                         | HeapPayload::ShapeMap { .. }
                         | HeapPayload::SortedMap { .. } => {
+                            if forced.map_get(&Value::keyword("__type")) == Value::keyword("eduction") {
+                                if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                                    return self.apply_value(&f, &[forced]);
+                                }
+                            }
                             let entries = forced.map_entries();
                             if entries.is_empty() { return Ok(Value::nil()); }
                             let pairs: Vec<Value> = entries
@@ -4599,6 +4788,11 @@ impl EvalRuntime {
                 Ok(acc)
             }
             "concat" => {
+                if args.iter().any(|a| matches!(a.payload_ref(), Some(HeapPayload::LazySeq(_)))) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/concat")) {
+                        return self.apply_value(&f, args);
+                    }
+                }
                 let mut out = Vec::new();
                 for a in args {
                     out.extend(self.seq_to_vec_forced(a)?);
@@ -4682,8 +4876,16 @@ impl EvalRuntime {
                     let mut xenv = EnvFrame::default();
                     xenv.insert(intern_atom("__xf_n"), args[0].clone());
                     return self.eval_val(&self.parse_single_form(
-                        b"(fn [rf] (let [rem (atom __xf_n)] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [r @rem] (if (<= r 0) (reduced acc) (do (reset! rem (- r 1)) (let [res (rf acc x)] (if (<= @rem 0) (reduced res) res)))))))))"
+                        b"(fn [rf] (let [rem (atom __xf_n)] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [r @rem] (if (<= r 0) (ensure-reduced acc) (do (reset! rem (- r 1)) (let [res (rf acc x)] (if (<= @rem 0) (ensure-reduced res) res)))))))))"
                     )?, &xenv);
+                }
+                if !args[0].is_number() {
+                    return Err("take requires a numeric count".into());
+                }
+                if args[0].as_int().is_none() || matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/take")) {
+                        return self.apply_value(&f, args);
+                    }
                 }
                 let n = args[0].as_int().unwrap_or(0).max(0) as usize;
                 let mut out = Vec::with_capacity(n.min(1024));
@@ -4709,6 +4911,14 @@ impl EvalRuntime {
                     return self.eval_val(&self.parse_single_form(
                         b"(fn [rf] (let [rem (atom __xf_n)] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [r @rem] (if (> r 0) (do (reset! rem (- r 1)) acc) (rf acc x)))))))"
                     )?, &xenv);
+                }
+                if !args[0].is_number() {
+                    return Err("drop requires a numeric count".into());
+                }
+                if args[0].as_int().is_none() || matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/drop")) {
+                        return self.apply_value(&f, args);
+                    }
                 }
                 let n = args[0].as_int().unwrap_or(0).max(0) as usize;
                 let mut cur = args[1].clone();
@@ -4779,6 +4989,15 @@ impl EvalRuntime {
                         &[Value::boxed_closure(Arc::new(inc_fn)), Value::int(0)],
                     );
                 }
+                if args.iter().any(|a| !a.is_number()) {
+                    return Err("range requires numeric arguments".into());
+                }
+                let all_i64 = args.iter().all(|a| a.as_int().is_some());
+                if !all_i64 {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/range")) {
+                        return self.apply_value(&f, args);
+                    }
+                }
                 let (start, end, step) = match args.len() {
                     1 => (0i64, args[0].as_int().unwrap_or(0), 1i64),
                     2 => (
@@ -4792,7 +5011,21 @@ impl EvalRuntime {
                         args[2].as_int().unwrap_or(1),
                     ),
                 };
-                let mut out = Vec::new();
+                let est_len: i128 = if step == 0 {
+                    if start == end { 0 } else { i128::MAX }
+                } else if (step > 0 && start >= end) || (step < 0 && start <= end) {
+                    0
+                } else {
+                    let span = (end as i128 - start as i128).abs();
+                    let st = (step as i128).abs();
+                    (span + st - 1) / st
+                };
+                if est_len > 256 {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/range")) {
+                        return self.apply_value(&f, args);
+                    }
+                }
+                let mut out = Vec::with_capacity(est_len as usize);
                 let mut i = start;
                 while (step > 0 && i < end) || (step < 0 && i > end) {
                     out.push(Value::int(i));
@@ -5596,12 +5829,16 @@ impl EvalRuntime {
             }
             "map" | "mapv" | "lists/map" if !(name == "mapv" && args.len() == 2) => {
                 if args.len() == 1 && name == "map" {
-                    // 1-arity transducer factory: (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (f x)))))
                     let mut xenv = EnvFrame::default();
                     xenv.insert(intern_atom("__xf_f"), args[0].clone());
                     return self.eval_val(&self.parse_single_form(
-                        b"(fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (__xf_f x)))))"
+                        b"(fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (__xf_f x))) ([acc x y] (rf acc (__xf_f x y))) ([acc x y z & more] (rf acc (apply __xf_f x y z more)))))"
                     )?, &xenv);
+                }
+                if name == "map" && args.len() >= 2 && args[1..].iter().any(|a| matches!(a.payload_ref(), Some(HeapPayload::LazySeq(_)))) {
+                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lazy/map")) {
+                        return self.apply_value(&lf, args);
+                    }
                 }
                 let f = &args[0];
                 let out = if args.len() <= 2 {
@@ -5725,6 +5962,11 @@ impl EvalRuntime {
                         b"(fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (if (__xf_p x) (rf acc x) acc))))"
                     )?, &xenv);
                 }
+                if name == "filter" && args.len() >= 2 && matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lazy/filter")) {
+                        return self.apply_value(&lf, args);
+                    }
+                }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 let mut out = Vec::with_capacity(xs.len() / 2);
@@ -5808,6 +6050,11 @@ impl EvalRuntime {
                 )?, &xenv)
             }
             "keep" if args.len() == 2 => {
+                if matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lazy/keep")) {
+                        return self.apply_value(&lf, args);
+                    }
+                }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 let mut out = Vec::with_capacity(xs.len() / 2);
@@ -5850,6 +6097,21 @@ impl EvalRuntime {
             }
             "some" if args.len() == 2 => {
                 let f = &args[0];
+                if matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    let mut cur = args[1].clone();
+                    loop {
+                        let forced = self.force_lazy(&cur)?;
+                        if Self::is_forced_empty(&forced) {
+                            return Ok(Value::nil());
+                        }
+                        let hd = self.seq_first(&forced)?;
+                        let v = self.apply_value(f, &[hd])?;
+                        if v.is_truthy() {
+                            return Ok(v);
+                        }
+                        cur = self.seq_rest(&forced)?;
+                    }
+                }
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 if f.as_atom().is_some() {
                     for x in xs {
@@ -5890,6 +6152,20 @@ impl EvalRuntime {
             }
             "every?" | "ec.core/every?" if args.len() == 2 => {
                 let f = &args[0];
+                if matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    let mut cur = args[1].clone();
+                    loop {
+                        let forced = self.force_lazy(&cur)?;
+                        if Self::is_forced_empty(&forced) {
+                            return Ok(Value::bool(true));
+                        }
+                        let hd = self.seq_first(&forced)?;
+                        if !self.apply_value(f, &[hd])?.is_truthy() {
+                            return Ok(Value::bool(false));
+                        }
+                        cur = self.seq_rest(&forced)?;
+                    }
+                }
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 if f.as_atom().is_some() {
                     for x in xs {
@@ -6114,6 +6390,12 @@ impl EvalRuntime {
             }
             "reduce" | "BeamLisp.Ns.Rt/k-reduce" => {
                 let f = &args[0];
+                let coll_arg = if args.len() >= 3 { &args[2] } else { &args[1] };
+                if coll_arg.is_map_like() && coll_arg.map_get(&Value::keyword("__type")) == Value::keyword("eduction") {
+                    if let Some(er) = self.resolve_symbol(intern_atom("ec.lazy/eduction-reduce")) {
+                        return self.apply_value(&er, args);
+                    }
+                }
                 let (mut acc, coll) = if args.len() >= 3 {
                     (args[1].clone(), args[2].clone())
                 } else {
@@ -6732,6 +7014,14 @@ impl EvalRuntime {
                     Ok(Value::nil())
                 }
             }
+            "ec.val/realized?" => {
+                let realized = if let Some(HeapPayload::LazySeq(cell)) = args.first().and_then(|v| v.payload_ref()) {
+                    matches!(&*cell.lock().unwrap(), LazyState::Realized(_))
+                } else {
+                    true
+                };
+                Ok(Value::bool(realized))
+            }
             "ec.val/lazy-seq?" => {
                 let is_lazy = args
                     .first()
@@ -7177,12 +7467,19 @@ impl EvalRuntime {
                 for (k, v) in pairs {
                     if let Some(ka) = k.as_atom() {
                         let kn = atom_name(ka);
-                        if kn == "keys" {
+                        if kn == "keys" || kn == "strs" || kn == "syms" {
                             if let Some(ks) = as_vec_items(&v) {
                                 for ks_sym in ks {
                                     if let Some(sid) = ks_sym.as_symbol() {
                                         let sname = atom_name(sid);
-                                        let mut found = val.map_get(&Value::keyword(&sname));
+                                        let lookup_key = if kn == "keys" {
+                                            Value::keyword(&sname)
+                                        } else if kn == "strs" {
+                                            Value::string(&sname)
+                                        } else {
+                                            Value::sym_id(sid)
+                                        };
+                                        let mut found = val.map_get(&lookup_key);
                                         if found.is_nil() {
                                             found = defaults.map_get(&ks_sym);
                                         }
