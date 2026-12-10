@@ -10,6 +10,7 @@
 ;;   6. 100% REPL-driven immediate updates (eval -> instant UI change across all 3!)
 (ns portable-org-editor-test
   (:require [clojure.string       :as str]
+            [ec.ui.editor         :as ed]
             [ec.ui.gpu-gui        :as gpu-gui]
             [ec.ui.gpu-shader     :as gpu-sh]
             [ec.ui.gui            :as gui]
@@ -97,6 +98,65 @@
     (assert! "org-modern line classifier separates variable-pitch prose/headings from mono code/meta/tables"
              (= [:meta :heading :body :src-delim :src :src-delim :table]
                 (mapv :role cls)))))
+
+(println "=== 2b. GPUI-Inspired Editing Primitives (ShapedLine, DocLayout, Selection, Motions) ===")
+(let [sh    (ed/shape-line "iiiii WWWWW" "sans" 28)
+      x5    (ed/x-for-index sh 5)
+      x8    (ed/x-for-index sh 8)
+      c5    (ed/closest-index-for-x sh x5)
+      c8    (ed/closest-index-for-x sh x8)
+      ;; Soft-wrap + Enter caret coordinate mapping
+      doc1  "One Hiccup tree rendered across GPU, interactive TUI, and Web.\nShort"
+      dlay  (ed/build-doc-layout doc1 {:text-w 260 :scale 1.0 :syntax :org :wrap? true})
+      r-ent (ed/apply-edit doc1 (count doc1) {:key :enter} true dlay 10)
+      dlay2 (ed/build-doc-layout (:text r-ent) {:text-w 260 :scale 1.0 :syntax :org :wrap? true})
+      pt2   (ed/point-for-offset dlay2 (:cursor r-ent))
+      ;; Indented Enter preserves leading spaces
+      r-ind (ed/apply-edit "  (defn f []" 12 {:key :enter} true)
+      ;; Shift-select + replace-range + clipboard Ctrl-C / Ctrl-V
+      s1    (ed/apply-edit "hello world" 0 {:key :right :ctrl? true :shift? true} true)
+      _     (ed/apply-edit "hello world" (:sel s1) {:key :char :ch "c" :ctrl? true} true)
+      s2    (ed/apply-edit "hello world" (:sel s1) {:key :char :ch "X"} true)
+      s3    (ed/apply-edit (:text s2) (:sel s2) {:key :char :ch "v" :ctrl? true} true)
+      ;; Word delete (Ctrl-Backspace) & duplicate line (Ctrl-D) & move line (Alt-Up)
+      wb    (ed/apply-edit "foo bar baz" 11 {:key :backspace :ctrl? true} true)
+      dup   (ed/apply-edit "alpha\nbeta" 2 {:key :char :ch "d" :ctrl? true} true)
+      mv    (ed/apply-edit "first\nsecond" 8 {:key :up :alt? true} true)
+      ;; Visual-row Up/Down preserves goal-x across blank line
+      gdoc  "long line here\n\nlong line below"
+      glay  (ed/build-doc-layout gdoc {:text-w 400 :scale 1.0 :syntax :org :wrap? true})
+      gdown1 (ed/apply-edit gdoc 9 {:key :down} true glay 10)
+      gdown2 (ed/apply-edit gdoc (:sel gdown1) {:key :down} true glay 10)
+      ;; Mouse double-click word select, triple-click line select, and drag select
+      md2   (ed/mouse-down "alpha beta gamma" 0 (ed/build-doc-layout "alpha beta gamma" {:text-w 400 :scale 1.0})
+                           (ed/x-for-index (ed/shape-line "alpha beta gamma" "mono" 13) 7) 5 false 2)
+      md3   (ed/mouse-down "line one\nline two" 0 (ed/build-doc-layout "line one\nline two" {:text-w 400 :scale 1.0})
+                           10 5 false 3)
+      srects (ed/selection-rects dlay {:anchor 0 :head 25 :goal-x nil :selecting? false})]
+  (assert! "ShapedLine x-for-index <-> closest-index-for-x round-trips on proportional FreeType text"
+           (and (> x8 x5) (= c5 5) (= c8 8)))
+  (assert! "DocLayout soft-wraps long Org prose and places Enter caret at exact new row x=0"
+           (and (> (count (:vrows dlay)) 2)
+                (= 2 (:line pt2))
+                (= 0 (:col pt2))
+                (= 0 (:x pt2))))
+  (assert! "Enter preserves leading indentation on indented code lines"
+           (= "  (defn f []\n  " (:text r-ind)))
+  (assert! "Shift+Ctrl+Right selects word, typing replaces selection, Ctrl-C/V pastes cleanly"
+           (and (= "hello" (ed/selected-text "hello world" (:sel s1)))
+                (= "X world" (:text s2))
+                (= "Xhello world" (:text s3))))
+  (assert! "Ctrl-Backspace deletes word, Ctrl-D duplicates line, Alt-Up swaps lines"
+           (and (= "foo bar " (:text wb))
+                (= "alpha\nalpha\nbeta" (:text dup))
+                (= "second\nfirst" (:text mv))))
+  (assert! "Up/Down across blank line preserves horizontal goal-x via DocLayout"
+           (and (= 15 (:cursor gdown1))
+                (>= (:cursor gdown2) 24)))
+  (assert! "Double-click selects word, triple-click selects line, selection-rects spans wrapped rows"
+           (and (= "beta" (ed/selected-text "alpha beta gamma" md2))
+                (= "line one\n" (ed/selected-text "line one\nline two" md3))
+                (>= (count srects) 1))))
 
 (println "=== 3. Interactive TUI Renderer, Input Parser, Palette & Undo/Redo ===")
 (let [sess (live/create-session (org-studio/app-spec))

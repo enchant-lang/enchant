@@ -33,27 +33,30 @@
    57 " "})
 
 (defn evdev->key-event
-  "Translate a Linux evdev keycode + modifier mask (`shift?`, `ctrl?`) into a
+  "Translate a Linux evdev keycode + modifier mask (`shift?`, `ctrl?`, `alt?`) into a
    portable key event matching `ec.ui.tui/parse-input-bytes`."
-  [code shift? ctrl?]
-  (case code
-    1   {:type :key :key :esc}
-    14  {:type :key :key :backspace}
-    15  {:type :key :key (if shift? :shift-tab :tab)}
-    28  {:type :key :key :enter}
-    96  {:type :key :key :enter}
-    102 {:type :key :key :home}
-    103 {:type :key :key :up}
-    104 {:type :key :key :pgup}
-    105 {:type :key :key :left}
-    106 {:type :key :key :right}
-    107 {:type :key :key :end}
-    108 {:type :key :key :down}
-    109 {:type :key :key :pgdn}
-    111 {:type :key :key :delete}
-    (let [ch (if shift? (get evdev-upper code) (get evdev-lower code))]
-      (when ch
-        {:type :key :key :char :ch (if ctrl? (str/lower-case ch) ch) :ctrl? (boolean ctrl?)}))))
+  ([code shift? ctrl?] (evdev->key-event code shift? ctrl? false))
+  ([code shift? ctrl? alt?]
+   (let [mods {:shift? (boolean shift?) :ctrl? (boolean ctrl?) :alt? (boolean alt?)}
+         base (case code
+                1   {:type :key :key :esc}
+                14  {:type :key :key :backspace}
+                15  {:type :key :key (if shift? :shift-tab :tab)}
+                28  {:type :key :key :enter}
+                96  {:type :key :key :enter}
+                102 {:type :key :key :home}
+                103 {:type :key :key :up}
+                104 {:type :key :key :pgup}
+                105 {:type :key :key :left}
+                106 {:type :key :key :right}
+                107 {:type :key :key :end}
+                108 {:type :key :key :down}
+                109 {:type :key :key :pgdn}
+                111 {:type :key :key :delete}
+                (let [ch (if shift? (get evdev-upper code) (get evdev-lower code))]
+                  (when ch
+                    {:type :key :key :char :ch (if (or ctrl? alt?) (str/lower-case ch) ch)})))]
+     (when base (merge base mods)))))
 
 ;; ── Wayland Socket Path Discovery ───────────────────────────────────────────
 
@@ -207,8 +210,14 @@
                      :closed? false
                      :pointer-x 0
                      :pointer-y 0
+                     :mouse-down? false
+                     :last-click-ms 0
+                     :last-click-x 0
+                     :last-click-y 0
+                     :click-count 0
                      :shift? false
                      :ctrl? false
+                     :alt? false
                      :events []})]
     ;; wl_display.get_registry (obj=1, op=1, new_id=2)
     (wl-send! c 1 1 [2])
@@ -366,15 +375,35 @@
           2 (let [sx (to-phys (nth words 1 0) sx-f)
                   sy (to-phys (nth words 2 0) sy-f)]
               (swap! c assoc :pointer-x sx :pointer-y sy)
-              (push-ev! c {:type :mouse :action :move :x sx :y sy}))
-          3 (let [btn (nth words 2 0)
+              (push-ev! c {:type :mouse :action :move :x sx :y sy
+                           :down? (boolean (:mouse-down? @c))
+                           :shift? (boolean (:shift? @c))}))
+          3 (let [t-ms (nth words 1 0)
+                  btn  (nth words 2 0)
                   st-v (nth words 3 0)]
               ;; BTN_LEFT = 272 (0x110)
               (when (= btn 272)
-                (push-ev! c {:type :mouse
-                             :action (if (= st-v 1) :down :up)
-                             :x (:pointer-x @c)
-                             :y (:pointer-y @c)})))
+                (let [down? (= st-v 1)
+                      px    (:pointer-x @c)
+                      py    (:pointer-y @c)
+                      prev  @c
+                      near? (and (<= (- px (:last-click-x prev 0)) 12)
+                                 (>= (- px (:last-click-x prev 0)) -12)
+                                 (<= (- py (:last-click-y prev 0)) 12)
+                                 (>= (- py (:last-click-y prev 0)) -12)
+                                 (<= (- t-ms (:last-click-ms prev 0)) 380))
+                      cc    (if down?
+                              (if near? (min 3 (inc (:click-count prev 0))) 1)
+                              (:click-count prev 1))]
+                  (swap! c assoc :mouse-down? down?)
+                  (when down?
+                    (swap! c assoc :last-click-ms t-ms :last-click-x px :last-click-y py :click-count cc))
+                  (push-ev! c {:type :mouse
+                               :action (if down? :down :up)
+                               :x px
+                               :y py
+                               :clicks cc
+                               :shift? (boolean (:shift? @c))}))))
           4 (let [axis (nth words 1 0)
                   val  (nth words 2 0)
                   sval (if (>= val 2147483648) (- val 4294967296) val)]
@@ -391,16 +420,19 @@
         3 (let [code (nth words 2 0)
                 st-v (nth words 3 0)]
             (when (or (= code 42) (= code 54))
-              (swap! c assoc :shift? (= st-v 1)))
+              (swap! c assoc :shift? (not= st-v 0)))
             (when (or (= code 29) (= code 97))
-              (swap! c assoc :ctrl? (= st-v 1)))
+              (swap! c assoc :ctrl? (not= st-v 0)))
+            (when (or (= code 56) (= code 100))
+              (swap! c assoc :alt? (not= st-v 0)))
             (when (or (= st-v 1) (= st-v 2))
-              (when-let [kev (evdev->key-event code (:shift? @c) (:ctrl? @c))]
+              (when-let [kev (evdev->key-event code (:shift? @c) (:ctrl? @c) (:alt? @c))]
                 (push-ev! c kev))))
         4 (let [dep (nth words 1 0)]
             (swap! c assoc
                    :shift? (pos? (bit-and dep 1))
-                   :ctrl?  (pos? (bit-and dep 4))))
+                   :ctrl?  (pos? (bit-and dep 4))
+                   :alt?   (pos? (bit-and dep 8))))
         nil)
 
       :else nil)))

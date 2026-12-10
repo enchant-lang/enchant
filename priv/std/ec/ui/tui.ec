@@ -6,6 +6,7 @@
 ;; live REPL socket polling (immediate repaint on every REPL eval!).
 (ns ec.ui.tui
   (:require [clojure.string :as str]
+            [ec.ui.editor :as ed]
             [ec.ui.layout :as layout]
             [ec.ui.live   :as live]
             [ec.ui.theme  :as theme]))
@@ -410,12 +411,21 @@
                       ln (+ sy (max 0 (- my iy)))
                       col (max 0 (- mx ix 4))
                       pos (layout/line-col->cursor (:value nd) ln col)]
-                  (swap! ui-atom assoc-in [:cursors k] pos))
+                  (swap! ui-atom
+                         (fn [u]
+                           (-> u
+                               (assoc-in [:cursors k] pos)
+                               (assoc-in [:selections k] (ed/collapse-sel pos))
+                               (assoc-in [:follow-caret? k] true)))))
 
                 (= kind :input)
                 (let [[ix _ _ _] (:inner nd)
                       pos (layout/clamp-cursor (:value nd) (max 0 (- mx ix)))]
-                  (swap! ui-atom assoc-in [:cursors k] pos))
+                  (swap! ui-atom
+                         (fn [u]
+                           (-> u
+                               (assoc-in [:cursors k] pos)
+                               (assoc-in [:selections k] (ed/collapse-sel pos))))))
 
                 (:on-click attrs)
                 (live/dispatch! session (:on-click attrs))
@@ -432,14 +442,16 @@
         :ok)
 
       (= (:type ev) :key)
-      (let [k    (:key ev)
-            ch   (:ch ev)
-            ctl? (:ctrl? ev)
-            fk   (:focus @ui-atom)
-            fnd  (when fk (find-node-by-key nodes fk))]
+      (let [k      (:key ev)
+            ch     (:ch ev)
+            ctl?   (:ctrl? ev)
+            fk     (:focus @ui-atom)
+            fnd    (when fk (find-node-by-key nodes fk))
+            gui?   (= (:target @ui-atom) :gui)
+            in-ed? (and fnd (or (= (:kind fnd) :textarea) (= (:kind fnd) :input)))]
         (cond
-          ;; Quit
-          (and ctl? (or (= ch "c") (= ch "q")))
+          ;; Quit (Ctrl-Q always quits; Ctrl-C quits in TUI or outside text inputs so Ctrl-C copies in GUI!)
+          (and ctl? (or (= ch "q") (and (= ch "c") (or (not gui?) (not in-ed?)))))
           :quit
 
           ;; Global Loom motif shortcuts: Ctrl-K (command palette), Ctrl-Z (undo), Ctrl-Y (redo)
@@ -490,16 +502,29 @@
           (and ctl? (= ch "n"))
           (do (swap! ui-atom assoc :focus (layout/next-focus nodes fk 1)) :ok)
 
-          ;; Focused text input / textarea
-          (and fnd (or (= (:kind fnd) :textarea) (= (:kind fnd) :input)))
-          (let [ml? (= (:kind fnd) :textarea)
+          ;; Focused text input / textarea (powered by GPUI-inspired `ec.ui.editor`!)
+          in-ed?
+          (let [ml?   (= (:kind fnd) :textarea)
                 attrs (:attrs fnd)]
             (if (and (not ml?) (= k :enter) (:on-keydown.enter attrs))
               (do (live/dispatch! session (:on-keydown.enter attrs)) :ok)
-              (let [val-s (str (or (:value fnd) ""))
-                    cur   (or (get-in @ui-atom [:cursors fk]) (count val-s))
-                    res   (layout/edit-text val-s cur ev ml?)]
-                (swap! ui-atom assoc-in [:cursors fk] (:cursor res))
+              (let [val-s  (str (or (:value fnd) ""))
+                    u      @ui-atom
+                    sel0   (or (get-in u [:selections fk])
+                               (get-in u [:cursors fk])
+                               (count val-s))
+                    sf     (when-let [sa (:surface session)] @sa)
+                    ecache (when-let [ca (:editor-cache sf)] (get @ca fk))
+                    dlay   (when (and ml? ecache (= (:text (:layout ecache)) val-s))
+                             (:layout ecache))
+                    vrows  (or (:vis-rows ecache) 14)
+                    res    (ed/apply-edit val-s sel0 ev ml? dlay vrows)]
+                (swap! ui-atom
+                       (fn [uu]
+                         (-> uu
+                             (assoc-in [:selections fk] (:sel res))
+                             (assoc-in [:cursors fk] (:cursor res))
+                             (assoc-in [:follow-caret? fk] true))))
                 (when (and (:changed? res) (:on-input attrs))
                   (let [ev-spec (:on-input attrs)
                         ev-term (if (vector? ev-spec)
