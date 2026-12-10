@@ -424,6 +424,37 @@ pub fn verify_source_bytes(file_label: &str, src: &[u8]) -> Result<FileVerifyRep
     let unit = Compiler::compile_unit(src, &ra, &forms, &mut aa);
     let facts = FactTable::analyze_and_optimize(&mut aa, &unit.defs);
 
+    // Extract metadata-driven formal contracts (^:pure, ^:total) from top-level defn forms.
+    let mut declared_contracts: std::collections::HashMap<String, (bool, bool)> = std::collections::HashMap::new();
+    for &fid in &forms {
+        if let crate::reader::FormKind::List(items) = &ra.get(fid).kind {
+            if items.len() >= 3 {
+                let head_txt = std::str::from_utf8(ra.text(src, items[0])).unwrap_or("");
+                if matches!(head_txt, "defn" | "defn-") {
+                    let mut is_pure_decl = false;
+                    let mut is_total_decl = false;
+                    let mut cur = items[1];
+                    while let crate::reader::FormKind::Meta(meta_id, inner_id) = &ra.get(cur).kind {
+                        let mtxt = std::str::from_utf8(ra.text(src, *meta_id)).unwrap_or("");
+                        if mtxt.contains(":pure") {
+                            is_pure_decl = true;
+                        }
+                        if mtxt.contains(":total") {
+                            is_total_decl = true;
+                        }
+                        cur = *inner_id;
+                    }
+                    if is_pure_decl || is_total_decl {
+                        let fn_nm = std::str::from_utf8(ra.text(src, cur)).unwrap_or("").to_string();
+                        if !fn_nm.is_empty() {
+                            declared_contracts.insert(fn_nm, (is_pure_decl, is_total_decl));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut findings = Vec::new();
     let mut borrow_eligible_params = 0usize;
     let mut total_params = 0usize;
@@ -449,6 +480,27 @@ pub fn verify_source_bytes(file_label: &str, src: &[u8]) -> Result<FileVerifyRep
             &mut findings,
         );
         // Flag potential monotone-only state growth on stateful (impure) functions!
+        if let Some(&(decl_pure, decl_total)) = declared_contracts.get(&summary.name) {
+            if decl_pure && !summary.is_pure {
+                findings.push(VerifyFinding {
+                    severity: "ERROR",
+                    rule: "TOTALITY_CONTRACT_VIOLATION",
+                    fn_name: summary.name.clone(),
+                    message: "declared `^:pure` contract violated: function performs impure side-effects".into(),
+                });
+            }
+            if decl_total {
+                let has_totality_err = findings.iter().any(|f| f.fn_name == summary.name && f.rule.starts_with("TOTALITY_"));
+                if has_totality_err {
+                    findings.push(VerifyFinding {
+                        severity: "ERROR",
+                        rule: "TOTALITY_CONTRACT_VIOLATION",
+                        fn_name: summary.name.clone(),
+                        message: "declared `^:total` contract violated: static totality warning present in body".into(),
+                    });
+                }
+            }
+        }
         if has_swap && has_append && !has_eviction_or_bound {
             findings.push(VerifyFinding {
                 severity: "WARN",
@@ -742,6 +794,21 @@ mod totality_verify_tests {
         assert!(rules.contains(&"TOTALITY_DIV_BY_ZERO"), "missing div-by-zero: {:?}", rules);
         assert!(rules.iter().filter(|&&r| r == "TOTALITY_ARITY_MISMATCH").count() >= 2, "missing arity: {:?}", rules);
         assert!(rules.contains(&"TOTALITY_NEGATIVE_INDEX"), "missing neg-index: {:?}", rules);
+    }
+
+    #[test]
+    fn metadata_proof_contracts_verify_pure_and_total() {
+        let src = r#"
+            (ns verify.contracts)
+            (defn ^:pure bad-pure [a] (swap! a inc))
+            (defn ^:total bad-total [x] (quot x 0))
+            (defn ^:pure ^:total good-fn [x] (+ (bit-and x 255) 1))
+        "#;
+        let rep = verify_src(src);
+        let rules: Vec<(&str, &str)> = rep.findings.iter().map(|f| (f.rule, f.fn_name.as_str())).collect();
+        assert!(rules.contains(&("TOTALITY_CONTRACT_VIOLATION", "bad-pure")), "got {:?}", rules);
+        assert!(rules.contains(&("TOTALITY_CONTRACT_VIOLATION", "bad-total")), "got {:?}", rules);
+        assert!(!rules.iter().any(|(_, nm)| *nm == "good-fn"), "good-fn must have 0 violations, got {:?}", rules);
     }
 
     #[test]

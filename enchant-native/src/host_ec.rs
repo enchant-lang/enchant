@@ -4665,6 +4665,40 @@ pub fn dispatch_ec_native(
                 .map_assoc(Value::keyword("code-bytes"), Value::int(code_bytes as i64))
                 .map_assoc(Value::keyword("run-us"), Value::float(run_us))
         }
+        "ec.simd/fused-affine-clamp-sum-auto" => {
+            use crate::runtime::typed_buf::{F32Op, compile_f32_kernel, f32_len, run_f32_kernel_sum_par};
+            let in_id = args.first().and_then(|v| v.as_int()).ok_or("requires (buf scale bias lo hi)")? as u64;
+            let scale = args.get(1).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0) as f32;
+            let bias = args.get(2).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            let lo = args.get(3).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(-1.0e30) as f32;
+            let hi = args.get(4).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0e30) as f32;
+            let n = f32_len(in_id)?;
+            let threads = if n >= 65536 {
+                std::thread::available_parallelism().map(|t| t.get().min(8)).unwrap_or(4)
+            } else {
+                1
+            };
+            let ops = vec![
+                F32Op::Mul(0, 1),
+                F32Op::Add(3, 2),
+                F32Op::Const(lo),
+                F32Op::Const(hi),
+                F32Op::Lt(4, 5),
+                F32Op::Select(7, 5, 4),
+                F32Op::Gt(8, 6),
+                F32Op::Select(9, 6, 8),
+            ];
+            let (kid, is_avx2, code_bytes) = compile_f32_kernel(ops, 10);
+            let (sum, run_us, used_threads) = run_f32_kernel_sum_par(kid, in_id, scale, bias, threads)?;
+            let tier = if used_threads > 1 { "avx2-par" } else if is_avx2 { "avx2-1t" } else { "scalar-tile" };
+            Value::empty_map()
+                .map_assoc(Value::keyword("sum"), Value::float(sum))
+                .map_assoc(Value::keyword("avx2?"), Value::bool(is_avx2))
+                .map_assoc(Value::keyword("threads"), Value::int(used_threads as i64))
+                .map_assoc(Value::keyword("tier"), Value::keyword(tier))
+                .map_assoc(Value::keyword("code-bytes"), Value::int(code_bytes as i64))
+                .map_assoc(Value::keyword("run-us"), Value::float(run_us))
+        }
         "ec.simd/free" => {
             let id = args.first().and_then(|v| v.as_int()).ok_or("ec.simd/free requires buf-id")? as u64;
             crate::runtime::typed_buf::free_buf(id);
