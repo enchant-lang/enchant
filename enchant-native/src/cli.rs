@@ -49,13 +49,67 @@ pub fn json_escape(s: &str) -> String {
     out
 }
 
+fn cli_cache_key() -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for chunk in [
+        VERSION.as_bytes(),
+        EMBEDDED_CLOJURE_STRING_BL.as_bytes(),
+        EMBEDDED_SURFACE_BL.as_bytes(),
+        EMBEDDED_TARGETS_BL.as_bytes(),
+        EMBEDDED_CLI_EC.as_bytes(),
+    ] {
+        for &b in chunk {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+fn cli_cache_path() -> std::path::PathBuf {
+    let base = env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(env::temp_dir);
+    base.join("enchant")
+        .join(format!("ec-cli-{}-{:016x}.ecimg", VERSION, cli_cache_key()))
+}
+
 fn boot_cli_rt() -> Result<EvalRuntime, String> {
+    let cache_p = cli_cache_path();
+    if let Ok(bytes) = std::fs::read(&cache_p) {
+        if let Ok(rt) = crate::ecimg::load_ecimg(&bytes) {
+            return Ok(rt);
+        }
+    }
     let mut rt = EvalRuntime::new(true);
     rt.boot_standard_env(Path::new(""))?;
     rt.eval_source(EMBEDDED_CLOJURE_STRING_BL.as_bytes())?;
     rt.eval_source(EMBEDDED_SURFACE_BL.as_bytes())?;
     rt.eval_source(EMBEDDED_TARGETS_BL.as_bytes())?;
     rt.eval_source(EMBEDDED_CLI_EC.as_bytes())?;
+    // Best-effort persist precompiled snapshot for sub-2ms subsequent invocations
+    let opts = crate::ecimg::ImageOptions {
+        shake: true,
+        roots: vec![
+            "ec.cli/render-root-help".into(),
+            "ec.cli/render-command-help".into(),
+            "ec.cli/render-help-json".into(),
+            "ec.cli/render-version".into(),
+            "ec.cli/render-man-page".into(),
+            "ec.cli/format-unknown-command".into(),
+        ],
+        ..crate::ecimg::ImageOptions::default()
+    };
+    if let Ok((bytes, _)) = crate::ecimg::save_ecimg_with_options(&mut rt, &opts) {
+        if let Some(parent) = cache_p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = cache_p.with_extension("ecimg.tmp");
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &cache_p);
+        }
+    }
     Ok(rt)
 }
 
