@@ -249,6 +249,114 @@
                                (catch _ {:w (sc-px 7 sc)}))))]
     (+ (* 3 mcw) (sc-px 14 sc))))
 
+;; ── Floating shadcn Context Menu (Right-Click Popover) ──────────────────────
+
+(defn build-context-menu-items [target-kind]
+  (let [ml? (= target-kind :textarea)
+        ed? (or ml? (= target-kind :input))]
+    (if ed?
+      (vec (remove nil?
+                   [{:id :cut      :label "Cut"              :kbd "Ctrl-X" :action :ctx/cut}
+                    {:id :copy     :label "Copy"             :kbd "Ctrl-C" :action :ctx/copy}
+                    {:id :paste    :label "Paste"            :kbd "Ctrl-V" :action :ctx/paste}
+                    {:sep? true}
+                    {:id :sel-all  :label "Select All"       :kbd "Ctrl-A" :action :ctx/select-all}
+                    (when ml? {:id :sel-line :label "Select Line"    :kbd "Ctrl-L" :action :ctx/select-line})
+                    (when ml? {:id :dup      :label "Duplicate Line" :kbd "Ctrl-D" :action :ctx/duplicate})
+                    (when ml? {:id :comment  :label "Toggle Comment" :kbd "Ctrl-/" :action :ctx/comment})
+                    {:sep? true}
+                    {:id :undo     :label "Undo"             :kbd "Ctrl-Z" :action :ctx/undo}
+                    {:id :redo     :label "Redo"             :kbd "Ctrl-Y" :action :ctx/redo}
+                    {:sep? true}
+                    {:id :cmd      :label "Command Palette…" :kbd "Ctrl-K" :action :ctx/palette}]))
+      [{:id :cmd   :label "Command Palette…" :kbd "Ctrl-K" :action :ctx/palette}
+       {:id :save  :label "Save Document"    :kbd "Ctrl-S" :action :ctx/save}
+       {:sep? true}
+       {:id :theme :label "Cycle Theme"      :kbd "Ctrl-T" :action :ctx/theme}
+       {:id :mode  :label "Cycle Layout"     :kbd "Ctrl-P" :action :ctx/mode}
+       {:sep? true}
+       {:id :undo  :label "Undo"             :kbd "Ctrl-Z" :action :ctx/undo}
+       {:id :redo  :label "Redo"             :kbd "Ctrl-Y" :action :ctx/redo}])))
+
+(defn context-menu-layout
+  "Compute pixel geometry for a floating shadcn `ContextMenu` clamped inside `[w h]`."
+  [menu w h sc]
+  (let [items  (or (:items menu) [])
+        pad    (sc-px 5 sc)
+        mw     (sc-px 220 sc)
+        item-h (sc-px 28 sc)
+        sep-h  (sc-px 9 sc)
+        inner-h (reduce (fn [acc it] (+ acc (if (:sep? it) sep-h item-h))) 0 items)
+        mh     (+ (* 2 pad) inner-h)
+        margin (sc-px 8 sc)
+        x0     (int (or (:x menu) 0))
+        y0     (int (or (:y menu) 0))
+        mx     (max margin (min (- w mw margin) (if (> (+ x0 mw margin) w) (- x0 mw) x0)))
+        my     (max margin (min (- h mh margin) (if (> (+ y0 mh margin) h) (- y0 mh) y0)))
+        rows   (loop [i 0 cy (+ my pad) out []]
+                 (if (>= i (count items))
+                   out
+                   (let [it (nth items i)
+                         rh (if (:sep? it) sep-h item-h)]
+                     (recur (inc i)
+                            (+ cy rh)
+                            (conj out {:idx i :item it :rect [(+ mx pad) cy (- mw (* 2 pad)) rh]})))))]
+    {:rect [mx my mw mh] :rows rows}))
+
+(defn- paint-context-menu! [fb-id w h menu th sc]
+  (let [{:keys [rect rows]} (context-menu-layout menu w h sc)
+        [mx my mw mh] rect
+        light?  (= (:mode th) :light)
+        rad     (sc-px 8 sc)
+        bg      (theme/rgb->argb (get-in th [:surfaces :overlay]))
+        bd      (theme/rgb->argb (get-in th [:lines :normal]))
+        hov-bg  (theme/rgb->argb (get-in th [:surfaces :hover]))
+        sep-col (theme/rgb->argb (get-in th [:lines :subtle]))
+        fg      (theme/rgb->argb (get-in th [:inks :text]))
+        kbd-fg  (theme/rgb->argb (get-in th [:inks :text-3]))
+        lpx     (sc-px 13 sc)
+        kpx     (sc-px 11 sc)
+        l-fm    (ed/font-metrics "sans" lpx)
+        k-fm    (ed/font-metrics "mono" kpx)
+        hidx    (:hover-idx menu)]
+    ;; Soft shadcn popover drop shadow + crisp 1px bordered panel
+    (ec.gfx/drop-shadow fb-id mx (+ my (sc-px 6 sc)) mw mh rad
+                        (sc-px 18 sc) (if light? 38 135) 0 0 w h)
+    (ec.gfx/rounded-rect fb-id mx my mw mh rad bg bd (sc-px 1 sc) 0 0 w h)
+    (doseq [r rows]
+      (let [it (:item r)
+            [rx ry rw rh] (:rect r)]
+        (if (:sep? it)
+          (ec.gfx/fill-rect fb-id (+ rx (sc-px 2 sc)) (+ ry (quot rh 2))
+                            (max 1 (- rw (sc-px 4 sc))) (sc-px 1 sc) sep-col)
+          (do
+            (when (= (:idx r) hidx)
+              (ec.gfx/rounded-rect fb-id rx ry rw rh (sc-px 5 sc) hov-bg 0 0 mx my mw mh))
+            (let [ty (+ ry (quot (max 0 (- rh (or (:h l-fm) lpx))) 2))]
+              (ec.gfx/draw-text-aa fb-id (+ rx (sc-px 9 sc)) ty (:label it) fg "sans" lpx mx my mw mh))
+            (when-let [ks (:kbd it)]
+              (let [kw (:w (try (ec.gfx/measure-text ks "mono" kpx) (catch _ {:w (* (count ks) (sc-px 6 sc))})))
+                    ky (+ ry (quot (max 0 (- rh (or (:h k-fm) kpx))) 2))]
+                (ec.gfx/draw-text-aa fb-id (- (+ rx rw) kw (sc-px 9 sc)) ky ks kbd-fg "mono" kpx mx my mw mh)))))))))
+
+(defn- run-context-menu-action! [session nodes act]
+  (case act
+    :ctx/cut         (tui/handle-input-event! session nodes {:type :key :key :char :ch "x" :ctrl? true})
+    :ctx/copy        (tui/handle-input-event! session nodes {:type :key :key :char :ch "c" :ctrl? true})
+    :ctx/paste       (tui/handle-input-event! session nodes {:type :key :key :char :ch "v" :ctrl? true})
+    :ctx/select-all  (tui/handle-input-event! session nodes {:type :key :key :char :ch "a" :ctrl? true})
+    :ctx/select-line (tui/handle-input-event! session nodes {:type :key :key :char :ch "l" :ctrl? true})
+    :ctx/duplicate   (tui/handle-input-event! session nodes {:type :key :key :char :ch "d" :ctrl? true})
+    :ctx/comment     (tui/handle-input-event! session nodes {:type :key :key :char :ch "/" :ctrl? true})
+    :ctx/undo        (tui/handle-input-event! session nodes {:type :key :key :char :ch "z" :ctrl? true})
+    :ctx/redo        (tui/handle-input-event! session nodes {:type :key :key :char :ch "y" :ctrl? true})
+    :ctx/palette     (do (live/dispatch! session [:palette/toggle])
+                         (swap! (:ui session) assoc :focus :palette-input))
+    :ctx/save        (live/dispatch! session [:file/save])
+    :ctx/theme       (live/dispatch! session [:theme/cycle])
+    :ctx/mode        (live/dispatch! session [:mode/cycle])
+    nil))
+
 (defn paint-modern-to-fb!
   "Render laid-out nodes in the default shadcn/ui-inspired `:modern` style:
    crisp 1px borders, translucent focus rings, FreeType 2 TrueType fonts,
@@ -587,6 +695,9 @@
                    (ec.gfx/rounded-rect fb-id sb-x th-y sb-w th-h sb-r thumb-argb 0 0 cx cy cw ch)))))
 
            :else nil)))
+     ;; Paint floating shadcn ContextMenu topmost when open
+     (when-let [menu (:context-menu ui-state)]
+       (paint-context-menu! fb-id w h menu th sc))
      {:gpu (assoc gpu-res :style :modern :scale sc :quads (count nodes))
       :texts @texts-log})))
 
@@ -661,47 +772,95 @@
             mx  (:x ev)
             my  (:y ev)
             sf  (when-let [sa (:surface session)] @sa)
-            sc  (if-let [sca (:scale-atom sf)] @sca 1.0)]
+            sc  (if-let [sca (:scale-atom sf)] @sca 1.0)
+            vw  (if-let [wa (:w-atom sf)] @wa 1080)
+            vh  (if-let [ha (:h-atom sf)] @ha 720)
+            cm  (:context-menu @ui-atom)]
         (cond
-          (= act :move)
-          (let [fk  (:focus @ui-atom)
-                sel (when fk (get-in @ui-atom [:selections fk]))]
-            ;; Live mouse-drag text selection across soft-wrapped lines!
-            (if (and (:down? ev) fk (:selecting? sel))
-              (when-let [fnd (tui/find-node-by-key nodes fk)]
-                (cond
-                  (= (:kind fnd) :textarea)
-                  (let [val-s (str (or (:value fnd) ""))
-                        ec    (resolve-textarea-cache session fnd sc)
-                        lx    (- mx (:text-x ec))
-                        ly    (+ (- my (:iy ec)) (:scroll-px ec))
-                        nsel  (ed/mouse-drag val-s sel (:layout ec) lx ly)]
-                    (swap! ui-atom
-                           (fn [u]
-                             (-> u
-                                 (assoc-in [:selections fk] nsel)
-                                 (assoc-in [:cursors fk] (:head nsel))))))
+          ;; Right-click -> open floating shadcn ContextMenu at (mx, my)
+          (= act :right-down)
+          (let [nd   (layout/hit-test nodes mx my)
+                k    (when nd (:key nd))
+                kind (when nd (:kind nd))]
+            (when (or (= kind :textarea) (= kind :input))
+              (swap! ui-atom assoc :focus k)
+              ;; Keep existing selection if right-clicking inside it; else move caret to click point
+              (let [val-s (str (or (:value nd) ""))
+                    sel0  (ed/normalize-sel val-s (or (get-in @ui-atom [:selections k])
+                                                      (get-in @ui-atom [:cursors k])
+                                                      (count val-s)))
+                    [sa sb] (ed/sel-range sel0)
+                    off   (if (= kind :textarea)
+                            (let [ec (resolve-textarea-cache session nd sc)]
+                              (ed/offset-for-point (:layout ec)
+                                                   (- mx (:text-x ec))
+                                                   (+ (- my (:iy ec)) (:scroll-px ec))))
+                            (let [ec (when-let [ca (:editor-cache sf)] (get @ca k))
+                                  sh (or (:shaped ec)
+                                         (let [m (layout/gui-metrics-for :modern sc)
+                                               [f p _] (layout/font-spec-for m (:ir nd))]
+                                           (ed/shape-line val-s f p)))]
+                              (ed/closest-index-for-x sh (+ (- mx (or (:ix ec) (first (:inner nd)))) (or (:hpx ec) 0)))))]
+                (when-not (and (ed/has-selection? sel0) (>= off sa) (<= off sb))
+                  (swap! ui-atom
+                         (fn [u]
+                           (-> u
+                               (assoc-in [:selections k] (ed/collapse-sel off))
+                               (assoc-in [:cursors k] off)))))))
+            (swap! ui-atom assoc :context-menu
+                   {:x mx :y my :target-key k :target-kind kind :hover-idx nil
+                    :items (build-context-menu-items kind)}))
 
-                  (= (:kind fnd) :input)
-                  (let [val-s (str (or (:value fnd) ""))
-                        ec    (when-let [ca (:editor-cache sf)] (get @ca fk))
-                        sh    (or (:shaped ec)
-                                  (let [m (layout/gui-metrics-for :modern sc)
-                                        [f p _] (layout/font-spec-for m (:ir fnd))]
-                                    (ed/shape-line val-s f p)))
-                        lx    (+ (- mx (or (:ix ec) (first (:inner fnd)))) (or (:hpx ec) 0))
-                        off   (ed/closest-index-for-x sh lx)
-                        nsel  (assoc sel :head off :goal-x nil)]
-                    (swap! ui-atom
-                           (fn [u]
-                             (-> u
-                                 (assoc-in [:selections fk] nsel)
-                                 (assoc-in [:cursors fk] off)))))
-                  :else nil))
-              (let [nd (layout/hit-test nodes mx my)
-                    hk (when nd (:key nd))]
-                (when (not= hk (:hover @ui-atom))
-                  (swap! ui-atom assoc :hover hk)))))
+          (= act :right-up) nil
+
+          (= act :move)
+          (if cm
+            (let [{:keys [rows]} (context-menu-layout cm vw vh sc)
+                  hit-r (some (fn [r]
+                                (when (and (not (:sep? (:item r)))
+                                           (layout/point-in-rect? mx my (:rect r)))
+                                  (:idx r)))
+                              rows)]
+              (when (not= hit-r (:hover-idx cm))
+                (swap! ui-atom assoc-in [:context-menu :hover-idx] hit-r)))
+            (let [fk  (:focus @ui-atom)
+                  sel (when fk (get-in @ui-atom [:selections fk]))]
+              ;; Live mouse-drag text selection across soft-wrapped lines!
+              (if (and (:down? ev) fk (:selecting? sel))
+                (when-let [fnd (tui/find-node-by-key nodes fk)]
+                  (cond
+                    (= (:kind fnd) :textarea)
+                    (let [val-s (str (or (:value fnd) ""))
+                          ec    (resolve-textarea-cache session fnd sc)
+                          lx    (- mx (:text-x ec))
+                          ly    (+ (- my (:iy ec)) (:scroll-px ec))
+                          nsel  (ed/mouse-drag val-s sel (:layout ec) lx ly)]
+                      (swap! ui-atom
+                             (fn [u]
+                               (-> u
+                                   (assoc-in [:selections fk] nsel)
+                                   (assoc-in [:cursors fk] (:head nsel))))))
+
+                    (= (:kind fnd) :input)
+                    (let [val-s (str (or (:value fnd) ""))
+                          ec    (when-let [ca (:editor-cache sf)] (get @ca fk))
+                          sh    (or (:shaped ec)
+                                    (let [m (layout/gui-metrics-for :modern sc)
+                                          [f p _] (layout/font-spec-for m (:ir fnd))]
+                                      (ed/shape-line val-s f p)))
+                          lx    (+ (- mx (or (:ix ec) (first (:inner fnd)))) (or (:hpx ec) 0))
+                          off   (ed/closest-index-for-x sh lx)
+                          nsel  (assoc sel :head off :goal-x nil)]
+                      (swap! ui-atom
+                             (fn [u]
+                               (-> u
+                                   (assoc-in [:selections fk] nsel)
+                                   (assoc-in [:cursors fk] off)))))
+                    :else nil))
+                (let [nd (layout/hit-test nodes mx my)
+                      hk (when nd (:key nd))]
+                  (when (not= hk (:hover @ui-atom))
+                    (swap! ui-atom assoc :hover hk))))))
 
           (= act :up)
           (when-let [fk (:focus @ui-atom)]
@@ -710,7 +869,17 @@
                 (swap! ui-atom assoc-in [:selections fk :selecting?] false))))
 
           (= act :down)
-          (when-let [nd (layout/hit-test nodes mx my)]
+          (if cm
+            (let [{:keys [rows]} (context-menu-layout cm vw vh sc)
+                  hit-item (some (fn [r]
+                                   (when (and (not (:sep? (:item r)))
+                                              (layout/point-in-rect? mx my (:rect r)))
+                                     (:item r)))
+                                 rows)]
+              (swap! ui-atom dissoc :context-menu)
+              (when hit-item
+                (run-context-menu-action! session nodes (:action hit-item))))
+            (when-let [nd (layout/hit-test nodes mx my)]
             (let [k (:key nd)
                   kind (:kind nd)
                   attrs (:attrs nd)
@@ -774,29 +943,37 @@
                 (:on-click attrs)
                 (live/dispatch! session (:on-click attrs))
 
-                :else nil)))
+                :else nil))))
 
           (or (= act :wheel-up) (= act :wheel-down))
-          (when-let [sn (layout/hit-scroll nodes mx my)]
-            (let [k (:key sn)]
-              (if (= (:kind sn) :textarea)
-                (let [step (sc-px (if (= act :wheel-up) -48 48) sc)]
-                  (when-let [ca (:editor-cache sf)]
-                    (swap! ca update-in [k :scroll-px]
-                           (fn [v]
-                             (let [ec   (get @ca k)
-                                   maxs (max 0 (- (or (:total-h (:layout ec)) 0) (or (:ih ec) 1)))]
-                               (max 0 (min maxs (+ (or v 0) step)))))))
-                  (swap! ui-atom assoc-in [:follow-caret? k] false)
-                  (live/touch! session))
-                (let [d (if (= act :wheel-up) -3 3)]
-                  (swap! ui-atom update-in [:scrolls k] (fn [v] (max 0 (+ (or v 0) d))))))))
+          (do
+            (when cm (swap! ui-atom dissoc :context-menu))
+            (when-let [sn (layout/hit-scroll nodes mx my)]
+              (let [k (:key sn)]
+                (if (= (:kind sn) :textarea)
+                  (let [step (sc-px (if (= act :wheel-up) -48 48) sc)]
+                    (when-let [ca (:editor-cache sf)]
+                      (swap! ca update-in [k :scroll-px]
+                             (fn [v]
+                               (let [ec   (get @ca k)
+                                     maxs (max 0 (- (or (:total-h (:layout ec)) 0) (or (:ih ec) 1)))]
+                                 (max 0 (min maxs (+ (or v 0) step)))))))
+                    (swap! ui-atom assoc-in [:follow-caret? k] false)
+                    (live/touch! session))
+                  (let [d (if (= act :wheel-up) -3 3)]
+                    (swap! ui-atom update-in [:scrolls k] (fn [v] (max 0 (+ (or v 0) d)))))))))
 
           :else nil)
         :ok)
 
       (= (:type ev) :key)
-      (tui/handle-input-event! session nodes ev)
+      (if-let [_cm (:context-menu @ui-atom)]
+        (do
+          (swap! ui-atom dissoc :context-menu)
+          (if (= (:key ev) :esc)
+            :ok
+            (tui/handle-input-event! session nodes ev)))
+        (tui/handle-input-event! session nodes ev))
 
       :else :ok)))
 
@@ -860,13 +1037,20 @@
                              (reset! blink-on true)
                              (swap! (:ui session) assoc :caret-on? true)))
             sync-cursor! (fn [mx my]
-                           (let [nd (layout/hit-test @nodes-a mx my)
-                                 sh (cond
-                                      (nil? nd) :default
-                                      (or (= (:kind nd) :textarea) (= (:kind nd) :input)) :text
-                                      (or (:interactive? nd) (= (:tag nd) :button)) :pointer
-                                      :else :default)]
-                             (wl/set-cursor-shape! wlc sh)))
+                           (if-let [cm (:context-menu @(:ui session))]
+                             (let [{:keys [rows]} (context-menu-layout cm @w-a @h-a @sc-a)
+                                   over? (some (fn [r]
+                                                 (and (not (:sep? (:item r)))
+                                                      (layout/point-in-rect? mx my (:rect r))))
+                                               rows)]
+                               (wl/set-cursor-shape! wlc (if over? :pointer :default)))
+                             (let [nd (layout/hit-test @nodes-a mx my)
+                                   sh (cond
+                                        (nil? nd) :default
+                                        (or (= (:kind nd) :textarea) (= (:kind nd) :input)) :text
+                                        (or (:interactive? nd) (= (:tag nd) :button)) :pointer
+                                        :else :default)]
+                               (wl/set-cursor-shape! wlc sh))))
             sync-fb! (fn [nlw nlh nsc]
                        (let [lw (max 320 (int nlw))
                              lh (max 240 (int nlh))

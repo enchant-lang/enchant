@@ -242,7 +242,12 @@
                   surf (get-in theme [:surfaces surf])
                   :else nil)
         bg      (cond
-                  (and hovered? (not= (second (or paint [])) :solid))
+                  ;; Only clickable controls (buttons, tabs, checkboxes, etc.) change bg on hover;
+                  ;; text fields (`:surface :field`) & static panels keep a steady background!
+                  (and hovered?
+                       (:clickable? ir)
+                       (not= surf :field)
+                       (not= (second (or paint [])) :solid))
                   (get-in theme [:surfaces :hover] base-bg)
                   :else base-bg)
         ink-k   (:ink ir)

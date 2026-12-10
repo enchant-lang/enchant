@@ -89,19 +89,25 @@
     "ctrl-/"       :editor/toggle-comment
     "ctrl-a"       :editor/select-all
     "ctrl-c"       :editor/copy
+    "ctrl-shift-c" :editor/copy
     "ctrl-x"       :editor/cut
+    "ctrl-shift-x" :editor/cut
     "ctrl-v"       :editor/paste
+    "ctrl-shift-v" :editor/paste
     "ctrl-w"       :editor/delete-word-backward
     "alt-up"       :editor/move-line-up
     "alt-down"     :editor/move-line-down
     "shift-tab"    :editor/outdent}
 
    :input
-   {"ctrl-a" :editor/select-all
-    "ctrl-c" :editor/copy
-    "ctrl-x" :editor/cut
-    "ctrl-v" :editor/paste
-    "ctrl-w" :editor/delete-word-backward}})
+   {"ctrl-a"       :editor/select-all
+    "ctrl-c"       :editor/copy
+    "ctrl-shift-c" :editor/copy
+    "ctrl-x"       :editor/cut
+    "ctrl-shift-x" :editor/cut
+    "ctrl-v"       :editor/paste
+    "ctrl-shift-v" :editor/paste
+    "ctrl-w"       :editor/delete-word-backward}})
 
 (defonce KEYMAP (atom default-bindings))
 

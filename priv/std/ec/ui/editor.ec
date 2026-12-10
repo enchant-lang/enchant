@@ -584,6 +584,8 @@
 (defonce SYNC-OS-CLIPBOARD (atom true))
 (defonce TX-HISTORY (atom {}))
 
+(def ^:private clip-tmp-path "/tmp/.enchant_ui_clipboard")
+
 (defn clipboard-copy!
   "Copy `s` into the in-memory clipboard AND sync to Wayland system clipboard (`wl-copy`)
    non-blockingly when `WAYLAND_DISPLAY` is active."
@@ -592,21 +594,28 @@
     (reset! CLIPBOARD v)
     (when (and @SYNC-OS-CLIPBOARD (ec.sys/env "WAYLAND_DISPLAY"))
       (try
-        (ec.sys/shell "sh" "-c" "printf '%s' \"$1\" | wl-copy >/dev/null 2>&1 &" "_" v)
+        (ec.fs/write clip-tmp-path v)
+        (ec.sys/shell "sh" ["-c" (str "wl-copy < " clip-tmp-path " >/dev/null 2>&1 &")])
         (catch _ nil)))
     v))
 
 (defn clipboard-paste
-  "Read from Wayland system clipboard (`wl-paste --no-newline`) when active, falling back
-   to the in-memory clipboard."
+  "Read UTF-8/plain text from Wayland system clipboard (`wl-paste --no-newline`) when active,
+   falling back cleanly to the in-memory clipboard."
   []
   (or (when (and @SYNC-OS-CLIPBOARD (ec.sys/env "WAYLAND_DISPLAY"))
-        (try
-          (let [r (ec.sys/shell "wl-paste" "--no-newline")]
-            (when (and (map? r) (= (:status r) 0) (string? (:out r)) (not (empty? (:out r))))
-              (reset! CLIPBOARD (:out r))
-              (:out r)))
-          (catch _ nil)))
+        (or (try
+              (let [r (ec.sys/cmd "wl-paste" ["--no-newline" "--type" "text/plain;charset=utf-8"])]
+                (when (and (vector? r) (= (second r) 0) (string? (first r)) (not (empty? (first r))))
+                  (reset! CLIPBOARD (first r))
+                  (first r)))
+              (catch _ nil))
+            (try
+              (let [r (ec.sys/cmd "wl-paste" ["--no-newline" "--type" "text/plain"])]
+                (when (and (vector? r) (= (second r) 0) (string? (first r)) (not (empty? (first r))))
+                  (reset! CLIPBOARD (first r))
+                  (first r)))
+              (catch _ nil))))
       @CLIPBOARD))
 
 ;; ── Coalesced Per-Editor Undo / Redo Transaction Stack (Zed/GPUI style) ─────

@@ -427,8 +427,9 @@
           3 (let [t-ms (nth words 1 0)
                   btn  (nth words 2 0)
                   st-v (nth words 3 0)]
-              ;; BTN_LEFT = 272 (0x110)
-              (when (= btn 272)
+              (cond
+                ;; BTN_LEFT = 272 (0x110)
+                (= btn 272)
                 (let [down? (= st-v 1)
                       px    (:pointer-x @c)
                       py    (:pointer-y @c)
@@ -449,7 +450,17 @@
                                :x px
                                :y py
                                :clicks cc
-                               :shift? (boolean (:shift? @c))}))))
+                               :shift? (boolean (:shift? @c))}))
+
+                ;; BTN_RIGHT = 273 (0x111) -> floating context menu!
+                (= btn 273)
+                (push-ev! c {:type :mouse
+                             :action (if (= st-v 1) :right-down :right-up)
+                             :x (:pointer-x @c)
+                             :y (:pointer-y @c)
+                             :shift? (boolean (:shift? @c))})
+
+                :else nil))
           4 (let [axis (nth words 1 0)
                   val  (nth words 2 0)
                   sval (if (>= val 2147483648) (- val 4294967296) val)]

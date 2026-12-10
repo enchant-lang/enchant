@@ -299,7 +299,23 @@
       n1   (count (layout/split-lines src1))
       _    (gui/type! "Added via Enter")
       src2 (:src (gui/state))
-      _    (gui/swap-state! assoc :src src0)]
+      _    (gui/swap-state! assoc :src src0)
+      ;; Verify hover on :textarea (:surface :field) does NOT change background, while clickable button does
+      th0  (theme/get-theme :loom)
+      ta-c (theme/resolve-node-colors th0 {:surface :field :border :subtle} false true)
+      bt-c (theme/resolve-node-colors th0 {:surface :surface :clickable? true :border :subtle} false true)
+      ;; Verify right-click opens shadcn ContextMenu and clicking Select All works + dismisses menu
+      cm-nodes (layout/layout-tree (live/render-hiccup sess) 1080 720 layout/gui-modern-metrics {})
+      ed-nd (some (fn [nd] (when (= (:key nd) :org-editor) nd)) cm-nodes)
+      [ex ey _ _] (:rect ed-nd)
+      _     (gpu-gui/handle-gui-event! sess cm-nodes {:type :mouse :action :right-down :x (+ ex 80) :y (+ ey 80)})
+      cm0   (:context-menu @(:ui sess))
+      cm-lay (gpu-gui/context-menu-layout cm0 1080 720 1.0)
+      sa-row (some (fn [r] (when (= :sel-all (:id (:item r))) r)) (:rows cm-lay))
+      [srx sry srw srh] (:rect sa-row)
+      _     (gpu-gui/handle-gui-event! sess cm-nodes {:type :mouse :action :down :x (+ srx (quot srw 2)) :y (+ sry (quot srh 2))})
+      cm1   (:context-menu @(:ui sess))
+      sel-after (get-in @(:ui sess) [:selections :org-editor])]
   (assert! "FreeType 2 TrueType font engine loads system fonts cleanly"
            (:freetype? ft))
   (assert! "pure-Enchant SPIR-V UI shader passes structural validation"
@@ -333,6 +349,14 @@
            (and (= n1 (inc n0))
                 (str/ends-with? src1 "\n")
                 (str/ends-with? src2 "\nAdded via Enter")))
+  (assert! "hovering :textarea (:surface :field) keeps steady background while clickable button gets hover tint"
+           (and (= (:bg ta-c) (get-in th0 [:surfaces :field]))
+                (= (:bg bt-c) (get-in th0 [:surfaces :hover]))))
+  (assert! "right-click opens shadcn ContextMenu & clicking Select All selects full doc and dismisses menu"
+           (and (some? cm0)
+                (nil? cm1)
+                (= 0 (:anchor sel-after))
+                (= (count (:src (gui/state))) (:head sel-after))))
   (assert! "headless PPM screenshot exported cleanly"
            (ec.fs/exists? "/tmp/enchant_org_studio_gpu.ppm")))
 
@@ -393,15 +417,17 @@
       dmg-buf (some (fn [m]
                       (when (and (= (:obj m) (:wl-surface @c)) (= (:op m) 9)) m))
                     all-m3)
-      ;; Verify wl_pointer enter (serial 42) + cursor shape :text (10) + pointer motion scaling (100,200)->(150,300)
+      ;; Verify logical fixed24.8 pointer motion (100,200) -> (150,300) + BTN_RIGHT (273) context menu trigger
       _    (ec.wl/send sfd (:wl-pointer @c) 0 [42 (:wl-surface @c) (* 10 256) (* 10 256)] [])
       _    (ec.wl/send sfd (:wl-pointer @c) 2 [1 (* 100 256) (* 200 256)] [])
+      _    (ec.wl/send sfd (:wl-pointer @c) 3 [50 1001 273 1] []) ;; BTN_RIGHT pressed
       ;; Verify OS wl_keyboard.repeat_info (op 5): rate=50 keys/sec (20ms), delay=100ms + held key press
       _    (ec.wl/send sfd (:wl-keyboard @c) 5 [50 100] [])
       _    (ec.wl/send sfd (:wl-keyboard @c) 3 [99 1000 30 1] []) ;; KEY_A (30) pressed
       _    (ec.pty/poll [] [(:fd @c)] 100)
       pevs (wl/poll-events! c)
       pmov (first pevs)
+      prgt (some (fn [e] (when (= :right-down (:action e)) e)) pevs)
       _    (wl/set-cursor-shape! c :text)
       _    (ec.pty/poll [] [sfd] 100)
       m4   (ec.wl/recv sfd)
@@ -434,10 +460,12 @@
                 (= [900 600] (:words vp-set-dest))
                 (some? dmg-buf)
                 (= [0 0 1350 900] (:words dmg-buf))))
-  (assert! "Wayland pointer logical fixed24.8 (100,200) scales cleanly to physical (150,300) at 1.5x"
+  (assert! "Wayland pointer logical fixed24.8 (100,200) scales cleanly to physical (150,300) at 1.5x & BTN_RIGHT triggers :right-down"
            (and (= :mouse (:type pmov))
                 (= :move (:action pmov))
-                (= [150 300] [(:x pmov) (:y pmov)])))
+                (= [150 300] [(:x pmov) (:y pmov)])
+                (some? prgt)
+                (= [150 300] [(:x prgt) (:y prgt)])))
   (assert! "Wayland wp_cursor_shape_device_v1 sends native I-Beam (:text = 9) cursor shape with enter serial"
            (and (some? cset) (= [42 9] (:words cset))))
   (assert! "Wayland wl_keyboard.repeat_info drives OS-cadence key repeat on hold and stops cleanly on release"
