@@ -31,8 +31,9 @@
       [:div {:look [:stack]}
        (for [e sorted]
          (let [dir? (= :directory (:type e))
-               dt (ec.time/from-unix (:mtime e))
-               ts (ec.time/strftime dt "%Y-%m-%d %H:%M")
+               [_ dt] (ec.time/from-unix (:mtime e))
+               ts (let [r (ec.time/strftime dt "%Y-%m-%d %H:%M")]
+                    (if (vector? r) (second r) (str r)))
                nm (if dir? (str (:name e) "/") (:name e))]
            (if (:long? opts)
              [:row {:look [:row :gap :tight]}

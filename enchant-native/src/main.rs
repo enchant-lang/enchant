@@ -1758,10 +1758,22 @@ fn cmd_build_ecimg(args: &[String]) -> Result<(), String> {
         if p1.exists() { p1 } else { std::path::PathBuf::from("../priv/boot/core.bl") }
     });
     rt.boot_standard_env(&core_p)?;
-    if !load_paths.is_empty() {
+    {
         let mut w = rt.world.write().unwrap();
+        // Auto-discover priv/{std,lib,compat} alongside core.bl so `ec image build`
+        // resolves standard library, Loom, and Clojure compat namespaces without manual -I flags.
+        if let Some(priv_dir) = core_p.parent().and_then(|p| p.parent()) {
+            for sub in ["std", "lib", "compat"] {
+                let d = priv_dir.join(sub);
+                if d.is_dir() && !w.load_paths.contains(&d) {
+                    w.load_paths.push(d);
+                }
+            }
+        }
         for lp in load_paths {
-            w.load_paths.push(lp);
+            if !w.load_paths.contains(&lp) {
+                w.load_paths.push(lp);
+            }
         }
     }
     let src = literate::load_source_bytes(Path::new(&entry))?;
