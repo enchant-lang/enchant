@@ -6247,4 +6247,400 @@
       (= short "Volatile") (volatile? x)
       :else false)))
 
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant Clojure 1.11 + 1.13 Core Helpers & Destructuring Engine
+;; ---------------------------------------------------------------------------
+(defn req! [m k]
+  (if (and (map? m) (contains? m k))
+    (get m k)
+    (throw (ex-info (str "Key not found: " (pr-str k)) {:key k}))))
+
+(defn assoc-some
+  ([m k v]
+   (if (nil? v) m (assoc m k v)))
+  ([m k v & kvs]
+   (let [ret (if (nil? v) m (assoc m k v))]
+     (if kvs
+       (recur ret (first kvs) (second kvs) (nnext kvs))
+       ret))))
+
+(defn some-vals [m]
+  (when (and (map? m) (seq m))
+    m))
+
+(defn merge-deep
+  ([] nil)
+  ([m] m)
+  ([m1 m2]
+   (cond
+     (nil? m1) m2
+     (nil? m2) m1
+     (and (map? m1) (map? m2))
+     (reduce (fn [acc [k v]]
+               (let [old (get acc k)]
+                 (if (and (map? old) (map? v))
+                   (assoc acc k (merge-deep old v))
+                   (assoc acc k v))))
+             m1
+             m2)
+     (vector? m1)
+     (reduce-kv assoc m1 m2)
+     (map? m1)
+     (reduce-kv assoc m1 m2)
+     :else m2))
+  ([m1 m2 & more]
+   (reduce merge-deep (merge-deep m1 m2) more)))
+
+(defn merge-deep-with
+  ([_f] nil)
+  ([_f m] m)
+  ([f m1 m2]
+   (cond
+     (nil? m1) m2
+     (nil? m2) m1
+     (and (map? m1) (map? m2))
+     (reduce (fn [acc [k v]]
+               (if (contains? acc k)
+                 (let [old (get acc k)]
+                   (if (and (map? old) (map? v))
+                     (assoc acc k (merge-deep-with f old v))
+                     (assoc acc k (f old v))))
+                 (assoc acc k v)))
+             m1
+             m2)
+     :else (f m1 m2)))
+  ([f m1 m2 & more]
+   (reduce (fn [a b] (merge-deep-with f a b)) (merge-deep-with f m1 m2) more)))
+
+(defn seq-to-map-for-destructuring [s]
+  (cond
+    (nil? s) nil
+    (map? s) s
+    :else
+    (let [xs (vec s)
+          n (count xs)]
+      (cond
+        (= n 0) nil
+        (= n 1) (let [x (first xs)] (if (map? x) x nil))
+        (odd? n) (merge (apply hash-map (pop xs)) (peek xs))
+        :else (apply hash-map xs)))))
+
+(ns ec.destructure)
+
+(defn- unwrap-quote [x]
+  (if (and (seq? x) (= 2 (count x)) (= 'quote (first x)))
+    (second x)
+    x))
+
+(defn- directive-info [k]
+  (when (keyword? k)
+    (let [nm (name k)
+          ns-str (namespace k)]
+      (cond
+        (= nm "keys")  {:kind :keys :ns ns-str :req? false}
+        (= nm "keys!") {:kind :keys :ns ns-str :req? true}
+        (= nm "syms")  {:kind :syms :ns ns-str :req? false}
+        (= nm "syms!") {:kind :syms :ns ns-str :req? true}
+        (= nm "strs")  {:kind :strs :ns ns-str :req? false}
+        (= nm "strs!") {:kind :strs :ns ns-str :req? true}
+        :else nil))))
+
+(defn- sym-for-unbound [raw]
+  (cond
+    (symbol? raw) (symbol (name raw))
+    (keyword? raw) (symbol (name raw))
+    (string? raw) (symbol raw)
+    :else nil))
+
+(defn- parse-key-vec [{:keys [kind ns req?]} v]
+  (let [xs (vec v)
+        amp-idx (loop [i 0]
+                  (cond
+                    (>= i (count xs)) nil
+                    (= '& (nth xs i)) i
+                    :else (recur (inc i))))
+        left (if amp-idx (subvec xs 0 amp-idx) xs)
+        right (if amp-idx (subvec xs (inc amp-idx)) [])
+        left-entries
+        (mapv (fn [it]
+                (let [local (symbol (name it))
+                      lkey (case kind
+                             :keys (cond
+                                     (keyword? it) (if (and ns (nil? (namespace it)))
+                                                     (keyword ns (name it))
+                                                     it)
+                                     (symbol? it) (if (namespace it)
+                                                    (keyword (namespace it) (name it))
+                                                    (if ns (keyword ns (name it)) (keyword (name it))))
+                                     :else it)
+                             :syms (if (symbol? it)
+                                     (if (namespace it)
+                                       it
+                                       (if ns (symbol ns (name it)) it))
+                                     it)
+                             :strs (name it))]
+                  {:local local :key lkey :req? req? :bound? true}))
+              left)
+        right-entries
+        (mapv (fn [it]
+                (let [raw (unwrap-quote it)
+                      lkey (if (and (= kind :keys) (keyword? raw) ns (nil? (namespace raw)))
+                             (keyword ns (name raw))
+                             raw)
+                      usym (sym-for-unbound raw)]
+                  {:local nil :key lkey :req? req? :bound? false :unbound-sym usym}))
+              right)]
+    (into left-entries right-entries)))
+
+(defn- destructure-map-rec [pat raw-val parent-has-missing?]
+  (let [m (cond
+            (nil? raw-val) nil
+            (map? raw-val) raw-val
+            (or (sequential? raw-val) (seq? raw-val)) (ec.core/seq-to-map-for-destructuring raw-val)
+            :else raw-val)
+        as-sym (get pat :as)
+        or-map (let [om (get pat :or)] (if (map? om) om {}))
+        missing-sym (get pat :missing)
+        select-sym (get pat :select)
+        all-sym (get pat :all)
+        excess-sym (get pat :excess)
+        req-map (get pat :req!)
+        has-missing? (contains? pat :missing)
+        has-select? (contains? pat :select)
+        has-all? (contains? pat :all)
+        has-excess? (contains? pat :excess)
+
+        ;; Collect all entries (scalar key directives, direct bindings, :req! bindings)
+        parsed
+        (reduce
+          (fn [acc [k v]]
+            (let [dinfo (directive-info k)]
+              (cond
+                dinfo
+                (let [ents (parse-key-vec dinfo v)]
+                  (update acc :scalars into ents))
+
+                (and (keyword? k)
+                     (contains? #{:as :or :missing :select :all :excess :req!} k))
+                acc
+
+                :else
+                (let [lkey (unwrap-quote v)]
+                  (if (map? k)
+                    (update acc :nested conj {:pat k :key lkey :req? false :from-req? false})
+                    (update acc :scalars conj {:local k :key lkey :req? false :bound? true :from-req? false}))))))
+          {:scalars [] :nested []}
+          pat)
+
+        ;; Fold :req! entries
+        parsed
+        (if (map? req-map)
+          (reduce
+            (fn [acc [rk rv]]
+              (let [lkey (unwrap-quote rv)]
+                (if (map? rk)
+                  (update acc :nested conj {:pat rk :key lkey :req? true :from-req? true})
+                  (update acc :scalars conj {:local rk :key lkey :req? true :bound? true :from-req? true}))))
+            parsed
+            req-map)
+          parsed)
+
+        scalars (:scalars parsed)
+        nested (:nested parsed)
+
+        ;; Track keys also declared as required via scalar directives (e.g. {:keys! [a & :nest] {:keys! [x]} :nest})
+        nested-key-set (set (map :key nested))
+        scalar-req-keys (set (map :key (filter :req? scalars)))
+
+        ;; Validate :or against :req! (cannot default a :req! key)
+        _ (doseq [e (concat scalars nested)]
+            (when (:from-req? e)
+              (when (or (and (:local e) (contains? or-map (:local e)))
+                        (contains? or-map (:key e)))
+                (throw (ex-info "Cannot specify :or default for :req! binding" {:entry e :or or-map})))))
+
+        ;; Validate :or when :all is present (every :or key must match a bound local or declared key)
+        _ (when (and has-all? (seq or-map))
+            (let [valid-or-keys
+                  (reduce (fn [s e]
+                            (let [s (conj s (:key e))]
+                              (if (and (:bound? e) (symbol? (:local e)))
+                                (conj s (:local e))
+                                s)))
+                          #{}
+                          (concat scalars nested))]
+              (doseq [[ok _] or-map]
+                (when-not (contains? valid-or-keys ok)
+                  (throw (ex-info (str "Invalid :or default key with :all: " (pr-str ok)) {:key ok}))))))
+
+        ;; Process scalar entries
+        scalar-res
+        (reduce
+          (fn [st {:keys [local key req? bound? unbound-sym]}]
+            (let [has-k? (and (map? m) (contains? m key))
+                  has-or-local? (and bound? (symbol? local) (contains? or-map local))
+                  has-or-key? (contains? or-map key)
+                  has-or? (or has-or-local? has-or-key?)
+                  or-val (if has-or-local? (get or-map local) (if has-or-key? (get or-map key) nil))
+                  val (if has-k? (get m key) (if has-or? or-val nil))
+                  st (update st :declared conj key)
+                  st (if (and unbound-sym (not bound?))
+                       (update st :unbound conj unbound-sym)
+                       st)
+                  st (if (and req? (not has-k?) (not (contains? nested-key-set key)))
+                       (update st :missing assoc key nil)
+                       st)
+                  st (if bound?
+                       (update st :bindings conj [local val])
+                       st)
+                  ;; For keys that ALSO have a nested map pattern, let the nested pass handle :select/:all
+                  st (if (contains? nested-key-set key)
+                       st
+                       (let [st (if (or has-k? has-or?)
+                                  (-> st
+                                      (update :sel-updates assoc key val)
+                                      (cond-> (and (not has-k?) has-or?) (assoc :sel-had-or? true)))
+                                  st)
+                             st (if (and (not has-k?) has-or?)
+                                  (-> st
+                                      (update :all-updates assoc key val)
+                                      (assoc :all-had-or? true))
+                                  st)]
+                         st))]
+              st))
+          {:bindings []
+           :unbound #{}
+           :declared #{}
+           :missing {}
+           :sel-updates {}
+           :sel-had-or? false
+           :all-updates {}
+           :all-had-or? false}
+          scalars)
+
+        ;; Process nested map patterns
+        final-res
+        (reduce
+          (fn [st {:keys [pat key req?]}]
+            (let [req? (or req? (contains? scalar-req-keys key))
+                  has-k? (and (map? m) (contains? m key))
+                  has-or-key? (contains? or-map key)
+                  sub-val (if has-k? (get m key) (if has-or-key? (get or-map key) nil))
+                  sub (destructure-map-rec pat sub-val (or has-missing? parent-has-missing?))
+                  st (-> st
+                         (update :declared conj key)
+                         (update :bindings into (:bindings sub))
+                         (update :unbound into (:unbound sub)))
+                  ;; Missing propagation
+                  st (cond
+                       (not (nil? (:missing sub)))
+                       (update st :missing assoc key (:missing sub))
+
+                       (and req? (not has-k?))
+                       (update st :missing assoc key nil)
+
+                       :else st)
+                  ;; Select propagation
+                  sub-sel (:select sub)
+                  st (cond
+                       (and (not (nil? sub-sel)) (or has-k? (:sel-had-or? sub)))
+                       (-> st
+                           (update :sel-updates assoc key sub-sel)
+                           (cond-> (:sel-had-or? sub) (assoc :sel-had-or? true)))
+
+                       has-k?
+                       (update st :sel-updates assoc key sub-val)
+
+                       :else st)
+                  ;; All propagation
+                  sub-all (:all sub)
+                  st (cond
+                       (and (not (nil? sub-all)) (or has-k? (:all-had-or? sub)))
+                       (-> st
+                           (update :all-updates assoc key sub-all)
+                           (cond-> (:all-had-or? sub) (assoc :all-had-or? true)))
+
+                       has-k?
+                       (update st :all-updates assoc key sub-val)
+
+                       :else st)
+                  ;; Excess propagation
+                  st (if (not (nil? (:excess sub)))
+                       (update st :nested-excess assoc key (:excess sub))
+                       st)]
+              st))
+          (assoc scalar-res :nested-excess {})
+          nested)
+
+        missing-res (not-empty (:missing final-res))
+        _ (when (and missing-res (not has-missing?) (not parent-has-missing?))
+            (throw (ex-info (str "Missing required keys: " (pr-str missing-res))
+                            {:missing missing-res})))
+
+        sel-updates (:sel-updates final-res)
+        select-res (if (and (nil? m) (empty? sel-updates))
+                     nil
+                     (if (map? m)
+                       (merge {} sel-updates)
+                       (if (empty? sel-updates) nil sel-updates)))
+
+        all-updates (:all-updates final-res)
+        all-res (if (and (nil? m) (empty? all-updates))
+                  nil
+                  (merge (if (map? m) m {}) all-updates))
+
+        base-excess (if (map? m)
+                      (reduce dissoc m (:declared final-res))
+                      {})
+        excess-res (not-empty (merge base-excess (:nested-excess final-res)))
+
+        bindings (:bindings final-res)
+        bindings (if as-sym (conj bindings [as-sym m]) bindings)
+        bindings (if has-missing? (conj bindings [missing-sym missing-res]) bindings)
+        bindings (if has-select? (conj bindings [select-sym select-res]) bindings)
+        bindings (if has-all? (conj bindings [all-sym all-res]) bindings)
+        bindings (if has-excess? (conj bindings [excess-sym excess-res]) bindings)]
+    {:bindings bindings
+     :unbound (:unbound final-res)
+     :missing missing-res
+     :select select-res
+     :sel-had-or? (:sel-had-or? final-res)
+     :all all-res
+     :all-had-or? (:all-had-or? final-res)
+     :excess excess-res}))
+
+(defn bind-map [pat val]
+  (destructure-map-rec pat val false))
+
+(ns ec.core)
+
+(defmacro selector [pat]
+  (when-not (map? pat)
+    (throw (ex-info "selector requires a map destructuring pattern" {:pat pat})))
+  (let [dirs [:select :all :missing :excess]
+        present (filterv #(contains? pat %) dirs)]
+    (when (empty? present)
+      (throw (ex-info "selector pattern must contain at least one of :select, :all, :missing, :excess" {:pat pat})))
+    (let [info (reduce
+                 (fn [acc d]
+                   (let [raw (get pat d)
+                         sym (if (or (nil? raw) (= '_ raw)) (gensym (str "sel_" (name d) "_")) raw)]
+                     (-> acc
+                         (update :pat assoc d sym)
+                         (update :syms assoc d sym))))
+                 {:pat pat :syms {}}
+                 present)
+          pat2 (:pat info)
+          syms (:syms info)
+          arg-sym (gensym "sel_in_")
+          body (if (= 1 (count present))
+                 (get syms (first present))
+                 (reduce (fn [form d]
+                           (list 'ec.core/assoc-some form d (get syms d)))
+                         {}
+                         present))]
+      `(fn [~arg-sym]
+         (let [~pat2 ~arg-sym]
+           ~body)))))
+
 (ns ec.core)

@@ -1763,12 +1763,54 @@ impl EvalRuntime {
                 }
                 Ok(Value::set(items))
             }
+            FormKind::Keyword(r) => {
+                let span_start = arena.spans[fid.0 as usize].start as usize;
+                let s = arena.slice_str(src, r);
+                if src.get(span_start) == Some(&b':') && src.get(span_start + 1) == Some(&b':') {
+                    if let Some((alias, short)) = s.split_once('/') {
+                        let resolved_ns = self
+                            .world
+                            .read()
+                            .unwrap()
+                            .ns_aliases
+                            .get(&self.current_ns)
+                            .and_then(|m| m.get(alias))
+                            .cloned();
+                        match resolved_ns {
+                            Some(ns) => Ok(Value::keyword(&format!("{}/{}", ns, short))),
+                            None => Err(format!("Invalid token: ::{}/{}", alias, short)),
+                        }
+                    } else {
+                        Ok(Value::keyword(&format!("{}/{}", self.current_ns, s)))
+                    }
+                } else {
+                    Ok(Value::keyword(s))
+                }
+            }
             FormKind::Tagged { tag, payload } => {
                 let payload_val = self.form_to_value_rt(src, arena, payload, file_ctx)?;
                 let span_start = arena.spans[fid.0 as usize].start as usize;
                 let tag_str = arena.slice_str(src, tag);
                 if src.get(span_start + 1) == Some(&b':') {
-                    Ok(Self::apply_namespaced_map(tag_str, payload_val))
+                    let ns_resolved = if tag_str == ":" {
+                        self.current_ns.clone()
+                    } else if let Some(alias) = tag_str.strip_prefix(':') {
+                        let resolved = self
+                            .world
+                            .read()
+                            .unwrap()
+                            .ns_aliases
+                            .get(&self.current_ns)
+                            .and_then(|m| m.get(alias))
+                            .cloned();
+                        match resolved {
+                            Some(ns) => ns,
+                            None => return Err(format!("Unknown namespace alias in map literal: {}", alias)),
+                        }
+                    } else {
+                        tag_str.to_string()
+                    };
+                    Ok(Self::apply_namespaced_map(&ns_resolved, payload_val))
                 } else {
                     self.dispatch_tagged_literal(tag_str, payload_val)
                 }
@@ -2519,6 +2561,22 @@ impl EvalRuntime {
                             };
                             self.bind_pattern_val(&bvec[i], v, &mut next_env)?;
                             i += 2;
+                        }
+                    }
+                    // If Clojure 1.13 destructuring recorded right-of-& unbound symbols,
+                    // verify the body does not reference an unbound right-of-& symbol.
+                    if let Some(unbound_set) = next_env.get(intern_atom("__ec_unbound_syms__")).cloned() {
+                        if unbound_set.is_set_like() {
+                            for body_form in &args[1..] {
+                                if let Some(bsym) = body_form.as_symbol() {
+                                    if unbound_set.set_contains(body_form)
+                                        && next_env.get(bsym).is_none()
+                                        && self.resolve_symbol(bsym).is_none()
+                                    {
+                                        return Err(format!("Unable to resolve symbol: {} in this context", atom_name(bsym)));
+                                    }
+                                }
+                            }
                         }
                     }
                     return self.eval_do_tail(&args[1..], &next_env, tail);
@@ -3896,7 +3954,24 @@ impl EvalRuntime {
                     return Ok(EvalFlow::Val(v));
                 }
             }
-            return self.call_builtin_flow(&atom_name(sym), args);
+            match self.call_builtin_flow(&atom_name(sym), args) {
+                Ok(flow) => return Ok(flow),
+                Err(e) => {
+                    if (args.len() == 1 || args.len() == 2)
+                        && (args[0].is_map_like() || args[0].is_nil())
+                        && e.starts_with("unknown builtin/symbol:")
+                    {
+                        if let Some(hit) = self.map_get_opt_rt(&args[0], callee)? {
+                            return Ok(EvalFlow::Val(hit));
+                        }
+                        if args.len() == 2 {
+                            return Ok(EvalFlow::Val(args[1].clone()));
+                        }
+                        return Ok(EvalFlow::Val(Value::nil()));
+                    }
+                    return Err(e);
+                }
+            }
         }
         Err(format!("not callable: {}", callee))
     }
@@ -3906,8 +3981,9 @@ impl EvalRuntime {
             name,
             "+" | "-" | "*" | "quot" | "rem" | "inc" | "dec" | "<" | "<=" | ">" | ">=" | "="
                 | "not=" | "not" | "list" | "list*" | "reader-macro!" | "even?" | "odd?" | "vec" | "vector" | "cons" | "first" | "rest" | "next"
-                | "second" | "concat" | "reverse" | "count" | "empty?" | "nth" | "conj" | "assoc"
-                | "get" | "str" | "map" | "mapv" | "filter" | "reduce" | "apply" | "take" | "drop"
+                | "second" | "concat" | "reverse" | "count" | "empty?" | "nth" | "conj" | "assoc" | "dissoc" | "into" | "merge" | "select-keys"
+                | "get" | "contains?" | "keys" | "vals" | "seq" | "set" | "hash-map" | "sorted-map" | "sorted-set" | "meta" | "with-meta"
+                | "str" | "map" | "mapv" | "filter" | "reduce" | "apply" | "take" | "drop"
                 | "iterate" | "repeat" | "range" | "atom" | "atom?" | "reset!" | "swap!" | "add-watch" | "remove-watch" | "println"
         )
     }
@@ -8176,6 +8252,89 @@ impl EvalRuntime {
         }
     }
 
+    fn needs_rich_map_destructure(pat: &Value, val: &Value) -> bool {
+        if !val.is_nil() && !val.is_map_like() {
+            return true;
+        }
+        for (k, v) in pat.map_entries() {
+            if let Some(ka) = k.as_atom() {
+                let kn = atom_name(ka);
+                if kn.ends_with('!')
+                    || kn.contains('/')
+                    || matches!(kn.as_str(), "missing" | "select" | "excess" | "all" | "or")
+                {
+                    return true;
+                }
+                if matches!(kn.as_str(), "keys" | "strs" | "syms") {
+                    if let Some(ks) = as_vec_items(&v) {
+                        for item in ks {
+                            if let Some(sid) = item.as_symbol() {
+                                let sn = atom_name(sid);
+                                if sn == "&" || sn.contains('/') {
+                                    return true;
+                                }
+                            } else {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Nested map/vector pattern or quoted key like `{a 'a}`
+                if k.is_map_like() || as_vec_items(&k).is_some() || as_list_items(&v).is_some() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn eval_pattern_or_defaults(&mut self, pat: &Value, env: &EnvFrame) -> Result<Value, String> {
+        if !pat.is_map_like() {
+            return Ok(pat.clone());
+        }
+        let mut out = Value::empty_map();
+        for (k, v) in pat.map_entries() {
+            if let Some(ka) = k.as_atom() {
+                let kn = atom_name(ka);
+                if kn == "or" && v.is_map_like() {
+                    let mut eval_or = Value::empty_map();
+                    for (ok, ov) in v.map_entries() {
+                        // Unwrap `(quote sym)` keys in `:or {'d 42}`
+                        let clean_k = if let Some(items) = as_list_items(&ok) {
+                            if items.len() == 2 && items[0].as_symbol().map(|s| atom_name(s) == "quote").unwrap_or(false) {
+                                items[1].clone()
+                            } else {
+                                ok
+                            }
+                        } else {
+                            ok
+                        };
+                        let ev = self.eval_val(&ov, env)?;
+                        eval_or = eval_or.map_assoc(clean_k, ev);
+                    }
+                    out = out.map_assoc(k, eval_or);
+                    continue;
+                }
+                if kn == "req!" && v.is_map_like() {
+                    let mut eval_req = Value::empty_map();
+                    for (rk, rv) in v.map_entries() {
+                        let new_rk = self.eval_pattern_or_defaults(&rk, env)?;
+                        eval_req = eval_req.map_assoc(new_rk, rv);
+                    }
+                    out = out.map_assoc(k, eval_req);
+                    continue;
+                }
+            } else if k.is_map_like() {
+                let new_k = self.eval_pattern_or_defaults(&k, env)?;
+                out = out.map_assoc(new_k, v);
+                continue;
+            }
+            out = out.map_assoc(k, v);
+        }
+        Ok(out)
+    }
+
     fn bind_pattern_val(&mut self, pat: &Value, val: Value, env: &mut EnvFrame) -> Result<(), String> {
         if let Some(sym) = pat.as_symbol() {
             let n = atom_name(sym);
@@ -8212,6 +8371,40 @@ impl EvalRuntime {
             return Ok(());
         }
         if pat.is_map_like() {
+            if Self::needs_rich_map_destructure(pat, &val) {
+                if let Some(bind_fn) = self.resolve_symbol(intern_atom("ec.destructure/bind-map")) {
+                    let pat_eval = self.eval_pattern_or_defaults(pat, env)?;
+                    let res = self.apply_value(&bind_fn, &[pat_eval, val.clone()])?;
+                    if res.is_map_like() {
+                        let bindings = res.map_get(&Value::keyword("bindings"));
+                        if let Some(pairs) = as_vec_items(&bindings) {
+                            for pair in pairs {
+                                if let Some(kv) = as_vec_items(&pair) {
+                                    if kv.len() == 2 {
+                                        self.bind_pattern_val(&kv[0], kv[1].clone(), env)?;
+                                    }
+                                }
+                            }
+                        }
+                        let unbound = res.map_get(&Value::keyword("unbound"));
+                        if unbound.is_set_like() {
+                            let uelems = unbound.set_elems();
+                            if !uelems.is_empty() {
+                                let existing = env
+                                    .get(intern_atom("__ec_unbound_syms__"))
+                                    .cloned()
+                                    .unwrap_or_else(|| Value::set(vec![]));
+                                let mut merged = existing;
+                                for u in uelems {
+                                    merged = merged.set_conj(u);
+                                }
+                                env.insert(intern_atom("__ec_unbound_syms__"), merged);
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
+            }
             let pairs = pat.map_entries();
             let defaults = pat.map_get(&Value::keyword("or"));
                 for (k, v) in pairs {

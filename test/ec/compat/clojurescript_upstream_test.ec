@@ -16,7 +16,7 @@
     :xfail #{"js-fns-test" "data-structures-test" "meta-fn-test" "single-arity-variadic-test" "multi-arity-variadic-test"}}
    {:path "test/fixtures/clojure-compat/clojurescript/hash_map_test.cljs"
     :ns "cljs.hash-map-test"
-    :xfail #{"test-cljs-1765" "test-array-map-with-duplicate-keys" "test-cljs-2496" "test-cljs-1888"}}
+    :xfail #{"test-cljs-1765" "test-array-map-with-duplicate-keys" "test-cljs-1888"}}
    {:path "test/fixtures/clojure-compat/clojurescript/hash_set_test.cljs"
     :ns "cljs.hash-set-test"
     :xfail #{"test-hash-set-with-duplicate-keys"}}
@@ -32,7 +32,7 @@
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 13)
+  (assert (>= (:passed summary) 14)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok
