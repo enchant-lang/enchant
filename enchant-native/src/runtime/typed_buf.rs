@@ -570,6 +570,71 @@ pub fn run_f32_kernel_par(
 /// Fused L1-cache-resident AVX2 map-sum: evaluates `kernel_id` over `in_id` in
 /// 4096-float stack tiles (16 KB L1 cache!) and accumulates exact `f64` sum with
 /// ZERO heap output allocation!
+/// Multi-core L1-cache-resident AVX2 map-sum: partitions `in_id` across `threads`
+/// OS threads, each executing 4096-float (16 KB L1) stack tiles with ZERO heap output
+/// allocation and summing exact `f64` partial accumulators!
+pub fn run_f32_kernel_sum_par(
+    kernel_id: u64,
+    in_id: u64,
+    scale: f32,
+    bias: f32,
+    threads: usize,
+) -> Result<(f64, f64, usize), String> {
+    let n_threads = threads.clamp(1, 16);
+    with_slab(|s| {
+        let k = s.kernels.get(&kernel_id).ok_or_else(|| format!("unknown kernel {}", kernel_id))?;
+        let inp_vec = s.f32_bufs.get(&in_id).ok_or_else(|| format!("unknown f32-buf {}", in_id))?;
+        let n = inp_vec.len();
+        let inp_slice = inp_vec.as_slice();
+        let t0 = std::time::Instant::now();
+        if n_threads <= 1 || n < 65536 {
+            let mut tile = [0.0f32; 4096];
+            let mut acc = 0.0f64;
+            let mut off = 0usize;
+            while off < n {
+                let take = 4096.min(n - off);
+                k.execute_slice(&inp_slice[off..off + take], &mut tile[..take], scale, bias);
+                for &v in &tile[..take] {
+                    acc += v as f64;
+                }
+                off += take;
+            }
+            return Ok((acc, t0.elapsed().as_secs_f64() * 1e6, 1));
+        }
+        let chunk = (((n + n_threads - 1) / n_threads + 7) / 8) * 8;
+        let mut total = 0.0f64;
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(n_threads);
+            let mut off = 0usize;
+            while off < n {
+                let take = chunk.min(n - off);
+                let sub = &inp_slice[off..off + take];
+                off += take;
+                handles.push(scope.spawn(move || {
+                    let mut tile = [0.0f32; 4096];
+                    let mut acc = 0.0f64;
+                    let mut p = 0usize;
+                    while p < sub.len() {
+                        let t = 4096.min(sub.len() - p);
+                        k.execute_slice(&sub[p..p + t], &mut tile[..t], scale, bias);
+                        for &v in &tile[..t] {
+                            acc += v as f64;
+                        }
+                        p += t;
+                    }
+                    acc
+                }));
+            }
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    total += part;
+                }
+            }
+        });
+        Ok((total, t0.elapsed().as_secs_f64() * 1e6, n_threads))
+    })
+}
+
 pub fn run_f32_kernel_sum(kernel_id: u64, in_id: u64, scale: f32, bias: f32) -> Result<(f64, f64), String> {
     with_slab(|s| {
         let k = s.kernels.get(&kernel_id).ok_or_else(|| format!("unknown kernel {}", kernel_id))?;

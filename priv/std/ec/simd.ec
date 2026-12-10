@@ -231,3 +231,14 @@
   "Auto-vectorize a symbolic Enchant threading AST directly into a fused 8-wide AVX2 JIT kernel!"
   [buf-id symbolic-ast]
   (run-fused-sum buf-id (compile-symbolic-pipeline symbolic-ast)))
+
+(defn auto-dispatch-sum
+  "Cost-model auto-dispatcher: fuses symbolic Enchant threading AST or stage vector
+   and dispatches to 1-thread L1-tiled AVX2 (N < 64k) or multi-core parallel AVX2 (N >= 64k)."
+  [buf-id ast-or-stages]
+  (let [stages (if (and (sequential? ast-or-stages) (= '-> (first ast-or-stages)))
+                 (compile-symbolic-pipeline ast-or-stages)
+                 ast-or-stages)
+        {:keys [scale bias lo hi] :as fused} (fuse-pipeline stages)
+        res (ec.simd/fused-affine-clamp-sum-auto buf-id scale bias lo hi)]
+    (assoc res :fused fused)))

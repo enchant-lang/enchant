@@ -1099,7 +1099,7 @@ fn try_run_embedded_standalone(raw_args: &[String]) {
         return;
     }
     #[cfg(target_os = "linux")]
-    let mut rt = {
+    let rt = {
         use std::os::unix::io::AsRawFd;
         unsafe extern "C" {
             fn mmap(addr: *mut core::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut core::ffi::c_void;
@@ -1151,7 +1151,7 @@ fn try_run_embedded_standalone(raw_args: &[String]) {
         }
     };
     #[cfg(not(target_os = "linux"))]
-    let mut rt = {
+    let rt = {
         let mut payload = vec![0u8; (img_len + entry_len) as usize];
         if f.read_exact(&mut payload).is_err() { return; }
         let (img_bytes, entry_bytes) = payload.split_at(img_len as usize);

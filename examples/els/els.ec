@@ -1098,8 +1098,46 @@
                                 "Name"))
                     "\n"]
                    "")
+        _fast-done
+        (when (and (> n 0) (not color?) (not header?) (not show-git?))
+          (let [b (ec.buf/new (* n 96))]
+            (loop [i 0]
+              (if (>= i n)
+                (do (ec.sys/write-out (ec.buf/freeze b)) true)
+                (let [r (nth prepared i)
+                      pfx (nth r 1)
+                      perm (nth r 2)
+                      sz-str (nth r 3)
+                      sz-len (nth r 4)
+                      u-str (nth r 5)
+                      u-len (nth r 6)
+                      g-str (nth r 7)
+                      g-len (nth r 8)
+                      t-str (nth r 9)
+                      nm-str (nth r 11)]
+                  (ec.buf/push! b perm)
+                  (ec.buf/push-u8! b 32)
+                  (when (> sz-w sz-len) (ec.buf/push! b (spaces-str (- sz-w sz-len))))
+                  (ec.buf/push! b sz-str)
+                  (ec.buf/push-u8! b 32)
+                  (when show-owner?
+                    (ec.buf/push! b u-str)
+                    (when (> u-w u-len) (ec.buf/push! b (spaces-str (- u-w u-len))))
+                    (ec.buf/push-u8! b 32))
+                  (when show-group?
+                    (ec.buf/push! b g-str)
+                    (when (> g-w g-len) (ec.buf/push! b (spaces-str (- g-w g-len))))
+                    (ec.buf/push-u8! b 32))
+                  (ec.buf/push! b t-str)
+                  (ec.buf/push! b t-pad)
+                  (ec.buf/push-u8! b 32)
+                  (when (not= pfx "") (ec.buf/push! b pfx))
+                  (ec.buf/push! b nm-str)
+                  (ec.buf/push-u8! b 10)
+                  (recur (inc i)))))))
         body
-        (mapv
+        (when-not _fast-done
+          (mapv
           (fn [r]
             (let [e (nth r 0)
                   pfx (nth r 1)
@@ -1138,8 +1176,8 @@
                              "")
                   pfx-part (if (= pfx "") "" (if color? (paint true C-DIM pfx) pfx))]
               [perm-s perm-pad " " sz-s " " u-part g-part t-part " " git-part pfx-part nm-str "\n"]))
-          prepared)]
-    (when (> n 0)
+          prepared))]
+    (when (and (> n 0) (not _fast-done))
       (write-iolist! [hdr-part body]))))
 
 (defn render-long [entries opts color? ctx]
@@ -1301,7 +1339,15 @@
             (render-grid-pairs (mapv (fn [nm] [nm (ec.str/length nm)]) names) term-w true)
 
             :else ;; :oneline
-            (write-iolist! (mapv (fn [nm] [nm "\n"]) names))))
+            (let [n (count names)
+                  b (ec.buf/new (* n 32))]
+              (loop [i 0]
+                (if (>= i n)
+                  (ec.sys/write-out (ec.buf/freeze b))
+                  (do
+                    (ec.buf/push! b (nth names i))
+                    (ec.buf/push-u8! b 10)
+                    (recur (inc i))))))))
         0))))
 
 (defn list-directory [dir opts color? tty? term-w ctx show-header? depth]

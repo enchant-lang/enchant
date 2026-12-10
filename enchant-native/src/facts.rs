@@ -489,6 +489,7 @@ fn infer_node(
             if arena.sym_str(mod_sym) == "erlang" {
                 match arena.sym_str(fun_sym) {
                     "hd" | "rem" => NodeFact { tag: ValTag::Int, pure, raise_free: false },
+                    "bit-and" | "bit-or" | "bit-xor" | "bit-shift-left" | "bit-shift-right" => NodeFact { tag: ValTag::Int, pure, raise_free: true },
                     "tl" => NodeFact { tag: ValTag::ByteSlice, pure, raise_free: false },
                     _ => NodeFact { tag: ValTag::Unknown, pure: false, raise_free: false },
                 }
@@ -505,13 +506,17 @@ fn infer_node(
             }
             if is_global_named(arena, callee, "empty?") {
                 NodeFact { tag: ValTag::Bool, pure, raise_free: true }
-            } else if let (Some(sn), AnfNode::Global { name, .. }) = (self_name, arena.node(callee)) {
-                if name == sn {
+            } else if let AnfNode::Global { name, .. } = arena.node(callee) {
+                let cname = arena.sym_str(name);
+                if matches!(cname, "bit-and" | "bit-or" | "bit-xor" | "bit-shift-left" | "bit-shift-right" | "inc" | "dec" | "abs" | "max" | "min") {
+                    NodeFact { tag: ValTag::Int, pure, raise_free: true }
+                } else if self_name == Some(name) {
                     *self_calls += 1;
                     NodeFact { tag: ValTag::Int, pure, raise_free: false }
                 } else {
                     NodeFact { tag: ValTag::Unknown, pure: false, raise_free: false }
                 }
+
             } else {
                 NodeFact { tag: ValTag::Unknown, pure: false, raise_free: false }
             }
