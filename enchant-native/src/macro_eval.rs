@@ -390,6 +390,7 @@ pub struct EvalRuntime {
     pub realm_id: u64,
     pub eval_ticks: u64,
     pub fuel_limit: Option<u64>,
+    pub interrupt_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub gensym_id: u64,
     pub macro_expansions: usize,
     pub call_depth: usize,
@@ -448,6 +449,7 @@ impl EvalRuntime {
             realm_id: 0,
             eval_ticks: 0,
             fuel_limit: None,
+            interrupt_flag: None,
             gensym_id: 0,
             macro_expansions: 0,
             call_depth: 0,
@@ -483,6 +485,7 @@ impl EvalRuntime {
             realm_id,
             eval_ticks: 0,
             fuel_limit: None,
+            interrupt_flag: None,
             gensym_id: pid.wrapping_mul(10000),
             macro_expansions: 0,
             call_depth: 0,
@@ -1707,6 +1710,11 @@ impl EvalRuntime {
     fn eval_flow_tail(&mut self, form: &Value, env: &EnvFrame, tail: bool) -> Result<EvalFlow, String> {
         self.eval_ticks = self.eval_ticks.wrapping_add(1);
         if (self.eval_ticks & 0xFF) == 0 {
+            if let Some(ref flag) = self.interrupt_flag {
+                if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("evaluation_interrupted".into());
+                }
+            }
             if let Some(lim) = self.fuel_limit {
                 if self.eval_ticks > lim {
                     return Err("fuel_budget_exceeded".into());
