@@ -61,8 +61,8 @@
 
    {:name "repl"
     :group :run
-    :summary "Start an interactive Enchant REPL (or `--socket` for TCP/Unix)"
-    :description "Boots an interactive Enchant session with multi-line S-expression balancing, `*1`/`*2`/`*3`/`*e` history vars, and `:help`, `:ns`, `:vars`, `:load`, `:reset`, `:quit` meta-commands. Works standalone with the embedded core prelude. Pass `--socket` to start a socket REPL."
+    :summary "Start the living Enchant project REPL (Smalltalk + CL restarts)"
+    :description "Boots an interactive Enchant living project realm REPL configured from env.ec (:paths, :aliases, :repl). Supports Smalltalk live discoverability (:browse, :spotter, :doc, :source, :what-can, :find-fn, :senders, :implementors, :inspect, :trace, :proof), Common Lisp condition suspension & in-place restarts (DBG:N=> with :in, :impl, :fix, :retry, :use, :abort), Git-native AST source promotion (:dirty, :save-def, :capture-example), and millisecond isolated speculative forks (:fork). Pass --socket to start a TCP or Unix-socket REPL."
     :usage "{cli} repl [OPTIONS]"
     :supports-json false
     :options [{:short "-i" :long "--init"   :arg "FILE" :description "Pre-load an .ec/.ec.org/.bl file into the REPL session"}
@@ -132,6 +132,7 @@
                   {:name "compiler"      :description "Compiler, verifier, and JIT suites"}
                   {:name "runtime"       :description "Runtime, actors, memory, and networking suites"}
                   {:name "reactive"      :description "DBSP, live DOM, lenses, and sync suites"}
+                  {:name "repl"          :description "Interactive realm REPL, debugger, and stateful MCP suites"}
                   {:name "ml"            :description "Tensor, autodiff, and SPIR-V/GPU suites"}
                   {:name "workbench"     :description "Living workspace and workbench suites"}
                   {:name "list"          :description "List available test subcommands and file counts"}]
@@ -426,8 +427,8 @@
 
    {:name "mcp"
     :group :servers
-    :summary "Run Model Context Protocol (MCP) JSON-RPC server over stdio"
-    :description "Exposes Enchant code-intelligence and verification tools to AI coding agents over newline-delimited JSON-RPC 2.0 stdio."
+    :summary "Run stateful living-realm MCP JSON-RPC server over stdio (REPL-first for agents)"
+    :description "Primary interface for AI coding agents working on Enchant or any project built with Enchant. Automatically attaches to `.enchant/realm.sock` or boots a persistent living project realm from `env.ec`, sends REPL-first `initialize.instructions`, and exposes stateful REPL tools (`enchant_repl_eval`, `enchant_repl_debug`, `enchant_repl_discover`, `enchant_repl_inspect`, `enchant_repl_commit_def`, `enchant_repl_fork`, `enchant_repl_status`, `enchant_repl_reset`) alongside code-intelligence and formal verification tools (`enchant_ask`, `enchant_impact`, `enchant_verify`, `enchant_edit`)."
     :usage "{cli} mcp [OPTIONS]"
     :supports-json false
     :options [{:short nil :long "--index"     :arg "FILE" :description "Path to .ecidx code index"}
@@ -454,13 +455,18 @@
 
    {:name "realm"
     :group :servers
-    :summary "Run multi-tenant isolated Enchant realm daemon"
-    :description "Starts a Unix-socket multi-tenant realm process capable of mounting and hot-reloading isolated Enchant tenant worlds."
-    :usage "{cli} realm start [OPTIONS]"
+    :summary "Serve or attach to a shared living Enchant project realm"
+    :description "Manages a persistent shared Enchant project realm over a Unix domain socket (`.enchant/realm.sock`) so humans (`ec realm repl`) and AI agents (`ec mcp`) develop interactively inside the exact same live runtime, or supervises isolated multi-tenant worlds (`ec realm start`)."
+    :usage "{cli} realm <serve|repl|start> [OPTIONS]"
     :supports-json false
-    :options []
-    :subcommands [{:name "start" :args "[--root DIR] [--socket PATH] [--entry FILE]" :summary "Start the realm Unix-socket supervisor" :legacy-alias nil}]
-    :examples ["{cli} realm start --root . --entry app.ec"]
+    :options [{:short nil :long "--socket" :arg "PATH" :description "Unix socket path (default: .enchant/realm.sock)"}
+              {:short nil :long "--root"   :arg "DIR"  :description "Project root directory (reads env.ec :paths, :aliases, :repl)"}]
+    :subcommands [{:name "serve" :args "[--root DIR] [--socket PATH]" :summary "Start the shared living project realm host on .enchant/realm.sock" :legacy-alias nil}
+                  {:name "repl"  :args "[--socket PATH]"              :summary "Attach an interactive terminal REPL to a running project realm" :legacy-alias nil}
+                  {:name "start" :args "[--root DIR] [--socket PATH] [--entry FILE]" :summary "Start the multi-tenant realm Unix-socket supervisor" :legacy-alias nil}]
+    :examples ["{cli} realm serve"
+               "{cli} realm repl"
+               "{cli} realm start --root . --entry app.ec"]
     :aliases []}
 
    ;; ── BENCHMARKS & INTERNAL ──────────────────────────────────────────────
@@ -509,7 +515,8 @@
   [["*.ec, *.bl"                "Plain Enchant / Beam-Lisp source files."]
    ["*.ec.org, *.bl.org"        "Literate Org-mode files; code inside `#+begin_src enchant` blocks is extracted with line-number preservation."]
    ["*_test.ec, *_test.bl"      "Test files discovered automatically by `test`."]
-   ["env.ec, env.bl"            "Optional project manifest in the working directory or parent directory providing `:paths`, `:deps` (`:local/root`), `:aliases`, `:tasks`, and `:env`."]
+   ["env.ec, env.bl"            "Optional project manifest in the working directory or parent directory providing `:paths`, `:deps` (`:local/root`), `:aliases`, `:tasks`, `:repl`, and `:env`."]
+   [".enchant/realm.sock"       "Default AF_UNIX socket for a shared living project realm (`ec realm serve`), auto-attached by `ec mcp` and `ec realm repl`."]
    [".enchant-cache/code.ecidx" "Default incremental semantic + ANF index generated by `index`."]
    ["*.ecimg"                   "Pre-compiled snapshot images produced by `image build`."]])
 
@@ -574,11 +581,11 @@
   [:div {:look {:type :heading :tone :warning}} title])
 
 (defn root-help-view [cli]
-  (let [qs [[(str cli " repl") "Start an interactive REPL immediately"]
+  (let [qs [[(str cli " repl") "Start the living interactive REPL (Smalltalk + CL restarts)"]
+            [(str cli " realm serve") "Start a shared living project realm (.enchant/realm.sock)"]
+            [(str cli " mcp") "Start stateful REPL-first MCP server for AI agents"]
             [(str cli " eval '(map inc [1 2 3])'") "Evaluate a one-shot expression"]
             [(str cli " run hello.ec")              "Run an .ec or literate .ec.org file"]
-            [(str cli " tasks") "List project tasks from env.ec / env.bl"]
-            [(str cli " nrepl-server") "Start an nREPL server for CIDER/Calva/brepl"]
             [(str cli " gate --json app.ec")        "Run check + lint + verify as JSON"]
             [(str cli " man")                       "Open the full built-in manual page"]]]
     [:div {:look [:stack :gap :tight]}
@@ -626,17 +633,22 @@
       "ENCHANT_CORE_BL        Optional override for embedded priv/boot/core.bl"
       "NO_COLOR               Disable ANSI color styling"]
      ""
-     (section-heading "AGENTS & AUTOMATION:")
+     (section-heading "AGENTS & AUTOMATION (REPL-FIRST WORKFLOW):")
      [:div {:look [:stack :pad [:none :tight]]}
+      [:div {:look {:ink :muted}}
+       "Always develop Enchant code interactively inside a living project realm REPL — not blind edit -> batch-test loops."]
+      [:row {:look [:row :gap :tight]}
+       [:span {:look {:type :mono :tone :info}} (str cli " mcp")]
+       [:span "Stateful living-realm MCP server (enchant_repl_eval/debug/discover/inspect/commit_def/fork)"]]
+      [:row {:look [:row :gap :tight]}
+       [:span {:look {:type :mono :tone :info}} (str cli " realm serve")]
+       [:span "Share one live project realm across agents (ec mcp) and humans (ec realm repl)"]]
       [:row {:look [:row :gap :tight]}
        [:span {:look {:type :mono :tone :info}} (str cli " help --json")]
-       [:span "Machine-readable CLI schema for all commands & flags"]]
+       [:span "Machine-readable CLI schema + REPL-first agent workflow contract"]]
       [:row {:look [:row :gap :tight]}
        [:span {:look {:type :mono :tone :info}} (str cli " <cmd> --help --json")]
        [:span "JSON schema for a single command"]]
-      [:row {:look [:row :gap :tight]}
-       [:span {:look {:type :mono :tone :info}} (str cli " mcp")]
-       [:span "Start MCP JSON-RPC 2.0 server over stdio"]]
       [:div {:look {:ink :muted}}
        "Exit codes: 0 = ok, 1 = runtime/check error, 2 = CLI usage error"]]
      ""
@@ -770,6 +782,15 @@
               "cli" cli
               "version" version
               "exit_codes" {"ok" 0 "runtime_or_check_error" 1 "usage_error" 2}
+              "agent_workflow"
+              {"mode" "repl-first"
+               "summary" "Always develop Enchant code (and projects using Enchant) interactively inside a living project realm REPL via `ec mcp` (`enchant_repl_*`) or `ec repl` / `ec realm serve`, rather than blind edit-file -> batch-test loops."
+               "entrypoints" [(str cli " mcp") (str cli " realm serve") (str cli " repl")]
+               "steps" ["1. Boot or attach to the project's living realm (`ec mcp` auto-attaches to `.enchant/realm.sock` or boots from `env.ec`)."
+                        "2. Discover live before editing (`enchant_repl_discover`: browse, spotter, doc, source, senders, implementors, what-can, find-fn, proof; `enchant_repl_inspect`)."
+                        "3. When suspended on an error (`status: \"suspended\"`), inspect live locals and implement/fix in place via `enchant_repl_debug` (implement-and-retry, extend-protocol-and-retry, redefine-and-retry-frame) without losing stack state."
+                        "4. Promote verified REPL defs straight into source files with `enchant_repl_commit_def` (AST-span splice + rollback + verification) and capture regression tests with `capture-example`."
+                        "5. Test risky refactors in an isolated child realm (`enchant_repl_fork`), then run `ec verify --deep` / `ec test` / `ec gate`."]}
               "groups" (mapv (fn [g] {"id" (:id g) "title" (:title g)}) groups)
               "global_options" (mapv option->json-map global-options)
               "commands" (mapv #(command->json-map cli %) commands)})}))
@@ -843,10 +864,30 @@
             (add! (str "  " (roff-escape (expand-cli cli ex)))))
           (add! ".fi\n.RE"))))
 
+    (add! ".SH INTERACTIVE REPL\\-FIRST DEVELOPMENT")
+    (add! "Enchant is a living Lisp environment. Whether working on Enchant itself or building any application with Enchant, humans and AI agents should develop interactively inside the project's living realm REPL rather than running blind edit\\-file and batch\\-test loops.")
+    (add! ".TP")
+    (add! ".B 1. Boot or attach to the living project realm")
+    (add! (str "Run \\fB" cli-r " repl\\fR for a standalone session, or \\fB" cli-r " realm serve\\fR to host a shared project realm on \\fI.enchant/realm.sock\\fR configured from \\fIenv.ec\\fR (\\fB:paths\\fR, \\fB:aliases\\fR, \\fB:repl\\fR). Humans attach with \\fB" cli-r " realm repl\\fR; AI agents attach automatically via \\fB" cli-r " mcp\\fR."))
+    (add! ".TP")
+    (add! ".B 2. Discover live before editing (Smalltalk style)")
+    (add! "Query the running world directly: \\fB:browse\\fR, \\fB:spotter\\fR, \\fB:doc\\fR, \\fB:source\\fR, \\fB:what\\-can\\fR (protocols a live value satisfies), \\fB:find\\-fn\\fR (search pure functions by input/output example), \\fB:senders\\fR, \\fB:implementors\\fR, \\fB:inspect\\fR, \\fB:trace\\fR, and \\fB:proof\\fR (or \\fBenchant_repl_discover\\fR / \\fBenchant_repl_inspect\\fR over MCP).")
+    (add! ".TP")
+    (add! ".B 3. Suspend, implement, and fix in place (Common Lisp restarts)")
+    (add! "Unhandled errors suspend on the live stack (\\fBDBG:N=>\\fR or MCP \\fBstatus: \"suspended\"\\fR) instead of unwinding. Inspect frame locals (\\fB:in <fid> <expr>\\fR), implement a missing function (\\fB:impl\\fR / \\fBimplement\\-and\\-retry\\fR), extend a missing protocol (\\fBextend\\-protocol\\-and\\-retry\\fR), or hot\\-fix a frame and replay it (\\fB:fix <fid>\\fR / \\fBredefine\\-and\\-retry\\-frame\\fR).")
+    (add! ".TP")
+    (add! ".B 4. Promote verified defs straight to Git source")
+    (add! "List unsaved live definitions with \\fB:dirty\\fR, freeze regression tests with \\fB:capture\\-example\\fR, and splice verified definitions back into \\fI.ec\\fR/\\fI.ec.org\\fR source files via \\fB:save\\-def\\fR or \\fBenchant_repl_commit_def\\fR (AST\\-span edit with atomic rollback and verification).")
+    (add! ".TP")
+    (add! ".B 5. Speculative realm forks and final gate")
+    (add! (str "Run risky experiments in a millisecond isolated child realm (\\fB:fork\\fR / \\fBenchant_repl_fork\\fR) with zero side effects on the parent world, then close with \\fB" cli-r " verify \\-\\-deep\\fR, \\fB" cli-r " test\\fR, or \\fB" cli-r " gate\\fR."))
+
     (add! ".SH AGENT AND AUTOMATION INTERFACE")
-    (add! (str "Run \\fB" cli-r " help \\-\\-json\\fR for a complete machine\\-readable schema of every command, group, flag, subcommand, example, and exit code, or \\fB" cli-r " <command> \\-\\-help \\-\\-json\\fR for a single command."))
+    (add! (str "AI coding agents working on Enchant or any project using Enchant should start with \\fB" cli-r " mcp\\fR (MCP JSON\\-RPC 2.0 over stdio), which automatically attaches to \\fI.enchant/realm.sock\\fR or boots a living project realm from \\fIenv.ec\\fR and delivers the REPL\\-first workflow in \\fBinitialize.instructions\\fR. Use \\fBenchant_repl_eval\\fR, \\fBenchant_repl_discover\\fR, \\fBenchant_repl_inspect\\fR, \\fBenchant_repl_debug\\fR, \\fBenchant_repl_commit_def\\fR, and \\fBenchant_repl_fork\\fR as the primary development loop."))
     (add! ".PP")
-    (add! (str "Structured JSON output (\\fB\\-\\-json\\fR) is supported on \\fBcheck\\fR, \\fBlint\\fR, \\fBverify\\fR, \\fBgate\\fR, \\fBtest\\fR, \\fBprobe\\fR, \\fBask\\fR, \\fBsearch\\fR, \\fBsimilar\\fR, \\fBclones\\fR, \\fBindex\\fR, \\fBradar\\fR, and \\fBdrift\\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \\fB\\-\\-json\\fR is active). For persistent tool access, run \\fB" cli-r " mcp\\fR (MCP JSON\\-RPC 2.0 over stdio) or \\fB" cli-r " daemon\\fR (HTTP + MCP)."))
+    (add! (str "Run \\fB" cli-r " help \\-\\-json\\fR for a complete machine\\-readable schema of every command, group, flag, subcommand, example, exit code, and the \\fBagent_workflow\\fR contract, or \\fB" cli-r " <command> \\-\\-help \\-\\-json\\fR for a single command."))
+    (add! ".PP")
+    (add! (str "Structured JSON output (\\fB\\-\\-json\\fR) is supported on \\fBcheck\\fR, \\fBlint\\fR, \\fBverify\\fR, \\fBgate\\fR, \\fBtest\\fR, \\fBprobe\\fR, \\fBask\\fR, \\fBsearch\\fR, \\fBsimilar\\fR, \\fBclones\\fR, \\fBindex\\fR, \\fBradar\\fR, and \\fBdrift\\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \\fB\\-\\-json\\fR is active). For persistent HTTP + MCP code intelligence, run \\fB" cli-r " daemon\\fR."))
 
     (add! ".SH ENVIRONMENT")
     (doseq [[k desc] env-vars]

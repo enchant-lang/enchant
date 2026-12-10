@@ -67,6 +67,7 @@
       ask-m  (ec.json/decode (:text ask-j))]
   (assert-true "root json ok" (:ok root-j))
   (assert-eq "schema version" 1 (get root-m "schema_version"))
+  (assert-eq "agent workflow mode" "repl-first" (get-in root-m ["agent_workflow" "mode"]))
   (assert-eq "command count in json" (count cli/commands) (count (get root-m "commands")))
   (assert-true "ask json ok" (:ok ask-j))
   (assert-eq "ask name" "ask" (get-in ask-m ["command" "name"]))
@@ -76,6 +77,7 @@
 (let [m (cli/render-man-page "ec" "0.1.0")]
   (assert-true "man starts with .TH" (str/starts-with? m ".TH \"EC\" \"1\""))
   (assert-true "man has QUICK START" (str/includes? m ".SH QUICK START"))
+  (assert-true "man has INTERACTIVE REPL section" (str/includes? m ".SH INTERACTIVE REPL\\-FIRST DEVELOPMENT"))
   (assert-true "man has AGENT section" (str/includes? m ".SH AGENT AND AUTOMATION INTERFACE"))
   (assert-true "man has EXIT STATUS" (str/includes? m ".SH EXIT STATUS"))
   (doseq [c cli/commands]

@@ -1,5 +1,10 @@
 # Editors and agents
 
+> **Enchant native (`ec`):** For Enchant projects (`.ec` / `.ec.org`), agents
+> and humans should develop **REPL-first** inside a living project realm via
+> `ec mcp` (`enchant_repl_*`), `ec realm serve` (`.enchant/realm.sock`), and
+> `ec repl`. See [../interactive-repl.md](../interactive-repl.md) and `ec man`.
+
 beam-lisp meets a tool on four surfaces. Three speak a standard protocol, so any
 client that speaks it reaches the language; the fourth is `--json`, which every
 command that produces a report offers.

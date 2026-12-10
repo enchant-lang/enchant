@@ -15,10 +15,11 @@ language **Enchant** in new code, crates, documentation, and tooling rather than
 
 ## Interactive Development: Living Project Realm REPL (REPL-First)
 
-When working on an Enchant project (`.ec` / `.ec.org`), **always develop
-interactively inside the project's living realm REPL** via `ec mcp`
-(`enchant_repl_*` tools) or `ec repl` / `ec realm serve` rather than running
-blind edit-file → batch-test loops:
+Whether working on **Enchant itself** or building **any project using Enchant**
+(`.ec` / `.ec.org`), **always develop interactively inside the project's living
+realm REPL** via `ec mcp` (`enchant_repl_*` tools) or `ec repl` / `ec realm
+serve` rather than running blind edit-file → batch-test loops (see
+`docs/interactive-repl.md` and `ec man`):
 
 1. **Develop inside the live Enchant project realm REPL:** Start by exploring
    and testing via `enchant_repl_eval` and `enchant_repl_discover` (or `ec repl`
