@@ -4610,6 +4610,66 @@ pub fn dispatch_ec_native(
             let _ = write_iolist_bytes(a0, std::io::stderr().lock());
             Value::keyword("ok")
         }
+        "ec.jit/pre-jit-stats" => {
+            let st = crate::ec_vm::last_pre_jit_stats();
+            Value::empty_map()
+                .map_assoc(Value::keyword("compiled-arities"), Value::int(st.compiled_arities as i64))
+                .map_assoc(Value::keyword("code-bytes"), Value::int(st.total_code_bytes as i64))
+                .map_assoc(Value::keyword("compile-us"), Value::int(st.compile_us as i64))
+        }
+        "ec.simd/alloc-ramp" => {
+            let n = args.first().and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let start = args.get(1).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            let step = args.get(2).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0) as f32;
+            let wrap = args.get(3).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            Value::int(crate::runtime::typed_buf::alloc_f32_ramp(n, start, step, wrap) as i64)
+        }
+        "ec.simd/alloc-fill" => {
+            let n = args.first().and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            let fill = args.get(1).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            Value::int(crate::runtime::typed_buf::alloc_f32_fill(n, fill) as i64)
+        }
+        "ec.simd/sum" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.simd/sum requires buf-id")? as u64;
+            Value::float(crate::runtime::typed_buf::f32_sum(id)?)
+        }
+        "ec.simd/dot" => {
+            let a = args.first().and_then(|v| v.as_int()).ok_or("ec.simd/dot requires (a b)")? as u64;
+            let b = args.get(1).and_then(|v| v.as_int()).ok_or("ec.simd/dot requires (a b)")? as u64;
+            Value::float(crate::runtime::typed_buf::f32_dot(a, b)?)
+        }
+        "ec.simd/fused-affine-clamp-sum" => {
+            // Egglog-fused single-pass AVX2 JIT kernel: sum(clamp(scale * x + bias, lo, hi))
+            // Runs 8-wide AVX2 FMA + VMAXPS/VMINPS with zero intermediate buffer allocation!
+            use crate::runtime::typed_buf::{F32Op, compile_f32_kernel, run_f32_kernel_sum};
+            let in_id = args.first().and_then(|v| v.as_int()).ok_or("requires (buf scale bias lo hi)")? as u64;
+            let scale = args.get(1).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0) as f32;
+            let bias = args.get(2).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            let lo = args.get(3).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
+            let hi = args.get(4).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0) as f32;
+            let ops = vec![
+                F32Op::Mul(0, 1),        // slot 3: x * scale
+                F32Op::Add(3, 2),        // slot 4: x * scale + bias
+                F32Op::Const(lo),        // slot 5: lo
+                F32Op::Const(hi),        // slot 6: hi
+                F32Op::Lt(4, 5),         // slot 7: y < lo
+                F32Op::Select(7, 5, 4),  // slot 8: max(y, lo)
+                F32Op::Gt(8, 6),         // slot 9: y2 > hi
+                F32Op::Select(9, 6, 8),  // slot 10: clamp(y, lo, hi)
+            ];
+            let (kid, is_avx2, code_bytes) = compile_f32_kernel(ops, 10);
+            let (sum, run_us) = run_f32_kernel_sum(kid, in_id, scale, bias)?;
+            Value::empty_map()
+                .map_assoc(Value::keyword("sum"), Value::float(sum))
+                .map_assoc(Value::keyword("avx2?"), Value::bool(is_avx2))
+                .map_assoc(Value::keyword("code-bytes"), Value::int(code_bytes as i64))
+                .map_assoc(Value::keyword("run-us"), Value::float(run_us))
+        }
+        "ec.simd/free" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.simd/free requires buf-id")? as u64;
+            crate::runtime::typed_buf::free_buf(id);
+            Value::keyword("ok")
+        }
         "ec.verify/check-source" => {
             let (label, src) = match args.len() {
                 1 => ("<eval>".to_string(), value_to_string_loose(&args[0])),

@@ -1118,7 +1118,10 @@ fn try_run_embedded_standalone(raw_args: &[String]) {
             std::process::exit(1);
         }
     };
-    let _ = ec_vm::pre_jit_loaded_world(&mut rt);
+    let pj = ec_vm::pre_jit_loaded_world(&mut rt);
+    if std::env::var_os("EC_PREJIT_STATS").is_some() {
+        eprintln!("[ec pre-jit] compiled={} arities | code={} B | time={} us", pj.compiled_arities, pj.total_code_bytes, pj.compile_us);
+    }
     let entry_fn = match rt.resolve_symbol(value::intern_atom(entry_sym)) {
         Some(v) => v,
         None => {

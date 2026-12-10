@@ -74,3 +74,18 @@ Idiomatic Rust is static, ahead-of-time, locally borrow-checked, and scalar-by-d
    - Now that standalone `.ecimg` binaries load in `0.12–0.85 ms` and run at native x86-64 speed on call #1, `ec` itself can ship as `enchant-kernel` + an embedded shaken `ec-cli.ecimg`, deleting ~10,000+ LOC of Rust CLI/REPL/LSP/tasks boilerplate.
 5. **DBSP Incremental LSP & Workspace Watch (`reactive/dbsp.rs` + `ec.verify`):**
    - Combining pure-Enchant `ec.verify/audit-source` with DBSP circuits enables an incremental LSP/verifier that recomputes diagnostics in $O(|\Delta|)$ microseconds on every keystroke.
+
+
+---
+
+## 6. All 5 Open Frontiers Implemented & Benchmarked (Added to PR #36)
+
+| Frontier | Implementation | Measured Benchmark (Debug Build, Linux x86-64) | Highlight |
+|---|---|---|---|
+| **1. Loop-Invariant Proof-Carrying JIT** | Basic-block dataflow + bounded loop counter & masked-accumulator certification in `ec_vm.rs` + guardless `Inc`/`Dec`/`Add`/`Sub`/`Mul`/`Quot`/`Rem` in `jit_cnp.rs` | 200k-iter `certified-loop-hash` on **call #1**: **3,885 µs** (19.4 ns/iter) · **1,092 B vs 1,187 B** | **-95 B (-8.0%)** branch-free loop x86-64 |
+| **2. Call-#1 Pre-JIT + Telemetry** | `PreJitStats` + `ec.jit/pre-jit-stats` + `EC_PREJIT_STATS=1` + zero-warmup standalone boot | 7 arities pre-JITted in **501 µs** (2,171 B) · 5k-row + 5k-int ByteBuf: **1,716 µs** on **call #1** | **60× – 74× faster** than PR #28 |
+| **3. Algebraic Fusion → AVX2 SIMD** | `ec.simd/{fuse-pipeline,run-fused-sum}` + `ec.simd/*` host dispatch over `runtime/typed_buf.rs` 8-wide AVX2 JIT | 100k Affine+Clamp+Sum: **448,231 µs** scalar vs **846 µs** fused AVX2 (`98 B` kernel, `avx2?=true`) | **529× faster** |
+| **4. Dogfooded Standalone `ec-mini` CLI** | `priv/std/ec/app_cli.ec` (`ec image build --standalone` with zero `-I` flags) | **53.4 KB** shaken `.ecimg` · 16 arities pre-JITted in **1.12 ms** (5,381 B x86-64) | Pure-Enchant `help`/`verify`/`repl-banner`/`pre-jit-stats` |
+| **5. DBSP Z-Set Incremental Verifier** | `priv/std/ec/incremental_verify.ec` (`apply-delta`, Z-set retract `-1` / insert `+1`) | 60-file workspace: **10,361 µs** $O(N)$ full vs **254 µs** $O(|\Delta|)$ 1-file edit | **40× faster** ($O(|\Delta|)$ scales linearly with workspace size) |
+
+- **Verification:** **88/88** Rust unit tests (0.68 s, 0 warnings) + **10/10** Enchant test suites (1.81 s, peak 28.8 MB) + **53/53** standalone `els` tests.

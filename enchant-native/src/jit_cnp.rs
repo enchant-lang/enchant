@@ -2593,6 +2593,62 @@ mod gen_pinned_tests {
 
     #[test]
     #[cfg(target_arch = "x86_64")]
+    fn proof_carrying_loop_jit_elides_guards_across_backedges() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).expect("boot");
+        rt.eval_source(br#"
+            (ns jit.proof.loop)
+            (defn certified-loop-hash [seed]
+              (loop [i 0 acc (bit-and seed 65535)]
+                (if (>= i 200000)
+                  acc
+                  (let [x (bit-and (+ acc i) 65535)
+                        q (quot x 7)
+                        r (rem x 7)]
+                    (recur (inc i) (bit-and (+ (* q 10) r) 65535))))))
+        "#).expect("def");
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("jit.proof.loop").unwrap().get(&crate::value::intern_atom("certified-loop-hash")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                crate::value::HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = crate::ec_vm::compile_user_fn(&mut rt, &uf).expect("compile");
+        let ch = &bc.arities[0];
+        assert_ne!(ch.proof_flags & crate::ec_vm::PROOF_NO_DIV_ZERO, 0, "loop must certify PROOF_NO_DIV_ZERO");
+        assert_ne!(ch.proof_flags & crate::ec_vm::PROOF_NO_OVERFLOW_I48, 0, "loop must certify PROOF_NO_OVERFLOW_I48");
+
+        let certified_jit = compile_bc_value_x64(ch, 0).expect("certified loop JIT");
+        let mut uncertified = ch.clone();
+        uncertified.proof_flags = 0;
+        let guarded_jit = compile_bc_value_x64(&uncertified, 0).expect("guarded loop JIT");
+        assert!(certified_jit.code_bytes < guarded_jit.code_bytes);
+
+        let args = [crate::value::Value::int(42).raw_bits() as i64];
+        let (mut st1, mut st2) = (0u64, 0u64);
+        let epoch = 0u64;
+        let t0 = std::time::Instant::now();
+        let r_guard = (guarded_jit.fn_ptr)(args.as_ptr(), &mut st2, &epoch);
+        let dt_guard = t0.elapsed().as_micros();
+        let t1 = std::time::Instant::now();
+        let r_cert = (certified_jit.fn_ptr)(args.as_ptr(), &mut st1, &epoch);
+        let dt_cert = t1.elapsed().as_micros();
+        assert_eq!(st1, 0);
+        assert_eq!(st2, 0);
+        assert_eq!(r_cert, r_guard);
+        eprintln!(
+            "[proof-carrying loop JIT 200k iters] certified={} B ({} us) vs guarded={} B ({} us) | saved {} B ({:.1}%)",
+            certified_jit.code_bytes, dt_cert, guarded_jit.code_bytes, dt_guard,
+            guarded_jit.code_bytes - certified_jit.code_bytes,
+            100.0 * (guarded_jit.code_bytes - certified_jit.code_bytes) as f64 / guarded_jit.code_bytes as f64
+        );
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
     fn proof_carrying_jit_elides_guards_and_shrinks_machine_code() {
         let mut rt = crate::macro_eval::EvalRuntime::new(true);
         rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).expect("boot");
@@ -4315,11 +4371,13 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 } else {
                     b.code.extend_from_slice(&[0x48, 0x83, 0xE8, 0x01]);
                 }
-                b.code.extend_from_slice(&[0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
-                b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
-                b.code.extend_from_slice(&[0x0F, 0x85]);
-                deopt_patches.push(b.code.len());
-                b.code.extend_from_slice(&0i32.to_le_bytes());
+                if !proof_no_overflow_i48 {
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
+                    b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                }
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Add(dst, a, c) | Op::Sub(dst, a, c) => {
