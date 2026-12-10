@@ -1102,14 +1102,14 @@ fn try_run_embedded_standalone(raw_args: &[String]) {
     let mut rt = {
         use std::os::unix::io::AsRawFd;
         unsafe extern "C" {
-            fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
-            fn munmap(addr: *mut u8, len: usize) -> i32;
+            fn mmap(addr: *mut core::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut core::ffi::c_void;
+            fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
         }
         const PROT_READ: i32 = 1;
         const MAP_PRIVATE: i32 = 2;
         let ptr = unsafe { mmap(std::ptr::null_mut(), file_len as usize, PROT_READ, MAP_PRIVATE, f.as_raw_fd(), 0) };
         if !ptr.is_null() && ptr as isize != -1 {
-            let full = unsafe { std::slice::from_raw_parts(ptr, file_len as usize) };
+            let full = unsafe { std::slice::from_raw_parts(ptr as *const u8, file_len as usize) };
             let start = img_start as usize;
             let img_bytes = &full[start..start + img_len as usize];
             let entry_bytes = &full[start + img_len as usize..start + img_len as usize + entry_len as usize];
