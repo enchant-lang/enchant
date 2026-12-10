@@ -440,42 +440,97 @@ fn lookup_named_suite(token: &str) -> Option<&'static NamedSuite> {
         .find(|s| s.name == token || s.aliases.contains(&token))
 }
 
-fn suite_and_name_for_path(p: &Path) -> (String, String, String) {
+#[derive(Clone)]
+struct TestMeta {
+    suite: String,
+    group: String,
+    json_name: String,
+    label: String,
+    source: Option<String>,
+    sort_rank: usize,
+    parallel: bool,
+}
+
+fn native_group_info(group: &str) -> (usize, String, &'static str) {
+    match group {
+        "compiler" => (0, "Compiler".to_string(), "JIT, verifier, IR"),
+        "core" => (1, "Core".to_string(), "CLI, Loom, tasks"),
+        "workbench" => (2, "Workbench".to_string(), "Workspace & tx"),
+        "reactive" => (3, "Reactive".to_string(), "DBSP, lenses, DOM"),
+        "runtime" => (4, "Runtime".to_string(), "Actors, MPK, io_uring"),
+        "ml" => (5, "ML & GPU".to_string(), "Tensors, SPIR-V, AVX2"),
+        other => {
+            let mut chars = other.chars();
+            let title = match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Other".to_string(),
+            };
+            (50, title, "")
+        }
+    }
+}
+
+fn test_meta_for_path(p: &Path) -> TestMeta {
     let s = p.display().to_string();
     let trimmed = s.strip_prefix("./").unwrap_or(&s);
+    let parallel = !file_needs_serial(p);
     match trimmed {
-        "test/ec/compat/clojure_upstream_test.ec" => (
-            "compat/clojure".to_string(),
-            "JVM Clojure (clojure/clojure)".to_string(),
-            "compat".to_string(),
-        ),
-        "test/ec/compat/clojurescript_upstream_test.ec" => (
-            "compat/cljs".to_string(),
-            "ClojureScript (clojure/clojurescript)".to_string(),
-            "compat".to_string(),
-        ),
-        "test/ec/compat/sci_upstream_test.ec" => (
-            "compat/sci".to_string(),
-            "SCI (babashka/sci)".to_string(),
-            "compat".to_string(),
-        ),
-        "test/ec/compat/jank_cts_upstream_test.ec" => (
-            "compat/jank".to_string(),
-            "jank (clojure-test-suite)".to_string(),
-            "compat".to_string(),
-        ),
-        "test/ec/compat/jolt_corpus_test.ec" => (
-            "compat/jolt".to_string(),
-            "Jolt (JVM-certified :common)".to_string(),
-            "compat".to_string(),
-        ),
-        "test/ec/compat/harness_test.ec" => (
-            "compat/harness".to_string(),
-            "Compat Harness (reader/clojure.test)".to_string(),
-            "compat".to_string(),
-        ),
+        "test/ec/compat/clojure_upstream_test.ec" => TestMeta {
+            suite: "compat/clojure".to_string(),
+            group: "compat".to_string(),
+            json_name: "JVM Clojure (clojure/clojure)".to_string(),
+            label: "JVM Clojure".to_string(),
+            source: Some("clojure/clojure".to_string()),
+            sort_rank: 0,
+            parallel,
+        },
+        "test/ec/compat/clojurescript_upstream_test.ec" => TestMeta {
+            suite: "compat/cljs".to_string(),
+            group: "compat".to_string(),
+            json_name: "ClojureScript (clojure/clojurescript)".to_string(),
+            label: "ClojureScript".to_string(),
+            source: Some("clojure/clojurescript".to_string()),
+            sort_rank: 1,
+            parallel,
+        },
+        "test/ec/compat/sci_upstream_test.ec" => TestMeta {
+            suite: "compat/sci".to_string(),
+            group: "compat".to_string(),
+            json_name: "SCI (babashka/sci)".to_string(),
+            label: "SCI".to_string(),
+            source: Some("babashka/sci".to_string()),
+            sort_rank: 2,
+            parallel,
+        },
+        "test/ec/compat/jank_cts_upstream_test.ec" => TestMeta {
+            suite: "compat/jank".to_string(),
+            group: "compat".to_string(),
+            json_name: "jank (clojure-test-suite)".to_string(),
+            label: "jank".to_string(),
+            source: Some("clojure-test-suite".to_string()),
+            sort_rank: 3,
+            parallel,
+        },
+        "test/ec/compat/jolt_corpus_test.ec" => TestMeta {
+            suite: "compat/jolt".to_string(),
+            group: "compat".to_string(),
+            json_name: "Jolt (JVM-certified :common)".to_string(),
+            label: "Jolt".to_string(),
+            source: Some("JVM-certified :common".to_string()),
+            sort_rank: 4,
+            parallel,
+        },
+        "test/ec/compat/harness_test.ec" => TestMeta {
+            suite: "compat/harness".to_string(),
+            group: "compat".to_string(),
+            json_name: "Compat Harness (reader/clojure.test)".to_string(),
+            label: "Compat Harness".to_string(),
+            source: Some("reader & clojure.test".to_string()),
+            sort_rank: 5,
+            parallel,
+        },
         _ => {
-            let suite = if let Some(rest) = trimmed.strip_prefix("test/ec/") {
+            let group = if let Some(rest) = trimmed.strip_prefix("test/ec/") {
                 if let Some((dir, _)) = rest.split_once('/') {
                     dir.to_string()
                 } else {
@@ -495,9 +550,111 @@ fn suite_and_name_for_path(p: &Path) -> (String, String, String) {
                 .trim_end_matches(".ec")
                 .trim_end_matches(".bl")
                 .to_string();
-            (suite.clone(), stem, suite)
+            let label = stem
+                .strip_suffix("_test")
+                .unwrap_or(&stem)
+                .to_string();
+            TestMeta {
+                suite: group.clone(),
+                group,
+                json_name: stem,
+                label,
+                source: None,
+                sort_rank: 100,
+                parallel,
+            }
         }
     }
+}
+
+fn terminal_size() -> (usize, usize) {
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        struct Winsize {
+            ws_row: u16,
+            ws_col: u16,
+            ws_xpixel: u16,
+            ws_ypixel: u16,
+        }
+        #[cfg(target_os = "macos")]
+        const TIOCGWINSZ: std::os::raw::c_ulong = 0x40087468;
+        #[cfg(not(target_os = "macos"))]
+        const TIOCGWINSZ: std::os::raw::c_ulong = 0x5413;
+        extern "C" {
+            fn ioctl(fd: i32, request: std::os::raw::c_ulong, ...) -> i32;
+        }
+        let mut ws = Winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        unsafe {
+            if ioctl(1, TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0 {
+                return (ws.ws_col as usize, ws.ws_row as usize);
+            }
+        }
+    }
+    let cols = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(100);
+    let rows = std::env::var("LINES")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(40);
+    (cols, rows)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_string()
+    } else if max_chars == 1 {
+        "…".to_string()
+    } else {
+        let prefix: String = s.chars().take(max_chars - 1).collect();
+        format!("{}…", prefix)
+    }
+}
+
+fn add_thousands_commas(digits: &str) -> String {
+    if digits.len() < 4 {
+        return digits.to_string();
+    }
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    let rem = digits.len() % 3;
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (i == rem || (i > rem && (i - rem) % 3 == 0)) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_pretty_details(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut digits = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else {
+            if !digits.is_empty() {
+                out.push_str(&add_thousands_commas(&digits));
+                digits.clear();
+            }
+            out.push(ch);
+        }
+    }
+    if !digits.is_empty() {
+        out.push_str(&add_thousands_commas(&digits));
+    }
+    out.replace(", ", " · ")
 }
 
 const DETAIL_PREFIX: &str = "__EC_TEST_DETAIL__\t";
@@ -583,23 +740,61 @@ fn cmd_test_list(json_mode: bool, use_color: bool) -> Result<(), String> {
         return Ok(());
     }
 
-    let (bold, dim, cyan, reset) = if use_color {
-        ("\x1b[1m", "\x1b[2m", "\x1b[36m", "\x1b[0m")
+    let (bold, dim, cyan, magenta, reset) = if use_color {
+        ("\x1b[1m", "\x1b[2m", "\x1b[36m", "\x1b[1;35m", "\x1b[0m")
     } else {
-        ("", "", "", "")
+        ("", "", "", "", "")
     };
-    println!("{}ec test{} — available test subcommands\n", bold, reset);
-    println!("  {}{:<16} {:>5}   {}{}", dim, "SUBCOMMAND", "FILES", "DESCRIPTION", reset);
-    println!("  {}{}{}", dim, "─".repeat(76), reset);
-    for s in NAMED_SUITES {
-        let paths: Vec<String> = s.paths.iter().map(|p| p.to_string()).collect();
-        let count = collect_test_files(&paths).len();
-        println!("  {}{:<16}{} {:>5}   {}", cyan, s.name, reset, count, s.doc);
-    }
+    let (term_cols, _) = terminal_size();
+    let box_w = term_cols.saturating_sub(4).clamp(64, 88);
+
+    println!();
     println!(
-        "\n  {}Usage:{} ec test [subcommand|paths...] [--json] [-v|--verbose] [--fail-fast] [--no-color]",
+        "  {}✦{} {}Enchant Test Suites{}  {}ec test <subcommand>{}",
+        magenta, reset, bold, reset, dim, reset
+    );
+    println!();
+
+    let print_group = |title: &str, accent: &str, filter: fn(&str) -> bool| {
+        println!("  {}{}{}", accent, title, reset);
+        println!("  {}{}{}", dim, "─".repeat(box_w), reset);
+        for s in NAMED_SUITES {
+            if !filter(s.name) {
+                continue;
+            }
+            let paths: Vec<String> = s.paths.iter().map(|p| p.to_string()).collect();
+            let count = collect_test_files(&paths).len();
+            let count_label = if count == 1 {
+                "1 file".to_string()
+            } else {
+                format!("{} files", count)
+            };
+            println!(
+                "    {}{:<14}{}  {}{:>8}{}  {}",
+                cyan, s.name, reset, dim, count_label, reset, s.doc
+            );
+        }
+        println!();
+    };
+
+    print_group("Clojure Compatibility", magenta, |n| {
+        matches!(
+            n,
+            "compat" | "clojure" | "clojurescript" | "sci" | "jank" | "jolt" | "harness"
+        )
+    });
+    print_group("Enchant Native", if use_color { "\x1b[1;36m" } else { "" }, |n| {
+        matches!(
+            n,
+            "all" | "compiler" | "core" | "workbench" | "reactive" | "runtime" | "ml"
+        )
+    });
+
+    println!(
+        "  {}Flags:{} --files  --json  -j N|--jobs N  --serial  -v|--verbose  -x|--fail-fast  --no-color",
         dim, reset
     );
+    println!();
     Ok(())
 }
 
@@ -800,107 +995,770 @@ enum WorkerEvent {
     },
 }
 
-fn clear_live_footer(out: &mut io::Stdout, footer_lines: &mut usize) {
-    if *footer_lines > 0 {
-        let _ = write!(out, "\x1b[{}A\r\x1b[J", *footer_lines);
-        *footer_lines = 0;
+#[derive(Clone)]
+enum RowState {
+    Pending,
+    Running(Instant),
+    Passed {
+        ms: f64,
+        details: Option<String>,
+    },
+    Failed {
+        ms: f64,
+        details: Option<String>,
+        error: String,
+    },
+}
+
+struct UiColors {
+    bold: &'static str,
+    dim: &'static str,
+    green: &'static str,
+    bold_green: &'static str,
+    red: &'static str,
+    bold_red: &'static str,
+    yellow: &'static str,
+    cyan: &'static str,
+    bold_cyan: &'static str,
+    bold_magenta: &'static str,
+    pass_pill: &'static str,
+    fail_pill: &'static str,
+    reset: &'static str,
+}
+
+impl UiColors {
+    fn new(use_color: bool) -> Self {
+        if use_color {
+            Self {
+                bold: "\x1b[1m",
+                dim: "\x1b[2m",
+                green: "\x1b[32m",
+                bold_green: "\x1b[1;32m",
+                red: "\x1b[31m",
+                bold_red: "\x1b[1;31m",
+                yellow: "\x1b[1;33m",
+                cyan: "\x1b[36m",
+                bold_cyan: "\x1b[1;36m",
+                bold_magenta: "\x1b[1;35m",
+                pass_pill: "\x1b[1;30;42m PASS \x1b[0m",
+                fail_pill: "\x1b[1;97;41m FAIL \x1b[0m",
+                reset: "\x1b[0m",
+            }
+        } else {
+            Self {
+                bold: "",
+                dim: "",
+                green: "",
+                bold_green: "",
+                red: "",
+                bold_red: "",
+                yellow: "",
+                cyan: "",
+                bold_cyan: "",
+                bold_magenta: "",
+                pass_pill: "[PASS]",
+                fail_pill: "[FAIL]",
+                reset: "",
+            }
+        }
     }
 }
 
-fn draw_live_footer(
-    out: &mut io::Stdout,
-    footer_lines: &mut usize,
-    active: &BTreeMap<usize, Instant>,
-    planned: &[(String, String, String, bool)],
-    suite_w: usize,
-    name_w: usize,
-    details_w: usize,
-    done: usize,
-    total: usize,
+struct CursorGuard {
+    active: bool,
+}
+
+impl CursorGuard {
+    fn hide(animate: bool) -> Self {
+        if animate {
+            let mut out = io::stdout();
+            let _ = write!(out, "\x1b[?25l");
+            let _ = out.flush();
+        }
+        Self { active: animate }
+    }
+
+    fn show(&mut self) {
+        if self.active {
+            let mut out = io::stdout();
+            let _ = write!(out, "\x1b[?25h");
+            let _ = out.flush();
+            self.active = false;
+        }
+    }
+}
+
+impl Drop for CursorGuard {
+    fn drop(&mut self) {
+        self.show();
+    }
+}
+
+struct NativeGroupBucket {
+    title: String,
+    subtitle: &'static str,
+    indices: Vec<usize>,
+}
+
+struct DashboardPlan {
+    compat_indices: Vec<usize>,
+    native_groups: Vec<NativeGroupBucket>,
+}
+
+impl DashboardPlan {
+    fn build(planned: &[TestMeta]) -> Self {
+        let mut compat_indices = Vec::new();
+        let mut group_map: BTreeMap<(usize, String), (String, &'static str, Vec<usize>)> =
+            BTreeMap::new();
+        for (idx, m) in planned.iter().enumerate() {
+            if m.group == "compat" {
+                compat_indices.push(idx);
+            } else {
+                let (rank, title, subtitle) = native_group_info(&m.group);
+                group_map
+                    .entry((rank, m.group.clone()))
+                    .or_insert_with(|| (title, subtitle, Vec::new()))
+                    .2
+                    .push(idx);
+            }
+        }
+        let native_groups = group_map
+            .into_values()
+            .map(|(title, subtitle, indices)| NativeGroupBucket {
+                title,
+                subtitle,
+                indices,
+            })
+            .collect();
+        Self {
+            compat_indices,
+            native_groups,
+        }
+    }
+}
+
+fn render_progress_bar(
     passed: usize,
     failed: usize,
-    t_all: Instant,
+    total: usize,
+    width: usize,
+    c: &UiColors,
+) -> String {
+    if total == 0 || width == 0 {
+        return "░".repeat(width);
+    }
+    let done = passed + failed;
+    let filled = ((done * width) + (total / 2)).min(done * width) / total;
+    let filled = if done > 0 && filled == 0 {
+        1
+    } else if done == total {
+        width
+    } else {
+        filled.min(width)
+    };
+    let fail_cells = if failed > 0 {
+        ((failed * width).div_ceil(total)).max(1).min(filled)
+    } else {
+        0
+    };
+    let pass_cells = filled.saturating_sub(fail_cells);
+    let empty_cells = width.saturating_sub(filled);
+    format!(
+        "{}{}{}{}{}{}{}{}",
+        c.green,
+        "█".repeat(pass_cells),
+        c.red,
+        "█".repeat(fail_cells),
+        c.dim,
+        "░".repeat(empty_cells),
+        c.reset,
+        ""
+    )
+}
+
+fn section_header_line(
+    title: &str,
+    accent: &str,
+    right_plain: &str,
+    right_color: &str,
+    box_w: usize,
+    c: &UiColors,
+) -> String {
+    let left_len = title.chars().count();
+    let right_len = right_plain.chars().count();
+    let gap = box_w.saturating_sub(left_len + right_len).max(2);
+    format!(
+        "  {}{}{}{}{}{}{}{}",
+        accent,
+        title,
+        c.reset,
+        " ".repeat(gap),
+        right_color,
+        right_plain,
+        c.reset,
+        ""
+    )
+}
+
+fn format_group_status_summary(
+    passed: usize,
+    failed: usize,
+    running: usize,
+    total: usize,
+    c: &UiColors,
+) -> (String, &'static str) {
+    let done = passed + failed;
+    if done == total {
+        if failed == 0 {
+            (format!("{}/{} passed", passed, total), c.green)
+        } else {
+            (
+                format!("{}/{} passed · {} failed", passed, total, failed),
+                c.red,
+            )
+        }
+    } else if running > 0 {
+        if failed > 0 {
+            (
+                format!("{}/{} · {} failed · running", done, total, failed),
+                c.red,
+            )
+        } else {
+            (format!("{}/{} running…", done, total), c.yellow)
+        }
+    } else {
+        (format!("{}/{}", done, total), c.dim)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_dashboard_lines(
+    command_label: &str,
+    mode_str: &str,
+    planned: &[TestMeta],
+    states: &[RowState],
+    plan: &DashboardPlan,
+    expand_native: bool,
+    box_w: usize,
     tick: usize,
-) {
+    t_all: Instant,
+    finished: bool,
+    peak_hwm_mb: f64,
+    show_expand_tip: bool,
+    c: &UiColors,
+) -> Vec<String> {
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let frame = FRAMES[tick % FRAMES.len()];
-    let mut lines_written = 0usize;
+    let mut lines: Vec<String> = Vec::with_capacity(32);
 
-    let max_active_rows = 4usize;
-    for (&idx, &started) in active.iter().take(max_active_rows) {
-        let (ref suite, ref name, _, _) = planned[idx];
-        let display_name = if name.len() > name_w {
-            format!("{}…", &name[..name_w.saturating_sub(1)])
-        } else {
-            name.clone()
-        };
-        let el = format_duration_ms(started.elapsed().as_secs_f64() * 1000.0);
-        let status_cell = format!("{} RUN", frame);
-        if details_w > 0 {
-            let _ = writeln!(
-                out,
-                "  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  \x1b[2m{:<details_w$}\x1b[0m  \x1b[2m{:>10}\x1b[0m",
-                status_cell,
-                suite,
-                display_name,
-                "",
-                el,
-                suite_w = suite_w,
-                name_w = name_w,
-                details_w = details_w
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  \x1b[2m{:>10}\x1b[0m",
-                status_cell,
-                suite,
-                display_name,
-                el,
-                suite_w = suite_w,
-                name_w = name_w
-            );
+    // Header
+    lines.push(String::new());
+    let title_meta = truncate_chars(
+        &format!("{} · {}", command_label, mode_str),
+        box_w.saturating_sub(18),
+    );
+    lines.push(format!(
+        "  {}✦{} {}Enchant Tests{}   {}{}{}",
+        c.bold_magenta, c.reset, c.bold, c.reset, c.dim, title_meta, c.reset
+    ));
+
+    // Section 1: Clojure Compatibility
+    if !plan.compat_indices.is_empty() {
+        lines.push(String::new());
+        let mut cp = 0usize;
+        let mut cf = 0usize;
+        let mut cr = 0usize;
+        for &idx in &plan.compat_indices {
+            match states[idx] {
+                RowState::Passed { .. } => cp += 1,
+                RowState::Failed { .. } => cf += 1,
+                RowState::Running(_) => cr += 1,
+                RowState::Pending => {}
+            }
         }
-        lines_written += 1;
-    }
-    if active.len() > max_active_rows {
-        let _ = writeln!(
-            out,
-            "  \x1b[2m  … +{} more running\x1b[0m",
-            active.len() - max_active_rows
-        );
-        lines_written += 1;
+        let (st_txt, st_col) =
+            format_group_status_summary(cp, cf, cr, plan.compat_indices.len(), c);
+        lines.push(section_header_line(
+            "Clojure Compatibility",
+            c.bold_magenta,
+            &st_txt,
+            st_col,
+            box_w,
+            c,
+        ));
+        lines.push(format!("  {}{}{}", c.dim, "─".repeat(box_w), c.reset));
+
+        // Layout inside `box_w`: "  " outer + "  " inner + icon(1) + "  " + name + "  " + [source + "  "] + detail + "  " + time(9)
+        let name_w = 14usize;
+        let time_w = 9usize;
+        let source_w = if box_w >= 86 {
+            21usize
+        } else if box_w >= 76 {
+            16usize
+        } else {
+            0usize
+        };
+        let used = 2 + 1 + 2 + name_w + 2 + if source_w > 0 { source_w + 2 } else { 0 } + 2 + time_w;
+        let detail_w = box_w.saturating_sub(used);
+
+        for &idx in &plan.compat_indices {
+            let m = &planned[idx];
+            let name_disp = truncate_chars(&m.label, name_w);
+            let src_raw = m.source.as_deref().unwrap_or("");
+            let src_disp = truncate_chars(src_raw, source_w);
+
+            let (icon_col, icon, name_col, detail_col, detail_txt, time_txt) = match &states[idx] {
+                RowState::Pending => (
+                    c.dim,
+                    "○",
+                    c.dim,
+                    c.dim,
+                    "queued".to_string(),
+                    String::new(),
+                ),
+                RowState::Running(started) => (
+                    c.yellow,
+                    frame,
+                    c.bold,
+                    c.dim,
+                    "running…".to_string(),
+                    format_duration_ms(started.elapsed().as_secs_f64() * 1000.0),
+                ),
+                RowState::Passed { ms, details } => {
+                    let pretty = details
+                        .as_deref()
+                        .map(format_pretty_details)
+                        .unwrap_or_default();
+                    (
+                        c.bold_green,
+                        "✓",
+                        c.bold,
+                        c.cyan,
+                        pretty,
+                        format_duration_ms(*ms),
+                    )
+                }
+                RowState::Failed { ms, error, .. } => {
+                    let first_line = error.lines().next().unwrap_or("failed");
+                    (
+                        c.bold_red,
+                        "✗",
+                        c.bold_red,
+                        c.red,
+                        format!("FAIL · {}", first_line),
+                        format_duration_ms(*ms),
+                    )
+                }
+            };
+
+            let detail_disp = truncate_chars(&detail_txt, detail_w);
+            if source_w > 0 {
+                lines.push(format!(
+                    "    {}{}{}  {}{:<name_w$}{}  {}{:<source_w$}{}  {}{:<detail_w$}{}  {}{:>time_w$}{}",
+                    icon_col,
+                    icon,
+                    c.reset,
+                    name_col,
+                    name_disp,
+                    c.reset,
+                    c.dim,
+                    src_disp,
+                    c.reset,
+                    detail_col,
+                    detail_disp,
+                    c.reset,
+                    c.dim,
+                    time_txt,
+                    c.reset,
+                    name_w = name_w,
+                    source_w = source_w,
+                    detail_w = detail_w,
+                    time_w = time_w
+                ));
+            } else {
+                lines.push(format!(
+                    "    {}{}{}  {}{:<name_w$}{}  {}{:<detail_w$}{}  {}{:>time_w$}{}",
+                    icon_col,
+                    icon,
+                    c.reset,
+                    name_col,
+                    name_disp,
+                    c.reset,
+                    detail_col,
+                    detail_disp,
+                    c.reset,
+                    c.dim,
+                    time_txt,
+                    c.reset,
+                    name_w = name_w,
+                    detail_w = detail_w,
+                    time_w = time_w
+                ));
+            }
+        }
     }
 
-    let bar_w = 20usize;
-    let filled = if total > 0 { (done * bar_w) / total } else { 0 };
-    let bar = format!(
-        "{}{}",
-        "█".repeat(filled),
-        "░".repeat(bar_w.saturating_sub(filled))
-    );
-    let total_el = format_duration_ms(t_all.elapsed().as_secs_f64() * 1000.0);
-    let _ = writeln!(
-        out,
-        "  \x1b[2m[{}] {}/{}  {} pass  {} fail  {} active  {}\x1b[0m",
-        bar,
-        done,
-        total,
-        passed,
-        failed,
-        active.len(),
-        total_el
-    );
-    lines_written += 1;
+    // Section 2: Enchant Native
+    if !plan.native_groups.is_empty() {
+        if !expand_native {
+            lines.push(String::new());
+            let mut np = 0usize;
+            let mut nf = 0usize;
+            let mut nr = 0usize;
+            let mut ntotal = 0usize;
+            for g in &plan.native_groups {
+                ntotal += g.indices.len();
+                for &idx in &g.indices {
+                    match states[idx] {
+                        RowState::Passed { .. } => np += 1,
+                        RowState::Failed { .. } => nf += 1,
+                        RowState::Running(_) => nr += 1,
+                        RowState::Pending => {}
+                    }
+                }
+            }
+            let (st_txt, st_col) = format_group_status_summary(np, nf, nr, ntotal, c);
+            lines.push(section_header_line(
+                "Enchant Native",
+                c.bold_cyan,
+                &st_txt,
+                st_col,
+                box_w,
+                c,
+            ));
+            lines.push(format!("  {}{}{}", c.dim, "─".repeat(box_w), c.reset));
 
-    *footer_lines = lines_written;
+            let suite_w = 11usize;
+            let bar_w = 12usize;
+            let count_w = 7usize;
+            let time_w = 9usize;
+            // "  " inner + icon(1) + "  " + suite_w + "  " + bar_w + "  " + count_w + "  " + mid + "  " + time_w
+            let used = 2 + 1 + 2 + suite_w + 2 + bar_w + 2 + count_w + 2 + 2 + time_w;
+            let mid_w = box_w.saturating_sub(used);
+
+            for g in &plan.native_groups {
+                let total_g = g.indices.len();
+                let mut gp = 0usize;
+                let mut gf = 0usize;
+                let mut g_ms = 0.0f64;
+                let mut active_names: Vec<(&str, Instant)> = Vec::new();
+                let mut failed_indices: Vec<usize> = Vec::new();
+
+                for &idx in &g.indices {
+                    match &states[idx] {
+                        RowState::Pending => {}
+                        RowState::Running(started) => {
+                            active_names.push((&planned[idx].label, *started));
+                        }
+                        RowState::Passed { ms, .. } => {
+                            gp += 1;
+                            g_ms += *ms;
+                        }
+                        RowState::Failed { ms, .. } => {
+                            gf += 1;
+                            g_ms += *ms;
+                            failed_indices.push(idx);
+                        }
+                    }
+                }
+
+                let done_g = gp + gf;
+                let (icon_col, icon, title_col) = if done_g == total_g {
+                    if gf == 0 {
+                        (c.bold_green, "✓", c.bold)
+                    } else {
+                        (c.bold_red, "✗", c.bold_red)
+                    }
+                } else if !active_names.is_empty() {
+                    (c.yellow, frame, c.bold)
+                } else if done_g > 0 {
+                    (c.yellow, frame, c.bold)
+                } else {
+                    (c.dim, "○", c.dim)
+                };
+
+                let bar = render_progress_bar(gp, gf, total_g, bar_w, c);
+                let count_txt = format!("{}/{}", done_g, total_g);
+                let count_col = if gf > 0 {
+                    c.red
+                } else if done_g == total_g {
+                    c.green
+                } else {
+                    c.dim
+                };
+
+                let (mid_col, mid_txt) = if !active_names.is_empty() {
+                    let first_active = active_names[0].0;
+                    let extra = if active_names.len() > 1 {
+                        format!(" (+{})", active_names.len() - 1)
+                    } else {
+                        String::new()
+                    };
+                    (c.dim, format!("{}{}", first_active, extra))
+                } else if gf > 0 {
+                    (
+                        c.red,
+                        if gf == 1 {
+                            "1 failed".to_string()
+                        } else {
+                            format!("{} failed", gf)
+                        },
+                    )
+                } else if done_g == total_g {
+                    (c.dim, g.subtitle.to_string())
+                } else {
+                    (c.dim, "queued".to_string())
+                };
+
+                let time_txt = if done_g == total_g {
+                    format_duration_ms(g_ms)
+                } else if !active_names.is_empty() {
+                    let longest_ms = active_names
+                        .iter()
+                        .map(|(_, st)| st.elapsed().as_secs_f64() * 1000.0)
+                        .fold(0.0f64, f64::max);
+                    format_duration_ms(g_ms + longest_ms)
+                } else if g_ms > 0.0 {
+                    format_duration_ms(g_ms)
+                } else {
+                    String::new()
+                };
+
+                lines.push(format!(
+                    "    {}{}{}  {}{:<suite_w$}{}  {}  {}{:<count_w$}{}  {}{:<mid_w$}{}  {}{:>time_w$}{}",
+                    icon_col,
+                    icon,
+                    c.reset,
+                    title_col,
+                    truncate_chars(&g.title, suite_w),
+                    c.reset,
+                    bar,
+                    count_col,
+                    count_txt,
+                    c.reset,
+                    mid_col,
+                    truncate_chars(&mid_txt, mid_w),
+                    c.reset,
+                    c.dim,
+                    time_txt,
+                    c.reset,
+                    suite_w = suite_w,
+                    count_w = count_w,
+                    mid_w = mid_w,
+                    time_w = time_w
+                ));
+
+                // Inline highlight for any failing tests inside this group
+                for fidx in failed_indices.iter().take(3) {
+                    let fname = truncate_chars(&planned[*fidx].label, box_w.saturating_sub(14));
+                    lines.push(format!("        {}✗ {}{}", c.red, fname, c.reset));
+                }
+                if failed_indices.len() > 3 {
+                    lines.push(format!(
+                        "        {}… +{} more failed{}",
+                        c.red,
+                        failed_indices.len() - 3,
+                        c.reset
+                    ));
+                }
+            }
+        } else {
+            // Expanded per-file view grouped by suite
+            let time_w = 9usize;
+            let name_w = box_w.saturating_sub(2 + 1 + 2 + 2 + time_w);
+            for g in &plan.native_groups {
+                lines.push(String::new());
+                let mut gp = 0usize;
+                let mut gf = 0usize;
+                let mut gr = 0usize;
+                for &idx in &g.indices {
+                    match states[idx] {
+                        RowState::Passed { .. } => gp += 1,
+                        RowState::Failed { .. } => gf += 1,
+                        RowState::Running(_) => gr += 1,
+                        RowState::Pending => {}
+                    }
+                }
+                let header_title = if g.subtitle.is_empty() {
+                    g.title.clone()
+                } else {
+                    format!("{}  {}", g.title, g.subtitle)
+                };
+                let (st_txt, st_col) = format_group_status_summary(gp, gf, gr, g.indices.len(), c);
+                let title_disp = truncate_chars(
+                    &header_title,
+                    box_w.saturating_sub(st_txt.chars().count() + 2),
+                );
+                lines.push(section_header_line(
+                    &title_disp,
+                    c.bold_cyan,
+                    &st_txt,
+                    st_col,
+                    box_w,
+                    c,
+                ));
+                lines.push(format!("  {}{}{}", c.dim, "─".repeat(box_w), c.reset));
+
+                for &idx in &g.indices {
+                    let m = &planned[idx];
+                    let (icon_col, icon, name_col, time_txt) = match &states[idx] {
+                        RowState::Pending => (c.dim, "○", c.dim, "queued".to_string()),
+                        RowState::Running(started) => (
+                            c.yellow,
+                            frame,
+                            c.bold,
+                            format_duration_ms(started.elapsed().as_secs_f64() * 1000.0),
+                        ),
+                        RowState::Passed { ms, .. } => {
+                            (c.bold_green, "✓", "", format_duration_ms(*ms))
+                        }
+                        RowState::Failed { ms, .. } => {
+                            (c.bold_red, "✗", c.bold_red, format_duration_ms(*ms))
+                        }
+                    };
+                    let name_disp = truncate_chars(&m.label, name_w);
+                    lines.push(format!(
+                        "    {}{}{}  {}{:<name_w$}{}  {}{:>time_w$}{}",
+                        icon_col,
+                        icon,
+                        c.reset,
+                        name_col,
+                        name_disp,
+                        c.reset,
+                        c.dim,
+                        time_txt,
+                        c.reset,
+                        name_w = name_w,
+                        time_w = time_w
+                    ));
+                }
+            }
+        }
+    }
+
+    // Bottom rule + live progress or final summary
+    let mut total_passed = 0usize;
+    let mut total_failed = 0usize;
+    let mut total_running = 0usize;
+    for st in states {
+        match st {
+            RowState::Passed { .. } => total_passed += 1,
+            RowState::Failed { .. } => total_failed += 1,
+            RowState::Running(_) => total_running += 1,
+            RowState::Pending => {}
+        }
+    }
+    let total = states.len();
+    let done = total_passed + total_failed;
+    let elapsed_txt = format_duration_ms(t_all.elapsed().as_secs_f64() * 1000.0);
+
+    lines.push(String::new());
+    lines.push(format!("  {}{}{}", c.dim, "─".repeat(box_w), c.reset));
+
+    if !finished {
+        let bar = render_progress_bar(total_passed, total_failed, total, 20, c);
+        let status_line = if total_failed > 0 {
+            format!(
+                "  {}{} Running{}  {}  {}/{}  {}{}{} failed  {}· {} active · {}{}",
+                c.yellow,
+                frame,
+                c.reset,
+                bar,
+                done,
+                total,
+                c.red,
+                total_failed,
+                c.reset,
+                c.dim,
+                total_running,
+                elapsed_txt,
+                c.reset
+            )
+        } else {
+            format!(
+                "  {}{} Running{}  {}  {}/{}  {}· {} active · {}{}",
+                c.yellow,
+                frame,
+                c.reset,
+                bar,
+                done,
+                total,
+                c.dim,
+                total_running,
+                elapsed_txt,
+                c.reset
+            )
+        };
+        lines.push(status_line);
+    } else {
+        let badge = if total_failed == 0 {
+            c.pass_pill
+        } else {
+            c.fail_pill
+        };
+        let summary_core = if total_failed == 0 {
+            format!(
+                "{}{}/{} passed{}",
+                c.bold, total_passed, total, c.reset
+            )
+        } else {
+            format!(
+                "{}{}/{} passed{} · {}{} failed{}",
+                c.bold, total_passed, total, c.reset, c.bold_red, total_failed, c.reset
+            )
+        };
+        lines.push(format!(
+            "  {}  {}  {}· {} · peak {}{}",
+            badge,
+            summary_core,
+            c.dim,
+            elapsed_txt,
+            format_mem_mb(peak_hwm_mb),
+            c.reset
+        ));
+        if show_expand_tip && total_failed == 0 {
+            let tip = truncate_chars(
+                "Tip: run `ec test <suite>` (e.g. `ec test compat`, `ec test runtime`) or `--files`",
+                box_w,
+            );
+            lines.push(format!("  {}{}{}", c.dim, tip, c.reset));
+        }
+    }
+
+    lines
+}
+
+fn draw_dashboard_inplace(out: &mut io::Stdout, prev_lines: &mut usize, lines: &[String]) {
+    if *prev_lines > 0 {
+        let _ = write!(out, "\x1b[{}A\r", *prev_lines);
+    }
+    for line in lines {
+        let _ = write!(out, "\x1b[2K{}\n", line);
+    }
+    if *prev_lines > lines.len() {
+        let extra = *prev_lines - lines.len();
+        for _ in 0..extra {
+            let _ = write!(out, "\x1b[2K\n");
+        }
+        let _ = write!(out, "\x1b[{}A\r", extra);
+    }
+    *prev_lines = lines.len();
     let _ = out.flush();
 }
 
-/// `ec test [subcommand|paths...] [--json] [-j N|--jobs N|--serial] [-v|--verbose] [--fail-fast] [--no-color]`
+fn clear_dashboard_inplace(out: &mut io::Stdout, prev_lines: &mut usize) {
+    if *prev_lines > 0 {
+        let _ = write!(out, "\x1b[{}A\r\x1b[J", *prev_lines);
+        *prev_lines = 0;
+        let _ = out.flush();
+    }
+}
+
+/// `ec test [subcommand|paths...] [--files] [--json] [-j N|--jobs N|--serial] [-v|--verbose] [-x|--fail-fast] [--no-color]`
 pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
     let mut raw_tokens: Vec<String> = Vec::new();
     let mut json_mode = false;
+    let mut expand_files = false;
     let mut verbose = false;
     let mut fail_fast = false;
     let mut no_color = std::env::var_os("NO_COLOR").is_some();
@@ -919,6 +1777,10 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
             }
             "--json" => {
                 json_mode = true;
+                i += 1;
+            }
+            "--files" | "--all-files" => {
+                expand_files = true;
                 i += 1;
             }
             "-v" | "--verbose" => {
@@ -965,7 +1827,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
             }
             s if s.starts_with('-') => {
                 return Err(format!(
-                    "usage: ec test [subcommand|paths...] [--json] [-j N|--jobs N|--serial] [-v|--verbose] [--fail-fast] [--no-color] (unknown flag: {})",
+                    "usage: ec test [subcommand|paths...] [--files] [--json] [-j N|--jobs N|--serial] [-v|--verbose] [-x|--fail-fast] [--no-color] (unknown flag: {})",
                     s
                 ));
             }
@@ -1008,13 +1870,41 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
         }
     }
 
-    let files = collect_test_files(&targets);
-    if files.is_empty() {
+    let raw_files = collect_test_files(&targets);
+    if raw_files.is_empty() {
         return Err(format!(
             "ec test: no *_test.ec / *_test.bl files found for {:?} (run `ec test list` to see subcommands)",
             raw_tokens
         ));
     }
+
+    // Build metadata and sort in canonical friendly order:
+    // Clojure Compatibility (canonical 0..6), then Enchant Native groups in canonical order.
+    let mut pairs: Vec<(PathBuf, TestMeta)> = raw_files
+        .into_iter()
+        .map(|f| {
+            let meta = test_meta_for_path(&f);
+            (f, meta)
+        })
+        .collect();
+    pairs.sort_by(|(fa, ma), (fb, mb)| {
+        let ga = if ma.group == "compat" {
+            (0usize, String::new())
+        } else {
+            (1 + native_group_info(&ma.group).0, ma.group.clone())
+        };
+        let gb = if mb.group == "compat" {
+            (0usize, String::new())
+        } else {
+            (1 + native_group_info(&mb.group).0, mb.group.clone())
+        };
+        ga.cmp(&gb)
+            .then_with(|| ma.sort_rank.cmp(&mb.sort_rank))
+            .then_with(|| fa.cmp(fb))
+    });
+
+    let files: Vec<PathBuf> = pairs.iter().map(|(f, _)| f.clone()).collect();
+    let planned: Vec<TestMeta> = pairs.into_iter().map(|(_, m)| m).collect();
 
     let default_jobs = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -1022,175 +1912,210 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
         .clamp(1, 8);
     let requested_jobs = jobs_override.unwrap_or(default_jobs).min(files.len()).max(1);
 
-    // Pre-compute suite/name/group/parallelizability and table column widths upfront.
-    let planned: Vec<(String, String, String, bool)> = files
-        .iter()
-        .map(|f| {
-            let (s, n, g) = suite_and_name_for_path(f);
-            let par = !file_needs_serial(f);
-            (s, n, g, par)
-        })
-        .collect();
-    let parallel_count = planned.iter().filter(|(_, _, _, par)| *par).count();
+    let parallel_count = planned.iter().filter(|m| m.parallel).count();
     let serial_count = files.len() - parallel_count;
-    let has_compat = planned.iter().any(|(_, _, g, _)| g == "compat");
-    let details_w = if has_compat { 32usize } else { 0usize };
-
-    // Use child-process parallelism whenever requested_jobs > 1 and at least 2 files can benefit.
     let use_parallel_pool = requested_jobs > 1 && files.len() > 1 && !verbose;
     let effective_jobs = if use_parallel_pool { requested_jobs } else { 1 };
 
-    let suite_w = planned.iter().map(|(s, _, _, _)| s.len()).max().unwrap_or(5).max(5);
-    let name_w = planned.iter().map(|(_, n, _, _)| n.len()).max().unwrap_or(4).max(4).min(42);
-    let rule_w = 6
-        + 2
-        + suite_w
-        + 2
-        + name_w
-        + if details_w > 0 { 2 + details_w } else { 0 }
-        + 2
-        + 10;
-
-    let (bold, dim, green, red, cyan, reset) = if use_color {
-        ("\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[31m", "\x1b[36m", "\x1b[0m")
+    let command_label = label_parts.join(" ");
+    let mode_str = if effective_jobs > 1 {
+        format!("{} files · {} workers", files.len(), effective_jobs)
+    } else if files.len() == 1 {
+        "1 file".to_string()
     } else {
-        ("", "", "", "", "", "")
+        format!("{} files · serial", files.len())
     };
 
-    let command_label = label_parts.join(" ");
+    let c = UiColors::new(use_color);
+    let (term_cols, term_rows) = terminal_size();
+    let box_w = term_cols.saturating_sub(4).clamp(64, 96);
+    let plan = DashboardPlan::build(&planned);
+
+    let want_expand_native = expand_files || plan.native_groups.len() <= 1;
+    let show_expand_tip = !want_expand_native && !plan.native_groups.is_empty();
+
+    // Estimate dashboard height so live in-place redraw never overflows the terminal viewport.
+    let compat_lines = if plan.compat_indices.is_empty() {
+        0
+    } else {
+        3 + plan.compat_indices.len()
+    };
+    let expanded_native_lines: usize = plan
+        .native_groups
+        .iter()
+        .map(|g| 3 + g.indices.len())
+        .sum();
+    let compact_native_lines = if plan.native_groups.is_empty() {
+        0
+    } else {
+        3 + plan.native_groups.len()
+    };
+    let live_expand_native = want_expand_native
+        && (2 + compat_lines + expanded_native_lines + 6 <= term_rows);
+
+    let animate = use_color && !verbose && !json_mode && (2 + compat_lines + compact_native_lines + 5 <= term_rows);
+
     let t_all = Instant::now();
     let mut rows: Vec<TestRow> = Vec::with_capacity(files.len());
+    let mut states: Vec<RowState> = vec![RowState::Pending; files.len()];
     let mut passed = 0usize;
     let mut failed = 0usize;
     let mut max_worker_hwm_mb = 0.0f64;
 
-    let silent = json_mode || !verbose;
-    let animate = use_color && !verbose && !json_mode;
-
-    if !json_mode {
-        let mode_str = if effective_jobs > 1 {
-            if serial_count > 0 && parallel_count > 0 {
-                format!(
-                    "{} files, {} jobs: {} parallel + {} serial",
-                    files.len(),
-                    effective_jobs,
-                    parallel_count,
-                    serial_count
-                )
-            } else if parallel_count > 0 {
-                format!("{} files, {} jobs", files.len(), effective_jobs)
-            } else {
-                format!("{} files, serial", files.len())
-            }
-        } else {
-            format!("{} files", files.len())
-        };
+    if verbose && !json_mode {
+        println!();
         println!(
-            "{}ec test {}{} {}({}){}\n",
-            bold, command_label, reset, dim, mode_str, reset
+            "  {}✦{} {}Enchant Tests{}   {}{} · {}{}",
+            c.bold_magenta, c.reset, c.bold, c.reset, c.dim, command_label, mode_str, c.reset
         );
-        if details_w > 0 {
+        println!("  {}{}{}", c.dim, "─".repeat(box_w), c.reset);
+        for (idx, f) in files.iter().enumerate() {
+            let m = &planned[idx];
             println!(
-                "  {}{:<6}  {:<suite_w$}  {:<name_w$}  {:<details_w$}  {:>10}{}",
-                dim,
-                "STATUS",
-                "SUITE",
-                "TEST",
-                "DETAILS",
-                "TIME",
-                reset,
-                suite_w = suite_w,
-                name_w = name_w,
-                details_w = details_w
+                "\n  {}▸{} {}{}{}  {}({}){}",
+                c.cyan,
+                c.reset,
+                c.bold,
+                m.label,
+                c.reset,
+                c.dim,
+                f.display(),
+                c.reset
             );
-        } else {
-            println!(
-                "  {}{:<6}  {:<suite_w$}  {:<name_w$}  {:>10}{}",
-                dim,
-                "STATUS",
-                "SUITE",
-                "TEST",
-                "TIME",
-                reset,
-                suite_w = suite_w,
-                name_w = name_w
-            );
-        }
-        println!("  {}{}{}", dim, "─".repeat(rule_w), reset);
-        let _ = io::stdout().flush();
-    }
-
-    let total_files = files.len();
-
-    if use_parallel_pool {
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("ec test: cannot determine current exe: {}", e))?;
-        let core_owned = core_path.to_path_buf();
-        let mut par_indices: VecDeque<usize> = VecDeque::new();
-        let mut ser_indices: VecDeque<usize> = VecDeque::new();
-        for (idx, (_, _, _, par)) in planned.iter().enumerate() {
-            if *par {
-                par_indices.push_back(idx);
-            } else {
-                ser_indices.push_back(idx);
+            let _ = io::stdout().flush();
+            let (res, ms, raw_output) = run_test_file_isolated(f, core_path, None, false);
+            let (details, output) = extract_detail_and_clean_output(raw_output);
+            let hwm_mb = MemStats::read_self().hwm_mb();
+            if hwm_mb > max_worker_hwm_mb {
+                max_worker_hwm_mb = hwm_mb;
+            }
+            let (ok, err_opt) = match res {
+                Ok(()) => {
+                    passed += 1;
+                    states[idx] = RowState::Passed {
+                        ms,
+                        details: details.clone(),
+                    };
+                    println!(
+                        "  {}✓{} {}  {}{}{}",
+                        c.bold_green,
+                        c.reset,
+                        m.label,
+                        c.dim,
+                        format_duration_ms(ms),
+                        c.reset
+                    );
+                    (true, None)
+                }
+                Err(e) => {
+                    failed += 1;
+                    states[idx] = RowState::Failed {
+                        ms,
+                        details: details.clone(),
+                        error: e.clone(),
+                    };
+                    println!(
+                        "  {}✗{} {}{}{}  {}{}{}",
+                        c.bold_red,
+                        c.reset,
+                        c.red,
+                        e,
+                        c.reset,
+                        c.dim,
+                        format_duration_ms(ms),
+                        c.reset
+                    );
+                    (false, Some(e))
+                }
+            };
+            rows.push(TestRow {
+                file: f.display().to_string(),
+                suite: m.suite.clone(),
+                group: m.group.clone(),
+                name: m.json_name.clone(),
+                details,
+                parallel: m.parallel,
+                ok,
+                ms,
+                hwm_mb,
+                error: err_opt,
+                output,
+            });
+            if !ok && fail_fast {
+                break;
             }
         }
-
+    } else {
         let (tx, rx) = mpsc::channel::<WorkerEvent>();
         let cancel = Arc::new(AtomicBool::new(false));
         let files_arc = Arc::new(files.clone());
+        let core_owned = core_path.to_path_buf();
         let mut handles = Vec::new();
 
-        if !ser_indices.is_empty() {
-            let tx_s = tx.clone();
-            let cancel_s = Arc::clone(&cancel);
-            let files_s = Arc::clone(&files_arc);
-            let exe_s = exe.clone();
-            let core_s = core_owned.clone();
-            handles.push(std::thread::spawn(move || {
-                for idx in ser_indices {
-                    if cancel_s.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let _ = tx_s.send(WorkerEvent::Started {
-                        idx,
-                        started_at: Instant::now(),
-                    });
-                    let (res, ms, hwm_mb, details, output) =
-                        spawn_test_worker(&exe_s, &files_s[idx], &core_s);
-                    let (ok, error) = match res {
-                        Ok(()) => (true, None),
-                        Err(e) => (false, Some(e)),
-                    };
-                    let _ = tx_s.send(WorkerEvent::Finished {
-                        idx,
-                        ok,
-                        ms,
-                        hwm_mb,
-                        details,
-                        error,
-                        output,
-                    });
+        if use_parallel_pool {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("ec test: cannot determine current exe: {}", e))?;
+            let mut par_indices: VecDeque<usize> = VecDeque::new();
+            let mut ser_indices: VecDeque<usize> = VecDeque::new();
+            for (idx, m) in planned.iter().enumerate() {
+                if m.parallel {
+                    par_indices.push_back(idx);
+                } else {
+                    ser_indices.push_back(idx);
                 }
-            }));
-        }
+            }
 
-        if !par_indices.is_empty() {
-            let par_workers = if serial_count > 0 {
-                (effective_jobs.saturating_sub(1)).max(1).min(par_indices.len())
-            } else {
-                effective_jobs.min(par_indices.len())
-            };
-            let shared_q = Arc::new(Mutex::new(par_indices));
-            for _ in 0..par_workers {
-                let q = Arc::clone(&shared_q);
-                let tx_w = tx.clone();
-                let cancel_w = Arc::clone(&cancel);
-                let files_w = Arc::clone(&files_arc);
-                let exe_w = exe.clone();
-                let core_w = core_owned.clone();
+            if !ser_indices.is_empty() {
+                let tx_s = tx.clone();
+                let cancel_s = Arc::clone(&cancel);
+                let files_s = Arc::clone(&files_arc);
+                let exe_s = exe.clone();
+                let core_s = core_owned.clone();
                 handles.push(std::thread::spawn(move || {
-                    loop {
+                    for idx in ser_indices {
+                        if cancel_s.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let _ = tx_s.send(WorkerEvent::Started {
+                            idx,
+                            started_at: Instant::now(),
+                        });
+                        let (res, ms, hwm_mb, details, output) =
+                            spawn_test_worker(&exe_s, &files_s[idx], &core_s);
+                        let (ok, error) = match res {
+                            Ok(()) => (true, None),
+                            Err(e) => (false, Some(e)),
+                        };
+                        let _ = tx_s.send(WorkerEvent::Finished {
+                            idx,
+                            ok,
+                            ms,
+                            hwm_mb,
+                            details,
+                            error,
+                            output,
+                        });
+                    }
+                }));
+            }
+
+            if !par_indices.is_empty() {
+                let par_workers = if serial_count > 0 {
+                    (effective_jobs.saturating_sub(1))
+                        .max(1)
+                        .min(par_indices.len())
+                } else {
+                    effective_jobs.min(par_indices.len())
+                };
+                let shared_q = Arc::new(Mutex::new(par_indices));
+                for _ in 0..par_workers {
+                    let q = Arc::clone(&shared_q);
+                    let tx_w = tx.clone();
+                    let cancel_w = Arc::clone(&cancel);
+                    let files_w = Arc::clone(&files_arc);
+                    let exe_w = exe.clone();
+                    let core_w = core_owned.clone();
+                    handles.push(std::thread::spawn(move || loop {
                         if cancel_w.load(Ordering::Relaxed) {
                             break;
                         }
@@ -1218,38 +2143,96 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                             error,
                             output,
                         });
-                    }
-                }));
+                    }));
+                }
             }
+        } else {
+            // Single-file or --serial execution on a worker thread with generous stack so
+            // the live animated dashboard updates smoothly on the main thread.
+            let tx_s = tx.clone();
+            let cancel_s = Arc::clone(&cancel);
+            let files_s = Arc::clone(&files_arc);
+            let core_s = core_owned.clone();
+            let h = std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || {
+                    for (idx, f) in files_s.iter().enumerate() {
+                        if cancel_s.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let _ = tx_s.send(WorkerEvent::Started {
+                            idx,
+                            started_at: Instant::now(),
+                        });
+                        let (res, ms, raw_output) =
+                            run_test_file_isolated(f, &core_s, None, true);
+                        let (details, output) = extract_detail_and_clean_output(raw_output);
+                        let hwm_mb = MemStats::read_self().hwm_mb();
+                        let (ok, error) = match res {
+                            Ok(()) => (true, None),
+                            Err(e) => (false, Some(e)),
+                        };
+                        let _ = tx_s.send(WorkerEvent::Finished {
+                            idx,
+                            ok,
+                            ms,
+                            hwm_mb,
+                            details,
+                            error,
+                            output,
+                        });
+                    }
+                })
+                .map_err(|e| format!("ec test: failed to spawn runner thread: {}", e))?;
+            handles.push(h);
         }
         drop(tx);
 
-        let mut active: BTreeMap<usize, Instant> = BTreeMap::new();
-        let mut footer_lines = 0usize;
+        let mut cursor = CursorGuard::hide(animate);
+        let mut prev_lines = 0usize;
         let mut tick = 0usize;
         let mut out = io::stdout();
+
+        if animate {
+            let lines = build_dashboard_lines(
+                &command_label,
+                &mode_str,
+                &planned,
+                &states,
+                &plan,
+                live_expand_native,
+                box_w,
+                tick,
+                t_all,
+                false,
+                0.0,
+                false,
+                &c,
+            );
+            draw_dashboard_inplace(&mut out, &mut prev_lines, &lines);
+        }
 
         loop {
             match rx.recv_timeout(Duration::from_millis(55)) {
                 Ok(WorkerEvent::Started { idx, started_at }) => {
-                    active.insert(idx, started_at);
+                    states[idx] = RowState::Running(started_at);
                     if animate {
-                        clear_live_footer(&mut out, &mut footer_lines);
-                        draw_live_footer(
-                            &mut out,
-                            &mut footer_lines,
-                            &active,
+                        let lines = build_dashboard_lines(
+                            &command_label,
+                            &mode_str,
                             &planned,
-                            suite_w,
-                            name_w,
-                            details_w,
-                            rows.len(),
-                            total_files,
-                            passed,
-                            failed,
-                            t_all,
+                            &states,
+                            &plan,
+                            live_expand_native,
+                            box_w,
                             tick,
+                            t_all,
+                            false,
+                            max_worker_hwm_mb,
+                            false,
+                            &c,
                         );
+                        draw_dashboard_inplace(&mut out, &mut prev_lines, &lines);
                     }
                 }
                 Ok(WorkerEvent::Finished {
@@ -1261,317 +2244,148 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                     error,
                     output,
                 }) => {
-                    active.remove(&idx);
                     if hwm_mb > max_worker_hwm_mb {
                         max_worker_hwm_mb = hwm_mb;
                     }
                     if ok {
                         passed += 1;
+                        states[idx] = RowState::Passed {
+                            ms,
+                            details: details.clone(),
+                        };
                     } else {
                         failed += 1;
+                        states[idx] = RowState::Failed {
+                            ms,
+                            details: details.clone(),
+                            error: error.clone().unwrap_or_else(|| "test failed".into()),
+                        };
                         if fail_fast {
                             cancel.store(true, Ordering::Relaxed);
                         }
                     }
-                    let (ref suite, ref name, ref group, par) = planned[idx];
-                    let display_name = if name.len() > name_w {
-                        format!("{}…", &name[..name_w.saturating_sub(1)])
-                    } else {
-                        name.clone()
-                    };
-                    if !json_mode {
-                        if animate {
-                            clear_live_footer(&mut out, &mut footer_lines);
-                        }
-                        let (st_col, st_txt) = if ok { (green, "PASS") } else { (red, "FAIL") };
-                        if details_w > 0 {
-                            let d_txt = details.as_deref().unwrap_or("");
-                            let d_disp = if d_txt.len() > details_w {
-                                format!("{}…", &d_txt[..details_w.saturating_sub(1)])
-                            } else {
-                                d_txt.to_string()
-                            };
-                            let _ = writeln!(
-                                out,
-                                "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:<details_w$}{}  {}{:>10}{}",
-                                st_col,
-                                st_txt,
-                                reset,
-                                cyan,
-                                suite,
-                                reset,
-                                display_name,
-                                dim,
-                                d_disp,
-                                reset,
-                                dim,
-                                format_duration_ms(ms),
-                                reset,
-                                suite_w = suite_w,
-                                name_w = name_w,
-                                details_w = details_w
-                            );
-                        } else {
-                            let _ = writeln!(
-                                out,
-                                "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:>10}{}",
-                                st_col,
-                                st_txt,
-                                reset,
-                                cyan,
-                                suite,
-                                reset,
-                                display_name,
-                                dim,
-                                format_duration_ms(ms),
-                                reset,
-                                suite_w = suite_w,
-                                name_w = name_w
-                            );
-                        }
-                        if animate && !active.is_empty() {
-                            draw_live_footer(
-                                &mut out,
-                                &mut footer_lines,
-                                &active,
-                                &planned,
-                                suite_w,
-                                name_w,
-                                details_w,
-                                rows.len() + 1,
-                                total_files,
-                                passed,
-                                failed,
-                                t_all,
-                                tick,
-                            );
-                        } else {
-                            let _ = out.flush();
-                        }
-                    }
+                    let m = &planned[idx];
                     rows.push(TestRow {
                         file: files[idx].display().to_string(),
-                        suite: suite.clone(),
-                        group: group.clone(),
-                        name: name.clone(),
+                        suite: m.suite.clone(),
+                        group: m.group.clone(),
+                        name: m.json_name.clone(),
                         details,
-                        parallel: par,
+                        parallel: m.parallel,
                         ok,
                         ms,
                         hwm_mb,
                         error,
                         output,
                     });
+                    if animate {
+                        let lines = build_dashboard_lines(
+                            &command_label,
+                            &mode_str,
+                            &planned,
+                            &states,
+                            &plan,
+                            live_expand_native,
+                            box_w,
+                            tick,
+                            t_all,
+                            false,
+                            max_worker_hwm_mb,
+                            false,
+                            &c,
+                        );
+                        draw_dashboard_inplace(&mut out, &mut prev_lines, &lines);
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     tick = tick.wrapping_add(1);
-                    if animate && !active.is_empty() {
-                        clear_live_footer(&mut out, &mut footer_lines);
-                        draw_live_footer(
-                            &mut out,
-                            &mut footer_lines,
-                            &active,
+                    if animate {
+                        let lines = build_dashboard_lines(
+                            &command_label,
+                            &mode_str,
                             &planned,
-                            suite_w,
-                            name_w,
-                            details_w,
-                            rows.len(),
-                            total_files,
-                            passed,
-                            failed,
-                            t_all,
+                            &states,
+                            &plan,
+                            live_expand_native,
+                            box_w,
                             tick,
+                            t_all,
+                            false,
+                            max_worker_hwm_mb,
+                            false,
+                            &c,
                         );
+                        draw_dashboard_inplace(&mut out, &mut prev_lines, &lines);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
-        if animate {
-            clear_live_footer(&mut out, &mut footer_lines);
-            let _ = out.flush();
-        }
+
         for h in handles {
             let _ = h.join();
         }
-        if json_mode {
-            rows.sort_by(|a, b| a.file.cmp(&b.file));
-        }
-    } else {
-        for (idx, f) in files.iter().enumerate() {
-            let (suite, name, group, par) = planned[idx].clone();
-            let display_name = if name.len() > name_w {
-                format!("{}…", &name[..name_w.saturating_sub(1)])
+
+        let peak_hwm_now = max_worker_hwm_mb.max(MemStats::read_self().hwm_mb());
+        if animate {
+            if want_expand_native && !live_expand_native {
+                clear_dashboard_inplace(&mut out, &mut prev_lines);
+                cursor.show();
+                let final_lines = build_dashboard_lines(
+                    &command_label,
+                    &mode_str,
+                    &planned,
+                    &states,
+                    &plan,
+                    true,
+                    box_w,
+                    tick,
+                    t_all,
+                    true,
+                    peak_hwm_now,
+                    false,
+                    &c,
+                );
+                for line in final_lines {
+                    println!("{}", line);
+                }
             } else {
-                name.clone()
-            };
-
-            let spinner_stop = Arc::new(AtomicBool::new(false));
-            let spinner_handle = if animate {
-                let stop_flag = Arc::clone(&spinner_stop);
-                let s_suite = suite.clone();
-                let s_name = display_name.clone();
-                let done_so_far = idx;
-                let p_now = passed;
-                let f_now = failed;
-                let t_file = Instant::now();
-                Some(std::thread::spawn(move || {
-                    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                    let mut tick = 0usize;
-                    let bar_w = 20usize;
-                    let filled = if total_files > 0 {
-                        (done_so_far * bar_w) / total_files
-                    } else {
-                        0
-                    };
-                    let bar = format!(
-                        "{}{}",
-                        "█".repeat(filled),
-                        "░".repeat(bar_w.saturating_sub(filled))
-                    );
-                    let mut out = io::stdout();
-                    while !stop_flag.load(Ordering::Relaxed) {
-                        let frame = FRAMES[tick % FRAMES.len()];
-                        let el = format_duration_ms(t_file.elapsed().as_secs_f64() * 1000.0);
-                        let total_el = format_duration_ms(t_all.elapsed().as_secs_f64() * 1000.0);
-                        let status_cell = format!("{} RUN", frame);
-                        if details_w > 0 {
-                            let _ = write!(
-                                out,
-                                "\r\x1b[2K  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  {:<details_w$}  \x1b[2m{:>10}\x1b[0m\n\r\x1b[2K  \x1b[2m[{}] {}/{}  {} pass  {} fail  {}\x1b[0m\x1b[1A\r",
-                                status_cell,
-                                s_suite,
-                                s_name,
-                                "",
-                                el,
-                                bar,
-                                done_so_far,
-                                total_files,
-                                p_now,
-                                f_now,
-                                total_el,
-                                suite_w = suite_w,
-                                name_w = name_w,
-                                details_w = details_w
-                            );
-                        } else {
-                            let _ = write!(
-                                out,
-                                "\r\x1b[2K  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  \x1b[2m{:>10}\x1b[0m\n\r\x1b[2K  \x1b[2m[{}] {}/{}  {} pass  {} fail  {}\x1b[0m\x1b[1A\r",
-                                status_cell,
-                                s_suite,
-                                s_name,
-                                el,
-                                bar,
-                                done_so_far,
-                                total_files,
-                                p_now,
-                                f_now,
-                                total_el,
-                                suite_w = suite_w,
-                                name_w = name_w
-                            );
-                        }
-                        let _ = out.flush();
-                        tick = tick.wrapping_add(1);
-                        std::thread::park_timeout(Duration::from_millis(55));
-                    }
-                }))
-            } else {
-                None
-            };
-
-            let (res, ms, raw_output) = run_test_file_isolated(f, core_path, None, silent);
-            let (details, output) = extract_detail_and_clean_output(raw_output);
-            let hwm_mb = MemStats::read_self().hwm_mb();
-            if hwm_mb > max_worker_hwm_mb {
-                max_worker_hwm_mb = hwm_mb;
+                let final_lines = build_dashboard_lines(
+                    &command_label,
+                    &mode_str,
+                    &planned,
+                    &states,
+                    &plan,
+                    live_expand_native,
+                    box_w,
+                    tick,
+                    t_all,
+                    true,
+                    peak_hwm_now,
+                    show_expand_tip,
+                    &c,
+                );
+                draw_dashboard_inplace(&mut out, &mut prev_lines, &final_lines);
+                cursor.show();
             }
-
-            if let Some(h) = spinner_handle {
-                spinner_stop.store(true, Ordering::Relaxed);
-                h.thread().unpark();
-                let _ = h.join();
-                let mut out = io::stdout();
-                let _ = write!(out, "\r\x1b[2K\n\r\x1b[2K\x1b[1A\r");
-                let _ = out.flush();
-            }
-
-            let (ok, err_opt) = match res {
-                Ok(()) => {
-                    passed += 1;
-                    (true, None)
-                }
-                Err(e) => {
-                    failed += 1;
-                    (false, Some(e))
-                }
-            };
-
-            if !json_mode {
-                let (st_col, st_txt) = if ok { (green, "PASS") } else { (red, "FAIL") };
-                if details_w > 0 {
-                    let d_txt = details.as_deref().unwrap_or("");
-                    let d_disp = if d_txt.len() > details_w {
-                        format!("{}…", &d_txt[..details_w.saturating_sub(1)])
-                    } else {
-                        d_txt.to_string()
-                    };
-                    println!(
-                        "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:<details_w$}{}  {}{:>10}{}",
-                        st_col,
-                        st_txt,
-                        reset,
-                        cyan,
-                        suite,
-                        reset,
-                        display_name,
-                        dim,
-                        d_disp,
-                        reset,
-                        dim,
-                        format_duration_ms(ms),
-                        reset,
-                        suite_w = suite_w,
-                        name_w = name_w,
-                        details_w = details_w
-                    );
-                } else {
-                    println!(
-                        "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:>10}{}",
-                        st_col,
-                        st_txt,
-                        reset,
-                        cyan,
-                        suite,
-                        reset,
-                        display_name,
-                        dim,
-                        format_duration_ms(ms),
-                        reset,
-                        suite_w = suite_w,
-                        name_w = name_w
-                    );
-                }
-                let _ = io::stdout().flush();
-            }
-
-            rows.push(TestRow {
-                file: f.display().to_string(),
-                suite,
-                group,
-                name,
-                details,
-                parallel: par,
-                ok,
-                ms,
-                hwm_mb,
-                error: err_opt,
-                output,
-            });
-
-            if !ok && fail_fast {
-                break;
+        } else if !json_mode {
+            let final_lines = build_dashboard_lines(
+                &command_label,
+                &mode_str,
+                &planned,
+                &states,
+                &plan,
+                want_expand_native,
+                box_w,
+                tick,
+                t_all,
+                true,
+                peak_hwm_now,
+                show_expand_tip,
+                &c,
+            );
+            for line in final_lines {
+                println!("{}", line);
             }
         }
     }
@@ -1579,19 +2393,18 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
     let total_ms = t_all.elapsed().as_secs_f64() * 1000.0;
     let peak_hwm_mb = max_worker_hwm_mb.max(MemStats::read_self().hwm_mb());
 
-    // Aggregate per-suite-group stats in stable sorted order
-    let mut suite_stats: BTreeMap<String, (usize, usize, f64)> = BTreeMap::new();
-    for r in &rows {
-        let entry = suite_stats.entry(r.group.clone()).or_insert((0, 0, 0.0));
-        if r.ok {
-            entry.0 += 1;
-        } else {
-            entry.1 += 1;
-        }
-        entry.2 += r.ms;
-    }
-
     if json_mode {
+        rows.sort_by(|a, b| a.file.cmp(&b.file));
+        let mut suite_stats: BTreeMap<String, (usize, usize, f64)> = BTreeMap::new();
+        for r in &rows {
+            let entry = suite_stats.entry(r.group.clone()).or_insert((0, 0, 0.0));
+            if r.ok {
+                entry.0 += 1;
+            } else {
+                entry.1 += 1;
+            }
+            entry.2 += r.ms;
+        }
         let suites_json: Vec<String> = suite_stats
             .iter()
             .map(|(sname, (sp, sf, sms))| {
@@ -1653,80 +2466,65 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
             results_json.join(",")
         );
     } else {
-        if suite_stats.len() > 1 {
-            println!("  {}{}{}", dim, "─".repeat(rule_w), reset);
+        if verbose {
+            println!();
+            println!("  {}{}{}", c.dim, "─".repeat(box_w), c.reset);
+            let badge = if failed == 0 {
+                c.pass_pill
+            } else {
+                c.fail_pill
+            };
             println!(
-                "\n  {}{:<12}  {:>6}  {:>6}  {:>6}  {:>10}{}",
-                dim, "SUITE", "PASS", "FAIL", "TOTAL", "TIME", reset
+                "  {}  {}{}/{} passed{}  {}· {} · peak {}{}",
+                badge,
+                c.bold,
+                passed,
+                rows.len(),
+                c.reset,
+                c.dim,
+                format_duration_ms(total_ms),
+                format_mem_mb(peak_hwm_mb),
+                c.reset
             );
-            println!("  {}{}{}", dim, "─".repeat(48), reset);
-            for (sname, (sp, sf, sms)) in &suite_stats {
-                let fail_col = if *sf > 0 { red } else { dim };
-                println!(
-                    "  {}{:<12}{}  {}{:>6}{}  {}{:>6}{}  {:>6}  {}{:>10}{}",
-                    cyan,
-                    sname,
-                    reset,
-                    green,
-                    sp,
-                    reset,
-                    fail_col,
-                    sf,
-                    reset,
-                    sp + sf,
-                    dim,
-                    format_duration_ms(*sms),
-                    reset
-                );
-            }
         }
 
         if failed > 0 {
-            println!("\n  {}{}Failures ({}):{}", bold, red, failed, reset);
-            for r in rows.iter().filter(|r| !r.ok) {
+            let mut failed_rows: Vec<&TestRow> = rows.iter().filter(|r| !r.ok).collect();
+            failed_rows.sort_by(|a, b| a.file.cmp(&b.file));
+            println!();
+            println!("  {}Failures ({}){}", c.bold_red, failed_rows.len(), c.reset);
+            println!("  {}{}{}", c.dim, "─".repeat(box_w), c.reset);
+            for r in &failed_rows {
                 println!(
                     "    {}✗{} {}{}{}  {}({}){}",
-                    red,
-                    reset,
-                    bold,
+                    c.bold_red,
+                    c.reset,
+                    c.bold,
                     r.file,
-                    reset,
-                    dim,
+                    c.reset,
+                    c.dim,
                     format_duration_ms(r.ms),
-                    reset
+                    c.reset
                 );
                 if let Some(ref e) = r.error {
-                    println!("      {}{}{}", red, e, reset);
+                    println!("      {}{}{}", c.red, e, c.reset);
                 }
                 if !r.output.is_empty() {
                     let tail_start = r.output.len().saturating_sub(5);
                     for line in &r.output[tail_start..] {
-                        println!("      {}| {}{}", dim, line, reset);
+                        println!("      {}│ {}{}", c.dim, line, c.reset);
                     }
                 }
             }
+            let rerun_paths: Vec<&str> = failed_rows.iter().take(3).map(|r| r.file.as_str()).collect();
+            println!(
+                "\n  {}Re-run:{} ec test {}",
+                c.dim,
+                c.reset,
+                rerun_paths.join(" ")
+            );
         }
-
-        println!("  {}{}{}", dim, "─".repeat(rule_w), reset);
-        let (badge_col, badge_txt) = if failed == 0 {
-            (green, "PASS")
-        } else {
-            (red, "FAIL")
-        };
-        println!(
-            "  {}{}{}{}  {}/{} passed  {} failed  {}  {}peak {}{}",
-            bold,
-            badge_col,
-            badge_txt,
-            reset,
-            passed,
-            rows.len(),
-            failed,
-            format_duration_ms(total_ms),
-            dim,
-            format_mem_mb(peak_hwm_mb),
-            reset
-        );
+        println!();
     }
 
     if failed > 0 {
