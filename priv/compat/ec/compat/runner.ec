@@ -26,18 +26,24 @@
 (defn run-upstream-batch!
   "Run a vector of upstream file specs and return aggregate stats."
   [specs]
-  (reduce
-    (fn [acc spec]
-      (let [r (run-upstream-file! spec)]
-        (-> acc
-            (update :files inc)
-            (update :passed + (count (:passed r)))
-            (update :xfail + (count (:xfail r)))
-            (update :xpass + (count (:xpass r)))
-            (update :skipped + (count (:skipped r)))
-            (update :assertions + (:assertions r)))))
-    {:files 0 :passed 0 :xfail 0 :xpass 0 :skipped 0 :assertions 0}
-    specs))
+  (let [summary
+        (reduce
+          (fn [acc spec]
+            (let [r (run-upstream-file! spec)]
+              (-> acc
+                  (update :files inc)
+                  (update :passed + (count (:passed r)))
+                  (update :xfail + (count (:xfail r)))
+                  (update :xpass + (count (:xpass r)))
+                  (update :skipped + (count (:skipped r)))
+                  (update :assertions + (:assertions r)))))
+          {:files 0 :passed 0 :xfail 0 :xpass 0 :skipped 0 :assertions 0}
+          specs)]
+    (println (str "__EC_TEST_DETAIL__\t"
+                  (:files summary) " files, "
+                  (:passed summary) " pass, "
+                  (:assertions summary) " asserts"))
+    summary))
 
 (defn run-jolt-corpus!
   "Run selected suites from Jolt's JVM-certified `:common` EDN corpus.
@@ -76,4 +82,8 @@
 
               :else
               (swap! acc update :xfail inc))))))
-    @acc))
+    (let [summary @acc]
+      (println (str "__EC_TEST_DETAIL__\t"
+                    (:suites summary) " suites, "
+                    (:passed summary) " rows"))
+      summary)))

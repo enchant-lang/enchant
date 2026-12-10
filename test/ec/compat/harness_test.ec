@@ -61,6 +61,9 @@
   (is (p/thrown? (assoc 42 :k :v))))
 
 (let [r (run-ns-report "ec.compat.harness-test")]
+  (println (str "__EC_TEST_DETAIL__\t"
+                (count (:passed r)) " deftests, "
+                (:assertions r) " asserts"))
   (assert (= 0 (count (:failed r))))
   (assert (= 5 (count (:passed r)))))
 
