@@ -1098,20 +1098,17 @@ fn try_run_embedded_standalone(raw_args: &[String]) {
     if f.seek(SeekFrom::Start(img_start)).is_err() {
         return;
     }
-    let mut img_bytes = vec![0u8; img_len as usize];
-    if f.read_exact(&mut img_bytes).is_err() {
+    let mut payload = vec![0u8; (img_len + entry_len) as usize];
+    if f.read_exact(&mut payload).is_err() {
         return;
     }
-    let mut entry_bytes = vec![0u8; entry_len as usize];
-    if f.read_exact(&mut entry_bytes).is_err() {
-        return;
-    }
-    let entry_sym = match std::str::from_utf8(&entry_bytes) {
+    let (img_bytes, entry_bytes) = payload.split_at(img_len as usize);
+    let entry_sym = match std::str::from_utf8(entry_bytes) {
         Ok(s) => s,
         Err(_) => return,
     };
     host_ec::set_script_argv(raw_args.get(1..).unwrap_or(&[]).to_vec());
-    let mut rt = match ecimg::load_ecimg(&img_bytes) {
+    let mut rt = match ecimg::load_ecimg(img_bytes) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("standalone image load error: {}", e);

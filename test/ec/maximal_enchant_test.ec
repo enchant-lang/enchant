@@ -8,6 +8,7 @@
   (:require [ec.verify :as verify]
             [ec.simd :as simd]
             [ec.incremental-verify :as incv]
+            [ec.watch :as watch]
             [ec.surface.targets :as tui]))
 
 (defn assert-eq [label expected actual]
@@ -112,4 +113,20 @@
       _  (assert-eq "s3 has 0 active findings" 0 (count (incv/active-findings s3)))]
   (assert-true "DBSP incremental verifier exact" true))
 
-(println "maximal_enchant_test (all 5 frontiers): ALL PASS")
+
+;; 8. Symbolic Enchant AST -> 8-wide AVX2 JIT auto-vectorization
+(let [buf (ec.simd/alloc-ramp 100 0.0 1.0 0)
+      res (simd/auto-pipeline-sum buf '(-> x (* 2.0) (+ 1.0) (clamp 0.0 50.0)))
+      diff (abs (- (:sum res) 4375.0))]
+  (ec.simd/free buf)
+  (assert-true "symbolic AST auto-vectorizes to exact AVX2 sum" (< diff 1.0e-3)))
+
+;; 9. DBSP ec.watch incremental filesystem scan + steady-state 0-reverify hit
+(let [w0 (watch/new-watcher)
+      w1 (watch/scan-and-verify w0 "examples/coreutils")
+      _  (assert-true "watch scanned coreutils" (>= (:scanned w1) 2))
+      _  (assert-eq "first pass reverified all" (:scanned w1) (:reverified w1))
+      w2 (watch/scan-and-verify w1 "examples/coreutils")]
+  (assert-eq "steady-state second pass reverified 0 (DBSP O(0) hit)" 0 (:reverified w2)))
+
+(println "maximal_enchant_test (hard cutover + all 5 frontiers): ALL PASS")
