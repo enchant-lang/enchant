@@ -1,0 +1,248 @@
+;; test/ec/ui/portable_org_editor_test.ec
+;;
+;; End-to-end verification of Enchant's portable Hiccup + Loom Parts/Motifs
+;; GUI / TUI / Web UI engine & minimal Org-Mode Editor with live REPL feedback:
+;;   1. Org-mode parser + bidirectional preview -> source mutations
+;;   2. Shared Flexbox layout & hit-testing in TUI (:cell) and GPU (:px) modes
+;;   3. Interactive TUI cell-grid rendering, input parser, Command Palette & Undo/Redo
+;;   4. Pure-Enchant SPIR-V 1.3 Vulkan GPU shader compilation & framebuffer rendering
+;;   5. Web SSR + Loom CSS + data-ev-* event wiring
+;;   6. 100% REPL-driven immediate updates (eval -> instant UI change across all 3!)
+(ns portable-org-editor-test
+  (:require [clojure.string       :as str]
+            [ec.ui.gpu-gui        :as gpu-gui]
+            [ec.ui.gpu-shader     :as gpu-sh]
+            [ec.ui.gui            :as gui]
+            [ec.ui.layout         :as layout]
+            [ec.ui.live           :as live]
+            [ec.ui.portable       :as portable]
+            [ec.ui.theme          :as theme]
+            [ec.ui.tui            :as tui]
+            [ec.ui.wayland-client :as wl]))
+
+(def ^:private pass-count (atom 0))
+(def ^:private fail-count (atom 0))
+
+(defn- assert! [label cond]
+  (if cond
+    (do (swap! pass-count inc)
+        (println (str "  PASS: " label)))
+    (do (swap! fail-count inc)
+        (println (str "  FAIL: " label)))))
+
+;; Load org-studio as a library (without blocking in CLI main)
+(ec.sys/set-env! "ORG_STUDIO_LIBRARY" "1")
+(ec.sys/load-file "examples/org_studio.ec")
+
+(println "=== 1. Org-Mode Parser & Bidirectional Preview Mutations ===")
+(let [parsed (org-studio/parse-org org-studio/sample-welcome)
+      stats  (:stats parsed)]
+  (assert! "parses #+title metadata" (= "Enchant Org Studio" (get-in parsed [:meta :title])))
+  (assert! "finds headings (3)" (= 3 (:headings stats)))
+  (assert! "counts TODO and DONE headings" (and (= 1 (:todos stats)) (= 1 (:dones stats))))
+  (assert! "counts checkboxes (2 done / 3 total)" (and (= 2 (:checks-done stats)) (= 3 (:checks-total stats))))
+  (assert! "parses #+begin_src enchant block"
+           (some (fn [b] (and (= (:type b) :src) (= (:lang b) "enchant"))) (:blocks parsed)))
+  (let [todo-h (first (filter (fn [h] (= (:todo h) "TODO")) (:headings parsed)))
+        toggled (org-studio/toggle-todo-line org-studio/sample-welcome (:line todo-h))
+        p2      (org-studio/parse-org toggled)]
+    (assert! "clicking TODO in preview flips it to DONE in Org source"
+             (and (= 0 (get-in p2 [:stats :todos]))
+                  (= 2 (get-in p2 [:stats :dones])))))
+  (let [open-c (first (filter (fn [b] (and (= (:type b) :check) (not (:checked? b)))) (:blocks parsed)))
+        toggled (org-studio/toggle-check-line org-studio/sample-welcome (:line open-c))
+        p3      (org-studio/parse-org toggled)]
+    (assert! "clicking [ ] checkbox in preview flips it to [X] in Org source"
+             (= 3 (get-in p3 [:stats :checks-done])))))
+
+(println "=== 2. Shared Flexbox Layout & Hit-Testing (TUI Cells + GPU Pixels) ===")
+(let [sess  (live/create-session (org-studio/app-spec))
+      tree  (live/render-hiccup sess)
+      tnodes (layout/layout-tree tree 100 32 layout/tui-metrics {})
+      gnodes (layout/layout-tree tree 1024 680 layout/gui-metrics {})
+      find-k (fn [ns k] (some (fn [n] (when (= (:key n) k) n)) ns))
+      t-ed   (find-k tnodes :editor-panel)
+      t-pr   (find-k tnodes :preview-panel)
+      g-ed   (find-k gnodes :editor-panel)
+      g-pr   (find-k gnodes :preview-panel)
+      g-cmd  (find-k gnodes :btn-cmd)]
+  (assert! "TUI split panes laid out side-by-side"
+           (and t-ed t-pr (< (nth (:rect t-ed) 0) (nth (:rect t-pr) 0))))
+  (assert! "GPU split panes laid out side-by-side"
+           (and g-ed g-pr (< (nth (:rect g-ed) 0) (nth (:rect g-pr) 0))))
+  (assert! "GPU hit-test locates Cmds button inside its rect"
+           (let [[x y w h] (:rect g-cmd)
+                 hit (layout/hit-test gnodes (+ x (quot w 2)) (+ y (quot h 2)))]
+             (= (:key hit) :btn-cmd)))
+  (let [e1 (layout/edit-text "hello" 5 {:key :char :ch "!" :ctrl? false} true)
+        e2 (layout/edit-text (:text e1) (:cursor e1) {:key :backspace} true)
+        e3 (layout/edit-text "ab\ncd" 4 {:key :up} true)]
+    (assert! "shared text editor inserts, backspaces, and moves cursor vertically"
+             (and (= "hello!" (:text e1))
+                  (= "hello" (:text e2))
+                  (= 1 (:cursor e3))))))
+
+(println "=== 3. Interactive TUI Renderer, Input Parser, Palette & Undo/Redo ===")
+(let [sess (live/create-session (org-studio/app-spec))
+      r0   (tui/render-headless sess 110 34)]
+  (assert! "TUI renders Org Studio title, headings, and REPL bar"
+           (and (str/includes? (:text r0) "Enchant Org Studio")
+                (str/includes? (:text r0) "PREVIEW")
+                (str/includes? (:text r0) "REPL")))
+  (assert! "TUI frame diff emits truecolor ANSI escapes"
+           (str/includes? (:ansi r0) "\u001b["))
+  ;; Input parser: SGR mouse click + Ctrl-K + arrows
+  (let [evs (tui/parse-input-bytes "\u001b[<0;12;5M\u001b[A\u000b")]
+    (assert! "parses SGR mouse click, Up arrow, and Ctrl-K"
+             (and (= 3 (count evs))
+                  (= :mouse (:type (nth evs 0)))
+                  (= 11 (:x (nth evs 0)))
+                  (= :up (:key (nth evs 1)))
+                  (= "k" (:ch (nth evs 2)))
+                  (:ctrl? (nth evs 2)))))
+  ;; Open Loom Command Palette with Ctrl-K
+  (tui/handle-input-event! sess (:nodes r0) {:type :key :key :char :ch "k" :ctrl? true})
+  (let [r1 (tui/render-headless sess 110 34)]
+    (assert! "Ctrl-K opens Loom Command Palette motif in TUI"
+             (str/includes? (:text r1) "Command Palette")))
+  ;; Close palette, mutate state, and verify Ctrl-Z undo / Ctrl-Y redo
+  (live/dispatch! sess [:palette/close])
+  (let [before-src (:src @(:state sess))]
+    (live/dispatch! sess [:editor/append "\n* Extra Section\n"])
+    (assert! "event appends Org section"
+             (str/includes? (:src @(:state sess)) "Extra Section"))
+    (live/dispatch! sess [:history/undo])
+    (assert! "Undo restores previous Org source"
+             (= before-src (:src @(:state sess))))
+    (live/dispatch! sess [:history/redo])
+    (assert! "Redo reapplies appended Org section"
+             (str/includes? (:src @(:state sess)) "Extra Section"))))
+
+(println "=== 4. Pure-Enchant SPIR-V 1.3 Vulkan GPU + Modern FreeType GPUI + Retro Styles ===")
+(let [sh   (gpu-sh/emit-ui-quad-shader 64)
+      comp (ec.gpu/compile-spirv (:bytes sh))
+      ft   (ec.gfx/font-info)
+      sess (live/create-session (org-studio/app-spec))
+      _    (swap! (:ui sess) assoc :target :gui)
+      ;; Modern GPUI style (FreeType TrueType + SDF icons + PNG screenshot)
+      _    (gui/style! :modern)
+      out-m (gui/screenshot "/tmp/enchant_org_modern.png" {:width 1080 :height 720})
+      ;; Retro 8x8 Pixel style (Vulkan SPIR-V compute shader + 8x8 bitmap)
+      _    (gui/style! :retro)
+      out  (gpu-gui/render-headless sess {:width 1080 :height 720
+                                          :screenshot "/tmp/enchant_org_studio_gpu.ppm"})
+      p0   (ec.gfx/read-pixel (:fb out) 4 4)
+      p1   (ec.gfx/read-pixel (:fb out) 30 22)
+      p2   (ec.gfx/read-pixel (:fb out) 120 260)
+      ;; Verify REPL control commands (gui/click!, gui/theme!, gui/nodes)
+      _    (gui/style! :modern)
+      c-cmd (gui/click! :btn-cmd)
+      open? (:palette/open? (gui/state))
+      _    (gui/key! :esc)]
+  (assert! "FreeType 2 TrueType font engine loads system fonts cleanly"
+           (:freetype? ft))
+  (assert! "pure-Enchant SPIR-V UI shader passes structural validation"
+           (get-in sh [:validation :ok]))
+  (assert! "SPIR-V UI shader compiles on Vulkan (if GPU available)"
+           (or (not (:available comp)) (:shader-ok comp)))
+  (assert! "Modern GPUI style renders & exports valid native PNG via gui/screenshot"
+           (and (:ok out-m) (= :png (:format out-m)) (ec.fs/exists? "/tmp/enchant_org_modern.png")))
+  (assert! "Retro style renders Org Studio scene with positive quad count"
+           (> (count (:cpu-quads (:scene out))) 10))
+  (assert! "Retro style Vulkan SPIR-V compute dispatch executed when Vulkan available"
+           (or (not (:available comp)) (:gpu? (:gpu out))))
+  (assert! "GPU framebuffer contains distinct painted UI surfaces"
+           (and (some? p0) (some? p1) (some? p2) (or (not= p0 p1) (not= p0 p2))))
+  (assert! "gui/click! :btn-cmd opens floating Command Palette modal via REPL API"
+           (and (:ok c-cmd) (= :btn-cmd (:hit c-cmd)) open?))
+  (assert! "headless PPM screenshot exported cleanly"
+           (ec.fs/exists? "/tmp/enchant_org_studio_gpu.ppm")))
+
+(println "=== 5. Web Backend (SSR + Loom CSS + Portable Event Attrs) ===")
+(let [sess (live/create-session (org-studio/app-spec))
+      _    (swap! (:ui sess) assoc :target :web)
+      doc  (portable/render-web-document sess)]
+  (assert! "Web SSR renders complete HTML document with Loom CSS & title"
+           (and (str/includes? doc "<!doctype html>")
+                (str/includes? doc "Enchant Org Studio")
+                (str/includes? doc "--ec-base:")))
+  (assert! "Web SSR wires portable data-ev-click and data-ev-input handlers"
+           (and (str/includes? doc "data-ev-click=")
+                (str/includes? doc "data-ev-input=")
+                (str/includes? doc "/__ec/portable-ws")))
+  (let [srv (portable/start-web! sess {:port 0 :non-blocking true})]
+    (assert! "Web live HTTP server binds & stops cleanly"
+             (and (pos? (:port srv)) (str/starts-with? (:url srv) "http://127.0.0.1:")))
+    (portable/stop-web! srv)))
+
+(println "=== 5b. Wayland 1.x Client <-> Server Wire Handshake & SHM Commit ===")
+(let [sock "/tmp/ec-wl-portable-test.sock"
+      lfd  (ec.wl/listen sock)
+      c    (wl/connect! {:path sock :title "Org Studio" :width 640 :height 480})
+      _    (ec.pty/poll [] [lfd] 100)
+      sfd  (ec.wl/accept lfd)
+      m1   (ec.wl/recv sfd)
+      _    (ec.wl/send sfd 2 0 (vec (concat [1] (ec.wl/pack-str "wl_compositor") [4])) [])
+      _    (ec.wl/send sfd 2 0 (vec (concat [2] (ec.wl/pack-str "wl_shm") [1])) [])
+      _    (ec.wl/send sfd 2 0 (vec (concat [3] (ec.wl/pack-str "xdg_wm_base") [2])) [])
+      _    (ec.wl/send sfd 2 0 (vec (concat [4] (ec.wl/pack-str "wl_seat") [5])) [])
+      _    (ec.pty/poll [] [(:fd @c)] 100)
+      _    (wl/poll-events! c)
+      _    (ec.pty/poll [] [sfd] 100)
+      m2   (ec.wl/recv sfd)
+      _    (ec.wl/send sfd (:xdg-toplevel @c) 0 [900 600 0] [])
+      _    (ec.wl/send sfd (:xdg-surface @c) 0 [7] [])
+      _    (ec.pty/poll [] [(:fd @c)] 100)
+      evs  (wl/poll-events! c)
+      fb   (ec.gfx/create 900 600)
+      _    (wl/present-fb! c fb 900 600)
+      _    (ec.pty/poll [] [sfd] 100)
+      m3a  (ec.wl/recv sfd)
+      m3b  (ec.wl/recv sfd)]
+  (assert! "Wayland client sends get_registry and binds globals + creates xdg_toplevel"
+           (and (>= (count (:msgs m1)) 1)
+                (>= (count (:msgs m2)) 8)
+                (some? (:xdg-toplevel @c))))
+  (assert! "Wayland client handles xdg configure & emits resize event"
+           (and (:configured? @c)
+                (= [900 600] [(:width @c) (:height @c)])
+                (= :resize (:type (first evs)))))
+  (assert! "Wayland client passes SHM memfd via SCM_RIGHTS and commits buffer"
+           (and (= 1 (count (:fds m3a)))
+                (>= (+ (count (:msgs m3a)) (count (:msgs m3b))) 5)))
+  (wl/disconnect! c)
+  (ec.wl/close-client sfd)
+  (ec.wl/close-client lfd))
+
+(println "=== 6. 100% REPL-Driven Immediate Feedback (Zero Reload, Instant Update!) ===")
+(let [sess    (live/create-session (org-studio/app-spec))
+      notifs  (atom 0)
+      _       (live/subscribe! sess :test-watcher (fn [_rev] (swap! notifs inc)))
+      rev0    @(:rev sess)
+      ;; 6a. Eval state/theme mutation directly via REPL eval-code!
+      r-theme (live/eval-code! sess "(swap! STATE assoc :theme :reactor)")
+      ;; 6b. Redefine a live view function directly in the REPL — ZERO restart!
+      r-redef (live/eval-code! sess "(defn brand-title [] \"REPL LIVE MAGIC\")")
+      tui-now (tui/render-headless sess 110 34)
+      web-now (portable/render-web-frame sess)
+      gui-now (gpu-gui/render-headless sess {:width 1024 :height 680})
+      ;; 6c. Eval an executable #+begin_src enchant block directly from the Org doc!
+      _       (live/dispatch! sess [:org/eval-block 99 "(+ 40 2)"])
+      ;; Restore original title for cleanliness
+      _       (live/eval-code! sess "(defn brand-title [] \"Org Studio\")")]
+  (assert! "REPL eval succeeds and mutates live theme to :reactor"
+           (and (:ok r-theme) (= :reactor @(:theme sess))))
+  (assert! "REPL eval fires live watcher notifications immediately"
+           (and (> @(:rev sess) rev0) (>= @notifs 2)))
+  (assert! "Redefining view helper in REPL immediately updates TUI"
+           (and (:ok r-redef) (str/includes? (:text tui-now) "REPL LIVE MAGIC")))
+  (assert! "Redefining view helper in REPL immediately updates Web HTML"
+           (str/includes? (:html web-now) "REPL LIVE MAGIC"))
+  (assert! "Redefining view helper in REPL immediately updates GPU scene"
+           (some (fn [t] (str/includes? (:text t) "REPL LIVE MAGIC")) (:texts (:scene gui-now))))
+  (assert! "In-document #+begin_src enchant eval stores live result"
+           (= "42" (get-in @(:state sess) [:block-results 99 :text]))))
+
+(println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
+(when (pos? @fail-count)
+  (throw (str "portable-org-editor-test failed with " @fail-count " failures")))

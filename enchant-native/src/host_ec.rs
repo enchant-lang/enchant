@@ -6280,16 +6280,21 @@ pub fn dispatch_ec_native(
             Value::vec(fs.into_iter().map(|f| Value::float(f as f64)).collect())
         }
         "ec.gpu/alloc-u32-ssbo" => {
-            let v = args.first().ok_or("ec.gpu/alloc-u32-ssbo expects int vector")?;
-            let items = match v.as_heap().map(|h| &h.payload) {
-                Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/alloc-u32-ssbo expects a vector".into()),
-            };
-            let mut vals = Vec::with_capacity(items.len());
-            for x in items {
-                vals.push(x.as_int().unwrap_or(0).max(0) as u32);
+            let v = args.first().ok_or("ec.gpu/alloc-u32-ssbo expects int count or int vector")?;
+            if let Some(n) = v.as_int() {
+                let vals = vec![0u32; n.max(0) as usize];
+                Value::int(crate::runtime::vulkan_compute::alloc_u32_ssbo(&vals)? as i64)
+            } else {
+                let items = match v.as_heap().map(|h| &h.payload) {
+                    Some(HeapPayload::Vec(xs)) => xs,
+                    _ => return Err("ec.gpu/alloc-u32-ssbo expects an int count or vector".into()),
+                };
+                let mut vals = Vec::with_capacity(items.len());
+                for x in items {
+                    vals.push(x.as_int().unwrap_or(0).max(0) as u32);
+                }
+                Value::int(crate::runtime::vulkan_compute::alloc_u32_ssbo(&vals)? as i64)
             }
-            Value::int(crate::runtime::vulkan_compute::alloc_u32_ssbo(&vals)? as i64)
         }
         "ec.gpu/patch-u32-ssbo!" => {
             let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-u32-ssbo! expects handle")? as u64;

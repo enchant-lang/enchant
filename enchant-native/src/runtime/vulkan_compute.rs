@@ -785,6 +785,33 @@ mod linux_vk {
             Ok(t0.elapsed().as_secs_f64() * 1e6)
         }
 
+        fn read_u32_ssbo_into_slice(&self, id: u64, offset_elems: usize, dst: &mut [u32]) -> Result<f64, String> {
+            let ent = self.buffers.get(&id).ok_or_else(|| format!("unknown SSBO handle {}", id))?;
+            let count = dst.len();
+            if offset_elems + count > ent.elem_count {
+                return Err("read_u32_ssbo_into_slice out of bounds".into());
+            }
+            if count == 0 {
+                return Ok(0.0);
+            }
+            let t0 = Instant::now();
+            let byte_off = (offset_elems * 4) as u64;
+            let byte_sz = (count * 4) as u64;
+            self.submit_copy(
+                ent.dev_buf,
+                ent.stg_buf,
+                VkBufferCopy { src_offset: byte_off, dst_offset: byte_off, size: byte_sz },
+            )?;
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    (ent.stg_ptr as *const u32).add(offset_elems),
+                    dst.as_mut_ptr(),
+                    count,
+                );
+            }
+            Ok(t0.elapsed().as_secs_f64() * 1e6)
+        }
+
         fn read_ssbo(&self, id: u64, offset_elems: usize, count: usize) -> Result<Vec<f32>, String> {
             let ent = self.buffers.get(&id).ok_or_else(|| format!("unknown SSBO handle {}", id))?;
             if offset_elems + count > ent.elem_count {
@@ -1648,6 +1675,9 @@ mod linux_vk {
     pub fn read_ssbo_into_slice(id: u64, offset_elems: usize, dst: &mut [f32]) -> Result<f64, String> {
         with_engine(|eng| eng.read_ssbo_into_slice(id, offset_elems, dst))
     }
+    pub fn read_u32_ssbo_into_slice(id: u64, offset_elems: usize, dst: &mut [u32]) -> Result<f64, String> {
+        with_engine(|eng| eng.read_u32_ssbo_into_slice(id, offset_elems, dst))
+    }
     pub fn free_ssbo(id: u64) -> Result<(), String> {
         with_engine(|eng| eng.free_ssbo(id))
     }
@@ -1832,4 +1862,14 @@ pub fn read_ssbo_to_buf(ssbo_id: u64, offset_elems: usize, buf_id: u64, count: u
     }
     #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
     { let _ = (ssbo_id, offset_elems, buf_id, count); Err("Vulkan compute unavailable".into()) }
+}
+
+/// Zero-boxing Vulkan u32 SSBO readback directly into a caller-provided pixel slice (e.g. `Framebuffer.pixels`).
+pub fn read_u32_ssbo_into_slice(ssbo_id: u64, offset_elems: usize, dst: &mut [u32]) -> Result<f64, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    {
+        linux_vk::read_u32_ssbo_into_slice(ssbo_id, offset_elems, dst)
+    }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = (ssbo_id, offset_elems, dst); Err("Vulkan compute unavailable".into()) }
 }

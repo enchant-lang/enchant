@@ -69,13 +69,17 @@ const MSG_DONTWAIT: i32 = 0x40;
 const MSG_NOSIGNAL: i32 = 0x4000;
 const MSG_CMSG_CLOEXEC: i32 = 0x40000000;
 const PROT_READ: i32 = 1;
+const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
 const MFD_CLOEXEC: u32 = 1;
 const EAGAIN: i32 = 11;
+const EINPROGRESS: i32 = 115;
 
 extern "C" {
     fn socket(domain: i32, ty: i32, proto: i32) -> i32;
     fn bind(fd: i32, addr: *const core::ffi::c_void, len: u32) -> i32;
+    #[link_name = "connect"]
+    fn wl_connect(fd: i32, addr: *const core::ffi::c_void, len: u32) -> i32;
     fn listen(fd: i32, backlog: i32) -> i32;
     fn accept4(fd: i32, addr: *mut core::ffi::c_void, len: *mut u32, flags: i32) -> i32;
     fn setsockopt(fd: i32, level: i32, opt: i32, val: *const core::ffi::c_void, len: u32) -> i32;
@@ -86,6 +90,7 @@ extern "C" {
     fn close(fd: i32) -> i32;
     fn unlink(path: *const i8) -> i32;
     fn chmod(path: *const i8, mode: u32) -> i32;
+    fn ftruncate(fd: i32, length: i64) -> i32;
     fn mmap(addr: *mut core::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut core::ffi::c_void;
     fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
     fn memfd_create(name: *const i8, flags: u32) -> i32;
@@ -855,35 +860,184 @@ fn shader_radial_gauge(fb: &mut Framebuffer, rx: usize, ry: usize, rw: usize, rh
 
 // ── Text Drawing ─────────────────────────────────────────────────────────────
 
-fn draw_text(fb: &mut Framebuffer, x: i32, y: i32, text: &str, argb: u32, scale: i32) {
-    let sc = scale.max(1);
-    let mut cx = x;
-    for ch in text.chars() {
-        let glyph = font_glyph(ch);
-        for (gy, &bits) in glyph.iter().enumerate() {
-            if bits == 0 {
-                continue;
+fn crc32_png(tag: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xffff_ffff;
+    for &b in tag.iter().chain(data.iter()) {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xedb8_8320;
+            } else {
+                crc >>= 1;
             }
-            for gx in 0..8 {
-                if (bits & (0x80 >> gx)) != 0 {
-                    for sy in 0..sc {
-                        let py = y + (gy as i32) * sc + sy;
-                        if py < 0 || (py as usize) >= fb.h {
-                            continue;
-                        }
-                        let row = (py as usize) * fb.w;
-                        for sx in 0..sc {
-                            let px = cx + (gx as i32) * sc + sx;
-                            if px >= 0 && (px as usize) < fb.w {
-                                fb.pixels[row + (px as usize)] =
-                                    blend_over(fb.pixels[row + (px as usize)], argb);
+        }
+    }
+    !crc
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(tag);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&crc32_png(tag, data).to_be_bytes());
+}
+
+fn encode_fb_png(w: u32, h: u32, pixels: &[u32]) -> Vec<u8> {
+    let wu = w as usize;
+    let hu = h as usize;
+    let mut raw = Vec::with_capacity(hu * (1 + wu * 3));
+    for y in 0..hu {
+        raw.push(0); // filter type 0 (None)
+        let row = y * wu;
+        for x in 0..wu {
+            let p = pixels[row + x];
+            raw.push(((p >> 16) & 0xff) as u8);
+            raw.push(((p >> 8) & 0xff) as u8);
+            raw.push((p & 0xff) as u8);
+        }
+    }
+    let z = crate::zlib_ec::zlib_compress(&raw);
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&w.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&h.to_be_bytes());
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // color type: RGB
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+    let mut out = Vec::with_capacity(64 + z.len());
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    push_png_chunk(&mut out, b"IHDR", &ihdr);
+    push_png_chunk(&mut out, b"IDAT", &z);
+    push_png_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+fn draw_text(fb: &mut Framebuffer, x: i32, y: i32, text: &str, argb: u32, scale: i32) {
+    draw_text_clipped(fb, x, y, text, argb, scale, 0, 0, fb.w as i32, fb.h as i32);
+}
+
+fn draw_text_clipped(
+    fb: &mut Framebuffer,
+    x: i32,
+    y: i32,
+    text: &str,
+    argb: u32,
+    scale: i32,
+    cx0: i32,
+    cy0: i32,
+    cw: i32,
+    ch: i32,
+) {
+    let sc = scale.max(1);
+    let min_x = cx0.max(0);
+    let min_y = cy0.max(0);
+    let max_x = (cx0 + cw).min(fb.w as i32);
+    let max_y = (cy0 + ch).min(fb.h as i32);
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+    let mut cx = x;
+    for ch_val in text.chars() {
+        let glyph_w = 8 * sc;
+        if cx >= max_x {
+            break;
+        }
+        if cx + glyph_w > min_x {
+            let glyph = font_glyph(ch_val);
+            for (gy, &bits) in glyph.iter().enumerate() {
+                if bits == 0 {
+                    continue;
+                }
+                for gx in 0..8 {
+                    if (bits & (0x80 >> gx)) != 0 {
+                        for sy in 0..sc {
+                            let py = y + (gy as i32) * sc + sy;
+                            if py < min_y || py >= max_y {
+                                continue;
+                            }
+                            let row = (py as usize) * fb.w;
+                            for sx in 0..sc {
+                                let px = cx + (gx as i32) * sc + sx;
+                                if px >= min_x && px < max_x {
+                                    fb.pixels[row + (px as usize)] =
+                                        blend_over(fb.pixels[row + (px as usize)], argb);
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        cx += 8 * sc;
+        cx += glyph_w;
+    }
+}
+
+fn draw_rounded_rect_clipped(
+    fb: &mut Framebuffer,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    radius: f32,
+    fill_argb: u32,
+    border_argb: u32,
+    border_w: f32,
+    cx0: i32,
+    cy0: i32,
+    cw: i32,
+    ch: i32,
+) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let min_x = x.max(cx0).max(0);
+    let min_y = y.max(cy0).max(0);
+    let max_x = (x + w).min(cx0 + cw).min(fb.w as i32);
+    let max_y = (y + h).min(cy0 + ch).min(fb.h as i32);
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+    let hw = (w as f32) * 0.5;
+    let hh = (h as f32) * 0.5;
+    let cx_mid = (x as f32) + hw;
+    let cy_mid = (y as f32) + hh;
+    let r = radius.max(0.0).min(hw.min(hh));
+    let bw = border_w.max(0.0);
+    let has_fill = (fill_argb >> 24) > 0;
+    let has_border = bw > 0.0 && (border_argb >> 24) > 0;
+    if !has_fill && !has_border {
+        return;
+    }
+    for py in min_y..max_y {
+        let row = (py as usize) * fb.w;
+        let dy = ((py as f32) + 0.5 - cy_mid).abs() - (hh - r);
+        let qy = dy.max(0.0);
+        for px in min_x..max_x {
+            let dx = ((px as f32) + 0.5 - cx_mid).abs() - (hw - r);
+            let qx = dx.max(0.0);
+            let dist = (qx * qx + qy * qy).sqrt() + dx.max(dy).min(0.0) - r;
+            if dist > 0.75 {
+                continue;
+            }
+            let outer_cov = (0.5 - dist).clamp(0.0, 1.0);
+            let mut dst = fb.pixels[row + (px as usize)];
+            if has_fill {
+                let fa = (((fill_argb >> 24) as f32) * outer_cov) as u32;
+                if fa > 0 {
+                    dst = blend_over(dst, (fa << 24) | (fill_argb & 0x00ff_ffff));
+                }
+            }
+            if has_border && dist > -(bw + 0.75) {
+                let inner_cov = (dist + bw + 0.5).clamp(0.0, 1.0);
+                let cov = outer_cov * inner_cov;
+                let ba = (((border_argb >> 24) as f32) * cov) as u32;
+                if ba > 0 {
+                    dst = blend_over(dst, (ba << 24) | (border_argb & 0x00ff_ffff));
+                }
+            }
+            fb.pixels[row + (px as usize)] = dst;
+        }
     }
 }
 
@@ -1260,6 +1414,114 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 return Err(format!("ec.wl/listen listen failed: errno={e}"));
             }
             Ok(Some(Value::int(fd as i64)))
+        }
+
+        "ec.wl/connect" => {
+            if args.len() != 1 {
+                return Err("ec.wl/connect expects (path)".into());
+            }
+            let path = as_str(&args[0], "ec.wl/connect")?;
+            let fd = unsafe { socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
+            if fd < 0 {
+                return Err(format!("ec.wl/connect socket failed: errno={}", errno()));
+            }
+            let mut addr = SockAddrUn { sun_family: AF_UNIX as u16, sun_path: [0; 108] };
+            let bytes = path.as_bytes();
+            if bytes.len() >= 108 {
+                unsafe { close(fd) };
+                return Err("ec.wl/connect: path too long".into());
+            }
+            addr.sun_path[..bytes.len()].copy_from_slice(bytes);
+            let len = (2 + bytes.len() + 1) as u32;
+            if unsafe { wl_connect(fd, &addr as *const SockAddrUn as *const core::ffi::c_void, len) } < 0 {
+                let e = errno();
+                if e != EINPROGRESS && e != EAGAIN {
+                    unsafe { close(fd) };
+                    return Err(format!("ec.wl/connect({}) failed: errno={e}", path));
+                }
+            }
+            state()
+                .lock()
+                .unwrap()
+                .clients
+                .insert(fd, WlClientBuf { bytes: Vec::new(), fds: VecDeque::new() });
+            Ok(Some(Value::int(fd as i64)))
+        }
+
+        "ec.wl/create-shm" => {
+            if args.len() != 1 {
+                return Err("ec.wl/create-shm expects (size)".into());
+            }
+            let size = as_i64(&args[0], "ec.wl/create-shm")? as usize;
+            if size == 0 {
+                return Err("ec.wl/create-shm: size must be > 0".into());
+            }
+            let name = CString::new("ec-wl-shm").unwrap();
+            let fd = unsafe { memfd_create(name.as_ptr(), MFD_CLOEXEC) };
+            if fd < 0 {
+                return Err(format!("ec.wl/create-shm memfd_create failed: errno={}", errno()));
+            }
+            if unsafe { ftruncate(fd, size as i64) } != 0 {
+                let e = errno();
+                unsafe { close(fd) };
+                return Err(format!("ec.wl/create-shm ftruncate failed: errno={e}"));
+            }
+            let ptr = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    size,
+                    PROT_READ | PROT_WRITE,
+                    MAP_SHARED,
+                    fd,
+                    0,
+                )
+            };
+            if ptr as isize == -1 {
+                let e = errno();
+                unsafe { close(fd) };
+                return Err(format!("ec.wl/create-shm mmap failed: errno={e}"));
+            }
+            let mut st = state().lock().unwrap();
+            let pid = st.next_pool_id;
+            st.next_pool_id += 1;
+            st.pools.insert(pid, ShmPool { ptr: ptr as *mut u8, size, fd });
+            Ok(Some(mk_map(vec![
+                ("fd", Value::int(fd as i64)),
+                ("pool-id", Value::int(pid)),
+                ("size", Value::int(size as i64)),
+            ])))
+        }
+
+        "ec.wl/copy-fb-to-shm" => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err("ec.wl/copy-fb-to-shm expects (fb-id pool-id [byte-offset])".into());
+            }
+            let fid = as_i64(&args[0], "ec.wl/copy-fb-to-shm")?;
+            let pid = as_i64(&args[1], "ec.wl/copy-fb-to-shm")?;
+            let byte_off = if args.len() == 3 {
+                as_i64(&args[2], "ec.wl/copy-fb-to-shm")?.max(0) as usize
+            } else {
+                0
+            };
+            let st = state().lock().unwrap();
+            let fb = st.fbs.get(&fid).ok_or("ec.wl/copy-fb-to-shm: unknown fb")?;
+            let pool = st.pools.get(&pid).ok_or("ec.wl/copy-fb-to-shm: unknown pool")?;
+            let nbytes = fb.pixels.len() * 4;
+            if byte_off + nbytes > pool.size {
+                return Err(format!(
+                    "ec.wl/copy-fb-to-shm: pool too small ({} < {})",
+                    pool.size,
+                    byte_off + nbytes
+                ));
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    fb.pixels.as_ptr() as *const u8,
+                    pool.ptr.add(byte_off),
+                    nbytes,
+                );
+            }
+            Ok(Some(Value::bool(true)))
         }
 
         "ec.wl/accept" => {
@@ -1725,6 +1987,233 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 draw_text(fb, x, y, &text, argb, scale);
             }
             Ok(Some(Value::bool(true)))
+        }
+
+        "ec.gfx/draw-text-clipped" => {
+            if args.len() != 10 {
+                return Err("ec.gfx/draw-text-clipped expects (fb x y text argb scale cx cy cw ch)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/draw-text-clipped")?;
+            let x = as_i64(&args[1], "ec.gfx/draw-text-clipped")? as i32;
+            let y = as_i64(&args[2], "ec.gfx/draw-text-clipped")? as i32;
+            let text = as_str(&args[3], "ec.gfx/draw-text-clipped")?;
+            let argb = as_i64(&args[4], "ec.gfx/draw-text-clipped")? as u32;
+            let scale = as_i64(&args[5], "ec.gfx/draw-text-clipped")? as i32;
+            let cx = as_i64(&args[6], "ec.gfx/draw-text-clipped")? as i32;
+            let cy = as_i64(&args[7], "ec.gfx/draw-text-clipped")? as i32;
+            let cw = as_i64(&args[8], "ec.gfx/draw-text-clipped")? as i32;
+            let ch = as_i64(&args[9], "ec.gfx/draw-text-clipped")? as i32;
+            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
+                draw_text_clipped(fb, x, y, &text, argb, scale, cx, cy, cw, ch);
+            }
+            Ok(Some(Value::bool(true)))
+        }
+
+        "ec.gfx/font-info" => {
+            let (avail, list) = crate::ft_font::font_info();
+            let mut m = Value::empty_map();
+            for (k, p) in list {
+                m = m.map_assoc(Value::keyword(&k), Value::string(&p));
+            }
+            Ok(Some(mk_map(vec![
+                ("freetype?", Value::bool(avail)),
+                ("fonts", m),
+            ])))
+        }
+
+        "ec.gfx/measure-text" => {
+            if args.len() != 3 {
+                return Err("ec.gfx/measure-text expects (text font-kind px)".into());
+            }
+            let text = as_str(&args[0], "ec.gfx/measure-text")?;
+            let kind = crate::ft_font::FontKind::parse(&as_str(&args[1], "ec.gfx/measure-text")?);
+            let px = as_i64(&args[2], "ec.gfx/measure-text")?.clamp(8, 96) as u32;
+            let (w, h, asc, desc) = crate::ft_font::measure_text(&text, kind, px);
+            Ok(Some(mk_map(vec![
+                ("w", Value::int(w as i64)),
+                ("h", Value::int(h as i64)),
+                ("ascent", Value::int(asc as i64)),
+                ("descent", Value::int(desc as i64)),
+            ])))
+        }
+
+        "ec.gfx/draw-text-aa" => {
+            if args.len() != 11 {
+                return Err("ec.gfx/draw-text-aa expects (fb x y text argb font-kind px cx cy cw ch)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/draw-text-aa")?;
+            let x = as_i64(&args[1], "ec.gfx/draw-text-aa")? as i32;
+            let y = as_i64(&args[2], "ec.gfx/draw-text-aa")? as i32;
+            let text = as_str(&args[3], "ec.gfx/draw-text-aa")?;
+            let argb = as_i64(&args[4], "ec.gfx/draw-text-aa")? as u32;
+            let kind = crate::ft_font::FontKind::parse(&as_str(&args[5], "ec.gfx/draw-text-aa")?);
+            let px = as_i64(&args[6], "ec.gfx/draw-text-aa")?.clamp(8, 96) as u32;
+            let cx = as_i64(&args[7], "ec.gfx/draw-text-aa")? as i32;
+            let cy = as_i64(&args[8], "ec.gfx/draw-text-aa")? as i32;
+            let cw = as_i64(&args[9], "ec.gfx/draw-text-aa")? as i32;
+            let ch = as_i64(&args[10], "ec.gfx/draw-text-aa")? as i32;
+            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
+                let drew = crate::ft_font::draw_text_aa(
+                    &mut fb.pixels, fb.w, fb.h, x, y, &text, argb, kind, px, cx, cy, cw, ch,
+                );
+                if !drew {
+                    let sc = (px / 10).max(1) as i32;
+                    draw_text_clipped(fb, x, y, &text, argb, sc, cx, cy, cw, ch);
+                }
+            }
+            Ok(Some(Value::bool(true)))
+        }
+
+        "ec.gfx/draw-icon" => {
+            if args.len() != 10 {
+                return Err("ec.gfx/draw-icon expects (fb kind x y size argb cx cy cw ch)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/draw-icon")?;
+            let kind = as_str(&args[1], "ec.gfx/draw-icon")?;
+            let x = as_i64(&args[2], "ec.gfx/draw-icon")? as i32;
+            let y = as_i64(&args[3], "ec.gfx/draw-icon")? as i32;
+            let size = as_i64(&args[4], "ec.gfx/draw-icon")? as i32;
+            let argb = as_i64(&args[5], "ec.gfx/draw-icon")? as u32;
+            let cx = as_i64(&args[6], "ec.gfx/draw-icon")? as i32;
+            let cy = as_i64(&args[7], "ec.gfx/draw-icon")? as i32;
+            let cw = as_i64(&args[8], "ec.gfx/draw-icon")? as i32;
+            let ch = as_i64(&args[9], "ec.gfx/draw-icon")? as i32;
+            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
+                crate::ft_font::draw_icon_sdf(
+                    &mut fb.pixels, fb.w, fb.h, &kind, x, y, size, argb, cx, cy, cw, ch,
+                );
+            }
+            Ok(Some(Value::bool(true)))
+        }
+
+        "ec.gfx/drop-shadow" => {
+            if args.len() != 12 {
+                return Err("ec.gfx/drop-shadow expects (fb x y w h radius blur alpha cx cy cw ch)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/drop-shadow")?;
+            let x = as_i64(&args[1], "ec.gfx/drop-shadow")? as i32;
+            let y = as_i64(&args[2], "ec.gfx/drop-shadow")? as i32;
+            let w = as_i64(&args[3], "ec.gfx/drop-shadow")? as i32;
+            let h = as_i64(&args[4], "ec.gfx/drop-shadow")? as i32;
+            let radius = args[5].as_float().or_else(|| args[5].as_int().map(|n| n as f64)).unwrap_or(8.0) as f32;
+            let blur = args[6].as_float().or_else(|| args[6].as_int().map(|n| n as f64)).unwrap_or(14.0) as f32;
+            let alpha = as_i64(&args[7], "ec.gfx/drop-shadow")?.clamp(0, 255) as u8;
+            let cx = as_i64(&args[8], "ec.gfx/drop-shadow")? as i32;
+            let cy = as_i64(&args[9], "ec.gfx/drop-shadow")? as i32;
+            let cw = as_i64(&args[10], "ec.gfx/drop-shadow")? as i32;
+            let ch = as_i64(&args[11], "ec.gfx/drop-shadow")? as i32;
+            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
+                crate::ft_font::draw_drop_shadow(
+                    &mut fb.pixels, fb.w, fb.h, x, y, w, h, radius, blur, alpha, cx, cy, cw, ch,
+                );
+            }
+            Ok(Some(Value::bool(true)))
+        }
+
+        "ec.gfx/rounded-rect" => {
+            if args.len() != 13 {
+                return Err("ec.gfx/rounded-rect expects 13 args (fb x y w h radius fill border bw cx cy cw ch)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/rounded-rect")?;
+            let x = as_i64(&args[1], "ec.gfx/rounded-rect")? as i32;
+            let y = as_i64(&args[2], "ec.gfx/rounded-rect")? as i32;
+            let w = as_i64(&args[3], "ec.gfx/rounded-rect")? as i32;
+            let h = as_i64(&args[4], "ec.gfx/rounded-rect")? as i32;
+            let radius = args[5].as_float().or_else(|| args[5].as_int().map(|n| n as f64)).unwrap_or(0.0) as f32;
+            let fill = as_i64(&args[6], "ec.gfx/rounded-rect")? as u32;
+            let border = as_i64(&args[7], "ec.gfx/rounded-rect")? as u32;
+            let bw = args[8].as_float().or_else(|| args[8].as_int().map(|n| n as f64)).unwrap_or(0.0) as f32;
+            let cx = as_i64(&args[9], "ec.gfx/rounded-rect")? as i32;
+            let cy = as_i64(&args[10], "ec.gfx/rounded-rect")? as i32;
+            let cw = as_i64(&args[11], "ec.gfx/rounded-rect")? as i32;
+            let ch = as_i64(&args[12], "ec.gfx/rounded-rect")? as i32;
+            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
+                draw_rounded_rect_clipped(fb, x, y, w, h, radius, fill, border, bw, cx, cy, cw, ch);
+            }
+            Ok(Some(Value::bool(true)))
+        }
+
+        "ec.gfx/resize!" => {
+            if args.len() != 3 {
+                return Err("ec.gfx/resize! expects (fb w h)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/resize!")?;
+            let w = as_i64(&args[1], "ec.gfx/resize!")?.max(1) as usize;
+            let h = as_i64(&args[2], "ec.gfx/resize!")?.max(1) as usize;
+            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
+                fb.w = w;
+                fb.h = h;
+                fb.pixels.resize(w * h, 0xff14171d);
+                return Ok(Some(Value::bool(true)));
+            }
+            Ok(Some(Value::bool(false)))
+        }
+
+        "ec.gfx/read-pixel" => {
+            if args.len() != 3 {
+                return Err("ec.gfx/read-pixel expects (fb x y)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/read-pixel")?;
+            let x = as_i64(&args[1], "ec.gfx/read-pixel")? as usize;
+            let y = as_i64(&args[2], "ec.gfx/read-pixel")? as usize;
+            let st = state().lock().unwrap();
+            if let Some(fb) = st.fbs.get(&fid) {
+                if x < fb.w && y < fb.h {
+                    return Ok(Some(Value::int(fb.pixels[y * fb.w + x] as i64)));
+                }
+            }
+            Ok(Some(Value::nil()))
+        }
+
+        "ec.gfx/write-ppm" => {
+            if args.len() != 2 {
+                return Err("ec.gfx/write-ppm expects (fb path)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/write-ppm")?;
+            let path = as_str(&args[1], "ec.gfx/write-ppm")?;
+            let st = state().lock().unwrap();
+            let fb = st.fbs.get(&fid).ok_or("ec.gfx/write-ppm: unknown fb")?;
+            let mut out = Vec::with_capacity(32 + fb.w * fb.h * 3);
+            use std::io::Write;
+            let _ = write!(&mut out, "P6\n{} {}\n255\n", fb.w, fb.h);
+            for &p in &fb.pixels {
+                out.push(((p >> 16) & 0xff) as u8);
+                out.push(((p >> 8) & 0xff) as u8);
+                out.push((p & 0xff) as u8);
+            }
+            std::fs::write(&path, &out).map_err(|e| format!("ec.gfx/write-ppm: {}", e))?;
+            Ok(Some(Value::bool(true)))
+        }
+
+        "ec.gfx/write-png" => {
+            if args.len() != 2 {
+                return Err("ec.gfx/write-png expects (fb path)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/write-png")?;
+            let path = as_str(&args[1], "ec.gfx/write-png")?;
+            let st = state().lock().unwrap();
+            let fb = st.fbs.get(&fid).ok_or("ec.gfx/write-png: unknown fb")?;
+            let png = encode_fb_png(fb.w as u32, fb.h as u32, &fb.pixels);
+            std::fs::write(&path, &png).map_err(|e| format!("ec.gfx/write-png: {}", e))?;
+            Ok(Some(Value::bool(true)))
+        }
+
+        "ec.gfx/load-gpu-ssbo!" => {
+            if args.len() != 2 {
+                return Err("ec.gfx/load-gpu-ssbo! expects (fb ssbo-id)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/load-gpu-ssbo!")?;
+            let ssbo_id = as_i64(&args[1], "ec.gfx/load-gpu-ssbo!")? as u64;
+            let t0 = Instant::now();
+            let mut st = state().lock().unwrap();
+            let fb = st.fbs.get_mut(&fid).ok_or("ec.gfx/load-gpu-ssbo!: unknown fb")?;
+            let us = crate::runtime::vulkan_compute::read_u32_ssbo_into_slice(
+                ssbo_id,
+                0,
+                &mut fb.pixels,
+            )?;
+            fb.shader_us += t0.elapsed().as_micros() as u64;
+            Ok(Some(Value::float(us)))
         }
 
         "ec.gfx/save-backdrop" => {

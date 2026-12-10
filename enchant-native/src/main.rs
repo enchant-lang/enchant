@@ -43,6 +43,7 @@ mod pty_vt;
 mod tls_ec;
 mod host_ec;
 mod os_ec;
+mod ft_font;
 mod wl_ec;
 mod store_ec;
 mod web_ec;

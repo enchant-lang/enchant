@@ -1,0 +1,295 @@
+;; Enchant Portable UI — 100% REPL-Driven Live Session & Immediate-Update Engine (`ec.ui.live`).
+;;
+;; Zero hot-reload machinery, zero restarts:
+;;   - Every live app registers a session whose `:state`, `:theme`, `:ui`, and `:view`
+;;     are live Enchant atoms/functions watched via `add-watch`.
+;;   - Any REPL `eval` (in-process via `ec repl`, over the built-in non-blocking
+;;     Unix/TCP REPL socket, or from an in-document `#+begin_src enchant` block)
+;;     immediately bumps `:rev` and notifies every attached renderer (GPU GUI,
+;;     TUI, and Web WebSockets) to repaint on the spot.
+;;   - Supports pure time-travel undo/redo snapshots over `:state`.
+(ns ec.ui.live
+  (:require [clojure.string :as str]))
+
+(defonce SESSIONS (atom {}))
+(defonce ACTIVE (atom nil))
+
+(defn create-session
+  "Create a live REPL-driven portable UI session from `app-spec`:
+     {:id :org-studio
+      :title \"Org Studio\"
+      :state-atom (atom ...)  ;; optional external state atom (ideal for REPL `(swap! STATE ...)`)
+      :init (fn [] ...)
+      :view (fn [state] hiccup)
+      :on-event (fn [state ev] state)
+      :theme :loom}"
+  [app-spec]
+  (let [id         (or (:id app-spec) :default)
+        st-atom    (or (:state-atom app-spec)
+                       (atom (if (fn? (:init app-spec)) ((:init app-spec)) (or (:state app-spec) {}))))
+        view-atom  (atom (:view app-spec))
+        ev-atom    (atom (or (:on-event app-spec) (fn [s _] s)))
+        theme-atom (atom (or (:theme app-spec) (:theme @st-atom) :loom))
+        ui-atom    (atom {:focus (or (:initial-focus app-spec) nil)
+                          :cursors {}
+                          :scrolls {}
+                          :hover nil
+                          :target (or (:target app-spec) :tui)})
+        rev-atom   (atom 1)
+        hist-atom  (atom {:stack [@st-atom] :cursor 0})
+        listeners  (atom {})
+        repl-log   (atom [])
+        notify!    (fn []
+                     (let [r (swap! rev-atom inc)]
+                       (doseq [[_ f] @listeners]
+                         (try (f r) (catch _ nil)))
+                       r))
+        session    {:id id
+                    :ns (:ns app-spec)
+                    :title (or (:title app-spec) "Enchant App")
+                    :state st-atom
+                    :view view-atom
+                    :on-event ev-atom
+                    :theme theme-atom
+                    :ui ui-atom
+                    :rev rev-atom
+                    :history hist-atom
+                    :listeners listeners
+                    :repl-log repl-log
+                    :surface (atom nil)
+                    :notify! notify!}]
+    ;; Immediate reactive watches: ANY `swap!` or `reset!` in the REPL repaints immediately!
+    (add-watch st-atom :ec-live-state
+               (fn [_ _ old-v new-v]
+                 (when (not= old-v new-v)
+                   (when-let [th (:theme new-v)]
+                     (when (not= th @theme-atom)
+                       (reset! theme-atom th)))
+                   (notify!))))
+    (add-watch view-atom  :ec-live-view  (fn [_ _ _ _] (notify!)))
+    (add-watch theme-atom :ec-live-theme (fn [_ _ _ _] (notify!)))
+    (add-watch ui-atom    :ec-live-ui    (fn [_ _ _ _] (notify!)))
+    (swap! SESSIONS assoc id session)
+    (reset! ACTIVE session)
+    session))
+
+(defn current-session [] @ACTIVE)
+
+(defn subscribe!
+  "Register a renderer callback `(fn [rev] ...)` invoked immediately on every state/view/REPL change."
+  [session key f]
+  (swap! (:listeners session) assoc key f)
+  key)
+
+(defn unsubscribe! [session key]
+  (swap! (:listeners session) dissoc key)
+  true)
+
+(defn touch!
+  "Force an immediate UI repaint (e.g. after redefining a `defn` in the REPL)."
+  ([] (when-let [s @ACTIVE] ((:notify! s))))
+  ([session] ((:notify! session))))
+
+(defn set-view!
+  "Replace the active view function live from the REPL and repaint immediately."
+  ([f] (when-let [s @ACTIVE] (set-view! s f)))
+  ([session f] (reset! (:view session) f)))
+
+(defn set-theme!
+  "Switch the active Loom theme (`:loom` / `:ledger` / `:reactor`) live."
+  ([th] (when-let [s @ACTIVE] (set-theme! s th)))
+  ([session th]
+   (reset! (:theme session) th)
+   (swap! (:state session) assoc :theme th)
+   th))
+
+(defn record-history! [session new-state]
+  (swap! (:history session)
+         (fn [h]
+           (let [cur (:cursor h)
+                 stk (:stack h)
+                 top (nth stk cur)]
+             (if (= top new-state)
+               h
+               (let [base (subvec stk 0 (inc cur))
+                     next-stk (conj base new-state)
+                     ;; Cap history at 128 snapshots
+                     trimmed (if (> (count next-stk) 128)
+                               (subvec next-stk (- (count next-stk) 128))
+                               next-stk)]
+                 {:stack trimmed :cursor (dec (count trimmed))}))))))
+
+(defn undo! [session]
+  (let [h @(:history session)
+        c (:cursor h)]
+    (when (> c 0)
+      (let [nc (dec c)
+            st (nth (:stack h) nc)]
+        (reset! (:history session) (assoc h :cursor nc))
+        (reset! (:state session) st)
+        st))))
+
+(defn redo! [session]
+  (let [h @(:history session)
+        c (:cursor h)
+        n (count (:stack h))]
+    (when (< c (dec n))
+      (let [nc (inc c)
+            st (nth (:stack h) nc)]
+        (reset! (:history session) (assoc h :cursor nc))
+        (reset! (:state session) st)
+        st))))
+
+(defn render-hiccup
+  "Evaluate the session's live `:view` against `@state` + history/target metadata."
+  [session]
+  (let [st @(:state session)
+        h  @(:history session)
+        ui @(:ui session)
+        vfn @(:view session)
+        enriched (assoc st
+                        :theme @(:theme session)
+                        :ui/target (:target ui)
+                        :history/cursor (:cursor h)
+                        :history/count (count (:stack h)))]
+    (vfn enriched)))
+
+(defn eval-code!
+  "Evaluate an Enchant expression string live in-process (inside the session's `:ns`
+   when set), record the result, and immediately bump `:rev` so ALL attached UIs
+   (GUI/TUI/Web) reflect any `def` / `defn` / `swap!` / theme change instantly!"
+  [session code-str]
+  (when (nil? @ACTIVE)
+    (reset! ACTIVE session))
+  (let [src (str/trim (str (or code-str "")))]
+    (if (empty? src)
+      {:ok true :value nil :text "nil"}
+      (let [ns-sym (:ns session)
+            res (try
+                  (let [wrapped (if ns-sym
+                                  (str "(do (in-ns '" (name ns-sym) ") "
+                                       "(try (require '[ec.ui.gui :as gui]) (catch _ nil)) "
+                                       src "\n)")
+                                  (str "(do (try (require '[ec.ui.gui :as gui]) (catch _ nil)) "
+                                       src "\n)"))
+                        form    (read-string wrapped)
+                        val     (eval form)]
+                    {:ok true :value val :text (pr-str val)})
+                  (catch e
+                    {:ok false :error (str e) :text (str e)}))]
+        (swap! (:repl-log session) conj (assoc res :code src))
+        ;; Always touch AND synchronously repaint active surface so every REPL eval
+        ;; updates the live GUI/TUI/Web representation BEFORE the REPL prompt returns!
+        ((:notify! session))
+        (when-let [sa (:surface session)]
+          (when-let [rp (:repaint! @sa)]
+            (try (rp true) (catch _ nil))))
+        res))))
+
+(defn dispatch!
+  "Dispatch a portable event term through `:on-event` (handling built-in
+   `:history/undo`, `:history/redo`, and `:repl/eval-code` automatically)."
+  [session ev]
+  (cond
+    (= ev [:history/undo])
+    (do (undo! session) @(:state session))
+
+    (= ev [:history/redo])
+    (do (redo! session) @(:state session))
+
+    (and (vector? ev) (= (first ev) :repl/eval-code))
+    (let [r (eval-code! session (second ev))]
+      (swap! (:state session) assoc :repl/last r)
+      @(:state session))
+
+    :else
+    (let [cur @(:state session)
+          efn @(:on-event session)
+          nxt (efn cur ev)]
+      (when (and (some? nxt) (not= nxt cur))
+        (record-history! session nxt)
+        (reset! (:state session) nxt))
+      @(:state session))))
+
+;; ── Non-Blocking Live REPL Socket Server (TCP or Unix, polled via ec.pty/poll) ─
+
+(defn start-repl-server!
+  "Open a non-blocking TCP (`:port`) or Unix (`:socket`) REPL server whose fds
+   can be polled directly inside the GUI/TUI/Web event loop."
+  [{:keys [port socket]}]
+  (let [lfd (cond
+              (and (number? port) (pos? port)) (ec.tcp/listen "127.0.0.1" (int port))
+              (and (string? socket) (not (str/blank? socket))) (ec.unix/listen socket)
+              :else nil)]
+    (when lfd
+      {:listen-fd lfd
+       :kind (if (and (number? port) (pos? port)) :tcp :unix)
+       :port port
+       :socket socket
+       :clients (atom {})})))
+
+(defn repl-poll-fds [srv]
+  (if (nil? srv)
+    []
+    (into [(:listen-fd srv)] (keys @(:clients srv)))))
+
+(defn- balanced-form?
+  "Return true when `s` has balanced (), [], {}, and string quotes (enables multi-line TCP REPL!)."
+  [s]
+  (let [n (count s)]
+    (loop [i 0 depth 0 in-str? false esc? false]
+      (if (>= i n)
+        (and (not in-str?) (<= depth 0))
+        (let [ch (subs s i (inc i))]
+          (cond
+            esc?      (recur (inc i) depth in-str? false)
+            (and in-str? (= ch "\\")) (recur (inc i) depth true true)
+            (= ch "\"") (recur (inc i) depth (not in-str?) false)
+            in-str?   (recur (inc i) depth true false)
+            (or (= ch "(") (= ch "[") (= ch "{")) (recur (inc i) (inc depth) false false)
+            (or (= ch ")") (= ch "]") (= ch "}")) (recur (inc i) (dec depth) false false)
+            :else     (recur (inc i) depth false false)))))))
+
+(defn poll-repl-server!
+  "Accept new REPL clients and execute complete (single or multi-line!) expressions,
+   immediately updating `session` and writing `=> <val>\\n` back to the client."
+  [srv session]
+  (when srv
+    ;; Accept pending connections
+    (loop []
+      (let [cfd (if (= (:kind srv) :tcp)
+                  (ec.tcp/accept (:listen-fd srv))
+                  (ec.unix/accept (:listen-fd srv)))]
+        (when (and (number? cfd) (>= cfd 0))
+          (swap! (:clients srv) assoc cfd "")
+          (try (ec.unix/write cfd "enchant-ui-repl> ") (catch _ nil))
+          (recur))))
+    ;; Read & eval complete balanced forms from connected clients
+    (doseq [[cfd prev-buf] @(:clients srv)]
+      (let [chunk (ec.unix/read cfd 8192)]
+        (cond
+          (= chunk :eof)
+          (do (try (ec.unix/close cfd) (catch _ nil))
+              (swap! (:clients srv) dissoc cfd))
+
+          (some? chunk)
+          (let [s   (str prev-buf (if (string? chunk) chunk (str chunk)))
+                tr  (str/trim s)]
+            (if (and (str/includes? s "\n") (not (empty? tr)) (balanced-form? tr))
+              (do
+                (swap! (:clients srv) assoc cfd "")
+                (let [r   (eval-code! session tr)
+                      out (if (:ok r)
+                            (str "=> " (:text r) "\nenchant-ui-repl> ")
+                            (str "ERR: " (:text r) "\nenchant-ui-repl> "))]
+                  (try (ec.unix/write cfd out) (catch _ nil))))
+              (swap! (:clients srv) assoc cfd s)))
+
+          :else nil)))))
+
+(defn stop-repl-server! [srv]
+  (when srv
+    (doseq [[cfd _] @(:clients srv)]
+      (try (ec.unix/close cfd) (catch _ nil)))
+    (try (ec.unix/close (:listen-fd srv)) (catch _ nil))
+    true))

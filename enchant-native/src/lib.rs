@@ -19,6 +19,7 @@ pub mod facts;
 pub mod frontiers;
 pub mod host_ec;
 pub mod os_ec;
+pub mod ft_font;
 pub mod wl_ec;
 pub mod html_ec;
 pub mod jit_cnp;
