@@ -9,7 +9,7 @@
 //! `System/*`, `Process/*`, `erlang/*`, `ets/*`, `gen_tcp/*`, `bl.json/*`) are
 //! layered on top in pure Enchant (`priv/std/ec/*.ec`).
 
-use crate::value::{atom_name, intern_atom, AtomId, HeapPayload, Value};
+use crate::value::{atom_name, intern_atom, register_shape, AtomId, HeapPayload, ShapeId, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -3656,31 +3656,79 @@ pub fn fs_glob(pattern: &str) -> Vec<String> {
     out
 }
 
+struct StatShapeCache {
+    shape_id: ShapeId,
+    kw_directory: Value,
+    kw_symlink: Value,
+    kw_regular: Value,
+    kw_other: Value,
+}
+
+fn stat_shape_cache() -> &'static StatShapeCache {
+    static CACHE: OnceLock<StatShapeCache> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let keys = [
+            intern_atom("size"),
+            intern_atom("type"),
+            intern_atom("mode"),
+            intern_atom("mtime"),
+            intern_atom("ctime"),
+            intern_atom("uid"),
+            intern_atom("gid"),
+        ];
+        StatShapeCache {
+            shape_id: register_shape(&keys),
+            kw_directory: Value::keyword("directory"),
+            kw_symlink: Value::keyword("symlink"),
+            kw_regular: Value::keyword("regular"),
+            kw_other: Value::keyword("other"),
+        }
+    })
+}
+
 fn stat_to_map(meta: &fs::Metadata) -> Value {
-    let mut m = Value::empty_map();
+    let cache = stat_shape_cache();
     let ftype = if meta.is_dir() {
-        Value::keyword("directory")
+        cache.kw_directory.clone()
     } else if meta.file_type().is_symlink() {
-        Value::keyword("symlink")
+        cache.kw_symlink.clone()
     } else if meta.is_file() {
-        Value::keyword("regular")
+        cache.kw_regular.clone()
     } else {
-        Value::keyword("other")
+        cache.kw_other.clone()
     };
-    let mtime_s = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    m = m.map_assoc(Value::keyword("size"), Value::int(meta.len() as i64));
-    m = m.map_assoc(Value::keyword("type"), ftype);
-    m = m.map_assoc(Value::keyword("mode"), Value::int(meta.mode() as i64));
-    m = m.map_assoc(Value::keyword("mtime"), Value::int(mtime_s));
-    m = m.map_assoc(Value::keyword("ctime"), Value::int(meta.ctime()));
-    m = m.map_assoc(Value::keyword("uid"), Value::int(meta.uid() as i64));
-    m = m.map_assoc(Value::keyword("gid"), Value::int(meta.gid() as i64));
-    m
+    Value::shape_map(
+        cache.shape_id,
+        vec![
+            Value::int(meta.len() as i64),
+            ftype,
+            Value::int(meta.mode() as i64),
+            Value::int(meta.mtime()),
+            Value::int(meta.ctime()),
+            Value::int(meta.uid() as i64),
+            Value::int(meta.gid() as i64),
+        ],
+    )
+}
+
+fn write_value_bytes<W: Write>(v: &Value, mut out: W) -> std::io::Result<()> {
+    if v.is_short_str() {
+        let (buf, len) = v.short_str_bytes();
+        out.write_all(&buf[..len])?;
+        return out.flush();
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
+                out.write_all(&buf[*start as usize..(*start + *len) as usize])?;
+                return out.flush();
+            }
+            _ => {}
+        }
+    }
+    let s = value_to_string_loose(v);
+    out.write_all(s.as_bytes())?;
+    out.flush()
 }
 
 // ============================================================================
@@ -4263,15 +4311,11 @@ pub fn dispatch_ec_native(
             std::process::exit(code);
         }
         "ec.sys/write-out" => {
-            let s = value_to_string_loose(&args[0]);
-            print!("{}", s);
-            let _ = std::io::stdout().flush();
+            let _ = write_value_bytes(&args[0], std::io::stdout().lock());
             Value::keyword("ok")
         }
         "ec.sys/write-err" => {
-            let s = value_to_string_loose(&args[0]);
-            eprint!("{}", s);
-            let _ = std::io::stderr().flush();
+            let _ = write_value_bytes(&args[0], std::io::stderr().lock());
             Value::keyword("ok")
         }
         "ec.sys/unique-id" => Value::int(next_unique_int()),
@@ -6912,5 +6956,33 @@ pub(crate) fn etf_decode_bytes(raw: &[u8]) -> Result<Value, String> {
         etf_decode_term(raw, &mut pos)
     } else {
         Err(format!("etf_decode_bytes: invalid ETF header (len={})", raw.len()))
+    }
+}
+
+#[cfg(test)]
+mod host_perf_tests {
+    use super::*;
+
+    #[test]
+    fn stat_to_map_uses_cached_shape_and_preserves_all_fields() {
+        let meta = fs::metadata(".").expect("stat cwd");
+        let m = stat_to_map(&meta);
+        assert_eq!(m.map_get(&Value::keyword("type")), Value::keyword("directory"));
+        assert_eq!(m.map_get(&Value::keyword("size")).as_int(), Some(meta.len() as i64));
+        assert_eq!(m.map_get(&Value::keyword("mode")).as_int(), Some(meta.mode() as i64));
+        assert_eq!(m.map_get(&Value::keyword("mtime")).as_int(), Some(meta.mtime()));
+        assert_eq!(m.map_get(&Value::keyword("ctime")).as_int(), Some(meta.ctime()));
+        assert_eq!(m.map_get(&Value::keyword("uid")).as_int(), Some(meta.uid() as i64));
+        assert_eq!(m.map_get(&Value::keyword("gid")).as_int(), Some(meta.gid() as i64));
+        assert_eq!(m.map_len(), 7);
+    }
+
+    #[test]
+    fn write_value_bytes_handles_short_str_heap_str_and_raw_bytes() {
+        let mut out = Vec::new();
+        write_value_bytes(&Value::string("hi"), &mut out).unwrap();
+        write_value_bytes(&Value::string(" world from heap"), &mut out).unwrap();
+        write_value_bytes(&Value::bytes(b"\xff\x00!"), &mut out).unwrap();
+        assert_eq!(out, b"hi world from heap\xff\x00!");
     }
 }
