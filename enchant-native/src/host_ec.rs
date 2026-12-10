@@ -4376,6 +4376,12 @@ pub fn dispatch_ec_native(
         }
         return crate::wl_ec::dispatch(name, args);
     }
+    if name == "ec.mcp/call" {
+        if rt.world.read().unwrap().caps.is_some() {
+            return Err(format!(":capability-denied {}", name));
+        }
+        return crate::daemon::dispatch_mcp_builtin(args, rt);
+    }
     let self_pid = rt.self_pid;
     let realm_id = rt.realm_id;
 

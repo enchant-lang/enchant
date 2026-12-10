@@ -427,7 +427,7 @@
    {:name "mcp"
     :group :servers
     :summary "Run Model Context Protocol (MCP) JSON-RPC server over stdio"
-    :description "Exposes Enchant's living realm REPL, code-intelligence, structural editing, and formal verification tools to AI coding agents over newline-delimited JSON-RPC 2.0 stdio, advertising the required REPL-first development protocol on initialize."
+    :description "Exposes a single persistent `repl` MCP tool over newline-delimited JSON-RPC 2.0 stdio so AI coding agents write and compose Enchant directly instead of juggling single-purpose tools. Pre-loads the `ec` helper namespace (`(ec/help)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/radar file)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/probe file)`, `(ec/load path)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/remote port expr)`) and supports `port` for evaluating directly inside a running app's `--repl-port` (e.g. `(gui/reload!)`)."
     :usage "{cli} mcp [OPTIONS]"
     :supports-json false
     :options [{:short nil :long "--index"     :arg "FILE" :description "Path to .ecidx code index"}
@@ -499,11 +499,11 @@
 
 (def repl-first-workflow
   ["Develop ALL Enchant code (.ec / .ec.org — libraries, scripts, servers, CLIs, and UI apps) interactively inside the living REPL rather than blind edit -> batch-test -> restart loops."
-   "Discover live before editing (Smalltalk style): inspect namespaces, vars, docs, source, callers, protocols, and live traces via `ec mcp` (`enchant_repl_*` / `enchant_probe`) or `ec repl`."
-   "Fix & resume in place when suspended (Common Lisp restarts): inspect locals in frame, redefine/implement functions, and retry without losing session state."
-   "Reload `.ec` changes live with ZERO process restart (`enchant_repl_reload`, `ec.sys/load-file`, or `(gui/reload!)` in live UI apps); only native Rust `enchant-native` rebuilds require restarting."
-   "For live UI apps (`ec.ui.*` running with `--repl-port <port>`): inspect & drive the running window via `gui/*` (`gui/stats`, `gui/screenshot`, `gui/click!`, `gui/type!`, `gui/reload!`) and `ec.ui.repl-client/eval!`."
-   "Promote verified REPL definitions cleanly to source (`enchant_repl_commit_def` / `enchant_edit`), test risky refactors in isolated forks, and finish with `ec gate` / `ec test` / `ec verify --deep`."])
+   "Use `ec mcp`'s single persistent `repl` tool (or `ec repl`) and compose Enchant functions directly: `(ec/help)`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/vars [ns])`, `(ec/check file)`, `(ec/verify file true)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/trace)`, and `(ec/remote port expr)`."
+   "Discover live before editing (Smalltalk style): inspect live namespaces, vars, values, callers, and proofs inside the persistent REPL."
+   "Reload `.ec` changes live with ZERO process restart (`(ec/load path)`, `ec.sys/load-file`, or `(gui/reload!)` in live UI apps); only native Rust `enchant-native` rebuilds require restarting."
+   "For live UI apps (`ec.ui.*` running with `--repl-port <port>`): pass `port: 7888` to `repl` or call `(ec/remote 7888 '(gui/reload!))` / `(ec/remote 7888 '(gui/stats))` / `(ec/remote 7888 '(gui/screenshot \"/tmp/ui.png\"))`."
+   "Promote verified REPL definitions to source with `(ec/edit ...)` and finish with `(ec/verify file true)` / `ec gate` / `ec test`."])
 
 (def env-vars
   [["ENCHANT_CORE_BL"    "Override path to priv/boot/core.bl (optional; a copy is embedded in the binary)."]

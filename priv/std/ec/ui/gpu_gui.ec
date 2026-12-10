@@ -303,13 +303,26 @@
                             (conj out {:idx i :item it :rect [(+ mx pad) cy (- mw (* 2 pad)) rh]})))))]
     {:rect [mx my mw mh] :rows rows}))
 
-(defn- paint-context-menu! [fb-id w h menu th sc]
+(defonce LAYOUT-CACHE (atom nil))
+(defonce FRAME-CACHE (atom nil))
+(defonce CACHE-EPOCH (atom 0))
+
+(defn invalidate-caches!
+  "Clear cached Hiccup/layout and incremental overlay frame state (called on live reload)."
+  []
+  (swap! CACHE-EPOCH inc)
+  (reset! LAYOUT-CACHE nil)
+  (reset! FRAME-CACHE nil))
+
+(defn- paint-context-menu-rows!
+  "Fast incremental painter for ContextMenu interior rows (<1ms).
+   Clears strictly inside the menu padding (clear of rounded corners/border/shadow)
+   and repaints separators, hovered item highlight, labels, and shortcut hints."
+  [fb-id w h menu th sc]
   (let [{:keys [rect rows]} (context-menu-layout menu w h sc)
         [mx my mw mh] rect
-        light?  (= (:mode th) :light)
-        rad     (sc-px 8 sc)
+        pad     (sc-px 5 sc)
         bg      (theme/rgb->argb (get-in th [:surfaces :overlay]))
-        bd      (theme/rgb->argb (get-in th [:lines :normal]))
         hov-bg  (theme/rgb->argb (get-in th [:surfaces :hover]))
         hov-bd  (theme/rgb->argb (get-in th [:lines :normal]))
         sep-col (theme/rgb->argb (get-in th [:lines :subtle]))
@@ -321,10 +334,9 @@
         l-fm    (ed/font-metrics "sans" lpx)
         k-fm    (ed/font-metrics "mono" kpx)
         hidx    (:hover-idx menu)]
-    ;; Soft shadcn popover drop shadow + crisp 1px bordered panel
-    (ec.gfx/drop-shadow fb-id mx (+ my (sc-px 6 sc)) mw mh rad
-                        (sc-px 18 sc) (if light? 38 135) 0 0 w h)
-    (ec.gfx/rounded-rect fb-id mx my mw mh rad bg bd (sc-px 1 sc) 0 0 w h)
+    ;; Clear strictly inside the padded row region (zero corner/shadow bleed!)
+    (ec.gfx/fill-rect fb-id (+ mx pad) (+ my pad)
+                      (max 1 (- mw (* 2 pad))) (max 1 (- mh (* 2 pad))) bg)
     (doseq [r rows]
       (let [it (:item r)
             [rx ry rw rh] (:rect r)]
@@ -341,6 +353,19 @@
                     ky (+ ry (quot (max 0 (- rh (or (:h k-fm) kpx))) 2))]
                 (ec.gfx/draw-text-aa fb-id (- (+ rx rw) kw (sc-px 9 sc)) ky ks
                                      (if hov? kbd-hov kbd-fg) "mono" kpx mx my mw mh)))))))))
+
+(defn- paint-context-menu! [fb-id w h menu th sc]
+  (let [{:keys [rect]} (context-menu-layout menu w h sc)
+        [mx my mw mh] rect
+        light?  (= (:mode th) :light)
+        rad     (sc-px 8 sc)
+        bg      (theme/rgb->argb (get-in th [:surfaces :overlay]))
+        bd      (theme/rgb->argb (get-in th [:lines :normal]))]
+    ;; Soft shadcn popover drop shadow + crisp 1px bordered panel
+    (ec.gfx/drop-shadow fb-id mx (+ my (sc-px 6 sc)) mw mh rad
+                        (sc-px 18 sc) (if light? 38 135) 0 0 w h)
+    (ec.gfx/rounded-rect fb-id mx my mw mh rad bg bd (sc-px 1 sc) 0 0 w h)
+    (paint-context-menu-rows! fb-id w h menu th sc)))
 
 (defn- run-context-menu-action! [session nodes act]
   (case act
@@ -385,13 +410,10 @@
          brk-fill   (theme/rgb->argb (get-in th [:lines :focus]) (if light? 26 36))
          brk-bdr    (theme/rgb->argb (get-in th [:lines :focus]) (if light? 110 130))
          thumb-argb (theme/rgb->argb (get-in th [:inks :text-3]) (if light? 95 115))
-         gpu-res    (if (and gpu-ctx (:available gpu-ctx) (= (:w gpu-ctx) w) (= (:h gpu-ctx) h))
-                      (try (gpu-sh/render-quads-to-fb! gpu-ctx fb-id w h clear-argb [])
-                           (catch _ {:gpu? false}))
-                      {:gpu? false})
+         gpu-res    {:gpu? (boolean (and gpu-ctx (:available gpu-ctx)))}
          texts-log  (atom [])]
-     (when-not (:gpu? gpu-res)
-       (ec.gfx/fill-rect fb-id 0 0 w h clear-argb))
+     ;; Direct 2ms flat clear avoids a ~35ms empty-quad Vulkan readback round-trip
+     (ec.gfx/fill-rect fb-id 0 0 w h clear-argb)
      (doseq [nd nodes]
        (let [kind     (:kind nd)
              tag      (:tag nd)
@@ -725,27 +747,72 @@
     (assoc gpu-res :style :retro)))
 
 (defn render-frame!
-  "Render `session` into `fb-id` (sized `phys-w × phys-h`) at HiDPI `scale`."
+  "Render `session` into `fb-id` (sized `phys-w × phys-h`) at HiDPI `scale`.
+   Caches Hiccup + Flexbox layout across pure UI chrome changes (hover, focus,
+   selection, caret blink, context menu) and fast-paths ContextMenu hover
+   repaints directly into the padded menu interior (~1-3ms)."
   ([session fb-id w h gpu-ctx] (render-frame! session fb-id w h gpu-ctx 1.0))
   ([session fb-id w h gpu-ctx scale]
-   (let [sc      (max 1.0 (double (or scale 1.0)))
-         st-kw   (active-style session)
-         metrics (layout/gui-metrics-for st-kw sc)
-         hiccup  (live/render-hiccup session)
-         ui      @(:ui session)
-         th      (theme/get-theme @(:theme session))
-         nodes   (layout/layout-tree hiccup w h metrics (:scrolls ui))]
+   (let [sc         (max 1.0 (double (or scale 1.0)))
+         st-kw      (active-style session)
+         ui         @(:ui session)
+         th-id      @(:theme session)
+         th         (theme/get-theme th-id)
+         hist       @(:history session)
+         layout-sig {:state    @(:state session)
+                     :theme    th-id
+                     :style    st-kw
+                     :scrolls  (:scrolls ui)
+                     :target   (:target ui)
+                     :hist-cur (:cursor hist)
+                     :hist-cnt (count (:stack hist))
+                     :w        w
+                     :h        h
+                     :scale    sc
+                     :epoch    @CACHE-EPOCH}
+         lc         @LAYOUT-CACHE
+         nodes      (if (and lc (= (:sig lc) layout-sig))
+                      (:nodes lc)
+                      (let [metrics (layout/gui-metrics-for st-kw sc)
+                            hiccup  (live/render-hiccup session)
+                            ns-out  (layout/layout-tree hiccup w h metrics (:scrolls ui))]
+                        (reset! LAYOUT-CACHE {:sig layout-sig :nodes ns-out})
+                        ns-out))]
      (if (= st-kw :retro)
        (let [scene (build-scene nodes th ui sc)
              gres  (paint-scene-to-fb! fb-id w h gpu-ctx scene)]
+         (reset! FRAME-CACHE nil)
          {:nodes nodes :scene scene :gpu gres :style :retro :scale sc})
-       (let [ec-a  (when-let [sf (when-let [sa (:surface session)] @sa)] (:editor-cache sf))
-             mres  (paint-modern-to-fb! fb-id w h nodes th ui gpu-ctx sc ec-a)]
-         {:nodes nodes
-          :scene {:texts (:texts mres) :cpu-quads nodes}
-          :gpu   (:gpu mres)
-          :style :modern
-          :scale sc})))))
+       (let [cm       (:context-menu ui)
+             caret?   (if (:live-blink? ui) (not= false (:caret-on? ui true)) true)
+             base-sig {:fb-id      fb-id
+                       :layout-sig layout-sig
+                       :focus      (:focus ui)
+                       :hover      (:hover ui)
+                       :cursors    (:cursors ui)
+                       :selections (:selections ui)
+                       :caret-on?  caret?
+                       :cm-geom    (when cm [(:x cm) (:y cm) (:items cm)])}
+             fc       @FRAME-CACHE]
+         (if (and cm fc (= (:base-sig fc) base-sig))
+           ;; Incremental ContextMenu hover fast-path (~1-2ms, 0 layout, 0 background redraw!)
+           (do
+             (paint-context-menu-rows! fb-id w h cm th sc)
+             {:nodes nodes
+              :scene (:scene fc)
+              :gpu   (:gpu fc)
+              :style :modern
+              :scale sc
+              :fast-path :context-menu-rows})
+           (let [ec-a  (when-let [sf (when-let [sa (:surface session)] @sa)] (:editor-cache sf))
+                 mres  (paint-modern-to-fb! fb-id w h nodes th ui gpu-ctx sc ec-a)
+                 scene {:texts (:texts mres) :cpu-quads nodes}]
+             (reset! FRAME-CACHE {:base-sig base-sig :scene scene :gpu (:gpu mres)})
+             {:nodes nodes
+              :scene scene
+              :gpu   (:gpu mres)
+              :style :modern
+              :scale sc})))))))
 
 ;; ── Pixel-Space Mouse/Key Adapter (GPUI Click / Drag / Multi-Click) ─────────
 

@@ -312,6 +312,7 @@
     (reset! ed/CLIPBOARD clip0)
     (reset! km/KEYMAP km0)
     (reset! ed/SHAPED-CACHE {})
+    (try (gpu-gui/invalidate-caches!) (catch _ nil))
     (when-let [wlc (:wlc sf)]
       (swap! wlc assoc :cursor-shape nil))
     (repaint!)

@@ -1009,11 +1009,16 @@ fn draw_rounded_rect_clipped(
     if !has_fill && !has_border {
         return;
     }
-    for py in min_y..max_y {
+    let fill_opaque = (fill_argb >> 24) == 255;
+    let margin = (r.max(bw + 1.0)).ceil() as i32 + 1;
+    let in_y0 = (y + margin).clamp(min_y, max_y);
+    let in_y1 = (y + h - margin).clamp(in_y0, max_y);
+    let in_x0 = (x + margin).clamp(min_x, max_x);
+    let in_x1 = (x + w - margin).clamp(in_x0, max_x);
+
+    let paint_span = |fb: &mut Framebuffer, py: i32, sx0: i32, sx1: i32, dy: f32, qy: f32| {
         let row = (py as usize) * fb.w;
-        let dy = ((py as f32) + 0.5 - cy_mid).abs() - (hh - r);
-        let qy = dy.max(0.0);
-        for px in min_x..max_x {
+        for px in sx0..sx1 {
             let dx = ((px as f32) + 0.5 - cx_mid).abs() - (hw - r);
             let qx = dx.max(0.0);
             let dist = (qx * qx + qy * qy).sqrt() + dx.max(dy).min(0.0) - r;
@@ -1025,7 +1030,11 @@ fn draw_rounded_rect_clipped(
             if has_fill {
                 let fa = (((fill_argb >> 24) as f32) * outer_cov) as u32;
                 if fa > 0 {
-                    dst = blend_over(dst, (fa << 24) | (fill_argb & 0x00ff_ffff));
+                    dst = if fa == 255 {
+                        fill_argb
+                    } else {
+                        blend_over(dst, (fa << 24) | (fill_argb & 0x00ff_ffff))
+                    };
                 }
             }
             if has_border && dist > -(bw + 0.75) {
@@ -1037,6 +1046,36 @@ fn draw_rounded_rect_clipped(
                 }
             }
             fb.pixels[row + (px as usize)] = dst;
+        }
+    };
+
+    for py in min_y..max_y {
+        let dy = ((py as f32) + 0.5 - cy_mid).abs() - (hh - r);
+        let qy = dy.max(0.0);
+        if py >= in_y0 && py < in_y1 && in_x0 < in_x1 {
+            // Left border strip (SDF)
+            if min_x < in_x0 {
+                paint_span(fb, py, min_x, in_x0, dy, qy);
+            }
+            // Fast interior span (zero sqrt, SIMD fill when opaque, O(1) skip for outline-only)
+            if has_fill {
+                let row = (py as usize) * fb.w;
+                let s = row + (in_x0 as usize);
+                let e = row + (in_x1 as usize);
+                if fill_opaque {
+                    fb.pixels[s..e].fill(fill_argb);
+                } else {
+                    for p in &mut fb.pixels[s..e] {
+                        *p = blend_over(*p, fill_argb);
+                    }
+                }
+            }
+            // Right border strip (SDF)
+            if in_x1 < max_x {
+                paint_span(fb, py, in_x1, max_x, dy, qy);
+            }
+        } else {
+            paint_span(fb, py, min_x, max_x, dy, qy);
         }
     }
 }

@@ -11,20 +11,25 @@
 
 use crate::anf::{AnfArena, Compiler};
 use crate::ecidx::{load_fast_readonly, load_or_update, DEFAULT_ECIDX_PATH};
+use crate::host_ec::{json_decode, json_encode};
 use crate::literate::load_source_bytes;
+use crate::macro_eval::{pr_str_val, EvalRuntime};
 use crate::mem::MemStats;
 use crate::reader::{Reader, ReaderArena};
+use crate::repl::{ReplConfig, ReplState};
 use crate::semantic::{dot, CodeSearchIndex, MappedCodeEmbed, SearchFilter};
+use crate::value::{atom_name, HeapPayload, Value};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const EPOLL_CLOEXEC: i32 = 0x80000;
 const EPOLL_CTL_ADD: i32 = 1;
@@ -47,6 +52,525 @@ extern "C" {
     fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: *mut EpollEvent) -> i32;
     fn epoll_wait(epfd: i32, events: *mut EpollEvent, maxevents: i32, timeout: i32) -> i32;
     fn close(fd: i32) -> i32;
+}
+
+thread_local! {
+    static ACTIVE_DAEMON: Cell<*const DaemonState> = const { Cell::new(std::ptr::null()) };
+    static MCP_REPL: RefCell<Option<(PathBuf, ReplState)>> = const { RefCell::new(None) };
+}
+
+struct ActiveDaemonGuard(*const DaemonState);
+
+impl ActiveDaemonGuard {
+    fn enter(state: &DaemonState) -> Self {
+        let prev = ACTIVE_DAEMON.with(|c| c.replace(state as *const DaemonState));
+        Self(prev)
+    }
+}
+
+impl Drop for ActiveDaemonGuard {
+    fn drop(&mut self) {
+        ACTIVE_DAEMON.with(|c| c.set(self.0));
+    }
+}
+
+const EMBEDDED_MCP_EC_NS: &str = r#"
+(ns ec)
+
+(defn help
+  "Return a quick-reference map of Enchant REPL functions available in the `ec` namespace."
+  []
+  {:workflow "REPL-first interactive Enchant development — write and compose Enchant directly in the living REPL."
+   :functions
+   {:ec/help    "(ec/help) — this reference"
+    :ec/load    "(ec/load path) — load or live-reload an .ec/.ec.org file into this REPL"
+    :ec/ns-list "(ec/ns-list) — list all loaded namespaces"
+    :ec/vars    "(ec/vars) or (ec/vars \"ns\") — list live vars & macros in a namespace"
+    :ec/check   "(ec/check file) — millisecond syntax + flat ANF static check"
+    :ec/verify  "(ec/verify file) or (ec/verify file true) — static or deep IC3/PDR + AARA + QTT formal verification"
+    :ec/ask     "(ec/ask query [k] [pure?]) — semantic + BM25 + ANF code search"
+    :ec/impact  "(ec/impact \"ns/fn\") — transitive reverse call-graph impact"
+    :ec/radar   "(ec/radar file [threshold]) — near-duplicate clone & overlap radar"
+    :ec/hover   "(ec/hover file line col) — proof-carrying hover at 1-based line:col"
+    :ec/edit    "(ec/edit file action sym code [dry-run?]) — AST-aware edit (replace-defn|insert-after-defn|add-example) with syntax+verify gate"
+    :ec/probe   "(ec/probe file [expr]) — isolated fresh-runtime probe with timing, purity & FBIP stats"
+    :ec/trace   "(ec/trace) — snapshot lock-free Flight Recorder ring buffer"
+    :ec/health  "(ec/health) — code index & memory health stats"
+    :ec/remote  "(ec/remote port expr) or (ec/remote host port expr) — eval in a running app's --repl-port / socket-repl"}
+   :live-ui
+   "Pass port=7888 to `repl` or call (ec/remote 7888 '(gui/reload!)) / (ec/remote 7888 '(gui/stats)) / (ec/remote 7888 '(gui/screenshot \"/tmp/ui.png\")) — never ask the user to restart a running Enchant process for .ec edits."})
+
+(defn load
+  "Load or live-reload an .ec / .ec.org file into the persistent REPL."
+  [path]
+  (ec.sys/load-file (str path)))
+
+(defn ns-list
+  "List all namespaces currently loaded in this REPL."
+  []
+  (ec.mcp/call "ns-list"))
+
+(defn vars
+  "List live vars and macros in the current or given namespace."
+  ([] (ec.mcp/call "vars"))
+  ([ns-name] (ec.mcp/call "vars" (str ns-name))))
+
+(defn check
+  "Fast millisecond syntax + flat bl-ANF static check."
+  [file]
+  (ec.mcp/call "check" (str file)))
+
+(defn verify
+  "Formal verification (purity, Perceus borrows, leaks). Pass deep?=true for IC3/PDR, AARA, QTT & concolic witnesses."
+  ([file] (ec.mcp/call "verify" (str file) false))
+  ([file deep?] (ec.mcp/call "verify" (str file) (if deep? true false))))
+
+(defn ask
+  "ANF-TriHybrid semantic + BM25 + structural code search."
+  ([query] (ec.mcp/call "ask" (str query) 5 false))
+  ([query k] (ec.mcp/call "ask" (str query) k false))
+  ([query k pure?] (ec.mcp/call "ask" (str query) k (if pure? true false))))
+
+(defn impact
+  "Exact transitive reverse call-graph impact for a qualified symbol."
+  [target]
+  (ec.mcp/call "impact" (str target)))
+
+(defn radar
+  "Live overlap and near-duplicate clone radar for an edited file."
+  ([file] (ec.mcp/call "radar" (str file) 0.72))
+  ([file threshold] (ec.mcp/call "radar" (str file) threshold)))
+
+(defn hover
+  "Proof-carrying hover for a symbol at 1-based file:line:col."
+  [file line col]
+  (ec.mcp/call "hover" (str file) line col))
+
+(defn edit
+  "AST-aware structural edit (replace-defn | insert-after-defn | add-example) with pre-commit syntax & verify gate."
+  ([file action symbol code]
+   (ec.mcp/call "edit" (str file) (str action) (str symbol) (str code) false))
+  ([file action symbol code dry-run?]
+   (ec.mcp/call "edit" (str file) (str action) (str symbol) (str code) (if dry-run? true false))))
+
+(defn probe
+  "Evaluate an Enchant file (and optional expr) in an isolated runtime with timing, purity & FBIP stats."
+  ([file] (ec.mcp/call "probe" (str file)))
+  ([file expr] (ec.mcp/call "probe" (str file) expr)))
+
+(defn trace
+  "Snapshot the lock-free 16B Flight Recorder ring buffer."
+  []
+  (ec.mcp/call "trace"))
+
+(defn health
+  "Return index and runtime memory stats."
+  []
+  (ec.mcp/call "health"))
+
+(defn remote
+  "Evaluate an Enchant string or quoted form inside a running app's socket REPL (e.g. --repl-port 7888)."
+  ([port expr]
+   (ec.mcp/call "remote" "127.0.0.1" port expr))
+  ([host port expr]
+   (ec.mcp/call "remote" (str host) port expr)))
+
+(ns user)
+"#;
+
+fn val_to_str(v: &Value) -> String {
+    if let Some(s) = v.as_str_owned() {
+        s
+    } else if let Some(a) = v.as_atom() {
+        atom_name(a)
+    } else if let Some(sym) = v.as_symbol() {
+        atom_name(sym)
+    } else {
+        pr_str_val(v)
+    }
+}
+
+fn keywordize_json_value(v: Value) -> Value {
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
+                let mut m = Value::empty_map();
+                for (k, val) in v.map_entries() {
+                    let nk = if let Some(ks) = k.as_str_owned() {
+                        Value::keyword(&ks)
+                    } else {
+                        k
+                    };
+                    m = m.map_assoc(nk, keywordize_json_value(val));
+                }
+                return m;
+            }
+            HeapPayload::Vec(xs) => {
+                let items = xs.iter().cloned().map(keywordize_json_value).collect();
+                return Value::vec(items);
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+fn decode_json_keywordized(json: &str) -> Result<Value, String> {
+    let v = json_decode(json)?;
+    Ok(keywordize_json_value(v))
+}
+
+fn collapse_single_line_enchant(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut in_str = false;
+    let mut esc = false;
+    let mut in_comment = false;
+    for ch in code.chars() {
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+                out.push(' ');
+            }
+            continue;
+        }
+        if in_str {
+            if esc {
+                out.push(ch);
+                esc = false;
+            } else if ch == '\\' {
+                out.push(ch);
+                esc = true;
+            } else if ch == '"' {
+                out.push(ch);
+                in_str = false;
+            } else if ch == '\n' {
+                out.push_str("\\n");
+            } else if ch == '\r' {
+                out.push_str("\\r");
+            } else {
+                out.push(ch);
+            }
+        } else {
+            match ch {
+                '"' => {
+                    in_str = true;
+                    out.push(ch);
+                }
+                ';' => {
+                    in_comment = true;
+                }
+                '\n' | '\r' => {
+                    out.push(' ');
+                }
+                _ => out.push(ch),
+            }
+        }
+    }
+    out
+}
+
+fn strip_socket_prompt<'a>(s: &'a str, is_ui_repl: bool) -> Option<&'a str> {
+    if is_ui_repl {
+        s.strip_suffix("enchant-ui-repl> ")
+    } else if let Some(body) = s.strip_suffix("=> ") {
+        // Strip trailing `<ns>` prefix on the prompt line
+        match body.rfind('\n') {
+            Some(nl) => {
+                let prompt_ns = &body[nl + 1..];
+                if !prompt_ns.is_empty() && !prompt_ns.contains(' ') {
+                    Some(&body[..=nl])
+                } else {
+                    None
+                }
+            }
+            None => {
+                if !body.is_empty() && !body.contains(' ') {
+                    Some("")
+                } else {
+                    None
+                }
+            }
+        }
+    } else {
+        None
+    }
+}
+
+fn eval_remote_socket_repl(host: &str, port: u16, code: &str) -> Result<String, String> {
+    let addr = format!("{}:{}", host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {}:{}: {}", host, port, e))?
+        .next()
+        .ok_or_else(|| format!("no address for {}:{}", host, port))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+        .map_err(|e| format!("connect {}:{}: {}", host, port, e))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(120)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+
+    // Drain initial banner/prompt
+    let mut banner = String::new();
+    let mut buf = [0u8; 4096];
+    for _ in 0..4 {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                banner.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if banner.ends_with("enchant-ui-repl> ") || banner.ends_with("=> ") {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let is_ui_repl = banner.contains("enchant-ui-repl>");
+
+    let wire = if is_ui_repl {
+        format!("{}\n", collapse_single_line_enchant(code).trim())
+    } else {
+        format!("{}\n", code.trim_end())
+    };
+    stream
+        .write_all(wire.as_bytes())
+        .map_err(|e| format!("write {}:{}: {}", host, port, e))?;
+    let _ = stream.flush();
+
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut acc = String::new();
+    for _ in 0..75 {
+        if let Some(stripped) = strip_socket_prompt(&acc, is_ui_repl) {
+            return Ok(stripped.trim().to_string());
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                acc.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if let Some(stripped) = strip_socket_prompt(&acc, is_ui_repl) {
+                    return Ok(stripped.trim().to_string());
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                if !acc.is_empty() && strip_socket_prompt(&acc, is_ui_repl).is_some() {
+                    break;
+                }
+            }
+            Err(e) => return Err(format!("read {}:{}: {}", host, port, e)),
+        }
+    }
+    if let Some(stripped) = strip_socket_prompt(&acc, is_ui_repl) {
+        Ok(stripped.trim().to_string())
+    } else {
+        Ok(acc.trim().to_string())
+    }
+}
+
+fn try_parse_remote_edn(raw: &str) -> Value {
+    let mut trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("=> ") {
+        trimmed = rest.trim();
+    }
+    if trimmed.is_empty() {
+        return Value::nil();
+    }
+    let bytes = trimmed.as_bytes();
+    let mut ra = ReaderArena::new();
+    if let Ok(forms) = Reader::read_all(bytes, &mut ra) {
+        if forms.len() == 1 {
+            let v = EvalRuntime::form_to_value(bytes, &ra, forms[0]);
+            // Return structured EDN literals directly; keep bare symbols (e.g. "error") as raw string.
+            if v.is_nil()
+                || v.as_bool().is_some()
+                || v.as_int().is_some()
+                || v.as_float().is_some()
+                || v.as_atom().is_some()
+                || v.as_str_owned().is_some()
+                || matches!(
+                    v.as_heap().map(|h| &h.payload),
+                    Some(
+                        HeapPayload::Vec(_)
+                            | HeapPayload::ChampMap(_)
+                            | HeapPayload::ShapeMap { .. }
+                            | HeapPayload::Set(_)
+                    )
+                )
+            {
+                return v;
+            }
+        }
+    }
+    Value::string(trimmed)
+}
+
+fn boot_mcp_repl(repo_root: &Path) -> Result<ReplState, String> {
+    let core_path = std::env::var_os("ENCHANT_CORE_BL")
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .or_else(|| {
+            let p = repo_root.join("priv/boot/core.bl");
+            if p.exists() { Some(p) } else { None }
+        })
+        .unwrap_or_else(|| PathBuf::from("priv/boot/core.bl"));
+
+    let mut extra_paths = Vec::new();
+    if repo_root.is_dir() {
+        extra_paths.push(repo_root.to_path_buf());
+    }
+    let cfg = ReplConfig {
+        extra_paths,
+        core_path,
+        image_path: None,
+        init_file: None,
+    };
+    let mut st = ReplState::boot(&cfg, true)?;
+    if let Some(env_bl) = crate::discover_env_bl(repo_root) {
+        crate::apply_env_bl(&mut st.rt, &env_bl);
+    }
+    let (res, _, _) = st.eval_code(EMBEDDED_MCP_EC_NS, None);
+    res.map_err(|e| format!("boot ec MCP helper namespace failed: {}", e))?;
+    st.rt.set_current_ns("user".to_string());
+    Ok(st)
+}
+
+/// Native host bridge `(ec.mcp/call op args...)` used by the `ec/*` helper namespace
+/// inside the persistent MCP `repl` session.
+pub fn dispatch_mcp_builtin(
+    args: &[Value],
+    rt: &EvalRuntime,
+) -> Result<Option<Value>, String> {
+    if args.is_empty() {
+        return Err("ec.mcp/call expects an operation name".into());
+    }
+    let op = val_to_str(&args[0]);
+    match op.as_str() {
+        "ns-list" => {
+            let w = rt.world.read().unwrap();
+            let mut names: Vec<String> = w.ns_vars.keys().cloned().collect();
+            names.sort();
+            return Ok(Some(Value::vec(
+                names.into_iter().map(|s| Value::string(&s)).collect(),
+            )));
+        }
+        "vars" => {
+            let target_ns = args
+                .get(1)
+                .filter(|v| !v.is_nil())
+                .map(val_to_str)
+                .unwrap_or_else(|| rt.current_ns.clone());
+            let w = rt.world.read().unwrap();
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            if let Some(ns_map) = w.ns_vars.get(&target_ns) {
+                for &aid in ns_map.keys() {
+                    let n = atom_name(aid);
+                    if seen.insert(n.clone()) {
+                        out.push(n);
+                    }
+                }
+            }
+            if let Some(ns_m) = w.ns_macros.get(&target_ns) {
+                for &aid in ns_m.keys() {
+                    let n = atom_name(aid);
+                    if seen.insert(n.clone()) {
+                        out.push(n);
+                    }
+                }
+            }
+            out.sort();
+            return Ok(Some(Value::vec(
+                out.into_iter().map(|s| Value::string(&s)).collect(),
+            )));
+        }
+        "remote" => {
+            if args.len() < 4 {
+                return Err("ec/remote expects host, port, and expr".into());
+            }
+            let host = val_to_str(&args[1]);
+            let port = args[2]
+                .as_int()
+                .ok_or_else(|| "ec/remote port must be an integer".to_string())?
+                as u16;
+            let code = if let Some(s) = args[3].as_str_owned() {
+                s
+            } else {
+                pr_str_val(&args[3])
+            };
+            let raw = eval_remote_socket_repl(&host, port, &code)?;
+            return Ok(Some(try_parse_remote_edn(&raw)));
+        }
+        _ => {}
+    }
+
+    let ptr = ACTIVE_DAEMON.with(|c| c.get());
+    if ptr.is_null() {
+        return Err("ec.mcp/call is only available inside an active `ec mcp` / daemon REPL session".into());
+    }
+    // SAFETY: `ACTIVE_DAEMON` is only set for the duration of `eval_mcp_repl` via `ActiveDaemonGuard`.
+    let daemon: &DaemonState = unsafe { &*ptr };
+
+    let json = match op.as_str() {
+        "health" => daemon.json_health(),
+        "check" => {
+            let f = args.get(1).map(val_to_str).unwrap_or_default();
+            daemon.json_check(&f)
+        }
+        "verify" => {
+            let f = args.get(1).map(val_to_str).unwrap_or_default();
+            let deep = args.get(2).and_then(|v| v.as_bool()).unwrap_or(false);
+            if deep {
+                crate::analysis::deep_verify::json_deep_verify_file(&daemon.repo_root.join(&f))
+            } else {
+                daemon.json_verify(&f)
+            }
+        }
+        "ask" => {
+            let q = args.get(1).map(val_to_str).unwrap_or_default();
+            let k = args.get(2).and_then(|v| v.as_int()).unwrap_or(5).max(1) as usize;
+            let pure = args.get(3).and_then(|v| v.as_bool()).unwrap_or(false);
+            daemon.json_ask(&q, k, pure)
+        }
+        "impact" => {
+            let t = args.get(1).map(val_to_str).unwrap_or_default();
+            daemon.json_impact(&t)
+        }
+        "radar" => {
+            let f = args.get(1).map(val_to_str).unwrap_or_default();
+            let th = args
+                .get(2)
+                .and_then(|v| v.as_float().or_else(|| v.as_int().map(|n| n as f64)))
+                .unwrap_or(0.72) as f32;
+            daemon.json_radar(&f, th)
+        }
+        "hover" => {
+            let f = args.get(1).map(val_to_str).unwrap_or_default();
+            let line = args.get(2).and_then(|v| v.as_int()).unwrap_or(1).max(1) as u32;
+            let col = args.get(3).and_then(|v| v.as_int()).unwrap_or(1).max(1) as u32;
+            crate::lsp::hover_symbol_proof_json(&daemon.repo_root.join(&f), line, col)
+        }
+        "edit" => {
+            let f = args.get(1).map(val_to_str).unwrap_or_default();
+            let act = args
+                .get(2)
+                .map(val_to_str)
+                .unwrap_or_else(|| "replace-defn".into());
+            let sym = args.get(3).map(val_to_str).unwrap_or_default();
+            let code = args.get(4).map(val_to_str).unwrap_or_default();
+            let dry = args.get(5).and_then(|v| v.as_bool()).unwrap_or(false);
+            daemon.json_structural_edit(&f, &act, &sym, &code, dry)
+        }
+        "probe" => {
+            let f = args.get(1).map(val_to_str).unwrap_or_default();
+            let ex = args.get(2).filter(|v| !v.is_nil()).map(|v| {
+                if let Some(s) = v.as_str_owned() {
+                    s
+                } else {
+                    pr_str_val(v)
+                }
+            });
+            daemon.json_probe(&f, ex.as_deref())
+        }
+        "trace" => daemon.json_trace(),
+        other => return Err(format!("unknown ec.mcp/call op '{}'", other)),
+    };
+    Ok(Some(decode_json_keywordized(&json)?))
 }
 
 struct DaemonState {
@@ -345,24 +869,130 @@ impl DaemonState {
         )
     }
 
+    fn json_trace(&self) -> String {
+        let evs = crate::runtime::flight_recorder::snapshot(64);
+        let items: Vec<String> = evs
+            .iter()
+            .rev()
+            .take(64)
+            .map(|e| {
+                format!(
+                    "{{\"ts_ns\":{},\"pid\":{},\"kind\":{},\"aux\":{}}}",
+                    e.ts_ns, e.subject_id, e.kind, e.detail
+                )
+            })
+            .collect();
+        format!(
+            "{{\"ok\":true,\"count\":{},\"events\":[{}]}}",
+            items.len(),
+            items.join(",")
+        )
+    }
+
+    fn eval_mcp_repl(&self, code: &str, ns: Option<&str>, reset: bool) -> String {
+        let t0 = Instant::now();
+        let _guard = ActiveDaemonGuard::enter(self);
+        MCP_REPL.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let need_boot = reset
+                || match slot.as_ref() {
+                    Some((root, _)) => root != &self.repo_root,
+                    None => true,
+                };
+            if need_boot {
+                match boot_mcp_repl(&self.repo_root) {
+                    Ok(st) => *slot = Some((self.repo_root.clone(), st)),
+                    Err(e) => {
+                        return format!(
+                            "{{\"ok\":false,\"error\":\"{}\",\"ms\":{:.2}}}",
+                            json_esc(&e),
+                            t0.elapsed().as_secs_f64() * 1000.0
+                        );
+                    }
+                }
+            }
+            let (_, ref mut repl) = slot.as_mut().unwrap();
+            let (res, out, active_ns) = repl.eval_code(code, ns);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            match res {
+                Ok(val) => {
+                    let val_str = pr_str_val(&val);
+                    if out.is_empty() {
+                        format!(
+                            "{{\"ok\":true,\"ns\":\"{}\",\"value\":\"{}\",\"ms\":{:.2}}}",
+                            json_esc(&active_ns),
+                            json_esc(&val_str),
+                            ms
+                        )
+                    } else {
+                        format!(
+                            "{{\"ok\":true,\"ns\":\"{}\",\"value\":\"{}\",\"out\":\"{}\",\"ms\":{:.2}}}",
+                            json_esc(&active_ns),
+                            json_esc(&val_str),
+                            json_esc(&out),
+                            ms
+                        )
+                    }
+                }
+                Err(e) => {
+                    if out.is_empty() {
+                        format!(
+                            "{{\"ok\":false,\"ns\":\"{}\",\"error\":\"{}\",\"ms\":{:.2}}}",
+                            json_esc(&active_ns),
+                            json_esc(&e),
+                            ms
+                        )
+                    } else {
+                        format!(
+                            "{{\"ok\":false,\"ns\":\"{}\",\"error\":\"{}\",\"out\":\"{}\",\"ms\":{:.2}}}",
+                            json_esc(&active_ns),
+                            json_esc(&e),
+                            json_esc(&out),
+                            ms
+                        )
+                    }
+                }
+            }
+        })
+    }
+
     fn handle_mcp_jsonrpc_opt(&self, body: &str) -> Option<String> {
-        let method = extract_json_str(body, "method").unwrap_or_default();
-        let id_opt = extract_json_str_or_num(body, "id");
+        let parsed = json_decode(body).ok();
+        let method = parsed
+            .as_ref()
+            .and_then(|v| v.map_get(&Value::string("method")).as_str_owned())
+            .or_else(|| extract_json_str(body, "method"))
+            .unwrap_or_default();
+        let id_val = parsed
+            .as_ref()
+            .map(|v| v.map_get(&Value::string("id")))
+            .filter(|v| !v.is_nil());
+        let id_opt = id_val
+            .as_ref()
+            .and_then(|v| json_encode(v).ok())
+            .or_else(|| extract_json_str_or_num(body, "id"));
         // JSON-RPC notifications (e.g. `notifications/initialized`) have no id and MUST NOT return a response.
         if method.starts_with("notifications/") || id_opt.is_none() {
             return None;
         }
         let id = id_opt.unwrap();
+        let params = parsed
+            .as_ref()
+            .map(|v| v.map_get(&Value::string("params")))
+            .unwrap_or_else(Value::nil);
+
         let resp = match method.as_str() {
             "initialize" => {
-                let proto = extract_json_str(body, "protocolVersion")
+                let proto = params
+                    .map_get(&Value::string("protocolVersion"))
+                    .as_str_owned()
+                    .or_else(|| extract_json_str(body, "protocolVersion"))
                     .unwrap_or_else(|| "2024-11-05".to_string());
-                let instr = "Enchant REPL-First Interactive Protocol (REQUIRED for ALL Enchant development, in any repository — libraries, scripts, servers, CLIs, and UI apps): \
-1) Always develop interactively inside the living Enchant REPL (ec mcp / ec repl / running app --repl-port) rather than blind edit-file -> batch-test -> restart loops. \
-2) Discover live before editing (Smalltalk style: inspect namespaces, docs, source, callers, values, and live traces via enchant_probe / enchant_ask / enchant_impact / enchant_hover / enchant_trace / enchant_repl_*). \
-3) Never ask the user to restart a running Enchant process for .ec/.ec.org changes — reload modules live in-place (enchant_repl_reload, ec.sys/load-file, or (gui/reload!) for live UI windows) preserving state, undo history, keymap, and Wayland/network connections; only native Rust enchant-native rebuilds require a restart. \
-4) For running Enchant UI apps (--repl-port 7888), connect via ec.ui.repl-client/eval! and inspect/drive live via gui/stats, gui/screenshot, gui/click!, gui/type!, gui/key!, and (gui/reload!). \
-5) When suspended on an error, inspect locals and resume in place via restarts rather than starting over. Promote verified REPL definitions to source (enchant_edit / enchant_repl_commit_def) and finish with enchant_check / enchant_verify / ec gate.";
+                let instr = "Enchant REPL-First Interactive Protocol (REQUIRED for ALL Enchant development — libraries, scripts, servers, CLIs, and UI apps): \
+1) Everything lives in the single persistent `repl` tool! Write and compose idiomatic Enchant expressions instead of blind edit -> batch-test -> restart loops. State (`def`, `defn`, `ns`, `*1`/`*2`/`*3`) persists across calls. \
+2) Built-in Enchant functions pre-loaded in the `ec` namespace (run `(ec/help)` anytime): `(ec/ask query [k] [pure?])`, `(ec/impact \"ns/fn\")`, `(ec/radar file)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/hover file line col)`, `(ec/edit file action sym code [dry-run?])`, `(ec/probe file [expr])`, `(ec/load path)`, `(ec/ns-list)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/health)`, and `(ec/remote port expr)`. \
+3) Never ask the user to restart a running Enchant process for .ec/.ec.org changes — reload live in-place! Pass `port: 7888` to `repl` (or call `(ec/remote 7888 '(gui/reload!))`) to inspect and update running UI windows (`(gui/stats)`, `(gui/screenshot \"/tmp/ui.png\")`, `(gui/click! ...)`, `(gui/type! ...)`, `(gui/key! ...)`, `(gui/reload!)`) while preserving live state, undo history, keymap, and Wayland/network connections. Only native Rust `enchant-native` rebuilds require a restart. \
+4) Compose verification + live reload in one Enchant expression, e.g. `(when (:ok (ec/check \"app.ec\")) (ec/remote 7888 '(gui/reload!)))`, and finish with `(ec/verify file true)` / `ec gate`.";
                 format!(
                     "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"{}\",\"serverInfo\":{{\"name\":\"enchant-native\",\"version\":\"0.1.0\"}},\"capabilities\":{{\"tools\":{{}}}},\"instructions\":\"{}\"}}}}",
                     id,
@@ -371,87 +1001,58 @@ impl DaemonState {
                 )
             }
             "ping" => format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{}}}}", id),
-            "tools/list" => format!(
-                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"tools\":[\
-                {{\"name\":\"enchant_ask\",\"description\":\"ANF-TriHybrid semantic+BM25+structural code search across the indexed Enchant codebase\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"query\":{{\"type\":\"string\",\"description\":\"Natural-language or structural code query\"}},\"k\":{{\"type\":\"integer\",\"description\":\"Max results (default 5)\"}},\"pure\":{{\"type\":\"boolean\",\"description\":\"Only return proven-pure functions\"}}}},\"required\":[\"query\"]}}}},\
-                {{\"name\":\"enchant_impact\",\"description\":\"Exact transitive reverse call-graph impact for a function\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"target\":{{\"type\":\"string\",\"description\":\"Qualified symbol name (e.g. datom.tx/validate)\"}}}},\"required\":[\"target\"]}}}},\
-                {{\"name\":\"enchant_radar\",\"description\":\"Live overlap and near-duplicate clone radar for an edited file\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}}}},\"required\":[\"file\"]}}}},\
-                {{\"name\":\"enchant_check\",\"description\":\"Fast millisecond syntax + flat bl-ANF static check\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}}}},\"required\":[\"file\"]}}}},\
-                {{\"name\":\"enchant_probe\",\"description\":\"Evaluate an Enchant file or live expression in <5ms with timing, purity & FBIP reuse stats\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}},\"expr\":{{\"type\":\"string\",\"description\":\"Optional live expression to evaluate after loading file\"}}}},\"required\":[\"file\"]}}}},\
-                {{\"name\":\"enchant_verify\",\"description\":\"Automatic formal guarantees: purity, Perceus borrows, dynamic-atom & monotone-leak checks; set deep=true for IC3/PDR invariants, AARA heap bounds, QTT linearity & concolic witnesses\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}},\"deep\":{{\"type\":\"boolean\",\"description\":\"Enable deep 6-stage verification (IC3/PDR, AARA, QTT, concolic witnesses)\"}}}},\"required\":[\"file\"]}}}},\
-                {{\"name\":\"enchant_hover\",\"description\":\"Live proof-carrying hover for a symbol at file:line:col (purity, unbox eligibility, Perceus borrow-params, egglog rewrites)\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\",\"description\":\"Path to Enchant file\"}},\"line\":{{\"type\":\"integer\",\"description\":\"1-based line number\"}},\"col\":{{\"type\":\"integer\",\"description\":\"1-based column number\"}}}},\"required\":[\"file\",\"line\",\"col\"]}}}},\
-                {{\"name\":\"enchant_trace\",\"description\":\"Snapshot the lock-free 16B Flight Recorder ring buffer of recent actor/runtime events\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{}}}}}},\
-                {{\"name\":\"enchant_edit\",\"description\":\"AST-aware structural edit (replace-defn | insert-after-defn | add-example) with pre-commit syntax & verify gate\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"file\":{{\"type\":\"string\"}},\"action\":{{\"type\":\"string\"}},\"symbol\":{{\"type\":\"string\"}},\"code\":{{\"type\":\"string\"}},\"dry_run\":{{\"type\":\"boolean\"}}}},\"required\":[\"file\",\"action\",\"code\"]}}}}\
-                ]}}}}",
-                id
-            ),
+            "tools/list" => {
+                let desc = "Evaluate Enchant expression(s) inside a persistent living Enchant REPL (or directly in a running app's socket REPL via `port`). Everything is composable Enchant functions — call `(ec/help)` for the full `ec/*` reference: `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/ask query [k] [pure?])`, `(ec/impact sym)`, `(ec/radar file)`, `(ec/hover file line col)`, `(ec/edit file action sym code [dry?])`, `(ec/probe file [expr])`, `(ec/load path)`, `(ec/ns-list)`, `(ec/vars [ns])`, `(ec/trace)`, and `(ec/remote port expr)` (e.g. `(gui/reload!)`, `(gui/stats)`, `(gui/screenshot \"/tmp/ui.png\")` with `port: 7888`).";
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"tools\":[{{\"name\":\"repl\",\"description\":\"{}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"code\":{{\"type\":\"string\",\"description\":\"Enchant expression(s) to evaluate. State (defs, namespaces, *1/*2/*3) persists across calls.\"}},\"ns\":{{\"type\":\"string\",\"description\":\"Optional namespace to evaluate in (default: current ns, starts in user)\"}},\"port\":{{\"type\":\"integer\",\"description\":\"Optional local TCP port of a running Enchant app's --repl-port or ec socket-repl (e.g. 7888 for live UI: (gui/reload!), (gui/stats))\"}},\"reset\":{{\"type\":\"boolean\",\"description\":\"Reset the persistent local REPL session before evaluating code\"}}}},\"required\":[\"code\"]}}}}]}}}}",
+                    id,
+                    json_esc(desc)
+                )
+            }
             "tools/call" => {
-                let name = extract_json_str(body, "name").unwrap_or_default();
+                let name = params
+                    .map_get(&Value::string("name"))
+                    .as_str_owned()
+                    .or_else(|| extract_json_str(body, "name"))
+                    .unwrap_or_default();
+                let args_map = params.map_get(&Value::string("arguments"));
                 let payload = match name.as_str() {
-                    "enchant_ask" => {
-                        let q = extract_json_str(body, "query").unwrap_or_default();
-                        let k = extract_json_str_or_num(body, "k").and_then(|s| s.parse().ok()).unwrap_or(5);
-                        let pure = body.contains("\"pure\":true") || body.contains("\"pure\": true");
-                        self.json_ask(&q, k, pure)
-                    }
-                    "enchant_impact" => {
-                        let t = extract_json_str(body, "target").unwrap_or_default();
-                        self.json_impact(&t)
-                    }
-                    "enchant_radar" => {
-                        let f = extract_json_str(body, "file").unwrap_or_default();
-                        self.json_radar(&f, 0.72)
-                    }
-                    "enchant_check" => {
-                        let f = extract_json_str(body, "file").unwrap_or_default();
-                        self.json_check(&f)
-                    }
-                    "enchant_probe" => {
-                        let f = extract_json_str(body, "file").unwrap_or_default();
-                        let ex = extract_json_str(body, "expr");
-                        self.json_probe(&f, ex.as_deref())
-                    }
-                    "enchant_verify" => {
-                        let f = extract_json_str(body, "file").unwrap_or_default();
-                        let deep = body.contains("\"deep\":true") || body.contains("\"deep\": true");
-                        if deep {
-                            crate::analysis::deep_verify::json_deep_verify_file(&self.repo_root.join(&f))
+                    "repl" => {
+                        let code = args_map
+                            .map_get(&Value::string("code"))
+                            .as_str_owned()
+                            .or_else(|| extract_json_str(body, "code"))
+                            .unwrap_or_default();
+                        let ns = args_map.map_get(&Value::string("ns")).as_str_owned();
+                        let port = args_map.map_get(&Value::string("port")).as_int();
+                        let reset = args_map
+                            .map_get(&Value::string("reset"))
+                            .as_bool()
+                            .unwrap_or(false);
+                        if let Some(p) = port {
+                            let t0 = Instant::now();
+                            match eval_remote_socket_repl("127.0.0.1", p as u16, &code) {
+                                Ok(val) => format!(
+                                    "{{\"ok\":true,\"port\":{},\"value\":\"{}\",\"ms\":{:.2}}}",
+                                    p,
+                                    json_esc(&val),
+                                    t0.elapsed().as_secs_f64() * 1000.0
+                                ),
+                                Err(e) => format!(
+                                    "{{\"ok\":false,\"port\":{},\"error\":\"{}\",\"ms\":{:.2}}}",
+                                    p,
+                                    json_esc(&e),
+                                    t0.elapsed().as_secs_f64() * 1000.0
+                                ),
+                            }
                         } else {
-                            self.json_verify(&f)
+                            self.eval_mcp_repl(&code, ns.as_deref(), reset)
                         }
                     }
-                    "enchant_hover" => {
-                        let f = extract_json_str(body, "file").unwrap_or_default();
-                        let line = extract_json_str_or_num(body, "line")
-                            .and_then(|s| s.trim_matches('"').parse().ok())
-                            .unwrap_or(1u32);
-                        let col = extract_json_str_or_num(body, "col")
-                            .and_then(|s| s.trim_matches('"').parse().ok())
-                            .unwrap_or(1u32);
-                        crate::lsp::hover_symbol_proof_json(&self.repo_root.join(&f), line, col)
-                    }
-                    "enchant_trace" => {
-                        let evs = crate::runtime::flight_recorder::snapshot(64);
-                        let items: Vec<String> = evs.iter().rev().take(64).map(|e| {
-                            format!(
-                                "{{\"ts_ns\":{},\"pid\":{},\"kind\":{},\"aux\":{}}}",
-                                e.ts_ns,
-                                e.subject_id,
-                                e.kind,
-                                e.detail
-                            )
-                        }).collect();
-                        format!("{{\"ok\":true,\"count\":{},\"events\":[{}]}}", items.len(), items.join(","))
-                    }
-                    "enchant_edit" => {
-                        let f = extract_json_str(body, "file").unwrap_or_default();
-                        let act = extract_json_str(body, "action").unwrap_or_else(|| "replace-defn".into());
-                        let sym = extract_json_str(body, "symbol").unwrap_or_default();
-                        let code = extract_json_str(body, "code").unwrap_or_default();
-                        let dry = body.contains("\"dry_run\":true") || body.contains("\"dry_run\": true");
-                        self.json_structural_edit(&f, &act, &sym, &code, dry)
-                    }
-                    other => format!("{{\"error\":\"unknown tool {}\"}}", json_esc(other)),
+                    other => format!(
+                        "{{\"ok\":false,\"error\":\"unknown tool '{}'; use the single `repl` tool with Enchant expressions like (ec/help), (ec/check file), (ec/verify file true), (ec/ask query), (ec/edit ...), or pass port=7888 for (gui/reload!)\"}}",
+                        json_esc(other)
+                    ),
                 };
                 format!(
                     "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}}}}",
@@ -517,19 +1118,7 @@ impl DaemonState {
                 let col = qs_param(qs, "col").and_then(|s| s.parse().ok()).unwrap_or(1u32);
                 crate::lsp::hover_symbol_proof_json(&self.repo_root.join(&f), line, col)
             }
-            ("GET", "/trace") => {
-                let evs = crate::runtime::flight_recorder::snapshot(64);
-                let items: Vec<String> = evs.iter().rev().take(64).map(|e| {
-                    format!(
-                        "{{\"ts_ns\":{},\"pid\":{},\"kind\":{},\"aux\":{}}}",
-                        e.ts_ns,
-                        e.subject_id,
-                        e.kind,
-                        e.detail
-                    )
-                }).collect();
-                format!("{{\"ok\":true,\"count\":{},\"events\":[{}]}}", items.len(), items.join(","))
-            }
+            ("GET", "/trace") => self.json_trace(),
             ("POST", "/mcp") => self.handle_mcp_jsonrpc(body),
             _ => "{\"error\":\"not found\"}".into(),
         };
@@ -816,7 +1405,7 @@ pub fn cmd_daemon(args: &[String], repo_root: &Path) -> Result<(), String> {
         }
         println!("  [PASS] GET /impact (hot resident, {:.2} ms!) => {}", i_ms, &i_body[..i_body.len().min(110)]);
 
-        let mcp_req = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"enchant_ask\",\"arguments\":{\"query\":\"validate transaction schema\"}}}";
+        let mcp_req = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"repl","arguments":{"code":"(ec/ask \"validate transaction schema\")"}}}"#;
         let (m_body, m_ms) = http_call(
             addr,
             &format!(
@@ -828,7 +1417,7 @@ pub fn cmd_daemon(args: &[String], repo_root: &Path) -> Result<(), String> {
         if !m_body.contains("\"jsonrpc\":\"2.0\"") || !m_body.contains("datom.schema") {
             return Err(format!("daemon POST /mcp mismatch: {}", m_body));
         }
-        println!("  [PASS] POST /mcp JSON-RPC 2.0 `enchant_ask` ({:.2} ms!) => verified!", m_ms);
+        println!("  [PASS] POST /mcp JSON-RPC 2.0 `repl` + `(ec/ask ...)` ({:.2} ms!) => verified!", m_ms);
 
         stop.store(true, Ordering::Relaxed);
         let _ = srv.join();
@@ -890,7 +1479,21 @@ fn url_decode(s: &str) -> String {
 }
 
 fn json_esc(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn extract_json_str(json: &str, key: &str) -> Option<String> {
@@ -938,9 +1541,8 @@ fn extract_json_str_or_num(json: &str, key: &str) -> Option<String> {
 }
 
 /// Build a `DaemonState` for stdio MCP: loads `.enchant-cache/code.ecidx` if present,
-/// or starts cleanly in <2ms with an empty search index so single-file tools
-/// (`enchant_verify`, `enchant_hover`, `enchant_probe`, `enchant_check`, `enchant_trace`)
-/// work immediately in any directory.
+/// or starts cleanly in <2ms with an empty search index so the unified `repl` tool
+/// and its `ec/*` functions work immediately in any directory.
 fn build_mcp_state(index_path: &Path, repo_root: &Path) -> DaemonState {
     let idx = if index_path.exists() {
         load_fast_readonly(index_path).map(|(i, _)| i).unwrap_or_else(|_| CodeSearchIndex::from_records(Vec::new(), 0, false, 0.0))
@@ -950,7 +1552,7 @@ fn build_mcp_state(index_path: &Path, repo_root: &Path) -> DaemonState {
     DaemonState::new(idx, repo_root.to_path_buf())
 }
 
-/// Self-test verifying stdio newline-delimited MCP JSON-RPC 2.0 handshake + all tools.
+/// Self-test verifying stdio newline-delimited MCP JSON-RPC 2.0 handshake + unified `repl` tool.
 pub fn run_mcp_stdio_self_test(repo_root: &Path) -> Result<(), String> {
     let idx_path = repo_root.join(DEFAULT_ECIDX_PATH);
     let state = build_mcp_state(&idx_path, repo_root);
@@ -958,7 +1560,7 @@ pub fn run_mcp_stdio_self_test(repo_root: &Path) -> Result<(), String> {
     let init_r = state
         .handle_mcp_jsonrpc_opt(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"self-test","version":"1.0"}}}"#)
         .ok_or("mcp self-test: missing initialize response")?;
-    if !init_r.contains("\"protocolVersion\":\"2025-03-26\"") {
+    if !init_r.contains("\"protocolVersion\":\"2025-03-26\"") || !init_r.contains("\"instructions\"") || !init_r.contains("ec/help") {
         return Err(format!("mcp self-test: bad initialize response: {}", init_r));
     }
 
@@ -971,53 +1573,76 @@ pub fn run_mcp_stdio_self_test(repo_root: &Path) -> Result<(), String> {
     let tools_r = state
         .handle_mcp_jsonrpc_opt(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#)
         .ok_or("mcp self-test: missing tools/list response")?;
-    for t in [
-        "enchant_ask",
-        "enchant_impact",
-        "enchant_radar",
-        "enchant_check",
-        "enchant_probe",
-        "enchant_verify",
-        "enchant_hover",
-        "enchant_trace",
-        "enchant_edit",
-    ] {
-        if !tools_r.contains(t) {
-            return Err(format!("mcp self-test: missing tool {}", t));
-        }
+    let tools_v = json_decode(&tools_r)?;
+    let tools_arr = tools_v
+        .map_get(&Value::string("result"))
+        .map_get(&Value::string("tools"));
+    if tools_arr.vec_len() != 1 {
+        return Err(format!("mcp self-test: expected exactly 1 tool (`repl`), got {}: {}", tools_arr.vec_len(), tools_r));
     }
-    if !tools_r.contains("\"inputSchema\"") {
-        return Err("mcp self-test: tools/list missing inputSchema".into());
+    if !tools_r.contains("\"name\":\"repl\"") || !tools_r.contains("\"inputSchema\"") {
+        return Err(format!("mcp self-test: bad tools/list response: {}", tools_r));
     }
 
+    // Stateful persistence across `repl` calls
+    let def_r = state
+        .handle_mcp_jsonrpc_opt(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"repl","arguments":{"code":"(def mcp-answer 40)"}}}"#,
+        )
+        .ok_or("mcp self-test: missing repl def response")?;
+    if !def_r.contains("\\\"ok\\\":true") {
+        return Err(format!("mcp self-test: bad repl def response: {}", def_r));
+    }
+    let add_r = state
+        .handle_mcp_jsonrpc_opt(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"repl","arguments":{"code":"(+ mcp-answer 2)"}}}"#,
+        )
+        .ok_or("mcp self-test: missing repl persistence response")?;
+    if !add_r.contains("\\\"value\\\":\\\"42\\\"") {
+        return Err(format!("mcp self-test: persistent state failed: {}", add_r));
+    }
+
+    // `(ec/help)` + `(ec/vars "ec")`
+    let help_r = state
+        .handle_mcp_jsonrpc_opt(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"repl","arguments":{"code":"(ec/help)"}}}"#,
+        )
+        .ok_or("mcp self-test: missing ec/help response")?;
+    if !help_r.contains("ec/remote") || !help_r.contains("gui/reload!") {
+        return Err(format!("mcp self-test: bad ec/help response: {}", help_r));
+    }
+
+    // Deep verification via pure Enchant `(ec/verify ... true)`
     let verify_r = state
         .handle_mcp_jsonrpc_opt(
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"enchant_verify","arguments":{"file":"test/ec/compiler/deep_verify_test.ec","deep":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"repl","arguments":{"code":"(ec/verify \"test/ec/compiler/deep_verify_test.ec\" true)"}}}"#,
         )
-        .ok_or("mcp self-test: missing enchant_verify response")?;
+        .ok_or("mcp self-test: missing ec/verify response")?;
     if !verify_r.contains("kernel_proved_invariants") {
-        return Err(format!("mcp self-test: bad deep verify response: {}", verify_r));
+        return Err(format!("mcp self-test: bad ec/verify response: {}", verify_r));
     }
 
+    // Proof-carrying hover via `(ec/hover ...)`
     let hover_r = state
         .handle_mcp_jsonrpc_opt(
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"enchant_hover","arguments":{"file":"test/ec/compiler/deep_verify_test.ec","line":10,"col":8}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"repl","arguments":{"code":"(ec/hover \"test/ec/compiler/deep_verify_test.ec\" 10 8)"}}}"#,
         )
-        .ok_or("mcp self-test: missing enchant_hover response")?;
+        .ok_or("mcp self-test: missing ec/hover response")?;
     if !hover_r.contains("Enchant Proof Provenance") {
-        return Err(format!("mcp self-test: bad hover response: {}", hover_r));
+        return Err(format!("mcp self-test: bad ec/hover response: {}", hover_r));
     }
 
+    // Structural edit dry-run via `(ec/edit ... true)`
     let edit_r = state
         .handle_mcp_jsonrpc_opt(
-            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"enchant_edit","arguments":{"file":"test/ec/compiler/deep_verify_test.ec","action":"replace-defn","symbol":"linear-double","code":"(defn linear-double [x] (* x 2))","dry_run":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"repl","arguments":{"code":"(ec/edit \"test/ec/compiler/deep_verify_test.ec\" \"replace-defn\" \"linear-double\" \"(defn linear-double [x] (* x 2))\" true)"}}}"#,
         )
-        .ok_or("mcp self-test: missing enchant_edit response")?;
-    if !edit_r.contains("\\\"ok\\\":true") || !edit_r.contains("\\\"dry_run\\\":true") {
-        return Err(format!("mcp self-test: bad enchant_edit response: {}", edit_r));
+        .ok_or("mcp self-test: missing ec/edit response")?;
+    if !edit_r.contains(":ok true") || !edit_r.contains(":dry_run true") {
+        return Err(format!("mcp self-test: bad ec/edit response: {}", edit_r));
     }
 
-    println!("[ec mcp --self-test] PASSED: stdio JSON-RPC 2.0 handshake, notifications, 8 inputSchema tools, deep verify & proof hover verified!");
+    println!("[ec mcp --self-test] PASSED: stdio JSON-RPC 2.0 handshake, single persistent `repl` tool, stateful eval, (ec/help), (ec/verify), (ec/hover), and (ec/edit) verified!");
     Ok(())
 }
 
