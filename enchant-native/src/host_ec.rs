@@ -4699,6 +4699,103 @@ pub fn dispatch_ec_native(
                 .map_assoc(Value::keyword("code-bytes"), Value::int(code_bytes as i64))
                 .map_assoc(Value::keyword("run-us"), Value::float(run_us))
         }
+        "ec.fs/watch-open" => {
+            #[cfg(target_os = "linux")]
+            {
+                unsafe extern "C" {
+                    fn inotify_init1(flags: i32) -> i32;
+                }
+                const IN_NONBLOCK: i32 = 0o4000;
+                const IN_CLOEXEC: i32 = 0o2000000;
+                let fd = unsafe { inotify_init1(IN_NONBLOCK | IN_CLOEXEC) };
+                if fd < 0 {
+                    Value::vec(vec![Value::keyword("error"), Value::string("inotify_init1 failed")])
+                } else {
+                    Value::vec(vec![Value::keyword("ok"), Value::int(fd as i64)])
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Value::vec(vec![Value::keyword("error"), Value::string("inotify only supported on linux")])
+            }
+        }
+        "ec.fs/watch-add" => {
+            #[cfg(target_os = "linux")]
+            {
+                unsafe extern "C" {
+                    fn inotify_add_watch(fd: i32, pathname: *const i8, mask: u32) -> i32;
+                }
+                const IN_MODIFY_CREATE_DELETE_MOVE: u32 = 0x0000_0002 | 0x0000_0100 | 0x0000_0200 | 0x0000_0040 | 0x0000_0080 | 0x0000_0008;
+                let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.fs/watch-add requires (fd path)")? as i32;
+                let path_s = value_to_string_loose(args.get(1).ok_or("ec.fs/watch-add requires (fd path)")?);
+                let cpath = std::ffi::CString::new(path_s).map_err(|_| "invalid path")?;
+                let wd = unsafe { inotify_add_watch(fd, cpath.as_ptr(), IN_MODIFY_CREATE_DELETE_MOVE) };
+                if wd < 0 {
+                    Value::vec(vec![Value::keyword("error"), Value::string("inotify_add_watch failed")])
+                } else {
+                    Value::vec(vec![Value::keyword("ok"), Value::int(wd as i64)])
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Value::vec(vec![Value::keyword("error"), Value::string("inotify only supported on linux")])
+            }
+        }
+        "ec.fs/watch-poll" => {
+            #[cfg(target_os = "linux")]
+            {
+                unsafe extern "C" {
+                    fn read(fd: i32, buf: *mut core::ffi::c_void, count: usize) -> isize;
+                }
+                let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.fs/watch-poll requires (fd)")? as i32;
+                let mut buf = [0u8; 4096];
+                let n = unsafe { read(fd, buf.as_mut_ptr() as *mut core::ffi::c_void, buf.len()) };
+                let mut events = Vec::new();
+                if n > 0 {
+                    let mut off = 0usize;
+                    let total = n as usize;
+                    while off + 16 <= total {
+                        let wd = i32::from_ne_bytes([buf[off], buf[off+1], buf[off+2], buf[off+3]]);
+                        let mask = u32::from_ne_bytes([buf[off+4], buf[off+5], buf[off+6], buf[off+7]]);
+                        let name_len = u32::from_ne_bytes([buf[off+12], buf[off+13], buf[off+14], buf[off+15]]) as usize;
+                        off += 16;
+                        let end = (off + name_len).min(total);
+                        let raw_name = &buf[off..end];
+                        let nul = raw_name.iter().position(|&b| b == 0).unwrap_or(raw_name.len());
+                        let name_s = String::from_utf8_lossy(&raw_name[..nul]).into_owned();
+                        off = end;
+                        if !name_s.is_empty() {
+                            events.push(
+                                Value::empty_map()
+                                    .map_assoc(Value::keyword("wd"), Value::int(wd as i64))
+                                    .map_assoc(Value::keyword("mask"), Value::int(mask as i64))
+                                    .map_assoc(Value::keyword("name"), Value::string(&name_s))
+                            );
+                        }
+                    }
+                }
+                Value::vec(events)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Value::vec(vec![])
+            }
+        }
+        "ec.fs/watch-close" => {
+            #[cfg(target_os = "linux")]
+            {
+                unsafe extern "C" {
+                    fn close(fd: i32) -> i32;
+                }
+                let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.fs/watch-close requires (fd)")? as i32;
+                unsafe { close(fd); }
+                Value::keyword("ok")
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Value::keyword("ok")
+            }
+        }
         "ec.simd/free" => {
             let id = args.first().and_then(|v| v.as_int()).ok_or("ec.simd/free requires buf-id")? as u64;
             crate::runtime::typed_buf::free_buf(id);

@@ -427,7 +427,28 @@ impl LspServer {
             "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didSave" => {
                 if let Some(uri) = extract_json_str(msg, "uri") {
                     if let Some(text) = extract_json_str(msg, "text") {
-                        let doc = analyze_document(&uri, &text);
+                        // DBSP incremental short-circuit: skip O(N) re-analysis when buffer text is unchanged
+                        if method != "textDocument/didOpen" {
+                            if let Some(prev) = self.docs.get(&uri) {
+                                if prev.text == text {
+                                    return (out, false);
+                                }
+                            }
+                        }
+                        let mut doc = analyze_document(&uri, &text);
+                        // Also surface static QTT linearity, NaN, div-by-zero, and ^:pure/^:total contract findings
+                        if let Ok(vrep) = crate::analysis::verify::verify_source_bytes(&uri, text.as_bytes()) {
+                            for f in vrep.findings {
+                                let sev = if f.severity == "ERROR" { 1 } else { 2 };
+                                doc.diagnostics.push(LspDiag {
+                                    line: 0,
+                                    col: 0,
+                                    severity: sev,
+                                    code: f.rule.to_string(),
+                                    message: format!("({}) {}", f.fn_name, f.message),
+                                });
+                            }
+                        }
                         let diag_json: Vec<String> = doc
                             .diagnostics
                             .iter()

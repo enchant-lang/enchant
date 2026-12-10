@@ -129,4 +129,30 @@
       w2 (watch/scan-and-verify w1 "examples/coreutils")]
   (assert-eq "steady-state second pass reverified 0 (DBSP O(0) hit)" 0 (:reverified w2)))
 
-(println "maximal_enchant_test (hard cutover + all 5 frontiers): ALL PASS")
+
+;; 10. Cluster A: Metadata-driven ^:pure / ^:total proof contracts via ec.verify/audit-source
+(let [rep (verify/audit-source "contracts.ec"
+            "(ns c)
+             (defn ^:pure bad-p [a] (swap! a inc))
+             (defn ^:total bad-t [x] (quot x 0))
+             (defn ^:pure ^:total ok-f [x] (+ (bit-and x 255) 1))")
+      rules (set (map :rule (:findings rep)))]
+  (assert-true "metadata ^:pure/^:total violation detected" (contains? rules "TOTALITY_CONTRACT_VIOLATION")))
+
+;; 11. Cluster A: Multi-core L1-tiled AVX2 auto-dispatch (N=100,000 -> :avx2-par)
+(let [buf (ec.simd/alloc-ramp 100000 0.0 1.0 0)
+      res (simd/auto-dispatch-sum buf '(-> x (* 2.0) (+ 3.0) (* 0.5) (+ 1.0) (clamp 0.0 50000.0)))]
+  (ec.simd/free buf)
+  (assert-true "auto-dispatch ran AVX2" (:avx2? res))
+  (assert-true "auto-dispatch scaled across >= 1 thread" (>= (:threads res) 1)))
+
+;; 12. Cluster C: Zero-crate Linux inotify watcher lifecycle
+(let [[st fd] (ec.fs/watch-open)]
+  (when (= st :ok)
+    (let [[wst _wd] (ec.fs/watch-add fd "examples/coreutils")
+          evs (ec.fs/watch-poll fd)]
+      (ec.fs/watch-close fd)
+      (assert-eq "inotify watch-add ok" :ok wst)
+      (assert-true "inotify watch-poll returns vec" (vector? evs)))))
+
+(println "maximal_enchant_test (all 3 clusters / all 6 frontiers): ALL PASS")

@@ -310,14 +310,18 @@ fn handle_meta_command(
     match trimmed {
         ":q" | ":quit" | ":exit" | ":repl/quit" => return Some(true),
         ":help" | ":h" => {
-            let _ = writeln!(out, "REPL commands:");
-            let _ = writeln!(out, "  :help          Show this help");
-            let _ = writeln!(out, "  :ns            Show current namespace");
-            let _ = writeln!(out, "  :vars          List symbols in current namespace & core");
-            let _ = writeln!(out, "  :load <file>   Load and evaluate an .ec / .ec.org / .bl file");
-            let _ = writeln!(out, "  :reset         Reset the REPL runtime to a clean state");
-            let _ = writeln!(out, "  :quit          Exit the REPL (or Ctrl-D)");
-            let _ = writeln!(out, "Special vars: *1, *2, *3 (last results), *e (last error)");
+            // Hard cutover: render REPL :help via pure-Enchant Loom `ec.repl/help-view`
+            let rendered = st.rt.eval_source(
+                br#"(do (require '[ec.repl :as _r]) (require '[ec.surface.targets :as _t]) (_t/render-tui (_r/help-view) {:color? false :palette :workstation}))"#
+            );
+            if let Ok(v) = rendered {
+                let mut scratch = [0u8; 5];
+                if let Some(s) = v.as_str(&mut scratch) {
+                    let _ = write!(out, "{}", s);
+                    return Some(false);
+                }
+            }
+            let _ = writeln!(out, "REPL commands: :help :ns :vars :load <file> :reset :quit");
             return Some(false);
         }
         ":ns" => {
