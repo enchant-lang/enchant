@@ -1,0 +1,282 @@
+(ns ec.mcp.server
+  (:require [ec.edit :as edit]
+            [ec.mcp.instructions :as instr]
+            [ec.realm.host :as realm-host]))
+
+;; ============================================================================
+;; ec.mcp.server — Pure-Enchant Stateful MCP JSON-RPC 2.0 Server
+;;
+;; 100% pure Enchant. Combines:
+;;   • Living Project Realm REPL & CL/Smalltalk Debugger (`enchant_repl_*`)
+;;   • Smalltalk Discoverability (`enchant_repl_discover` & `enchant_repl_inspect`)
+;;   • Code Intelligence & Formal Verification (`enchant_ask`, `enchant_impact`,
+;;     `enchant_verify`, `enchant_edit`)
+;;   • Automatic `initialize.instructions` teaching agents the REPL-first loop!
+;;
+;; Auto-attaches to `.enchant/realm.sock` if a project realm is running, or
+;; boots a persistent in-process project realm from `env.ec` on startup.
+;; ============================================================================
+
+(def tool-specs
+  [{:name        "enchant_repl_eval"
+    :description "Evaluate Enchant code inside the persistent living project realm REPL. Returns value/stdout/ns OR a suspended Common Lisp / Smalltalk debug frame (`debug_id`, `frames`, `restarts`, `proof_hints`) when an unhandled error occurs."
+    :inputSchema {:type "object"
+                  :properties {"code"       {:type "string" :description "Enchant expression(s) to evaluate"}
+                               "ns"         {:type "string" :description "Optional target namespace"}
+                               "session"    {:type "string" :description "Optional session id (default 'default')"}
+                               "timeout_ms" {:type "integer" :description "Timeout in milliseconds (default 30000)"}}
+                  :required ["code"]}}
+
+   {:name        "enchant_repl_debug"
+    :description "Interact with a suspended debug frame: inspect locals (`eval-in-frame`, `inspect`), fix/implement live (`redefine`), freeze repro test (`capture-example`), or resume in place (`restart` with `implement-and-retry`, `extend-protocol-and-retry`, `redefine-and-retry-frame`, `use-symbol`, `require-ns`, `stub-and-retry`, `use-value`, `abort`)."
+    :inputSchema {:type "object"
+                  :properties {"debug_id" {:type "string" :description "Suspended debug_id returned by enchant_repl_eval"}
+                               "action"   {:type "string" :description "eval-in-frame | inspect | redefine | capture-example | restart | abort"}
+                               "frame_id" {:type "integer" :description "Optional call stack frame id"}
+                               "code"     {:type "string" :description "Code for eval-in-frame, redefine, implement-and-retry, extend-protocol-and-retry, or redefine-and-retry-frame"}
+                               "expr"     {:type "string" :description "Optional expression to inspect inside frame"}
+                               "restart"  {:type "string" :description "Restart name when action=restart"}
+                               "value"    {:description "Substitute value for use-value or stub-and-retry"}
+                               "args"     {:type "array" :description "Updated argument vector for retry-with-args or retry-frame"}
+                               "sym"      {:type "string" :description "Symbol name for use-symbol"}
+                               "ns"       {:type "string" :description "Target namespace override"}
+                               "save"     {:type "boolean" :description "If true, promote implemented/fixed definition to source file"}
+                               "file"     {:type "string" :description "Optional target file for save or capture-example"}
+                               "expected" {:description "Expected value for capture-example"}
+                               "session"  {:type "string"}}
+                  :required ["debug_id" "action"]}}
+
+   {:name        "enchant_repl_inspect"
+    :description "Smalltalk moldable inspector: bounded path-navigable inspection of `*1` or any live expression (`view`: summary|keys|indexed|atom|actor|source|proof|protocol-methods|raw)."
+    :inputSchema {:type "object"
+                  :properties {"target"    {:type "string" :description "Expression or '*1' (default '*1')"}
+                               "path"      {:type "array" :description "Drill-down path of keys/indices/':deref'"}
+                               "view"      {:type "string" :description "Inspector view name (default 'summary')"}
+                               "max_depth" {:type "integer"}
+                               "max_items" {:type "integer"}
+                               "session"   {:type "string"}}}}
+
+   {:name        "enchant_repl_discover"
+    :description "Smalltalk-style live discoverability across the project realm: `browse`, `spotter`, `doc`, `source`, `dir`, `apropos`, `find-doc`, `senders`, `impact`, `implementors`, `what-can`, `find-fn` (search pure fns by input/output example!), `proof`, `trace`, `untrace`, `trace-log`, `dirty`, `macroexpand`."
+    :inputSchema {:type "object"
+                  :properties {"kind"       {:type "string" :description "Discovery verb (browse|spotter|doc|source|dir|apropos|find-doc|senders|impact|implementors|what-can|find-fn|proof|trace|untrace|trace-log|dirty|macroexpand)"}
+                               "target"     {:type "string" :description "Symbol, namespace, query, or expression"}
+                               "args"       {:type "array" :description "Example input args for find-fn"}
+                               "expected"   {:description "Expected output for find-fn"}
+                               "namespaces" {:type "array" :description "Optional namespaces for find-fn"}
+                               "k"          {:type "integer" :description "Max results"}
+                               "limit"      {:type "integer" :description "Max trace-log entries"}
+                               "session"    {:type "string"}}
+                  :required ["kind"]}}
+
+   {:name        "enchant_repl_reload"
+    :description "Load or reload files and/or namespaces into the live project realm without losing session state."
+    :inputSchema {:type "object"
+                  :properties {"files"      {:type "array" :description "Relative file paths to reload"}
+                               "namespaces" {:type "array" :description "Namespace names to reload"}
+                               "session"    {:type "string"}}}}
+
+   {:name        "enchant_repl_commit_def"
+    :description "Promote a live-tested REPL definition into its `.ec`/`.ec.org` file via AST-aware structural edit (`ec.edit`) + atomic rollback tx + deep proof witness check."
+    :inputSchema {:type "object"
+                  :properties {"symbol"  {:type "string" :description "Qualified or local symbol name"}
+                               "file"    {:type "string" :description "Optional file override"}
+                               "code"    {:type "string" :description "Optional code override (defaults to live REPL source)"}
+                               "dry_run" {:type "boolean" :description "Preview without writing disk"}
+                               "session" {:type "string"}}
+                  :required ["symbol"]}}
+
+   {:name        "enchant_repl_fork"
+    :description "Speculative What-If REPL fork: run code inside an isolated child realm (`ec.realm/run-isolated {:reap? true}`) without mutating the living project realm."
+    :inputSchema {:type "object"
+                  :properties {"code"    {:type "string" :description "Enchant code to test in isolated child realm"}
+                               "ns"      {:type "string"}
+                               "session" {:type "string"}}
+                  :required ["code"]}}
+
+   {:name        "enchant_repl_status"
+    :description "Inspect current project realm status: active namespace, loaded paths, suspended debug sessions, dirty unsaved REPL vars, and loaded namespace count."
+    :inputSchema {:type "object"
+                  :properties {"session" {:type "string"}}}}
+
+   {:name        "enchant_ask"
+    :description "ANF-TriHybrid semantic + BM25 + structural code search across the indexed Enchant codebase."
+    :inputSchema {:type "object"
+                  :properties {"query" {:type "string"}
+                               "k"     {:type "integer"}
+                               "pure"  {:type "boolean"}}
+                  :required ["query"]}}
+
+   {:name        "enchant_impact"
+    :description "Exact transitive reverse call-graph impact for a qualified function symbol."
+    :inputSchema {:type "object"
+                  :properties {"target" {:type "string"}}
+                  :required ["target"]}}
+
+   {:name        "enchant_verify"
+    :description "Run static & deep formal verification (`ec.anf/inspect`) on an Enchant file."
+    :inputSchema {:type "object"
+                  :properties {"file" {:type "string"}}
+                  :required ["file"]}}
+
+   {:name        "enchant_edit"
+    :description "AST-aware structural edit (`replace-defn` | `add-example`) with syntax & deep verification gate."
+    :inputSchema {:type "object"
+                  :properties {"file"    {:type "string"}
+                               "action"  {:type "string"}
+                               "symbol"  {:type "string"}
+                               "code"    {:type "string"}
+                               "dry_run" {:type "boolean"}}
+                  :required ["file" "action" "code"]}}])
+
+(defn new-server
+  "Create a stateful MCP server handle attached to `root` (auto-attaching to
+   `<root>/.enchant/realm.sock` if present, otherwise hosting an in-process realm)."
+  ([] (new-server "." {}))
+  ([root] (new-server root {}))
+  ([root opts]
+   (let [sock-path (or (:socket opts) (str root "/.enchant/realm.sock"))]
+     {:root      root
+      :sock-path sock-path
+      :realm     (realm-host/boot-project-realm! root opts)})))
+
+(defn- dispatch-realm-op! [srv op-map]
+  (let [sp (:sock-path srv)]
+    (if (and (string? sp) (ec.fs/exists? sp))
+      (try
+        (realm-host/rpc-unix sp op-map)
+        (catch _
+          (realm-host/handle-op! (:realm srv) op-map)))
+      (realm-host/handle-op! (:realm srv) op-map))))
+
+(defn- call-tool! [srv tool-name args]
+  (let [a (or args {})]
+    (case tool-name
+      "enchant_repl_status"     (dispatch-realm-op! srv (assoc a "op" "status"))
+      "enchant_repl_eval"       (dispatch-realm-op! srv (assoc a "op" "eval"))
+      "enchant_repl_debug"      (dispatch-realm-op! srv (assoc a "op" "debug"))
+      "enchant_repl_inspect"    (dispatch-realm-op! srv (assoc a "op" "inspect"))
+      "enchant_repl_discover"   (dispatch-realm-op! srv (assoc a "op" "discover"))
+      "enchant_repl_reload"     (dispatch-realm-op! srv (assoc a "op" "reload"))
+      "enchant_repl_commit_def" (dispatch-realm-op! srv (assoc a "op" "commit-def"))
+      "enchant_repl_fork"       (dispatch-realm-op! srv (assoc a "op" "fork"))
+
+      "enchant_ask"
+      {:ok   true
+       :hits (ec.idx/ask (str (or (get a "query") ""))
+                         {:k    (or (get a "k") 5)
+                          :pure (boolean (get a "pure"))})}
+
+      "enchant_impact"
+      (let [tgt (str (or (get a "target") ""))]
+        {:ok       true
+         :target   tgt
+         :impacted (ec.idx/impact tgt)})
+
+      "enchant_verify"
+      (let [f (str (or (get a "file") ""))]
+        (if (ec.fs/exists? f)
+          (let [info (ec.anf/inspect (ec.fs/read f))]
+            {:ok        true
+             :file      f
+             :summaries (:summaries info)
+             :witnesses (:witnesses (:deep info))
+             :aara      (:aara (:deep info))})
+          {:ok false :error (str "file not found: " f)}))
+
+      "enchant_edit"
+      (let [f       (str (or (get a "file") ""))
+            act     (str (or (get a "action") "replace-defn"))
+            sym     (str (or (get a "symbol") ""))
+            code    (str (or (get a "code") ""))
+            dry-run (boolean (get a "dry_run"))]
+        (try
+          (if (= act "replace-defn")
+            (let [orig (ec.fs/read f)
+                  res  (edit/replace-defn-in-source orig sym code)]
+              (when-not dry-run
+                (ec.fs/write f (:source res)))
+              {:ok        true
+               :file      f
+               :action    act
+               :symbol    sym
+               :dry_run   dry-run
+               :witnesses (:witnesses (:deep (:inspect res)))})
+            (let [orig (ec.fs/read f)
+                  next (str (ec.str/trim-right orig) "\n\n" code "\n")
+                  chk  (ec.anf/inspect next)]
+              (when-not dry-run
+                (ec.fs/write f next))
+              {:ok        true
+               :file      f
+               :action    act
+               :dry_run   dry-run
+               :witnesses (:witnesses (:deep chk))}))
+          (catch e
+            {:ok false :error (str e)})))
+
+      {:ok false :error (str "unknown tool: " tool-name)})))
+
+(defn handle-jsonrpc!
+  "Process one MCP JSON-RPC 2.0 request string against `srv`.
+   Returns a JSON response string, or `nil` for notifications (no id)."
+  [srv line]
+  (let [req    (ec.json/decode line)
+        method (or (get req "method") "")
+        id     (get req "id")]
+    (if (or (nil? id) (ec.str/starts-with? method "notifications/"))
+      nil
+      (let [resp
+            (case method
+              "initialize"
+              (let [params (or (get req "params") {})
+                    proto  (or (get params "protocolVersion") "2024-11-05")]
+                {"jsonrpc" "2.0"
+                 "id"      id
+                 "result"  {"protocolVersion" proto
+                            "serverInfo"      {"name" "enchant-realm-mcp" "version" "0.2.0"}
+                            "capabilities"    {"tools" {}}
+                            "instructions"    (instr/render-mcp-instructions)}})
+
+              "ping"
+              {"jsonrpc" "2.0" "id" id "result" {}}
+
+              "tools/list"
+              {"jsonrpc" "2.0"
+               "id"      id
+               "result"  {"tools" tool-specs}}
+
+              "tools/call"
+              (let [params  (or (get req "params") {})
+                    tname   (or (get params "name") "")
+                    targs   (or (get params "arguments") {})
+                    payload (call-tool! srv tname targs)]
+                {"jsonrpc" "2.0"
+                 "id"      id
+                 "result"  {"content" [{"type" "text"
+                                        "text" (ec.json/encode payload)}]}})
+
+              {"jsonrpc" "2.0"
+               "id"      id
+               "error"   {"code" -32601 "message" (str "method not found: " method)}})]
+        (ec.json/encode resp)))))
+
+(defn serve-stdio!
+  "Run the pure-Enchant stateful MCP JSON-RPC 2.0 server over stdin/stdout."
+  ([] (serve-stdio! "."))
+  ([root]
+   (let [srv (new-server root)]
+     (loop []
+       (let [line (ec.io/read-line)]
+         (when (and (string? line) (not= line :eof))
+           (let [trimmed (ec.str/trim line)]
+             (when (> (count trimmed) 0)
+               (let [out (try
+                           (handle-jsonrpc! srv trimmed)
+                           (catch e
+                             (ec.json/encode {"jsonrpc" "2.0"
+                                              "id"      nil
+                                              "error"   {"code" -32700 "message" (str e)}})))]
+                 (when (some? out)
+                   (println out)))))
+           (recur)))))))
