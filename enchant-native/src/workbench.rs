@@ -440,30 +440,79 @@ fn lookup_named_suite(token: &str) -> Option<&'static NamedSuite> {
         .find(|s| s.name == token || s.aliases.contains(&token))
 }
 
-fn suite_and_name_for_path(p: &Path) -> (String, String) {
+fn suite_and_name_for_path(p: &Path) -> (String, String, String) {
     let s = p.display().to_string();
     let trimmed = s.strip_prefix("./").unwrap_or(&s);
-    let suite = if let Some(rest) = trimmed.strip_prefix("test/ec/") {
-        if let Some((dir, _)) = rest.split_once('/') {
-            dir.to_string()
-        } else {
-            "core".to_string()
+    match trimmed {
+        "test/ec/compat/clojure_upstream_test.ec" => (
+            "compat/clojure".to_string(),
+            "JVM Clojure (clojure/clojure)".to_string(),
+            "compat".to_string(),
+        ),
+        "test/ec/compat/clojurescript_upstream_test.ec" => (
+            "compat/cljs".to_string(),
+            "ClojureScript (clojure/clojurescript)".to_string(),
+            "compat".to_string(),
+        ),
+        "test/ec/compat/sci_upstream_test.ec" => (
+            "compat/sci".to_string(),
+            "SCI (babashka/sci)".to_string(),
+            "compat".to_string(),
+        ),
+        "test/ec/compat/jank_cts_upstream_test.ec" => (
+            "compat/jank".to_string(),
+            "jank (clojure-test-suite)".to_string(),
+            "compat".to_string(),
+        ),
+        "test/ec/compat/jolt_corpus_test.ec" => (
+            "compat/jolt".to_string(),
+            "Jolt (JVM-certified :common)".to_string(),
+            "compat".to_string(),
+        ),
+        "test/ec/compat/harness_test.ec" => (
+            "compat/harness".to_string(),
+            "Compat Harness (reader/clojure.test)".to_string(),
+            "compat".to_string(),
+        ),
+        _ => {
+            let suite = if let Some(rest) = trimmed.strip_prefix("test/ec/") {
+                if let Some((dir, _)) = rest.split_once('/') {
+                    dir.to_string()
+                } else {
+                    "core".to_string()
+                }
+            } else if let Some(parent) = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()) {
+                parent.to_string()
+            } else {
+                "root".to_string()
+            };
+            let stem = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(trimmed)
+                .trim_end_matches(".ec.org")
+                .trim_end_matches(".bl.org")
+                .trim_end_matches(".ec")
+                .trim_end_matches(".bl")
+                .to_string();
+            (suite.clone(), stem, suite)
         }
-    } else if let Some(parent) = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()) {
-        parent.to_string()
-    } else {
-        "root".to_string()
-    };
-    let stem = p
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(trimmed)
-        .trim_end_matches(".ec.org")
-        .trim_end_matches(".bl.org")
-        .trim_end_matches(".ec")
-        .trim_end_matches(".bl")
-        .to_string();
-    (suite, stem)
+    }
+}
+
+const DETAIL_PREFIX: &str = "__EC_TEST_DETAIL__\t";
+
+fn extract_detail_and_clean_output(raw: Vec<String>) -> (Option<String>, Vec<String>) {
+    let mut detail: Option<String> = None;
+    let mut clean = Vec::with_capacity(raw.len());
+    for line in raw {
+        if let Some(rest) = line.strip_prefix(DETAIL_PREFIX) {
+            detail = Some(rest.to_string());
+        } else {
+            clean.push(line);
+        }
+    }
+    (detail, clean)
 }
 
 fn format_duration_ms(ms: f64) -> String {
@@ -557,7 +606,9 @@ fn cmd_test_list(json_mode: bool, use_color: bool) -> Result<(), String> {
 struct TestRow {
     file: String,
     suite: String,
+    group: String,
     name: String,
+    details: Option<String>,
     parallel: bool,
     ok: bool,
     ms: f64,
@@ -630,8 +681,10 @@ fn unesc_field(s: &str) -> String {
 const WORKER_PREFIX: &str = "__EC_TEST_WORKER__\t";
 
 fn run_test_worker_mode(file: &Path, core_path: &Path) -> Result<(), String> {
-    let (res, ms, output) = run_test_file_isolated(file, core_path, None, true);
+    let (res, ms, raw_output) = run_test_file_isolated(file, core_path, None, true);
+    let (detail_opt, output) = extract_detail_and_clean_output(raw_output);
     let hwm = MemStats::read_self().hwm_mb();
+    let detail_esc = detail_opt.as_deref().map(esc_field).unwrap_or_default();
     let tail: Vec<String> = output
         .iter()
         .rev()
@@ -642,14 +695,18 @@ fn run_test_worker_mode(file: &Path, core_path: &Path) -> Result<(), String> {
     let joined_tail = tail.join("\x1f");
     match res {
         Ok(()) => {
-            println!("{}OK\t{:.3}\t{:.2}\t{}", WORKER_PREFIX, ms, hwm, joined_tail);
+            println!(
+                "{}OK\t{:.3}\t{:.2}\t{}\t{}",
+                WORKER_PREFIX, ms, hwm, detail_esc, joined_tail
+            );
         }
         Err(e) => {
             println!(
-                "{}ERR\t{:.3}\t{:.2}\t{}\t{}",
+                "{}ERR\t{:.3}\t{:.2}\t{}\t{}\t{}",
                 WORKER_PREFIX,
                 ms,
                 hwm,
+                detail_esc,
                 esc_field(&e),
                 joined_tail
             );
@@ -663,7 +720,7 @@ fn spawn_test_worker(
     exe: &Path,
     file: &Path,
     core_path: &Path,
-) -> (Result<(), String>, f64, f64, Vec<String>) {
+) -> (Result<(), String>, f64, f64, Option<String>, Vec<String>) {
     let t0 = Instant::now();
     let mut cmd = Command::new(exe);
     cmd.arg("test")
@@ -680,6 +737,7 @@ fn spawn_test_worker(
                 Err(format!("failed to spawn test worker: {}", e)),
                 t0.elapsed().as_secs_f64() * 1000.0,
                 0.0,
+                None,
                 Vec::new(),
             );
         }
@@ -692,21 +750,28 @@ fn spawn_test_worker(
             let status = parts.first().copied().unwrap_or("");
             let ms = parts.get(1).and_then(|s| s.parse::<f64>().ok()).unwrap_or(wall_ms);
             let hwm = parts.get(2).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+            let detail = parts
+                .get(3)
+                .filter(|s| !s.is_empty())
+                .map(|s| unesc_field(s));
             if status == "OK" {
-                let logs = parts
-                    .get(3)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.split('\x1f').map(unesc_field).collect())
-                    .unwrap_or_default();
-                return (Ok(()), ms, hwm, logs);
-            } else if status == "ERR" {
-                let err = parts.get(3).map(|s| unesc_field(s)).unwrap_or_else(|| "test failed".into());
                 let logs = parts
                     .get(4)
                     .filter(|s| !s.is_empty())
                     .map(|s| s.split('\x1f').map(unesc_field).collect())
                     .unwrap_or_default();
-                return (Err(err), ms, hwm, logs);
+                return (Ok(()), ms, hwm, detail, logs);
+            } else if status == "ERR" {
+                let err = parts
+                    .get(4)
+                    .map(|s| unesc_field(s))
+                    .unwrap_or_else(|| "test failed".into());
+                let logs = parts
+                    .get(5)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.split('\x1f').map(unesc_field).collect())
+                    .unwrap_or_default();
+                return (Err(err), ms, hwm, detail, logs);
             }
         }
     }
@@ -716,7 +781,7 @@ fn spawn_test_worker(
     } else {
         format!("test worker exited abnormally ({})", out.status)
     };
-    (Err(msg), wall_ms, 0.0, Vec::new())
+    (Err(msg), wall_ms, 0.0, None, Vec::new())
 }
 
 enum WorkerEvent {
@@ -729,6 +794,7 @@ enum WorkerEvent {
         ok: bool,
         ms: f64,
         hwm_mb: f64,
+        details: Option<String>,
         error: Option<String>,
         output: Vec<String>,
     },
@@ -745,9 +811,10 @@ fn draw_live_footer(
     out: &mut io::Stdout,
     footer_lines: &mut usize,
     active: &BTreeMap<usize, Instant>,
-    planned: &[(String, String, bool)],
+    planned: &[(String, String, String, bool)],
     suite_w: usize,
     name_w: usize,
+    details_w: usize,
     done: usize,
     total: usize,
     passed: usize,
@@ -759,10 +826,9 @@ fn draw_live_footer(
     let frame = FRAMES[tick % FRAMES.len()];
     let mut lines_written = 0usize;
 
-    // Show up to 4 active tests spinning live in table columns.
     let max_active_rows = 4usize;
     for (&idx, &started) in active.iter().take(max_active_rows) {
-        let (ref suite, ref name, _) = planned[idx];
+        let (ref suite, ref name, _, _) = planned[idx];
         let display_name = if name.len() > name_w {
             format!("{}…", &name[..name_w.saturating_sub(1)])
         } else {
@@ -770,16 +836,31 @@ fn draw_live_footer(
         };
         let el = format_duration_ms(started.elapsed().as_secs_f64() * 1000.0);
         let status_cell = format!("{} RUN", frame);
-        let _ = writeln!(
-            out,
-            "  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  \x1b[2m{:>10}\x1b[0m",
-            status_cell,
-            suite,
-            display_name,
-            el,
-            suite_w = suite_w,
-            name_w = name_w
-        );
+        if details_w > 0 {
+            let _ = writeln!(
+                out,
+                "  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  \x1b[2m{:<details_w$}\x1b[0m  \x1b[2m{:>10}\x1b[0m",
+                status_cell,
+                suite,
+                display_name,
+                "",
+                el,
+                suite_w = suite_w,
+                name_w = name_w,
+                details_w = details_w
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  \x1b[2m{:>10}\x1b[0m",
+                status_cell,
+                suite,
+                display_name,
+                el,
+                suite_w = suite_w,
+                name_w = name_w
+            );
+        }
         lines_written += 1;
     }
     if active.len() > max_active_rows {
@@ -941,25 +1022,34 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
         .clamp(1, 8);
     let requested_jobs = jobs_override.unwrap_or(default_jobs).min(files.len()).max(1);
 
-    // Pre-compute suite/name/parallelizability and table column widths upfront.
-    let planned: Vec<(String, String, bool)> = files
+    // Pre-compute suite/name/group/parallelizability and table column widths upfront.
+    let planned: Vec<(String, String, String, bool)> = files
         .iter()
         .map(|f| {
-            let (s, n) = suite_and_name_for_path(f);
+            let (s, n, g) = suite_and_name_for_path(f);
             let par = !file_needs_serial(f);
-            (s, n, par)
+            (s, n, g, par)
         })
         .collect();
-    let parallel_count = planned.iter().filter(|(_, _, par)| *par).count();
+    let parallel_count = planned.iter().filter(|(_, _, _, par)| *par).count();
     let serial_count = files.len() - parallel_count;
+    let has_compat = planned.iter().any(|(_, _, g, _)| g == "compat");
+    let details_w = if has_compat { 32usize } else { 0usize };
 
     // Use child-process parallelism whenever requested_jobs > 1 and at least 2 files can benefit.
     let use_parallel_pool = requested_jobs > 1 && files.len() > 1 && !verbose;
     let effective_jobs = if use_parallel_pool { requested_jobs } else { 1 };
 
-    let suite_w = planned.iter().map(|(s, _, _)| s.len()).max().unwrap_or(5).max(5);
-    let name_w = planned.iter().map(|(_, n, _)| n.len()).max().unwrap_or(4).max(4).min(46);
-    let rule_w = 6 + 2 + suite_w + 2 + name_w + 2 + 10;
+    let suite_w = planned.iter().map(|(s, _, _, _)| s.len()).max().unwrap_or(5).max(5);
+    let name_w = planned.iter().map(|(_, n, _, _)| n.len()).max().unwrap_or(4).max(4).min(42);
+    let rule_w = 6
+        + 2
+        + suite_w
+        + 2
+        + name_w
+        + if details_w > 0 { 2 + details_w } else { 0 }
+        + 2
+        + 10;
 
     let (bold, dim, green, red, cyan, reset) = if use_color {
         ("\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[31m", "\x1b[36m", "\x1b[0m")
@@ -999,17 +1089,33 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
             "{}ec test {}{} {}({}){}\n",
             bold, command_label, reset, dim, mode_str, reset
         );
-        println!(
-            "  {}{:<6}  {:<suite_w$}  {:<name_w$}  {:>10}{}",
-            dim,
-            "STATUS",
-            "SUITE",
-            "TEST",
-            "TIME",
-            reset,
-            suite_w = suite_w,
-            name_w = name_w
-        );
+        if details_w > 0 {
+            println!(
+                "  {}{:<6}  {:<suite_w$}  {:<name_w$}  {:<details_w$}  {:>10}{}",
+                dim,
+                "STATUS",
+                "SUITE",
+                "TEST",
+                "DETAILS",
+                "TIME",
+                reset,
+                suite_w = suite_w,
+                name_w = name_w,
+                details_w = details_w
+            );
+        } else {
+            println!(
+                "  {}{:<6}  {:<suite_w$}  {:<name_w$}  {:>10}{}",
+                dim,
+                "STATUS",
+                "SUITE",
+                "TEST",
+                "TIME",
+                reset,
+                suite_w = suite_w,
+                name_w = name_w
+            );
+        }
         println!("  {}{}{}", dim, "─".repeat(rule_w), reset);
         let _ = io::stdout().flush();
     }
@@ -1022,7 +1128,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
         let core_owned = core_path.to_path_buf();
         let mut par_indices: VecDeque<usize> = VecDeque::new();
         let mut ser_indices: VecDeque<usize> = VecDeque::new();
-        for (idx, (_, _, par)) in planned.iter().enumerate() {
+        for (idx, (_, _, _, par)) in planned.iter().enumerate() {
             if *par {
                 par_indices.push_back(idx);
             } else {
@@ -1035,7 +1141,6 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
         let files_arc = Arc::new(files.clone());
         let mut handles = Vec::new();
 
-        // Dedicated 1-slot serial lane for GPU / Vulkan / browser tests (never overlaps with itself).
         if !ser_indices.is_empty() {
             let tx_s = tx.clone();
             let cancel_s = Arc::clone(&cancel);
@@ -1051,7 +1156,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                         idx,
                         started_at: Instant::now(),
                     });
-                    let (res, ms, hwm_mb, output) =
+                    let (res, ms, hwm_mb, details, output) =
                         spawn_test_worker(&exe_s, &files_s[idx], &core_s);
                     let (ok, error) = match res {
                         Ok(()) => (true, None),
@@ -1062,6 +1167,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                         ok,
                         ms,
                         hwm_mb,
+                        details,
                         error,
                         output,
                     });
@@ -1069,7 +1175,6 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
             }));
         }
 
-        // Parallel worker pool for all isolated pure-CPU test files.
         if !par_indices.is_empty() {
             let par_workers = if serial_count > 0 {
                 (effective_jobs.saturating_sub(1)).max(1).min(par_indices.len())
@@ -1098,7 +1203,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                             idx,
                             started_at: Instant::now(),
                         });
-                        let (res, ms, hwm_mb, output) =
+                        let (res, ms, hwm_mb, details, output) =
                             spawn_test_worker(&exe_w, &files_w[idx], &core_w);
                         let (ok, error) = match res {
                             Ok(()) => (true, None),
@@ -1109,6 +1214,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                             ok,
                             ms,
                             hwm_mb,
+                            details,
                             error,
                             output,
                         });
@@ -1116,7 +1222,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                 }));
             }
         }
-        drop(tx); // So rx disconnects cleanly once all worker threads finish.
+        drop(tx);
 
         let mut active: BTreeMap<usize, Instant> = BTreeMap::new();
         let mut footer_lines = 0usize;
@@ -1136,6 +1242,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                             &planned,
                             suite_w,
                             name_w,
+                            details_w,
                             rows.len(),
                             total_files,
                             passed,
@@ -1150,6 +1257,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                     ok,
                     ms,
                     hwm_mb,
+                    details,
                     error,
                     output,
                 }) => {
@@ -1165,7 +1273,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                             cancel.store(true, Ordering::Relaxed);
                         }
                     }
-                    let (ref suite, ref name, par) = planned[idx];
+                    let (ref suite, ref name, ref group, par) = planned[idx];
                     let display_name = if name.len() > name_w {
                         format!("{}…", &name[..name_w.saturating_sub(1)])
                     } else {
@@ -1176,22 +1284,51 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                             clear_live_footer(&mut out, &mut footer_lines);
                         }
                         let (st_col, st_txt) = if ok { (green, "PASS") } else { (red, "FAIL") };
-                        let _ = writeln!(
-                            out,
-                            "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:>10}{}",
-                            st_col,
-                            st_txt,
-                            reset,
-                            cyan,
-                            suite,
-                            reset,
-                            display_name,
-                            dim,
-                            format_duration_ms(ms),
-                            reset,
-                            suite_w = suite_w,
-                            name_w = name_w
-                        );
+                        if details_w > 0 {
+                            let d_txt = details.as_deref().unwrap_or("");
+                            let d_disp = if d_txt.len() > details_w {
+                                format!("{}…", &d_txt[..details_w.saturating_sub(1)])
+                            } else {
+                                d_txt.to_string()
+                            };
+                            let _ = writeln!(
+                                out,
+                                "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:<details_w$}{}  {}{:>10}{}",
+                                st_col,
+                                st_txt,
+                                reset,
+                                cyan,
+                                suite,
+                                reset,
+                                display_name,
+                                dim,
+                                d_disp,
+                                reset,
+                                dim,
+                                format_duration_ms(ms),
+                                reset,
+                                suite_w = suite_w,
+                                name_w = name_w,
+                                details_w = details_w
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:>10}{}",
+                                st_col,
+                                st_txt,
+                                reset,
+                                cyan,
+                                suite,
+                                reset,
+                                display_name,
+                                dim,
+                                format_duration_ms(ms),
+                                reset,
+                                suite_w = suite_w,
+                                name_w = name_w
+                            );
+                        }
                         if animate && !active.is_empty() {
                             draw_live_footer(
                                 &mut out,
@@ -1200,6 +1337,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                                 &planned,
                                 suite_w,
                                 name_w,
+                                details_w,
                                 rows.len() + 1,
                                 total_files,
                                 passed,
@@ -1214,7 +1352,9 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                     rows.push(TestRow {
                         file: files[idx].display().to_string(),
                         suite: suite.clone(),
+                        group: group.clone(),
                         name: name.clone(),
+                        details,
                         parallel: par,
                         ok,
                         ms,
@@ -1234,6 +1374,7 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                             &planned,
                             suite_w,
                             name_w,
+                            details_w,
                             rows.len(),
                             total_files,
                             passed,
@@ -1253,14 +1394,12 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
         for h in handles {
             let _ = h.join();
         }
-        // Keep JSON output deterministically ordered by file path.
         if json_mode {
             rows.sort_by(|a, b| a.file.cmp(&b.file));
         }
     } else {
-        // Sequential in-process path (`-j 1` / `--serial`, single file, or `--verbose`).
         for (idx, f) in files.iter().enumerate() {
-            let (suite, name, par) = planned[idx].clone();
+            let (suite, name, group, par) = planned[idx].clone();
             let display_name = if name.len() > name_w {
                 format!("{}…", &name[..name_w.saturating_sub(1)])
             } else {
@@ -1296,22 +1435,43 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                         let el = format_duration_ms(t_file.elapsed().as_secs_f64() * 1000.0);
                         let total_el = format_duration_ms(t_all.elapsed().as_secs_f64() * 1000.0);
                         let status_cell = format!("{} RUN", frame);
-                        let _ = write!(
-                            out,
-                            "\r\x1b[2K  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  \x1b[2m{:>10}\x1b[0m\n\r\x1b[2K  \x1b[2m[{}] {}/{}  {} pass  {} fail  {}\x1b[0m\x1b[1A\r",
-                            status_cell,
-                            s_suite,
-                            s_name,
-                            el,
-                            bar,
-                            done_so_far,
-                            total_files,
-                            p_now,
-                            f_now,
-                            total_el,
-                            suite_w = suite_w,
-                            name_w = name_w
-                        );
+                        if details_w > 0 {
+                            let _ = write!(
+                                out,
+                                "\r\x1b[2K  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  {:<details_w$}  \x1b[2m{:>10}\x1b[0m\n\r\x1b[2K  \x1b[2m[{}] {}/{}  {} pass  {} fail  {}\x1b[0m\x1b[1A\r",
+                                status_cell,
+                                s_suite,
+                                s_name,
+                                "",
+                                el,
+                                bar,
+                                done_so_far,
+                                total_files,
+                                p_now,
+                                f_now,
+                                total_el,
+                                suite_w = suite_w,
+                                name_w = name_w,
+                                details_w = details_w
+                            );
+                        } else {
+                            let _ = write!(
+                                out,
+                                "\r\x1b[2K  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  \x1b[2m{:>10}\x1b[0m\n\r\x1b[2K  \x1b[2m[{}] {}/{}  {} pass  {} fail  {}\x1b[0m\x1b[1A\r",
+                                status_cell,
+                                s_suite,
+                                s_name,
+                                el,
+                                bar,
+                                done_so_far,
+                                total_files,
+                                p_now,
+                                f_now,
+                                total_el,
+                                suite_w = suite_w,
+                                name_w = name_w
+                            );
+                        }
                         let _ = out.flush();
                         tick = tick.wrapping_add(1);
                         std::thread::park_timeout(Duration::from_millis(55));
@@ -1321,7 +1481,8 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                 None
             };
 
-            let (res, ms, output) = run_test_file_isolated(f, core_path, None, silent);
+            let (res, ms, raw_output) = run_test_file_isolated(f, core_path, None, silent);
+            let (details, output) = extract_detail_and_clean_output(raw_output);
             let hwm_mb = MemStats::read_self().hwm_mb();
             if hwm_mb > max_worker_hwm_mb {
                 max_worker_hwm_mb = hwm_mb;
@@ -1349,28 +1510,58 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
 
             if !json_mode {
                 let (st_col, st_txt) = if ok { (green, "PASS") } else { (red, "FAIL") };
-                println!(
-                    "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:>10}{}",
-                    st_col,
-                    st_txt,
-                    reset,
-                    cyan,
-                    suite,
-                    reset,
-                    display_name,
-                    dim,
-                    format_duration_ms(ms),
-                    reset,
-                    suite_w = suite_w,
-                    name_w = name_w
-                );
+                if details_w > 0 {
+                    let d_txt = details.as_deref().unwrap_or("");
+                    let d_disp = if d_txt.len() > details_w {
+                        format!("{}…", &d_txt[..details_w.saturating_sub(1)])
+                    } else {
+                        d_txt.to_string()
+                    };
+                    println!(
+                        "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:<details_w$}{}  {}{:>10}{}",
+                        st_col,
+                        st_txt,
+                        reset,
+                        cyan,
+                        suite,
+                        reset,
+                        display_name,
+                        dim,
+                        d_disp,
+                        reset,
+                        dim,
+                        format_duration_ms(ms),
+                        reset,
+                        suite_w = suite_w,
+                        name_w = name_w,
+                        details_w = details_w
+                    );
+                } else {
+                    println!(
+                        "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:>10}{}",
+                        st_col,
+                        st_txt,
+                        reset,
+                        cyan,
+                        suite,
+                        reset,
+                        display_name,
+                        dim,
+                        format_duration_ms(ms),
+                        reset,
+                        suite_w = suite_w,
+                        name_w = name_w
+                    );
+                }
                 let _ = io::stdout().flush();
             }
 
             rows.push(TestRow {
                 file: f.display().to_string(),
                 suite,
+                group,
                 name,
+                details,
                 parallel: par,
                 ok,
                 ms,
@@ -1388,10 +1579,10 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
     let total_ms = t_all.elapsed().as_secs_f64() * 1000.0;
     let peak_hwm_mb = max_worker_hwm_mb.max(MemStats::read_self().hwm_mb());
 
-    // Aggregate per-suite stats in stable sorted order
+    // Aggregate per-suite-group stats in stable sorted order
     let mut suite_stats: BTreeMap<String, (usize, usize, f64)> = BTreeMap::new();
     for r in &rows {
-        let entry = suite_stats.entry(r.suite.clone()).or_insert((0, 0, 0.0));
+        let entry = suite_stats.entry(r.group.clone()).or_insert((0, 0, 0.0));
         if r.ok {
             entry.0 += 1;
         } else {
@@ -1420,11 +1611,15 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                 let mut fields = vec![
                     format!("\"file\":\"{}\"", json_esc(&r.file)),
                     format!("\"suite\":\"{}\"", json_esc(&r.suite)),
+                    format!("\"group\":\"{}\"", json_esc(&r.group)),
                     format!("\"name\":\"{}\"", json_esc(&r.name)),
                     format!("\"parallel\":{}", r.parallel),
                     format!("\"ok\":{}", r.ok),
                     format!("\"ms\":{:.2}", r.ms),
                 ];
+                if let Some(ref d) = r.details {
+                    fields.push(format!("\"details\":\"{}\"", json_esc(d)));
+                }
                 if let Some(ref e) = r.error {
                     fields.push(format!("\"error\":\"{}\"", json_esc(e)));
                 }
