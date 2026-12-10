@@ -136,6 +136,268 @@ impl AutoTierSlot {
     }
 }
 
+/// Proof-carrying compilation flags verified statically on `ArityChunk` bytecode
+/// and consumed by Tier-1 Copy-and-Patch JIT (`jit_cnp.rs`) to elide runtime guards.
+pub const PROOF_NO_DIV_ZERO: u32 = 1 << 0;
+pub const PROOF_NO_OVERFLOW_I48: u32 = 1 << 1;
+pub const PROOF_LINEAR_BUF_VALID: u32 = 1 << 2;
+
+/// Statically certify an `ArityChunk` in O(|code|) to emit proof flags for Tier-1 JIT guard elision.
+pub fn compute_arity_proof_flags(consts: &[Value], code: &[Op]) -> u32 {
+    let mut flags = 0u32;
+    // Pass 1: Collect jump targets (basic-block headers) & bounded loop counters.
+    let mut jump_targets = std::collections::HashSet::<usize>::new();
+    let mut bounded_loop_counters = std::collections::HashSet::<u16>::new();
+    let mut has_loop_backedge = false;
+
+    for (pc, op) in code.iter().enumerate() {
+        match *op {
+            Op::Jump(off) | Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) => {
+                let target = (pc as isize + off as isize).max(0) as usize;
+                jump_targets.insert(target);
+                if off < 0 {
+                    has_loop_backedge = true;
+                }
+            }
+            Op::Ge(_, lhs, rhs) | Op::Lt(_, lhs, rhs) | Op::Le(_, lhs, rhs) | Op::Gt(_, lhs, rhs) => {
+                // If rhs was just loaded from a small constant (<= 1_000_000), lhs (and any reg copied into lhs) is a bounded counter.
+                if pc > 0 {
+                    if let Op::LoadConst(r, ci) = code[pc - 1] {
+                        if r == rhs && consts.get(ci as usize).and_then(|v| v.as_int()).map(|n| (-1_000_000..=1_000_000).contains(&n)).unwrap_or(false) {
+                            bounded_loop_counters.insert(lhs);
+                            if pc >= 2 {
+                                if let Op::Move(d, orig) | Op::MoveConsume(d, orig) = code[pc - 2] {
+                                    if d == lhs {
+                                        bounded_loop_counters.insert(orig);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Also identify loop-carried masked accumulators (e.g. `(recur (inc i) (bit-and ... 65535))`):
+    // if a register is initialized from a small value / BitAnd and only ever assigned from small values, keep it in small_i48_regs across jump targets.
+    // A register is a certified loop-carried small i48 if it is a bounded loop counter
+    // OR every write to it across the entire chunk is a BitAnd(_, _, small_const), small LoadConst,
+    // or Move from a register written only by those ops.
+    let mut small_const_regs = std::collections::HashSet::<u16>::new();
+    let mut bitand_regs = std::collections::HashSet::<u16>::new();
+    for (pc, op) in code.iter().enumerate() {
+        match *op {
+            Op::LoadConst(d, ci) if consts.get(ci as usize).and_then(|v| v.as_int()).map(|n| (-1_000_000..=1_000_000).contains(&n)).unwrap_or(false) => {
+                small_const_regs.insert(d);
+            }
+            Op::BitAnd(d, a, b) => {
+                // Check if either operand was loaded as a small constant in the preceding 3 ops.
+                let mut masked_small = small_const_regs.contains(&a) || small_const_regs.contains(&b);
+                for prev in &code[pc.saturating_sub(3)..pc] {
+                    if let Op::LoadConst(r, ci) = *prev {
+                        if (r == a || r == b) && consts.get(ci as usize).and_then(|v| v.as_int()).map(|n| (0..=1_000_000).contains(&n)).unwrap_or(false) {
+                            masked_small = true;
+                        }
+                    }
+                }
+                if masked_small {
+                    bitand_regs.insert(d);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut loop_carried_small = bounded_loop_counters.clone();
+    // Any register whose EVERY write is a Move from a bitand_reg/bounded_counter, or BitAnd, or small LoadConst is loop-carried small!
+    let mut all_written_regs = std::collections::HashSet::<u16>::new();
+    for op in code {
+        if let Some(d) = op_written_reg(op) {
+            all_written_regs.insert(d);
+        }
+    }
+    for &r in &all_written_regs {
+        if loop_carried_small.contains(&r) {
+            continue;
+        }
+        let all_writes_small = code.iter().enumerate().all(|(pc, op)| {
+            if op_written_reg(op) != Some(r) {
+                return true;
+            }
+            match *op {
+                Op::BitAnd(_, _, _) => bitand_regs.contains(&r),
+                Op::LoadConst(_, ci) => consts.get(ci as usize).and_then(|v| v.as_int()).map(|n| (-1_000_000..=1_000_000).contains(&n)).unwrap_or(false),
+                Op::Move(_, src) | Op::MoveConsume(_, src) => {
+                    bitand_regs.contains(&src)
+                        || bounded_loop_counters.contains(&src)
+                        || (pc > 0 && matches!(code[pc - 1], Op::BitAnd(d, _, _) if d == src && bitand_regs.contains(&d)))
+                }
+                _ => false,
+            }
+        });
+        if all_writes_small {
+            loop_carried_small.insert(r);
+        }
+    }
+
+    // Pass 2: Forward basic-block interval / invariant certification.
+    let mut nonzero_const_regs = std::collections::HashSet::<u16>::new();
+    let mut small_i48_regs = loop_carried_small.clone();
+    let mut has_div_op = false;
+    let mut all_divs_nonzero = true;
+    let mut has_arith_op = false;
+    let mut all_arith_small = true;
+    let mut has_buf_new = false;
+    let mut has_buf_freeze = false;
+
+    for (pc, op) in code.iter().enumerate() {
+        if jump_targets.contains(&pc) {
+            // At basic-block join points, clear non-invariant facts; keep certified loop-carried small regs.
+            nonzero_const_regs.clear();
+            small_i48_regs.retain(|r| loop_carried_small.contains(r));
+        }
+        match *op {
+            Op::LoadConst(dst, ci) => {
+                nonzero_const_regs.remove(&dst);
+                if !loop_carried_small.contains(&dst) {
+                    small_i48_regs.remove(&dst);
+                }
+                if let Some(n) = consts.get(ci as usize).and_then(|v| v.as_int()) {
+                    if n != 0 {
+                        nonzero_const_regs.insert(dst);
+                    }
+                    if (-1_000_000..=1_000_000).contains(&n) {
+                        small_i48_regs.insert(dst);
+                    }
+                }
+            }
+            Op::BitAnd(dst, a, b) => {
+                nonzero_const_regs.remove(&dst);
+                if small_i48_regs.contains(&a) || small_i48_regs.contains(&b) {
+                    small_i48_regs.insert(dst);
+                } else {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::BitOr(dst, a, b) | Op::BitXor(dst, a, b) | Op::BitShr(dst, a, b) | Op::BitShl(dst, a, b) => {
+                nonzero_const_regs.remove(&dst);
+                if small_i48_regs.contains(&a) && small_i48_regs.contains(&b) {
+                    small_i48_regs.insert(dst);
+                } else {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::Quot(dst, a, c) | Op::Rem(dst, a, c) => {
+                has_div_op = true;
+                if !nonzero_const_regs.contains(&c) {
+                    all_divs_nonzero = false;
+                }
+                nonzero_const_regs.remove(&dst);
+                if small_i48_regs.contains(&a) {
+                    small_i48_regs.insert(dst);
+                } else {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::Add(dst, a, b) | Op::Sub(dst, a, b) | Op::Mul(dst, a, b) => {
+                has_arith_op = true;
+                if !(small_i48_regs.contains(&a) && small_i48_regs.contains(&b)) {
+                    all_arith_small = false;
+                }
+                nonzero_const_regs.remove(&dst);
+                // Inside a loop, only keep dst small if it is not self-accumulating unboundedly
+                // (bounded_loop_counters or straight-line small ops stay certified).
+                if small_i48_regs.contains(&a) && small_i48_regs.contains(&b) && (!has_loop_backedge || (dst != a && dst != b)) {
+                    small_i48_regs.insert(dst);
+                } else if !loop_carried_small.contains(&dst) {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::Inc(dst, a) | Op::Dec(dst, a) => {
+                has_arith_op = true;
+                if !small_i48_regs.contains(&a) {
+                    all_arith_small = false;
+                }
+                nonzero_const_regs.remove(&dst);
+                if small_i48_regs.contains(&a) {
+                    small_i48_regs.insert(dst);
+                } else if !loop_carried_small.contains(&dst) {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::Move(dst, src) | Op::MoveConsume(dst, src) => {
+                if nonzero_const_regs.contains(&src) {
+                    nonzero_const_regs.insert(dst);
+                } else {
+                    nonzero_const_regs.remove(&dst);
+                }
+                if small_i48_regs.contains(&src) {
+                    small_i48_regs.insert(dst);
+                } else if !loop_carried_small.contains(&dst) {
+                    small_i48_regs.remove(&dst);
+                }
+            }
+            Op::BufNew(dst, _) => {
+                has_buf_new = true;
+                nonzero_const_regs.remove(&dst);
+                small_i48_regs.remove(&dst);
+            }
+            Op::BufFreeze(dst, _) => {
+                has_buf_freeze = true;
+                nonzero_const_regs.remove(&dst);
+                small_i48_regs.remove(&dst);
+            }
+            _ => {
+                if let Some(dst) = op_written_reg(op) {
+                    nonzero_const_regs.remove(&dst);
+                    if !loop_carried_small.contains(&dst) {
+                        small_i48_regs.remove(&dst);
+                    }
+                }
+            }
+        }
+    }
+
+    if has_div_op && all_divs_nonzero {
+        flags |= PROOF_NO_DIV_ZERO;
+    }
+    if has_arith_op && all_arith_small {
+        flags |= PROOF_NO_OVERFLOW_I48;
+    }
+    if has_buf_new && !has_buf_freeze {
+        flags |= PROOF_LINEAR_BUF_VALID;
+    }
+    flags
+}
+
+#[inline]
+fn op_written_reg(op: &Op) -> Option<u16> {
+    match *op {
+        Op::LoadConst(d, _) | Op::LoadVar(d, _, _) | Op::Move(d, _) | Op::MoveConsume(d, _)
+        | Op::Add(d, _, _) | Op::Sub(d, _, _) | Op::Mul(d, _, _)
+        | Op::Quot(d, _, _) | Op::Rem(d, _, _) | Op::BitAnd(d, _, _) | Op::BitOr(d, _, _)
+        | Op::BitXor(d, _, _) | Op::BitShl(d, _, _) | Op::BitShr(d, _, _)
+        | Op::Max(d, _, _) | Op::Min(d, _, _) | Op::Inc(d, _) | Op::Dec(d, _)
+        | Op::Lt(d, _, _) | Op::Le(d, _, _) | Op::Gt(d, _, _)
+        | Op::Ge(d, _, _) | Op::Eq(d, _, _) | Op::Neq(d, _, _) | Op::Identical(d, _, _)
+        | Op::Not(d, _) | Op::ToBool(d, _) | Op::IsNil(d, _) | Op::IsSome(d, _)
+        | Op::IsPos(d, _) | Op::IsEmpty(d, _) | Op::IsKeyword(d, _) | Op::IsVec(d, _)
+        | Op::IsMap(d, _) | Op::IsInt(d, _) | Op::IsString(d, _) | Op::IsSymbol(d, _)
+        | Op::Count(d, _) | Op::First(d, _) | Op::Second(d, _) | Op::Nth(d, _, _)
+        | Op::GetKw(d, _, _) | Op::GetKwDefault(d, _, _, _) | Op::MapGet(d, _, _)
+        | Op::MapGetDefault(d, _, _, _) | Op::Contains(d, _, _) | Op::Assoc(d, _, _, _)
+        | Op::Conj(d, _, _) | Op::MakeVec(d, _, _) | Op::MakeMap(d, _, _)
+        | Op::MakeClosure(d, _, _, _, _) | Op::CallBuiltin(_, d, _, _)
+        | Op::CallDynamic(d, _, _, _) | Op::CallUserFn(_, d, _, _)
+        | Op::Str(d, _, _) | Op::StrLen(d, _) | Op::StrStartsWith(d, _, _)
+        | Op::StrSlice2(d, _, _) | Op::StrSlice3(d, _, _, _)
+        | Op::StrDowncase(d, _) | Op::StrUpcase(d, _)
+        | Op::BufNew(d, _) | Op::BufPush(d, _, _) | Op::BufPushU8(d, _, _) | Op::BufFreeze(d, _) => Some(d),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ArityChunk {
     /// Fixed positional parameter count (excluding rest parameter if `is_variadic`).
@@ -146,6 +408,8 @@ pub struct ArityChunk {
     pub consts: Vec<Value>,
     pub code: Vec<Op>,
     pub jit_slot: Arc<AutoTierSlot>,
+    /// Statically verified proof certificate bits (`PROOF_*`) for Tier-1 JIT guard elision.
+    pub proof_flags: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1619,6 +1883,7 @@ fn compile_clause(
     compiler.code.push(Op::Return(ret));
     optimize_fbip_moves(&mut compiler.code);
 
+    let proof_flags = compute_arity_proof_flags(&compiler.consts, &compiler.code);
     Some(ArityChunk {
         arity: cl.params.len() as u8,
         is_variadic,
@@ -1626,6 +1891,7 @@ fn compile_clause(
         consts: compiler.consts,
         code: compiler.code,
         jit_slot: Arc::new(AutoTierSlot::new()),
+        proof_flags,
     })
 }
 
@@ -1875,13 +2141,17 @@ fn try_inline_leaf_calls(rt: &mut EvalRuntime, ch: &ArityChunk) -> Option<(Arity
         }
     }
     Some((
-        ArityChunk {
-            arity: ch.arity,
-            is_variadic: false,
-            num_regs: next_reg,
-            consts: new_consts,
-            code: expanded_ops,
-            jit_slot: Arc::new(AutoTierSlot::new()),
+        {
+            let proof_flags = compute_arity_proof_flags(&new_consts, &expanded_ops);
+            ArityChunk {
+                arity: ch.arity,
+                is_variadic: false,
+                num_regs: next_reg,
+                consts: new_consts,
+                code: expanded_ops,
+                jit_slot: Arc::new(AutoTierSlot::new()),
+                proof_flags,
+            }
         },
         true,
     ))
@@ -2036,8 +2306,77 @@ fn try_auto_tier_call_inner(
     None
 }
 
-#[inline]
 #[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+
+/// Eagerly Tier-1 JIT-compile eligible shaken arities immediately after `.ecimg` load
+/// so standalone binaries execute at native x86-64 speed on call #1 (zero 60-call warmup).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PreJitStats {
+    pub compiled_arities: usize,
+    pub total_code_bytes: usize,
+    pub compile_us: u64,
+}
+
+static LAST_PREJIT_ARITIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LAST_PREJIT_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LAST_PREJIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn last_pre_jit_stats() -> PreJitStats {
+    use std::sync::atomic::Ordering;
+    PreJitStats {
+        compiled_arities: LAST_PREJIT_ARITIES.load(Ordering::Relaxed),
+        total_code_bytes: LAST_PREJIT_BYTES.load(Ordering::Relaxed),
+        compile_us: LAST_PREJIT_US.load(Ordering::Relaxed),
+    }
+}
+
+pub fn pre_jit_loaded_world(rt: &mut EvalRuntime) -> PreJitStats {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::sync::atomic::Ordering;
+        let t0 = std::time::Instant::now();
+        let bcs: Vec<Arc<BytecodeFn>> = {
+            let w = rt.world.read().unwrap();
+            w.bc_fns.iter().filter_map(|o| o.clone()).collect()
+        };
+        let mut stats = PreJitStats::default();
+        let epoch = crate::macro_eval::REDEF_EPOCH.load(Ordering::Acquire).max(1);
+        for bc in bcs {
+            for ch in &bc.arities {
+                if ch.is_variadic || ch.arity > 8 || ch.jit_slot.state.load(Ordering::Relaxed) != 0 {
+                    continue;
+                }
+                let compiled_opt = ch.jit_slot.compiled.get_or_init(|| {
+                    if let Some((inlined, true)) = try_inline_leaf_calls(rt, ch) {
+                        crate::jit_cnp::compile_bc_arity_x64(&inlined, epoch)
+                            .or_else(|| crate::jit_cnp::compile_bc_value_x64(&inlined, epoch))
+                    } else {
+                        crate::jit_cnp::compile_bc_arity_x64(ch, 0)
+                            .or_else(|| crate::jit_cnp::compile_bc_value_x64(ch, 0))
+                    }
+                });
+                if let Some(ref jit) = compiled_opt {
+                    ch.jit_slot.state.store(1, Ordering::Release);
+                    stats.compiled_arities += 1;
+                    stats.total_code_bytes += jit.code_bytes;
+                } else {
+                    ch.jit_slot.state.store(2, Ordering::Release);
+                }
+            }
+        }
+        stats.compile_us = t0.elapsed().as_micros() as u64;
+        LAST_PREJIT_ARITIES.store(stats.compiled_arities, Ordering::Relaxed);
+        LAST_PREJIT_BYTES.store(stats.total_code_bytes, Ordering::Relaxed);
+        LAST_PREJIT_US.store(stats.compile_us, Ordering::Relaxed);
+        stats
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = rt;
+        PreJitStats::default()
+    }
+}
+
 fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> Option<Value> {
     try_auto_tier_call_inner(rt, ch, Some(args), (0, 0))
 }

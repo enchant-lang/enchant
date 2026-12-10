@@ -2228,6 +2228,7 @@ impl<'a> ImgReader<'a> {
             };
             code.push(op);
             }
+            let proof_flags = crate::ec_vm::compute_arity_proof_flags(&consts, &code);
             arities.push(ArityChunk {
                 arity,
                 is_variadic,
@@ -2235,6 +2236,7 @@ impl<'a> ImgReader<'a> {
                 consts,
                 code,
                 jit_slot: Arc::new(crate::ec_vm::AutoTierSlot::new()),
+                proof_flags,
             });
         }
         Ok(BytecodeFn { arities })

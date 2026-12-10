@@ -1,4 +1,5 @@
-(ns ec.verify)
+(ns ec.verify
+  (:require [ec.surface.targets :as tui]))
 
 ;; ============================================================================
 ;; ec.verify — Self-Hosted Declarative Guarantees for Enchant Applications
@@ -110,3 +111,50 @@
 
           :else
           (recur (rest rem) (+ checked 1)))))))
+
+
+;; ============================================================================
+;; Native ANF / QTT / Totality Audit + Custom Pure-Enchant Rules + Loom Report
+;; ============================================================================
+
+(defn audit-source
+  "Verify `src` with the native ANF/QTT/totality engine (`ec.verify/check-source`)
+   plus optional pure-Enchant `custom-rules` (each `(fn [label src] -> seq-of-finding-maps)`)."
+  ([src] (audit-source "<source>" src nil))
+  ([label src] (audit-source label src nil))
+  ([label src custom-rules]
+   (let [base (ec.verify/check-source label src)
+         extra (if (seq custom-rules)
+                 (vec (mapcat (fn [rule-fn] (or (rule-fn label src) [])) custom-rules))
+                 [])
+         all-findings (into (vec (:findings base)) extra)]
+     (assoc base
+            :label label
+            :findings all-findings
+            :ok? (empty? all-findings)))))
+
+(defn report-view
+  "Build a Loom Hiccup view for an `audit-source` report."
+  [rep]
+  (let [fs (:findings rep)]
+    [:div {:look [:stack :gap :tight]}
+     [:row {:look [:row :gap :tight]}
+      [:span {:look {:type :heading :tone (if (:ok? rep) :success :warning)}}
+       (if (:ok? rep) "✓ PASS" "⚠ WARN")]
+      [:span {:look {:type :mono}} (or (:label rep) "<source>")]
+      [:span {:look {:ink :muted}}
+       (str "defs=" (:defs rep)
+            " pure=" (:pure-defs rep)
+            " unbox=" (:unbox-defs rep)
+            " findings=" (count fs))]]
+     (for [f fs]
+       [:row {:look [:row :gap :tight]}
+        [:span {:look {:tone :warning :type :mono}} (str "[" (:rule f) "]")]
+        [:span {:look {:ink :muted}} (str "(" (:fn f) ")")]
+        [:span {} (:message f)]])]))
+
+(defn print-report!
+  "Render a verification report directly via zero-copy Loom iolist output."
+  ([rep] (print-report! rep {:palette :workstation}))
+  ([rep opts]
+   (tui/print-tui! (report-view rep) opts)))
