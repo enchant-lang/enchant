@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use crate::numeric::{BigInt, Decimal};
+use crate::numeric::{BigInt, Decimal, Ratio};
 #[cfg(target_arch = "wasm32")]
 use std::cell::{Cell, UnsafeCell};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -528,7 +528,9 @@ pub enum HeapPayload {
     BoxedClosure(Arc<dyn std::any::Any + Send + Sync>),
     /// Exact arbitrary-precision BigInt (promotes transparently from i48).
     BigInt(BigInt),
-    /// Exact Decimal with Q3 canonical equality (`1 == 1.0 == 1.00M`).
+    /// Exact GCD-normalized Ratio (`num / den`, `den > 1`).
+    Ratio(Ratio),
+    /// Exact arbitrary-precision Decimal (`unscaled * 10^-scale`).
     Decimal(Decimal),
     /// Memoized lazy sequence cell (`(lazy-seq ...)`, realized at most once!).
     LazySeq(Arc<Mutex<LazyState>>),
@@ -1177,8 +1179,50 @@ impl Value {
         Self::alloc(HeapPayload::BigInt(b))
     }
 
+    pub fn ratio(r: Ratio) -> Self {
+        if r.is_integer() {
+            return Self::bigint(r.num);
+        }
+        Self::alloc(HeapPayload::Ratio(r))
+    }
+
     pub fn decimal(d: Decimal) -> Self {
         Self::alloc(HeapPayload::Decimal(d))
+    }
+
+    #[inline]
+    pub fn is_nan_float(&self) -> bool {
+        self.0 == 0x7FF4_0000_0000_0000
+    }
+
+    #[inline]
+    pub fn as_ratio(&self) -> Option<&Ratio> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Ratio(r) = &h.payload {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    pub fn as_decimal(&self) -> Option<&Decimal> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::Decimal(d) = &h.payload {
+                return Some(d);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    pub fn is_number(&self) -> bool {
+        self.as_int().is_some()
+            || self.as_float().is_some()
+            || matches!(
+                self.as_heap().map(|h| &h.payload),
+                Some(HeapPayload::BigInt(_) | HeapPayload::Ratio(_) | HeapPayload::Decimal(_))
+            )
     }
 
     pub fn atom_cell(init: Value) -> Self {
@@ -1359,22 +1403,11 @@ impl Value {
         false
     }
 
-    /// Q3 canonical map key (mirrors BEAM rt.bl `hash-key`):
-    /// `1.0 -> 1`, `-0.0 -> 0`, `1.00M -> 1`, `0.10M -> 0.1M`.
+    /// Canonical map/set key: normalizes `-0.0` to `+0.0` (Clojure category-strict `=`).
     pub fn canonical_key(&self) -> Value {
         if let Some(f) = self.as_float() {
-            if f.is_finite() && f.fract() == 0.0 && f >= (i64::MIN as f64) && f <= (i64::MAX as f64) {
-                return Value::int(f as i64);
-            }
             if f == 0.0 {
-                return Value::int(0);
-            }
-        }
-        if let Some(h) = self.as_heap() {
-            if let HeapPayload::Decimal(d) = &h.payload {
-                if let Some(bi) = d.as_exact_bigint() {
-                    return Value::bigint(bi);
-                }
+                return Value::float(0.0);
             }
         }
         self.clone()
@@ -1604,6 +1637,7 @@ impl Value {
         let frozen_payload = match &h.payload {
             HeapPayload::Int64(n) => HeapPayload::Int64(*n),
             HeapPayload::BigInt(bi) => HeapPayload::BigInt(bi.clone()),
+            HeapPayload::Ratio(r) => HeapPayload::Ratio(r.clone()),
             HeapPayload::Decimal(d) => HeapPayload::Decimal(d.clone()),
             HeapPayload::Str { buf, start, len } => HeapPayload::Str {
                 buf: Arc::clone(buf),
@@ -2162,27 +2196,15 @@ impl PartialEq for Value {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         if self.0 == other.0 {
-            return true;
+            return !self.is_nan_float();
         }
-        // Fast-path: two non-heap immediates (keywords, symbols, bools, nil, short strings,
-        // small ints, empty list) with different bit patterns can only be equal if at least
-        // one is a float (e.g. `1 == 1.0`, `-0.0 == 0.0`).
+        // Fast-path: two non-heap immediates with different bit patterns can only be equal
+        // if both are floats (e.g. `-0.0 == 0.0`). Clojure `=` is category-strict: `(= 1 1.0)` is false.
         let a_heap = self.is_heap_ref();
         let b_heap = other.is_heap_ref();
         if !a_heap && !b_heap {
-            let fa = self.as_float();
-            let fb = other.as_float();
-            if fa.is_none() && fb.is_none() {
-                return false;
-            }
-            if let (Some(a), Some(b)) = (fa, fb) {
+            if let (Some(a), Some(b)) = (self.as_float(), other.as_float()) {
                 return a == b;
-            }
-            if let (Some(f), Some(i)) = (fa, other.as_int()) {
-                return f.is_finite() && f.fract() == 0.0 && (f as i64) == i && (i as f64) == f;
-            }
-            if let (Some(i), Some(f)) = (self.as_int(), fb) {
-                return f.is_finite() && f.fract() == 0.0 && (f as i64) == i && (i as f64) == f;
             }
             return false;
         }
@@ -2192,7 +2214,10 @@ impl PartialEq for Value {
         if let (Some(a), Some(b)) = (self.as_str_bytes(&mut sa), other.as_str_bytes(&mut sb)) {
             return a == b;
         }
-        // Numeric equality (only touch canonical_key when float or Decimal is involved)
+        // Category-strict Clojure numeric equality:
+        // Integer category (`i48`, `Int64`, `BigInt`) equates by value (`1 = 1N`);
+        // Float category equates by IEEE-754 (`-0.0 = 0.0`, `NaN != NaN`);
+        // Ratio and Decimal compare only within their own category (Decimal checks scale too).
         if let (Some(a), Some(b)) = (self.as_int(), other.as_int()) {
             return a == b;
         }
@@ -2201,18 +2226,6 @@ impl PartialEq for Value {
         }
         if let (Some(a), Some(b)) = (self.as_float(), other.as_float()) {
             return a == b;
-        }
-        let a_needs_canon = self.as_float().is_some()
-            || matches!(self.as_heap().map(|h| &h.payload), Some(HeapPayload::Decimal(_)));
-        let b_needs_canon = other.as_float().is_some()
-            || matches!(other.as_heap().map(|h| &h.payload), Some(HeapPayload::Decimal(_)));
-        if a_needs_canon || b_needs_canon {
-            // Q3 cross-representation numeric equality (`1 == 1.0 == 1.00M`)
-            let ca = self.canonical_key();
-            let cb = other.canonical_key();
-            if ca.0 != self.0 || cb.0 != other.0 {
-                return ca == cb;
-            }
         }
         if self.is_empty_list() {
             if let Some(hb) = other.as_heap() {
@@ -2261,6 +2274,7 @@ impl PartialEq for Value {
                     }
                     cur.is_empty_list() || cur.is_nil()
                 }
+                (HeapPayload::Ratio(a), HeapPayload::Ratio(b)) => a == b,
                 (HeapPayload::Decimal(a), HeapPayload::Decimal(b)) => a == b,
                 (HeapPayload::Bytes { buf: ba, start: sa, len: la }, HeapPayload::Bytes { buf: bb, start: sb, len: lb }) => {
                     ba[*sa as usize..(*sa + *la) as usize] == bb[*sb as usize..(*sb + *lb) as usize]
@@ -2319,6 +2333,12 @@ impl Hash for Value {
             return;
         }
         if !self.is_heap_ref() {
+            if let Some(f) = self.as_float() {
+                if f == 0.0 {
+                    0.0f64.to_bits().hash(state);
+                    return;
+                }
+            }
             self.0.hash(state);
             return;
         }
@@ -2385,6 +2405,10 @@ impl Hash for Value {
                     10u8.hash(state);
                     b.hash(state);
                 }
+                HeapPayload::Ratio(r) => {
+                    12u8.hash(state);
+                    r.hash(state);
+                }
                 HeapPayload::Decimal(d) => {
                     11u8.hash(state);
                     d.hash(state);
@@ -2441,7 +2465,20 @@ impl fmt::Display for Value {
             return write!(f, "{}", n);
         }
         if let Some(fl) = self.as_float() {
-            return write!(f, "{}", fl);
+            if fl.is_nan() {
+                return write!(f, "NaN");
+            }
+            if fl == f64::INFINITY {
+                return write!(f, "Infinity");
+            }
+            if fl == f64::NEG_INFINITY {
+                return write!(f, "-Infinity");
+            }
+            let s = format!("{}", fl);
+            if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+                return write!(f, "{}.0", s);
+            }
+            return write!(f, "{}", s);
         }
         if let Some(a) = self.as_atom() {
             return write!(f, ":{}", atom_name(a));
@@ -2529,6 +2566,7 @@ impl fmt::Display for Value {
                 HeapPayload::BoxedClosure(_) => write!(f, "#fn"),
                 HeapPayload::Int64(n) => write!(f, "{}", n),
                 HeapPayload::BigInt(b) => write!(f, "{}", b),
+                HeapPayload::Ratio(r) => write!(f, "{}", r),
                 HeapPayload::Decimal(d) => write!(f, "{}", d),
                 HeapPayload::LazySeq(_) => write!(f, "#lazy-seq"),
                 HeapPayload::Reduced(v) => write!(f, "#reduced<{}>", v),
@@ -2577,7 +2615,7 @@ fn term_rank(v: &Value) -> u8 {
     }
     if let Some(h) = v.as_heap() {
         match &h.payload {
-            HeapPayload::Decimal(_) | HeapPayload::Int64(_) | HeapPayload::BigInt(_) => 0,
+            HeapPayload::Decimal(_) | HeapPayload::Int64(_) | HeapPayload::BigInt(_) | HeapPayload::Ratio(_) => 0,
             HeapPayload::Ref(_) => 2,
             HeapPayload::Port(_) => 3,
             HeapPayload::Pid(_) => 4,
@@ -2595,10 +2633,244 @@ fn term_rank(v: &Value) -> u8 {
 }
 
 fn as_num_f64(v: &Value) -> Option<f64> {
-    if let Some(i) = v.as_int() { return Some(i as f64); }
-    if let Some(f) = v.as_float() { return Some(f); }
-    if let Some(b) = v.as_bigint() { return b.to_string().parse::<f64>().ok(); }
+    numeric_as_f64(v)
+}
+
+pub fn numeric_as_f64(v: &Value) -> Option<f64> {
+    if let Some(i) = v.as_int() {
+        return Some(i as f64);
+    }
+    if let Some(f) = v.as_float() {
+        return Some(f);
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::BigInt(b) => return Some(b.to_f64()),
+            HeapPayload::Ratio(r) => return Some(r.to_f64()),
+            HeapPayload::Decimal(d) => return Some(d.to_f64()),
+            _ => {}
+        }
+    }
     None
+}
+
+fn value_as_exact_ratio(v: &Value) -> Option<Ratio> {
+    if let Some(i) = v.as_int() {
+        return Some(Ratio::from_bigint(BigInt::from_i64(i)));
+    }
+    if let Some(f) = v.as_float() {
+        return Ratio::from_f64_exact(f);
+    }
+    if let Some(h) = v.as_heap() {
+        match &h.payload {
+            HeapPayload::BigInt(b) => return Some(Ratio::from_bigint(b.clone())),
+            HeapPayload::Ratio(r) => return Some(r.clone()),
+            HeapPayload::Decimal(d) => return Some(d.to_ratio()),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn value_as_decimal(v: &Value) -> Option<Decimal> {
+    if let Some(d) = v.as_decimal() {
+        return Some(d.clone());
+    }
+    if let Some(b) = v.as_bigint() {
+        return Some(Decimal::from_bigint(b));
+    }
+    if let Some(f) = v.as_float() {
+        if f.is_finite() {
+            return Decimal::parse(&format!("{}", f)).ok();
+        }
+    }
+    None
+}
+
+/// Exact Clojure numeric partial comparison across Int, BigInt, Ratio, Decimal, and Float.
+/// Returns `None` if either operand is `NaN` or non-numeric.
+pub fn numeric_partial_cmp(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+        return Some(x.cmp(&y));
+    }
+    if let (Some(x), Some(y)) = (a.as_float(), b.as_float()) {
+        return x.partial_cmp(&y);
+    }
+    if let (Some(x), Some(y)) = (a.as_bigint(), b.as_bigint()) {
+        return Some(x.cmp(&y));
+    }
+    if let (Some(x), Some(y)) = (a.as_decimal(), b.as_decimal()) {
+        return Some(x.cmp_value(y));
+    }
+    if !a.is_number() || !b.is_number() {
+        return None;
+    }
+    // Handle NaN / +/-Infinity cleanly
+    if let Some(fa) = a.as_float() {
+        if fa.is_nan() {
+            return None;
+        }
+        if fa.is_infinite() {
+            if let Some(fb) = b.as_float() {
+                if fb.is_nan() {
+                    return None;
+                }
+            }
+            return Some(if fa.is_sign_positive() {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            });
+        }
+    }
+    if let Some(fb) = b.as_float() {
+        if fb.is_nan() {
+            return None;
+        }
+        if fb.is_infinite() {
+            return Some(if fb.is_sign_positive() {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            });
+        }
+    }
+    let ra = value_as_exact_ratio(a)?;
+    let rb = value_as_exact_ratio(b)?;
+    Some(ra.cmp(&rb))
+}
+
+/// Clojure cross-category numeric equality (`==`): returns `false` for `NaN`.
+#[inline]
+pub fn numeric_eq(a: &Value, b: &Value) -> bool {
+    numeric_partial_cmp(a, b) == Some(std::cmp::Ordering::Equal)
+}
+
+pub fn numeric_neg(a: &Value) -> Result<Value, String> {
+    if let Some(i) = a.as_int() {
+        return Ok(match i.checked_neg() {
+            Some(n) => Value::int(n),
+            None => Value::bigint(BigInt::from_i128(-(i as i128))),
+        });
+    }
+    if let Some(f) = a.as_float() {
+        return Ok(Value::float(-f));
+    }
+    if let Some(h) = a.as_heap() {
+        match &h.payload {
+            HeapPayload::BigInt(b) => return Ok(Value::bigint(b.negate())),
+            HeapPayload::Ratio(r) => return Ok(Value::ratio(r.negate())),
+            HeapPayload::Decimal(d) => return Ok(Value::decimal(d.negate())),
+            _ => {}
+        }
+    }
+    Err(format!("cannot negate non-number: {}", a))
+}
+
+pub fn numeric_add(a: &Value, b: &Value) -> Result<Value, String> {
+    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+        return Ok(match x.checked_add(y) {
+            Some(z) => Value::int(z),
+            None => Value::bigint(BigInt::from_i128(x as i128 + y as i128)),
+        });
+    }
+    if a.as_float().is_some() || b.as_float().is_some() {
+        let fa = numeric_as_f64(a).ok_or_else(|| format!("non-number in +: {}", a))?;
+        let fb = numeric_as_f64(b).ok_or_else(|| format!("non-number in +: {}", b))?;
+        return Ok(Value::float(fa + fb));
+    }
+    if a.as_ratio().is_some() || b.as_ratio().is_some() {
+        if a.as_decimal().is_some() || b.as_decimal().is_some() {
+            let da = value_as_decimal(a).ok_or_else(|| "cannot combine Ratio and Decimal without precision".to_string())?;
+            let db = value_as_decimal(b).ok_or_else(|| "cannot combine Ratio and Decimal without precision".to_string())?;
+            return Ok(Value::decimal(da.add(&db)));
+        }
+        let ra = value_as_exact_ratio(a).ok_or_else(|| format!("non-number in +: {}", a))?;
+        let rb = value_as_exact_ratio(b).ok_or_else(|| format!("non-number in +: {}", b))?;
+        return Ok(Value::ratio(ra.add(&rb)));
+    }
+    if a.as_decimal().is_some() || b.as_decimal().is_some() {
+        let da = value_as_decimal(a).ok_or_else(|| format!("non-number in +: {}", a))?;
+        let db = value_as_decimal(b).ok_or_else(|| format!("non-number in +: {}", b))?;
+        return Ok(Value::decimal(da.add(&db)));
+    }
+    if let (Some(ba), Some(bb)) = (a.as_bigint(), b.as_bigint()) {
+        return Ok(Value::bigint(ba.add(&bb)));
+    }
+    Err(format!("non-number in +: {} and {}", a, b))
+}
+
+pub fn numeric_sub(a: &Value, b: &Value) -> Result<Value, String> {
+    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+        return Ok(match x.checked_sub(y) {
+            Some(z) => Value::int(z),
+            None => Value::bigint(BigInt::from_i128(x as i128 - y as i128)),
+        });
+    }
+    if a.as_float().is_some() || b.as_float().is_some() {
+        let fa = numeric_as_f64(a).ok_or_else(|| format!("non-number in -: {}", a))?;
+        let fb = numeric_as_f64(b).ok_or_else(|| format!("non-number in -: {}", b))?;
+        return Ok(Value::float(fa - fb));
+    }
+    if a.as_ratio().is_some() || b.as_ratio().is_some() {
+        let ra = value_as_exact_ratio(a).ok_or_else(|| format!("non-number in -: {}", a))?;
+        let rb = value_as_exact_ratio(b).ok_or_else(|| format!("non-number in -: {}", b))?;
+        return Ok(Value::ratio(ra.sub(&rb)));
+    }
+    if a.as_decimal().is_some() || b.as_decimal().is_some() {
+        let da = value_as_decimal(a).ok_or_else(|| format!("non-number in -: {}", a))?;
+        let db = value_as_decimal(b).ok_or_else(|| format!("non-number in -: {}", b))?;
+        return Ok(Value::decimal(da.sub(&db)));
+    }
+    if let (Some(ba), Some(bb)) = (a.as_bigint(), b.as_bigint()) {
+        return Ok(Value::bigint(ba.sub(&bb)));
+    }
+    Err(format!("non-number in -: {} and {}", a, b))
+}
+
+pub fn numeric_mul(a: &Value, b: &Value) -> Result<Value, String> {
+    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
+        return Ok(match x.checked_mul(y) {
+            Some(z) => Value::int(z),
+            None => Value::bigint(BigInt::from_i128(x as i128 * y as i128)),
+        });
+    }
+    if a.as_float().is_some() || b.as_float().is_some() {
+        let fa = numeric_as_f64(a).ok_or_else(|| format!("non-number in *: {}", a))?;
+        let fb = numeric_as_f64(b).ok_or_else(|| format!("non-number in *: {}", b))?;
+        return Ok(Value::float(fa * fb));
+    }
+    if a.as_ratio().is_some() || b.as_ratio().is_some() {
+        let ra = value_as_exact_ratio(a).ok_or_else(|| format!("non-number in *: {}", a))?;
+        let rb = value_as_exact_ratio(b).ok_or_else(|| format!("non-number in *: {}", b))?;
+        return Ok(Value::ratio(ra.mul(&rb)));
+    }
+    if a.as_decimal().is_some() || b.as_decimal().is_some() {
+        let da = value_as_decimal(a).ok_or_else(|| format!("non-number in *: {}", a))?;
+        let db = value_as_decimal(b).ok_or_else(|| format!("non-number in *: {}", b))?;
+        return Ok(Value::decimal(da.mul(&db)));
+    }
+    if let (Some(ba), Some(bb)) = (a.as_bigint(), b.as_bigint()) {
+        return Ok(Value::bigint(ba.mul(&bb)));
+    }
+    Err(format!("non-number in *: {} and {}", a, b))
+}
+
+pub fn numeric_div(a: &Value, b: &Value) -> Result<Value, String> {
+    if a.as_float().is_some() || b.as_float().is_some() {
+        let fa = numeric_as_f64(a).ok_or_else(|| format!("non-number in /: {}", a))?;
+        let fb = numeric_as_f64(b).ok_or_else(|| format!("non-number in /: {}", b))?;
+        return Ok(Value::float(fa / fb));
+    }
+    if a.as_decimal().is_some() || b.as_decimal().is_some() {
+        let da = value_as_decimal(a).ok_or_else(|| format!("non-number in /: {}", a))?;
+        let db = value_as_decimal(b).ok_or_else(|| format!("non-number in /: {}", b))?;
+        return Ok(Value::decimal(da.div_exact(&db)?));
+    }
+    let ra = value_as_exact_ratio(a).ok_or_else(|| format!("non-number in /: {}", a))?;
+    let rb = value_as_exact_ratio(b).ok_or_else(|| format!("non-number in /: {}", b))?;
+    Ok(Value::ratio(ra.div(&rb)?))
 }
 
 fn atom_str_for_ord(v: &Value) -> String {
@@ -2634,11 +2906,8 @@ pub fn cmp_erlang_term(a: &Value, b: &Value) -> std::cmp::Ordering {
     }
     match ra {
         0 => {
-            if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
-                return x.cmp(&y);
-            }
-            if let (Some(x), Some(y)) = (a.as_bigint(), b.as_bigint()) {
-                return x.cmp(&y);
+            if let Some(ord) = numeric_partial_cmp(a, b) {
+                return ord;
             }
             if let (Some(x), Some(y)) = (as_num_f64(a), as_num_f64(b)) {
                 return x.total_cmp(&y);

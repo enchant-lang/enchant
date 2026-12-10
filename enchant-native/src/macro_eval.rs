@@ -11,9 +11,12 @@
 //!   - Full `priv/boot/core.bl` host interop (`erlang/*`, `String/*`, `maps/*`, `lists/*`, `Enum/*`,
 //!     `BeamLisp.Vector/*`, `BeamLisp.Set/*`, `BeamLisp.LazySeq/*`, `BeamLisp.Ns.Rt/*`, `BeamLisp.Env/*`)
 
-use crate::numeric::{BigInt, Decimal};
+use crate::numeric::{BigInt, Decimal, Ratio};
 use crate::reader::{FormId, FormKind, Reader, ReaderArena, Span};
-use crate::value::{atom_name, intern_atom, AtomId, HeapPayload, LazyState, Value};
+use crate::value::{
+    atom_name, intern_atom, numeric_add, numeric_as_f64, numeric_div, numeric_eq, numeric_mul,
+    numeric_neg, numeric_partial_cmp, numeric_sub, AtomId, HeapPayload, LazyState, Value,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1090,6 +1093,7 @@ impl EvalRuntime {
                 HeapPayload::Cons(_, _) => return "list".into(),
                 HeapPayload::Set(_) => return "set".into(),
                 HeapPayload::BigInt(_) => return "int".into(),
+                HeapPayload::Ratio(_) => return "ratio".into(),
                 HeapPayload::Decimal(_) => return "decimal".into(),
                 HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. } => {
                     let t = v.map_get(&Value::keyword("__type"));
@@ -1295,6 +1299,23 @@ impl EvalRuntime {
                 if s.ends_with('M') {
                     Decimal::parse(s)
                         .map(Value::decimal)
+                        .unwrap_or_else(|_| Value::string(s))
+                } else if s.contains('/') {
+                    Ratio::parse(s)
+                        .map(Value::ratio)
+                        .unwrap_or_else(|_| Value::string(s))
+                } else if let Some(hex) = s
+                    .strip_prefix("0x")
+                    .or_else(|| s.strip_prefix("0X"))
+                    .or_else(|| s.strip_prefix("+0x"))
+                    .or_else(|| s.strip_prefix("+0X"))
+                {
+                    BigInt::parse_radix(hex, 16)
+                        .map(Value::bigint)
+                        .unwrap_or_else(|_| Value::string(s))
+                } else if let Some(hex) = s.strip_prefix("-0x").or_else(|| s.strip_prefix("-0X")) {
+                    BigInt::parse_radix(hex, 16)
+                        .map(|b| Value::bigint(b.negate()))
                         .unwrap_or_else(|_| Value::string(s))
                 } else {
                     BigInt::parse_decimal(s)
@@ -3482,203 +3503,216 @@ impl EvalRuntime {
             .unwrap_or(raw_name);
         match name {
             "+" | "erlang/+" => {
-                if args.iter().any(|a| a.as_float().is_some()) {
-                    let mut acc = 0.0f64;
-                    for a in args {
-                        acc += a.as_float().or_else(|| a.as_int().map(|i| i as f64)).unwrap_or(0.0);
-                    }
-                    return Ok(Value::float(acc));
+                if args.is_empty() {
+                    return Ok(Value::int(0));
                 }
-                if args.iter().any(|a| matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::Decimal(_)))) {
-                    let mut acc = Decimal::new(BigInt::zero(), 0);
-                    for a in args {
-                        let d = val_to_decimal(a);
-                        acc = acc.add(&d);
-                    }
-                    return Ok(Value::decimal(acc));
+                if args.len() == 1 {
+                    return Ok(args[0].clone());
                 }
-                if args.iter().any(|a| matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::BigInt(_)))) {
-                    let mut acc = BigInt::zero();
-                    for a in args {
-                        acc = acc.add(&a.as_bigint().unwrap_or_else(BigInt::zero));
-                    }
-                    return Ok(Value::bigint(acc));
+                let mut acc = args[0].clone();
+                for a in &args[1..] {
+                    acc = numeric_add(&acc, a)?;
                 }
-                let mut acc = 0i128;
-                for a in args {
-                    acc += a.as_int().unwrap_or(0) as i128;
-                }
-                if acc >= i64::MIN as i128 && acc <= i64::MAX as i128 {
-                    Ok(Value::int(acc as i64))
-                } else {
-                    Ok(Value::bigint(BigInt::parse_decimal(&acc.to_string()).unwrap()))
-                }
+                Ok(acc)
             }
             "-" | "erlang/-" => {
                 if args.is_empty() {
                     return Err("- requires at least 1 arg".into());
                 }
-                if args.iter().any(|a| a.as_float().is_some()) {
-                    let to_f = |v: &Value| v.as_float().or_else(|| v.as_int().map(|i| i as f64)).unwrap_or(0.0);
-                    if args.len() == 1 {
-                        return Ok(Value::float(-to_f(&args[0])));
-                    }
-                    let mut acc = to_f(&args[0]);
-                    for a in &args[1..] {
-                        acc -= to_f(a);
-                    }
-                    return Ok(Value::float(acc));
-                }
-                if args.iter().any(|a| matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::BigInt(_)))) {
-                    if args.len() == 1 {
-                        return Ok(Value::bigint(BigInt::zero().sub(&args[0].as_bigint().unwrap())));
-                    }
-                    let mut acc = args[0].as_bigint().unwrap_or_else(BigInt::zero);
-                    for a in &args[1..] {
-                        acc = acc.sub(&a.as_bigint().unwrap_or_else(BigInt::zero));
-                    }
-                    return Ok(Value::bigint(acc));
-                }
                 if args.len() == 1 {
-                    Ok(Value::int(-args[0].as_int().unwrap_or(0)))
-                } else {
-                    let mut acc = args.first().and_then(|v| v.as_int()).unwrap_or(0) as i128;
-                    for a in &args[1..] {
-                        acc -= a.as_int().unwrap_or(0) as i128;
-                    }
-                    if acc >= i64::MIN as i128 && acc <= i64::MAX as i128 {
-                        Ok(Value::int(acc as i64))
-                    } else {
-                        Ok(Value::bigint(BigInt::parse_decimal(&acc.to_string()).unwrap()))
-                    }
+                    return numeric_neg(&args[0]);
                 }
+                let mut acc = args[0].clone();
+                for a in &args[1..] {
+                    acc = numeric_sub(&acc, a)?;
+                }
+                Ok(acc)
             }
             "*" | "erlang/*" => {
-                if args.iter().any(|a| a.as_float().is_some()) {
-                    let mut acc = 1.0f64;
-                    for a in args {
-                        acc *= a.as_float().or_else(|| a.as_int().map(|i| i as f64)).unwrap_or(1.0);
-                    }
-                    return Ok(Value::float(acc));
+                if args.is_empty() {
+                    return Ok(Value::int(1));
                 }
-                if args.iter().any(|a| matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::Decimal(_)))) {
-                    let mut acc = Decimal::new(BigInt::from_i64(1), 0);
-                    for a in args {
-                        acc = acc.mul(&val_to_decimal(a));
-                    }
-                    return Ok(Value::decimal(acc));
+                if args.len() == 1 {
+                    return Ok(args[0].clone());
                 }
-                if args.iter().any(|a| matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::BigInt(_)))) {
-                    let mut acc = BigInt::from_i64(1);
-                    for a in args {
-                        acc = acc.mul(&a.as_bigint().unwrap_or_else(|| BigInt::from_i64(1)));
-                    }
-                    return Ok(Value::bigint(acc));
+                let mut acc = args[0].clone();
+                for a in &args[1..] {
+                    acc = numeric_mul(&acc, a)?;
                 }
-                let mut acc = 1i128;
-                for a in args {
-                    let v = a.as_int().unwrap_or(1) as i128;
-                    if let Some(p) = acc.checked_mul(v) {
-                        acc = p;
-                    } else {
-                        let mut b = BigInt::from_i64(1);
-                        for x in args {
-                            b = b.mul(&x.as_bigint().unwrap_or_else(|| BigInt::from_i64(1)));
-                        }
-                        return Ok(Value::bigint(b));
-                    }
-                }
-                if acc >= i64::MIN as i128 && acc <= i64::MAX as i128 {
-                    Ok(Value::int(acc as i64))
-                } else {
-                    Ok(Value::bigint(BigInt::parse_decimal(&acc.to_string()).unwrap()))
-                }
+                Ok(acc)
             }
             "/" | "erlang//" => {
                 if args.is_empty() {
                     return Err("/ requires at least 1 arg".into());
                 }
-                let to_f = |v: &Value| -> f64 {
-                    v.as_float()
-                        .or_else(|| v.as_int().map(|i| i as f64))
-                        .unwrap_or(0.0)
-                };
                 if args.len() == 1 {
-                    return Ok(Value::float(1.0 / to_f(&args[0])));
+                    return numeric_div(&Value::int(1), &args[0]);
                 }
-                let mut acc = to_f(&args[0]);
+                let mut acc = args[0].clone();
                 for a in &args[1..] {
-                    acc /= to_f(a);
+                    acc = numeric_div(&acc, a)?;
                 }
-                Ok(Value::float(acc))
+                Ok(acc)
             }
             "quot" | "erlang/div" => {
                 if args.len() < 2 { return Err("quot requires 2 args".into()); }
-                let a = val_to_i128(&args[0]);
-                let b = val_to_i128(&args[1]);
-                Ok(i128_to_val(if b != 0 { a / b } else { 0 }))
+                if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
+                    let (q, _) = a.div_rem(&b)?;
+                    return Ok(Value::bigint(q));
+                }
+                if let (Some(a), Some(b)) = (numeric_as_f64(&args[0]), numeric_as_f64(&args[1])) {
+                    if b == 0.0 {
+                        return Err("ArithmeticException: Divide by zero".into());
+                    }
+                    return Ok(Value::float((a / b).trunc()));
+                }
+                Err(format!("quot: non-number args {} and {}", args[0], args[1]))
             }
             "rem" | "erlang/rem" => {
                 if args.len() < 2 { return Err("rem requires 2 args".into()); }
-                let a = val_to_i128(&args[0]);
-                let b = val_to_i128(&args[1]);
-                Ok(i128_to_val(if b != 0 { a % b } else { 0 }))
+                if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
+                    let (_, r) = a.div_rem(&b)?;
+                    return Ok(Value::bigint(r));
+                }
+                if let (Some(a), Some(b)) = (numeric_as_f64(&args[0]), numeric_as_f64(&args[1])) {
+                    if b == 0.0 {
+                        return Err("ArithmeticException: Divide by zero".into());
+                    }
+                    return Ok(Value::float(a % b));
+                }
+                Err(format!("rem: non-number args {} and {}", args[0], args[1]))
             }
             "erlang/bxor" | "bit-xor" => {
                 if args.len() < 2 { return Err("bit-xor requires 2 args".into()); }
+                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Value::int(a ^ b));
+                }
+                if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
+                    return Ok(Value::bigint(a.bit_xor(&b)));
+                }
                 Ok(i128_to_val(val_to_i128(&args[0]) ^ val_to_i128(&args[1])))
             }
             "erlang/bnot" | "bit-not" => {
                 if args.is_empty() { return Err("bit-not requires 1 arg".into()); }
+                if let Some(a) = args[0].as_int() {
+                    return Ok(Value::int(!a));
+                }
+                if let Some(a) = args[0].as_bigint() {
+                    return Ok(Value::bigint(a.bit_not()));
+                }
                 Ok(i128_to_val(!val_to_i128(&args[0])))
             }
             "bit-and" => {
                 if args.len() < 2 { return Err("bit-and requires 2 args".into()); }
+                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Value::int(a & b));
+                }
+                if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
+                    return Ok(Value::bigint(a.bit_and(&b)));
+                }
                 Ok(i128_to_val(val_to_i128(&args[0]) & val_to_i128(&args[1])))
             }
             "bit-or" => {
                 if args.len() < 2 { return Err("bit-or requires 2 args".into()); }
+                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Value::int(a | b));
+                }
+                if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
+                    return Ok(Value::bigint(a.bit_or(&b)));
+                }
                 Ok(i128_to_val(val_to_i128(&args[0]) | val_to_i128(&args[1])))
             }
             "bit-shift-left" => {
                 if args.len() < 2 { return Err("bit-shift-left requires 2 args".into()); }
+                if let (Some(a), Some(sh)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Value::int(a.wrapping_shl(sh as u32)));
+                }
+                if let (Some(a), Some(sh)) = (args[0].as_bigint(), args[1].as_int()) {
+                    return Ok(Value::bigint(if sh >= 0 { a.shl(sh as usize) } else { a.shr((-sh) as usize) }));
+                }
                 let a = val_to_i128(&args[0]);
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a.wrapping_shl(sh as u32) } else { a >> ((-sh) as u32) }))
             }
             "bit-shift-right" => {
                 if args.len() < 2 { return Err("bit-shift-right requires 2 args".into()); }
+                if let (Some(a), Some(sh)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Value::int(a.wrapping_shr(sh as u32)));
+                }
+                if let (Some(a), Some(sh)) = (args[0].as_bigint(), args[1].as_int()) {
+                    return Ok(Value::bigint(if sh >= 0 { a.shr(sh as usize) } else { a.shl((-sh) as usize) }));
+                }
                 let a = val_to_i128(&args[0]);
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a >> (sh as u32) } else { a.wrapping_shl((-sh) as u32) }))
             }
             "inc" => {
                 if args.is_empty() { return Err("inc requires 1 arg".into()); }
-                Ok(Value::int(args[0].as_int().unwrap_or(0) + 1))
+                numeric_add(&args[0], &Value::int(1))
             }
             "dec" => {
                 if args.is_empty() { return Err("dec requires 1 arg".into()); }
-                Ok(Value::int(args[0].as_int().unwrap_or(0) - 1))
+                numeric_sub(&args[0], &Value::int(1))
             }
             "<" | "erlang/<" => {
-                if args.len() < 2 { return Err("< requires at least 2 args".into()); }
-                Ok(Value::bool(args.windows(2).all(|w| cmp_vals(&w[0], &w[1]) == std::cmp::Ordering::Less)))
+                if args.is_empty() { return Err("< requires at least 1 arg".into()); }
+                if args.len() == 1 { return Ok(Value::bool(true)); }
+                Ok(Value::bool(args.windows(2).all(|w| {
+                    if w[0].is_number() && w[1].is_number() {
+                        numeric_partial_cmp(&w[0], &w[1]) == Some(std::cmp::Ordering::Less)
+                    } else {
+                        cmp_vals(&w[0], &w[1]) == std::cmp::Ordering::Less
+                    }
+                })))
             }
             "<=" | "erlang/=<" => {
-                if args.len() < 2 { return Err("<= requires at least 2 args".into()); }
-                Ok(Value::bool(args.windows(2).all(|w| cmp_vals(&w[0], &w[1]) != std::cmp::Ordering::Greater)))
+                if args.is_empty() { return Err("<= requires at least 1 arg".into()); }
+                if args.len() == 1 { return Ok(Value::bool(true)); }
+                Ok(Value::bool(args.windows(2).all(|w| {
+                    if w[0].is_number() && w[1].is_number() {
+                        matches!(
+                            numeric_partial_cmp(&w[0], &w[1]),
+                            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                        )
+                    } else {
+                        cmp_vals(&w[0], &w[1]) != std::cmp::Ordering::Greater
+                    }
+                })))
             }
             ">" | "erlang/>" => {
-                if args.len() < 2 { return Err("> requires at least 2 args".into()); }
-                Ok(Value::bool(args.windows(2).all(|w| cmp_vals(&w[0], &w[1]) == std::cmp::Ordering::Greater)))
+                if args.is_empty() { return Err("> requires at least 1 arg".into()); }
+                if args.len() == 1 { return Ok(Value::bool(true)); }
+                Ok(Value::bool(args.windows(2).all(|w| {
+                    if w[0].is_number() && w[1].is_number() {
+                        numeric_partial_cmp(&w[0], &w[1]) == Some(std::cmp::Ordering::Greater)
+                    } else {
+                        cmp_vals(&w[0], &w[1]) == std::cmp::Ordering::Greater
+                    }
+                })))
             }
             ">=" | "erlang/>=" => {
-                if args.len() < 2 { return Err(">= requires at least 2 args".into()); }
-                Ok(Value::bool(args.windows(2).all(|w| cmp_vals(&w[0], &w[1]) != std::cmp::Ordering::Less)))
+                if args.is_empty() { return Err(">= requires at least 1 arg".into()); }
+                if args.len() == 1 { return Ok(Value::bool(true)); }
+                Ok(Value::bool(args.windows(2).all(|w| {
+                    if w[0].is_number() && w[1].is_number() {
+                        matches!(
+                            numeric_partial_cmp(&w[0], &w[1]),
+                            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                        )
+                    } else {
+                        cmp_vals(&w[0], &w[1]) != std::cmp::Ordering::Less
+                    }
+                })))
             }
             "=" | "erlang/==" | "erlang/=:=" => {
-                if args.len() < 2 { return Err("= requires at least 2 args".into()); }
+                if args.is_empty() { return Err("= requires at least 1 arg".into()); }
+                if args.len() == 1 { return Ok(Value::bool(true)); }
                 Ok(Value::bool(args.windows(2).all(|w| w[0] == w[1])))
+            }
+            "==" => {
+                if args.is_empty() { return Err("== requires at least 1 arg".into()); }
+                if args.len() == 1 { return Ok(Value::bool(true)); }
+                Ok(Value::bool(args.windows(2).all(|w| numeric_eq(&w[0], &w[1]))))
             }
             "identical?" => {
                 if args.len() < 2 { return Err("identical? requires 2 args".into()); }
@@ -3814,12 +3848,23 @@ impl EvalRuntime {
                 Ok(Value::bool(args[0].as_int().is_some() || args[0].as_bigint().is_some()))
             }
             "float?" | "double?" | "erlang/is_float" => Ok(Value::bool(args[0].as_float().is_some())),
-            "number?" | "erlang/is_number" => Ok(Value::bool(
-                args[0].as_int().is_some()
-                    || args[0].as_bigint().is_some()
-                    || args[0].as_float().is_some()
-                    || matches!(args[0].as_heap().map(|h| &h.payload), Some(HeapPayload::Decimal(_))),
-            )),
+            "number?" | "erlang/is_number" => Ok(Value::bool(args[0].is_number())),
+            "ratio?" => Ok(Value::bool(args[0].as_ratio().is_some())),
+            "decimal?" => Ok(Value::bool(args[0].as_decimal().is_some())),
+            "numerator" => {
+                if let Some(r) = args.first().and_then(|v| v.as_ratio()) {
+                    Ok(Value::bigint(r.num.clone()))
+                } else {
+                    Err("numerator requires a Ratio".into())
+                }
+            }
+            "denominator" => {
+                if let Some(r) = args.first().and_then(|v| v.as_ratio()) {
+                    Ok(Value::bigint(r.den.clone()))
+                } else {
+                    Err("denominator requires a Ratio".into())
+                }
+            }
             "fn?" | "erlang/is_function" => Ok(Value::bool(matches!(
                 args[0].as_heap().map(|h| &h.payload),
                 Some(HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_))
@@ -5425,17 +5470,7 @@ impl EvalRuntime {
                     (&args[0], &args[1], init_v, &args[2])
                 };
                 let step_fn = self.apply_value(xform, &[rf.clone()])?;
-                let xs = self.seq_to_vec_forced(coll)?;
-                let mut acc = init;
-                for x in xs {
-                    acc = self.apply_value(&step_fn, &[acc, x])?;
-                    if let Some(h) = acc.as_heap() {
-                        if let HeapPayload::Reduced(inner) = &h.payload {
-                            acc = inner.clone();
-                            break;
-                        }
-                    }
-                }
+                let acc = self.call_builtin("reduce", &[step_fn.clone(), init, coll.clone()])?;
                 self.apply_value(&step_fn, &[acc])
             }
             "into" => {
@@ -5622,6 +5657,15 @@ impl EvalRuntime {
                     Ok(Value::int(i))
                 } else if let Some(f) = args[0].as_float() {
                     Ok(Value::int(f as i64))
+                } else if let Some(r) = args[0].as_ratio() {
+                    let (q, _) = r.num.div_rem(&r.den)?;
+                    Ok(Value::bigint(q))
+                } else if let Some(b) = args[0].as_bigint() {
+                    Ok(Value::bigint(b))
+                } else if let Some(d) = args[0].as_decimal() {
+                    let r = d.to_ratio();
+                    let (q, _) = r.num.div_rem(&r.den)?;
+                    Ok(Value::bigint(q))
                 } else {
                     Ok(Value::int(0))
                 }
@@ -6104,6 +6148,71 @@ impl EvalRuntime {
                     .map(|h| matches!(h.payload, HeapPayload::BigInt(_)))
                     .unwrap_or(false);
                 Ok(Value::bool(is_big))
+            }
+            "ec.float/to-bits" => {
+                let f = args.first().and_then(numeric_as_f64).ok_or("ec.float/to-bits requires a number")?;
+                // Preserve canonical NaN bits as standard IEEE quiet NaN 0x7ff8_0000_0000_0000
+                let bits = if f.is_nan() { 0x7ff8_0000_0000_0000u64 } else { f.to_bits() };
+                Ok(Value::int(bits as i64))
+            }
+            "ec.float/from-bits" => {
+                let b = args.first().and_then(|v| v.as_int()).ok_or("ec.float/from-bits requires an int")?;
+                Ok(Value::float(f64::from_bits(b as u64)))
+            }
+            "ec.float/from-f64-exact-ratio" => {
+                let f = args.first().and_then(numeric_as_f64).ok_or("requires a number")?;
+                match Ratio::from_f64_exact(f) {
+                    Some(r) => Ok(Value::ratio(r)),
+                    None => Err("cannot rationalize non-finite float".into()),
+                }
+            }
+            "ec.str/parse-double-raw" => {
+                let Some(s) = args.first().and_then(|v| v.as_str_owned()) else {
+                    return Err("parse-double requires a string".into());
+                };
+                match s.parse::<f64>() {
+                    Ok(f) => Ok(Value::float(f)),
+                    Err(_) => Ok(Value::nil()),
+                }
+            }
+            "ec.math/sin" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).sin())),
+            "ec.math/cos" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).cos())),
+            "ec.math/tan" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).tan())),
+            "ec.math/asin" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).asin())),
+            "ec.math/acos" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).acos())),
+            "ec.math/atan" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).atan())),
+            "ec.math/atan2" => Ok(Value::float(
+                numeric_as_f64(&args[0]).unwrap_or(f64::NAN)
+                    .atan2(numeric_as_f64(&args[1]).unwrap_or(f64::NAN)),
+            )),
+            "ec.math/sinh" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).sinh())),
+            "ec.math/cosh" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).cosh())),
+            "ec.math/tanh" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).tanh())),
+            "ec.math/exp" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).exp())),
+            "ec.math/expm1" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).exp_m1())),
+            "ec.math/log" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).ln())),
+            "ec.math/log10" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).log10())),
+            "ec.math/log1p" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).ln_1p())),
+            "ec.math/pow" => Ok(Value::float(
+                numeric_as_f64(&args[0]).unwrap_or(f64::NAN)
+                    .powf(numeric_as_f64(&args[1]).unwrap_or(f64::NAN)),
+            )),
+            "ec.math/sqrt" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).sqrt())),
+            "ec.math/cbrt" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).cbrt())),
+            "ec.math/hypot" => Ok(Value::float(
+                numeric_as_f64(&args[0]).unwrap_or(f64::NAN)
+                    .hypot(numeric_as_f64(&args[1]).unwrap_or(f64::NAN)),
+            )),
+            "ec.math/ceil" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).ceil())),
+            "ec.math/floor" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).floor())),
+            "ec.math/rint" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).round_ties_even())),
+            "ec.math/ieee-remainder" => {
+                extern "C" {
+                    fn remainder(x: f64, y: f64) -> f64;
+                }
+                let x = numeric_as_f64(&args[0]).unwrap_or(f64::NAN);
+                let y = numeric_as_f64(&args[1]).unwrap_or(f64::NAN);
+                Ok(Value::float(unsafe { remainder(x, y) }))
             }
             "bigdec" => {
                 let Some(v) = args.first() else {

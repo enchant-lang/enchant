@@ -27,12 +27,12 @@ Exact repository URLs, branches, commit SHAs, and file counts are recorded in
 
 | Suite | Upstream source | Runner (`test/ec/compat/`) | Vendored | Wired & locked baseline |
 |---|---|---|---:|---|
-| **Clojure (full `test_clojure/`)** | `clojure/clojure` (`test/clojure/test_clojure/`) | `clojure_upstream_test.ec` | **88 files (entire tree)** | 23 files, **63 passing deftests** (3,122 assertions); all 88 classified in `MANIFEST.edn` |
+| **Clojure (full `test_clojure/`)** | `clojure/clojure` (`test/clojure/test_clojure/`) | `clojure_upstream_test.ec` | **88 files (entire tree)** | 25 files, **117 passing deftests** (`math.clj` 41/41 & `parse.clj` 6/6 full-green, 3,875+ assertions); all 88 classified in `MANIFEST.edn` |
 | **ClojureScript** | `clojure/clojurescript` (`src/test/cljs/cljs/`) | `clojurescript_upstream_test.ec` | 9 `.cljs`/`.cljc` files | 6 files, **11 passing deftests** (403 assertions) |
-| **SCI** | `babashka/sci` (`test/sci/`) | `sci_upstream_test.ec` | 6 `.cljc` files | 4 files, **6 passing deftests** (116 assertions) |
-| **jank (`clojure-test-suite`)** | `jank-lang/clojure-test-suite` (`test/clojure/core_test/`) | `jank_cts_upstream_test.ec` | 93 `.cljc` files | 38 files, **9 full-green core files** + 29 tracked (1,700+ assertions) |
+| **SCI** | `babashka/sci` (`test/sci/`) | `sci_upstream_test.ec` | 6 `.cljc` files | 4 files, **6 passing deftests** (124 assertions) |
+| **jank (`clojure-test-suite`)** | `jank-lang/clojure-test-suite` (`test/clojure/core_test/`) | `jank_cts_upstream_test.ec` | 93 `.cljc` files | 45 files, **16 full-green core files** + 29 tracked (903 assertions) |
 | **Jolt** | `jolt-lang/jolt` (`test/chez/corpus.edn` `:common` rows) | `jolt_corpus_test.ec` | 5,229 `:common` rows | 45 suites, **268 passing JVM-certified assertions** |
-| **Harness** | Enchant-native compat primitives | `harness_test.ec` | — | **5 passing deftests** (39 assertions) |
+| **Harness** | Enchant-native compat primitives | `harness_test.ec` | — | **5 passing deftests** (52 assertions) |
 
 ## Full JVM Clojure (`test_clojure/`) classification
 
@@ -57,7 +57,7 @@ Every single file in `clojure/clojure/test/clojure/test_clojure/` (88 files at p
 
 Unmodified upstream tests load directly through `enchant-native`'s reader and module loader:
 
-- **Reader (`enchant-native/src/reader.rs`)**: `#?` and `#?@` reader conditionals select `:enchant` → `:native` → `:default` (omitting non-matching host-only branches per the Clojure reader conditional spec), with full `#?@` splicing into collections and top-level forms, plus `##Inf`, `##-Inf`, `##NaN`.
+- **Reader (`enchant-native/src/reader.rs`)**: `#?` and `#?@` reader conditionals select `:ec` → `:default` (omitting non-matching host-only branches per the Clojure reader conditional spec), with full `#?@` splicing into collections and top-level forms, ratio literals (`1/2`), and `##Inf`, `##-Inf`, `##NaN`.
 - **Loader & evaluator (`enchant-native/src/macro_eval.rs`)**: `.clj`/`.cljc`/`.cljs` module resolution, `ns` `:use`/`:require`/`:require-macros`/`:refer-macros`/`:only` and prefix lists, transitive macro `:refer` resolution, pre-registered `clojure.core`/`cljs.core`, and native `eval`, `resolve`, `in-ns`, `var`, `set!`, `import`, `bigdec`, `bigint`, `ec.sys/load-file`, `ec.env/current-ns`, `ec.val/lazy-seq?`, and `ec.val/big-int?`.
 - **Pure-Enchant test & portability shims (`priv/compat/`)**:
   - `clojure/test.ec` — atom-backed `deftest`, `is` (including Clojure-arity `thrown?` and `thrown-with-msg?`), `are`, `testing`, `use-fixtures`, and `run-ns-report` with `:xfail` / `:skip` / `:xpass` reporting.

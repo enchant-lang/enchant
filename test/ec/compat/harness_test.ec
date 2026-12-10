@@ -9,13 +9,27 @@
 ;; var/resolve/eval/in-ns, assoc/drop/nth guards, hierarchies, and clojure.test.
 
 (deftest reader-conditionals-and-symbolic-floats
-  (is (= :ec #?(:enchant :ec :cljs :js :default :def)))
+  (is (= :ec #?(:ec :ec :cljs :js :default :def)))
   (is (= :def #?(:cljs :js :default :def)))
-  (is (= [1 2 3 4] [1 #?@(:enchant [2 3] :default [9]) 4]))
+  (is (= [1 2 3 4] [1 #?@(:ec [2 3] :default [9]) 4]))
   (is (= [1 4] [1 #?@(:cljs [2 3]) 4]))
   (is (> ##Inf 1e300))
   (is (< ##-Inf -1e300))
-  (is (float? ##NaN)))
+  (is (float? ##NaN))
+  (is (NaN? ##NaN))
+  (is (not (= ##NaN ##NaN)))
+  (is (not (< ##NaN 0)))
+  (is (not (> ##NaN 0)))
+  (is (not (<= ##NaN 0)))
+  (is (not (>= ##NaN 0)))
+  (is (not (= 1 1.0)))
+  (is (== 1 1.0 1N 1M 2/2))
+  (is (= 5/6 (+ 1/2 1/3)))
+  (is (= 1 (* 2/3 3/2)))
+  (is (ratio? 3/4))
+  (is (not (ratio? 4/2)))
+  (is (= 3 (numerator 3/4)))
+  (is (= 4 (denominator 3/4))))
 
 (deftest eval-resolve-and-var-primitives
   (is (= 7 (eval '(+ 3 4))))

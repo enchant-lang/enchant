@@ -46,7 +46,7 @@
     :xfail #{"popping-off" "dissocing" "test-disj!" "empty-transient" "persistent-assoc-on-collision" "transient-mod-after-persistent" "transient-mod-ok-across-threads" "transient-lookups" "metadata-propagation-across-growing-transient-map"}}
    {:path "test/fixtures/clojure-compat/clojure/vectors.clj"
     :ns "clojure.test-clojure.vectors"
-    :xfail #{"test-reversed-vec" "test-vecseq" "test-primitive-subvector-reduce" "test-large-primitive-vector-reduce" "test-vec-compare" "test-vec-associative" "test-vec-creation" "empty-vector-equality" "test-mapv" "test-subvec" "test-vec" "test-reduce-kv-prim-vectors" "test-vector-eqv-to-non-counted-types" "test-empty-vector-spliterator" "test-spliterator-trySplit" "test-vector-parallel-stream"}}
+    :xfail #{"test-reversed-vec" "test-vecseq" "test-primitive-subvector-reduce" "test-large-primitive-vector-reduce" "test-vec-compare" "test-vec-associative" "test-vec-creation" "empty-vector-equality" "test-subvec" "test-vec" "test-reduce-kv-prim-vectors" "test-vector-eqv-to-non-counted-types" "test-empty-vector-spliterator" "test-spliterator-trySplit" "test-vector-parallel-stream"}}
    {:path "test/fixtures/clojure-compat/clojure/atoms.clj"
     :ns "clojure.test-clojure.atoms"
     :xfail #{"swap-vals-returns-old-value" "deref-swap-arities" "deref-reset-returns-old-value" "reset-on-deref-reset-equality" "atoms-are-suppliers"}}
@@ -59,9 +59,15 @@
    {:path "test/fixtures/clojure-compat/clojure/fn.clj"
     :ns "clojure.test-clojure.fn"
     :xfail #{"fn-error-checking"}}
+   {:path "test/fixtures/clojure-compat/clojure/math.clj"
+    :ns "clojure.test-clojure.math"
+    :xfail #{}}
+   {:path "test/fixtures/clojure-compat/clojure/numbers.clj"
+    :ns "clojure.test-clojure.numbers"
+    :xfail #{"test-nan-comparison" "test-add" "test-mod" "unchecked-negate-overflow" "unchecked-inc-overflow" "test-bit-flip" "clj-868" "BigInteger-conversions" "comparisons" "test-multiply-longs-at-edge" "test-unsigned-bit-shift-right" "test-multiply" "test-bit-shift-left" "test-bit-shift-right" "test-bit-test" "test-ratios" "unchecked-multiply-overflow" "unchecked-cast-num-prim" "unchecked-dec-overflow" "unchecked-cast-char" "test-subtract" "test-min-max" "test-expected-casts" "test-rem" "unchecked-add-overflow" "Coerced-BigDecimal" "test-abs" "test-prim-with-matching-hint" "test-nan-as-operand" "test-quot" "unchecked-subtract-overflow" "test-arbitrary-precision-subtract" "test-bit-clear" "test-array-types" "test-bit-set" "unchecked-cast-num-obj" "warn-on-boxed" "equality-tests"}}
    {:path "test/fixtures/clojure-compat/clojure/parse.clj"
     :ns "clojure.test-clojure.parse"
-    :xfail #{"test-parse-long" "test-gen-parse-long" "test-parse-double" "test-gen-parse-double" "test-parse-uuid" "test-parse-boolean"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/printer.clj"
     :ns "clojure.test-clojure.printer"
     :xfail #{"print-length-empty-seq" "print-length-seq" "print-length-empty-vec" "print-length-vec" "print-level-seq" "print-level-length-coll" "print-dup-expected" "print-dup-readable" "print-var" "print-meta" "print-throwable" "print-ns-maps" "print-symbol-values"}}
@@ -83,7 +89,7 @@
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 63)
+  (assert (>= (:passed summary) 117)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok
