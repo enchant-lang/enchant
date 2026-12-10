@@ -1180,8 +1180,111 @@
     (when (and (> n 0) (not _fast-done))
       (write-iolist! [hdr-part body]))))
 
+(defn- int-width [n]
+  (cond
+    (< n 10) 1
+    (< n 100) 2
+    (< n 1000) 3
+    (< n 10000) 4
+    (< n 100000) 5
+    (< n 1000000) 6
+    (< n 10000000) 7
+    (< n 100000000) 8
+    (< n 1000000000) 9
+    :else (ec.str/length (str n))))
+
 (defn render-long [entries opts color? ctx]
-  (render-long-rows (mapv (fn [e] {:entry e :prefix ""}) entries) opts color? ctx))
+  (let [n (count entries)
+        header? (:header opts)
+        show-git? (:git opts)
+        human? (:human opts)
+        plain-name? (and (not color?) (nil? (:icons opts)) (not (:classify opts)) (not (:slash-dirs opts)))]
+    (if (and (> n 0) (not color?) (not header?) (not show-git?) plain-name?)
+      ;; Zero-alloc linear ByteBuf fast path: bypasses {:entry :prefix} & 12-elem prepared vectors,
+      ;; memoizes mode->perm and minute-bucket->time-str, and formats sizes via fmt_i64_stack!
+      (let [users (:users ctx)
+            groups (:groups ctx)
+            now-s (:now-s ctx)
+            show-owner? (:show-owner opts)
+            show-group? (:show-group opts)
+            num-ids? (:numeric-ids opts)
+            tstyle (:time-style opts)
+            sec-prec? (= tstyle :full-iso)
+            recent-lo (- now-s 15552000)
+            recent-hi (+ now-s 3600)
+            ;; Pass 1: compute column widths [sz-w u-w g-w] with zero per-row allocations
+            [sz-w u-w g-w]
+            (loop [i 0 sw 1 uw 1 gw 1]
+              (if (>= i n)
+                [sw uw gw]
+                (let [e (nth entries i)
+                      sl (if human?
+                           (ec.str/length (format-size-raw (:size e) true))
+                           (int-width (:size e)))
+                      ul (if show-owner?
+                           (let [uid (:uid e)
+                                 us (if num-ids? (str uid) (get users uid (str uid)))]
+                             (ec.str/length us))
+                           0)
+                      gl (if show-group?
+                           (let [gid (:gid e)
+                                 gs (if num-ids? (str gid) (get groups gid (str gid)))]
+                             (ec.str/length gs))
+                           0)]
+                  (recur (inc i) (max sw sl) (max uw ul) (max gw gl)))))
+            b (ec.buf/new (* n 96))]
+        ;; Pass 2: single linear ByteBuf write with mode & minute-bucket memoization
+        (loop [i 0 perm-cache {} time-cache {}]
+          (if (>= i n)
+            (ec.sys/write-out (ec.buf/freeze b))
+            (let [e (nth entries i)
+                  m (:mode e)
+                  p0 (or (:perm e) (get perm-cache m))
+                  perm (or p0 (mode->perm-string m))
+                  perm-cache2 (if p0 perm-cache (assoc perm-cache m perm))
+                  sz (:size e)
+                  mt (:mtime e)
+                  tk (if sec-prec?
+                       mt
+                       (let [rec (if (and (>= mt recent-lo) (<= mt recent-hi)) 1 0)]
+                         (+ (* (quot mt 60) 2) rec)))
+                  t0 (get time-cache tk)
+                  t-str (or t0 (format-time mt now-s tstyle))
+                  time-cache2 (if t0 time-cache (assoc time-cache tk t-str))]
+              (ec.buf/push! b perm)
+              (ec.buf/push-u8! b 32)
+              (if human?
+                (let [ss (format-size-raw sz true)
+                      sl (ec.str/length ss)]
+                  (when (> sz-w sl) (ec.buf/push! b (spaces-str (- sz-w sl))))
+                  (ec.buf/push! b ss))
+                (let [sl (int-width sz)]
+                  (when (> sz-w sl) (ec.buf/push! b (spaces-str (- sz-w sl))))
+                  (ec.buf/push! b sz)))
+              (ec.buf/push-u8! b 32)
+              (when show-owner?
+                (let [uid (:uid e)
+                      us (if num-ids? (str uid) (get users uid (str uid)))
+                      ul (ec.str/length us)]
+                  (ec.buf/push! b us)
+                  (when (> u-w ul) (ec.buf/push! b (spaces-str (- u-w ul))))
+                  (ec.buf/push-u8! b 32)))
+              (when show-group?
+                (let [gid (:gid e)
+                      gs (if num-ids? (str gid) (get groups gid (str gid)))
+                      gl (ec.str/length gs)]
+                  (ec.buf/push! b gs)
+                  (when (> g-w gl) (ec.buf/push! b (spaces-str (- g-w gl))))
+                  (ec.buf/push-u8! b 32)))
+              (ec.buf/push! b t-str)
+              (ec.buf/push-u8! b 32)
+              (ec.buf/push! b (:name e))
+              (when (and (= (:ftype e) :symlink) (some? (:link-target e)))
+                (ec.buf/push! b " -> ")
+                (ec.buf/push! b (:link-target e)))
+              (ec.buf/push-u8! b 10)
+              (recur (inc i) perm-cache2 time-cache2)))))
+      (render-long-rows (mapv (fn [e] {:entry e :prefix ""}) entries) opts color? ctx))))
 
 (defn print-summary [entries opts color?]
   (when (:total opts)
