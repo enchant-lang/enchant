@@ -47,6 +47,23 @@ serve` rather than running blind edit-file → batch-test loops (see
    realm via `enchant_repl_fork`, then finish with `ec verify --deep` / `ec test`
    / `ec gate`.
 
+## Keep CLI help, man pages, and agent docs in sync
+
+Whenever you add or change CLI commands, flags, subcommands, REPL commands,
+MCP tools, `env.ec` keys, or developer/agent workflows, update **every**
+user- and agent-facing surface in the same PR so downstream projects using `ec`
+never drift:
+
+- **CLI help, JSON schema & man generator:** update `priv/std/ec/cli.ec`
+  (single source of truth for `ec --help`, `ec <cmd> --help`, `ec help --json`,
+  and `ec man`).
+- **Checked-in man page:** rebuild `enchant-native` and regenerate
+  `docs/man/man1/ec.1` with `./bin/ec man -o docs/man/man1/ec.1` (verified by
+  `cargo test --release --bin enchant-native cli::tests`).
+- **Agent surfaces & docs:** update `priv/std/ec/mcp/instructions.ec`,
+  `AGENTS.md`, `.claude/skills/enchant-tools/SKILL.md`, and relevant `docs/`
+  guides (e.g. `docs/interactive-repl.md`, `docs/env-ec.md`).
+
 ## Worktrees required for all changes
 
 Every change (feature, bug fix, refactor, docs update, or PR) **must** be
