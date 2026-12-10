@@ -59,4 +59,9 @@
     (assert-eq "json public count" 3 (count (get j "tasks")))
     (assert-eq "json aliases" ["dev" "test"] (get j "aliases"))))
 
+;; 7. Parallel ec.fs/ls-stat tree scan
+(let [files (tasks/scan-tree-stat "priv/std/ec")]
+  (assert-true "scan-tree-stat finds cli.ec" (some #(= "cli.ec" (:name %)) files))
+  (assert-true "scan-tree-stat includes mtime" (number? (:mtime (first files)))))
+
 (println "tasks_ec_test: all assertions passed")

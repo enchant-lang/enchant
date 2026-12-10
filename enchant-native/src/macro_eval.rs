@@ -239,7 +239,7 @@ impl SpecialAtoms {
                 "recur", "lazy-seq", "try", "throw", "deref", "fn", "fn*",
                 "def", "defn", "defn-", "defmacro", "defmulti", "defmethod",
                 "defprotocol", "defrecord", "extend-type", "extend-protocol",
-                "require", "->", "->>",
+                "require", "use", "import", "set!", "var", "->", "->>",
             ];
             let mut ids: Vec<AtomId> = names.iter().map(|s| intern_atom(s)).collect();
             ids.sort_unstable();
@@ -421,7 +421,12 @@ impl EvalRuntime {
             multimethods: HashMap::new(),
             protocols: HashMap::new(),
             protocol_methods: HashMap::new(),
-            loaded_ns: HashSet::new(),
+            loaded_ns: HashSet::from([
+                "core".to_string(),
+                "ec.core".to_string(),
+                "clojure.core".to_string(),
+                "cljs.core".to_string(),
+            ]),
             load_paths: vec![
                 PathBuf::from("priv/boot"),
                 PathBuf::from("priv/std"),
@@ -603,6 +608,21 @@ impl EvalRuntime {
         if cfg!(target_os = "android") || self.fuel_limit.is_some() { return None; }
         self.sync_cache();
         self.bc_cache.get(idx).and_then(|o| o.clone())
+    }
+
+    /// Borrow a cached `BytecodeFn` reference alongside `vm_regs` without bumping
+    /// `Arc` refcounts (used by the hot x86-64 JIT fast path in `Op::CallUserFn`).
+    #[inline]
+    pub fn peek_bc_and_regs(
+        &mut self,
+        idx: usize,
+    ) -> Option<(&crate::ec_vm::BytecodeFn, &[Value])> {
+        if cfg!(target_os = "android") || self.fuel_limit.is_some() {
+            return None;
+        }
+        self.sync_cache();
+        let bc = self.bc_cache.get(idx)?.as_deref()?;
+        Some((bc, &self.vm_regs))
     }
 
     /// Lazy Tier-0 promotion: compile hot user fns to register bytecode on call #4,
@@ -803,7 +823,7 @@ impl EvalRuntime {
         }
         if let Some((raw_prefix, short)) = name.split_once('/') {
             let prefix = raw_prefix.strip_prefix("Elixir.").unwrap_or(raw_prefix);
-            if matches!(prefix, "core" | "bl.core" | "clojure.core") {
+            if matches!(prefix, "core" | "bl.core" | "clojure.core" | "cljs.core") {
                 return w.globals.get(&intern_atom(short)).cloned();
             }
             let target_ns = w
@@ -884,6 +904,9 @@ impl EvalRuntime {
         let name = atom_name(sym);
         if let Some((raw_prefix, short)) = name.split_once('/') {
             let prefix = raw_prefix.strip_prefix("Elixir.").unwrap_or(raw_prefix);
+            if matches!(prefix, "core" | "bl.core" | "clojure.core" | "cljs.core") {
+                return w.macros.get(&intern_atom(short)).map(|&fid| Arc::clone(&w.user_fns[fid]));
+            }
             let target_ns = w
                 .ns_aliases
                 .get(&self.current_ns)
@@ -893,6 +916,18 @@ impl EvalRuntime {
             let short_id = intern_atom(short);
             if let Some(&fid) = w.ns_macros.get(target_ns).and_then(|m| m.get(&short_id)) {
                 return Some(Arc::clone(&w.user_fns[fid]));
+            }
+            // Follow :refer re-exports (e.g. cljs.test -> clojure.test)
+            let mut cur_ns = target_ns;
+            for _ in 0..4 {
+                if let Some(next_ns) = w.ns_refers.get(cur_ns).and_then(|r| r.get(&short_id)) {
+                    if let Some(&fid) = w.ns_macros.get(next_ns).and_then(|m| m.get(&short_id)) {
+                        return Some(Arc::clone(&w.user_fns[fid]));
+                    }
+                    cur_ns = next_ns.as_str();
+                } else {
+                    break;
+                }
             }
             let q = intern_atom(&format!("{}/{}", target_ns, short));
             if let Some(&fid) = w.macros.get(&q) {
@@ -906,9 +941,15 @@ impl EvalRuntime {
         if w.ns_vars.get(&self.current_ns).map(|m| m.contains_key(&sym)).unwrap_or(false) {
             return None;
         }
-        if let Some(target_ns) = w.ns_refers.get(&self.current_ns).and_then(|r| r.get(&sym)) {
-            if let Some(&fid) = w.ns_macros.get(target_ns).and_then(|m| m.get(&sym)) {
-                return Some(Arc::clone(&w.user_fns[fid]));
+        let mut cur_ns = self.current_ns.as_str();
+        for _ in 0..4 {
+            if let Some(target_ns) = w.ns_refers.get(cur_ns).and_then(|r| r.get(&sym)) {
+                if let Some(&fid) = w.ns_macros.get(target_ns).and_then(|m| m.get(&sym)) {
+                    return Some(Arc::clone(&w.user_fns[fid]));
+                }
+                cur_ns = target_ns.as_str();
+            } else {
+                break;
             }
         }
         w.macros.get(&sym).map(|&fid| Arc::clone(&w.user_fns[fid]))
@@ -957,7 +998,7 @@ impl EvalRuntime {
         let rel_alt = rel_base.replace('-', "_");
         for root in &w.load_paths {
             for rel in [&rel_base, &rel_alt] {
-                for ext in ["ec", "bl", "ec.org", "bl.org", "bl.md"] {
+                for ext in ["ec", "bl", "ec.org", "bl.org", "bl.md", "clj", "cljc", "cljs"] {
                     let cand = root.join(format!("{}.{}", rel, ext));
                     if cand.is_file() {
                         if ns_name == "env" && ext == "bl" {
@@ -1110,6 +1151,11 @@ impl EvalRuntime {
                 .get(ns_name)
                 .map(|m| m.keys().copied().collect())
                 .unwrap_or_default();
+            if let Some(ms) = w.ns_macros.get(ns_name) {
+                for &k in ms.keys() {
+                    keys.push(k);
+                }
+            }
             if let Some(sub_refers) = w.ns_refers.get(ns_name) {
                 for &k in sub_refers.keys() {
                     keys.push(k);
@@ -1130,7 +1176,13 @@ impl EvalRuntime {
         Ok(())
     }
 
-    fn apply_require_specs(&mut self, specs: &[Value], eval_each: bool, env: &EnvFrame) -> Result<(), String> {
+    fn apply_require_specs(
+        &mut self,
+        specs: &[Value],
+        eval_each: bool,
+        default_refer_all: bool,
+        env: &EnvFrame,
+    ) -> Result<(), String> {
         for raw_spec in specs {
             let spec = if eval_each {
                 self.eval_val(raw_spec, env)?
@@ -1146,20 +1198,51 @@ impl EvalRuntime {
             let Some(ns_sym) = items[0].as_symbol() else {
                 continue;
             };
-            let ns_name = atom_name(ns_sym);
+            let base_name = atom_name(ns_sym);
+            // Prefix list form: (clojure [string :as s] [set :as set]) or [clojure string set]
+            let is_prefix_list = items.len() > 1
+                && items[1..].iter().all(|it| {
+                    it.as_symbol().is_some()
+                        || as_vec_items(it).is_some()
+                        || as_list_items(it).is_some()
+                });
+            if is_prefix_list {
+                for sub in &items[1..] {
+                    let sub_items = as_vec_items(sub)
+                        .or_else(|| as_list_items(sub))
+                        .unwrap_or_else(|| vec![sub.clone()]);
+                    if let Some(sub_sym) = sub_items.first().and_then(|v| v.as_symbol()) {
+                        let full_ns = format!("{}.{}", base_name, atom_name(sub_sym));
+                        let mut expanded = Vec::with_capacity(sub_items.len());
+                        expanded.push(Value::symbol(&full_ns));
+                        expanded.extend_from_slice(&sub_items[1..]);
+                        self.apply_require_specs(
+                            &[Value::vec(expanded)],
+                            false,
+                            default_refer_all,
+                            env,
+                        )?;
+                    }
+                }
+                continue;
+            }
             let mut alias_opt: Option<String> = None;
             let mut refers: Vec<String> = Vec::new();
-            let mut refer_all = false;
+            let mut refer_all = default_refer_all;
+            let mut explicit_refers = false;
             let mut idx = 1;
             while idx + 1 < items.len() {
                 if let Some(kw) = items[idx].as_atom() {
                     let kn = atom_name(kw);
-                    if kn == "as" {
+                    if kn == "as" || kn == "as-alias" {
                         alias_opt = items[idx + 1].as_symbol().map(atom_name);
-                    } else if kn == "refer" {
+                    } else if matches!(kn.as_str(), "refer" | "refer-macros" | "only") {
+                        explicit_refers = true;
                         if items[idx + 1].as_atom().map(atom_name).as_deref() == Some("all") {
                             refer_all = true;
-                        } else if let Some(rv) = as_vec_items(&items[idx + 1]) {
+                        } else if let Some(rv) = as_vec_items(&items[idx + 1])
+                            .or_else(|| as_list_items(&items[idx + 1]))
+                        {
                             for r in rv {
                                 if let Some(rs) = r.as_symbol() {
                                     refers.push(atom_name(rs));
@@ -1170,7 +1253,10 @@ impl EvalRuntime {
                 }
                 idx += 2;
             }
-            self.load_namespace_file(&ns_name, alias_opt.as_deref(), &refers, refer_all)?;
+            if default_refer_all && explicit_refers && !refers.is_empty() {
+                refer_all = false;
+            }
+            self.load_namespace_file(&base_name, alias_opt.as_deref(), &refers, refer_all)?;
         }
         Ok(())
     }
@@ -1740,8 +1826,11 @@ impl EvalRuntime {
                     for clause in &args[1..] {
                         if let Some(citems) = as_list_items(clause) {
                             if let Some(kw) = citems.first().and_then(|v| v.as_atom()) {
-                                if atom_name(kw) == "require" {
-                                    self.apply_require_specs(&citems[1..], false, env)?;
+                                let kn = atom_name(kw);
+                                if kn == "require" || kn == "require-macros" {
+                                    self.apply_require_specs(&citems[1..], false, false, env)?;
+                                } else if kn == "use" {
+                                    self.apply_require_specs(&citems[1..], false, true, env)?;
                                 }
                             }
                         }
@@ -1768,9 +1857,27 @@ impl EvalRuntime {
                 "receive" => {
                     return self.eval_receive_tail(args, env, tail);
                 }
-                "comment" | "declare" => return Ok(EvalFlow::Val(Value::nil())),
+                "comment" | "declare" | "import" => return Ok(EvalFlow::Val(Value::nil())),
+                "set!" => {
+                    if let Some(val_form) = args.last() {
+                        return self.eval_flow_tail(val_form, env, tail);
+                    }
+                    return Ok(EvalFlow::Val(Value::nil()));
+                }
                 "quote" => {
                     return Ok(EvalFlow::Val(args.first().cloned().unwrap_or_else(Value::nil)))
+                }
+                "var" => {
+                    if let Some(target) = args.first() {
+                        if let Some(sym) = target.as_symbol() {
+                            if let Some(v) = self.resolve_symbol(sym) {
+                                return Ok(EvalFlow::Val(v));
+                            }
+                            return Ok(EvalFlow::Val(target.clone()));
+                        }
+                        return Ok(EvalFlow::Val(target.clone()));
+                    }
+                    return Ok(EvalFlow::Val(Value::nil()));
                 }
                 "syntax-quote" => {
                     let mut auto_map = HashMap::new();
@@ -2263,7 +2370,11 @@ impl EvalRuntime {
                     return Ok(EvalFlow::Val(Value::nil()));
                 }
                 "require" => {
-                    self.apply_require_specs(args, true, env)?;
+                    self.apply_require_specs(args, true, false, env)?;
+                    return Ok(EvalFlow::Val(Value::nil()));
+                }
+                "use" => {
+                    self.apply_require_specs(args, true, true, env)?;
                     return Ok(EvalFlow::Val(Value::nil()));
                 }
                 "->" | "->>" => {
@@ -3367,6 +3478,7 @@ impl EvalRuntime {
             .or_else(|| raw_name.strip_prefix("ec.core/"))
             .or_else(|| raw_name.strip_prefix("bl.core/"))
             .or_else(|| raw_name.strip_prefix("clojure.core/"))
+            .or_else(|| raw_name.strip_prefix("cljs.core/"))
             .unwrap_or(raw_name);
         match name {
             "+" | "erlang/+" => {
@@ -3729,9 +3841,17 @@ impl EvalRuntime {
                 }
                 Ok(args[0].clone())
             }
-            "atom" => Ok(Value::atom_cell_in_realm(args[0].clone(), self.realm_id)),
+            "atom" => {
+                if args.is_empty() {
+                    return Err("atom expects at least 1 argument".into());
+                }
+                Ok(Value::atom_cell_in_realm(args[0].clone(), self.realm_id))
+            }
             "atom?" => Ok(Value::bool(args.first().map(|v| v.is_atom_ref()).unwrap_or(false))),
             "reset!" => {
+                if args.len() != 2 {
+                    return Err("reset! expects 2 arguments".into());
+                }
                 let promoted = args[1].clone().promote_if_arena();
                 let (old_val, watches) = crate::value::atom_reset(&args[0], promoted.clone())?;
                 for (wk, wf) in watches {
@@ -3740,6 +3860,9 @@ impl EvalRuntime {
                 Ok(promoted)
             }
             "swap!" => {
+                if args.len() < 2 {
+                    return Err("swap! expects at least 2 arguments".into());
+                }
                 loop {
                     let (cur, ver) = crate::value::atom_deref_versioned(&args[0])?;
                     let mut call_args = vec![cur];
@@ -3950,19 +4073,46 @@ impl EvalRuntime {
                 Ok(Value::vec(xs[s..e].to_vec()))
             }
             "nth" => {
-                let i = args[1].as_int().unwrap_or(0) as usize;
+                if args.len() < 2 {
+                    return Err("nth expects 2 or 3 arguments".into());
+                }
+                let Some(idx) = args[1].as_int() else {
+                    return Err(format!("nth index must be an integer, got {}", args[1]));
+                };
+                if idx < 0 {
+                    return if args.len() >= 3 {
+                        Ok(args[2].clone())
+                    } else {
+                        Err(format!("nth index out of bounds: {}", idx))
+                    };
+                }
+                let i = idx as usize;
                 let mut cur = args[0].clone();
                 for _ in 0..i {
-                    cur = self.seq_rest(&cur)?;
+                    let f = self.force_lazy(&cur)?;
+                    if Self::is_forced_empty(&f) {
+                        return if args.len() >= 3 {
+                            Ok(args[2].clone())
+                        } else {
+                            Err(format!("nth index out of bounds: {}", idx))
+                        };
+                    }
+                    cur = self.seq_rest(&f)?;
                 }
-                let v = self.seq_first(&cur)?;
-                if v.is_nil() && args.len() >= 3 {
-                    Ok(args[2].clone())
-                } else {
-                    Ok(v)
+                let f = self.force_lazy(&cur)?;
+                if Self::is_forced_empty(&f) {
+                    return if args.len() >= 3 {
+                        Ok(args[2].clone())
+                    } else {
+                        Err(format!("nth index out of bounds: {}", idx))
+                    };
                 }
+                self.seq_first(&f)
             }
             "take" => {
+                if args.is_empty() {
+                    return Err("take expects 1 or 2 arguments".into());
+                }
                 if args.len() == 1 {
                     let mut xenv = EnvFrame::default();
                     xenv.insert(intern_atom("__xf_n"), args[0].clone());
@@ -3985,6 +4135,16 @@ impl EvalRuntime {
                 Ok(Value::list_from_slice(&out))
             }
             "drop" => {
+                if args.is_empty() {
+                    return Err("drop expects 1 or 2 arguments".into());
+                }
+                if args.len() == 1 {
+                    let mut xenv = EnvFrame::default();
+                    xenv.insert(intern_atom("__xf_n"), args[0].clone());
+                    return self.eval_val(&self.parse_single_form(
+                        b"(fn [rf] (let [rem (atom __xf_n)] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [r @rem] (if (> r 0) (do (reset! rem (- r 1)) acc) (rf acc x)))))))"
+                    )?, &xenv);
+                }
                 let n = args[0].as_int().unwrap_or(0).max(0) as usize;
                 let mut cur = args[1].clone();
                 for _ in 0..n {
@@ -4150,15 +4310,28 @@ impl EvalRuntime {
                 Ok(Value::bool(n % 2 != 0))
             }
             "assoc" => {
+                if args.is_empty() {
+                    return Err("assoc expects at least 1 argument".into());
+                }
+                if (args.len() - 1) % 2 != 0 {
+                    return Err("assoc expects even number of key/value arguments".into());
+                }
                 if let Some(h) = args[0].as_heap() {
                     if let HeapPayload::Vec(xs) = &h.payload {
                         let mut v = xs.clone();
                         let mut i = 1;
                         while i + 1 < args.len() {
-                            if let Some(idx) = args[i].as_int() {
-                                let u = idx as usize;
-                                if u < v.len() { v[u] = args[i + 1].clone(); }
-                                else if u == v.len() { v.push(args[i + 1].clone()); }
+                            let Some(idx) = args[i].as_int() else {
+                                return Err(format!("assoc on vector requires integer index, got {}", args[i]));
+                            };
+                            if idx < 0 || (idx as usize) > v.len() {
+                                return Err(format!("assoc vector index out of bounds: {} (len {})", idx, v.len()));
+                            }
+                            let u = idx as usize;
+                            if u < v.len() {
+                                v[u] = args[i + 1].clone();
+                            } else {
+                                v.push(args[i + 1].clone());
                             }
                             i += 2;
                         }
@@ -4167,8 +4340,13 @@ impl EvalRuntime {
                 }
                 let mut m = if args[0].is_nil() {
                     Value::empty_map()
-                } else {
+                } else if matches!(
+                    args[0].as_heap().map(|h| &h.payload),
+                    Some(HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. })
+                ) {
                     args[0].clone()
+                } else {
+                    return Err(format!("assoc expects a map, vector, or nil, got {}", args[0]));
                 };
                 let mut i = 1;
                 while i + 1 < args.len() {
@@ -5849,9 +6027,121 @@ impl EvalRuntime {
                 self.add_load_path(std::path::PathBuf::from(dir));
                 Ok(Value::keyword("ok"))
             }
+            "ec.env/current-ns" => Ok(Value::string(&self.current_ns)),
+            "in-ns" => {
+                let ns_s = args
+                    .first()
+                    .map(crate::host_ec::value_to_string_loose)
+                    .unwrap_or_else(|| "user".to_string());
+                self.set_current_ns(ns_s.clone());
+                self.world.write().unwrap().loaded_ns.insert(ns_s.clone());
+                Ok(Value::symbol(&ns_s))
+            }
             "ec.sys/eval-string" => {
                 let code = crate::host_ec::value_to_string_loose(&args[0]);
                 self.eval_source(code.as_bytes())
+            }
+            "ec.sys/load-file" => {
+                let path_s = crate::host_ec::value_to_string_loose(&args[0]);
+                let path = std::path::PathBuf::from(&path_s);
+                let src = crate::literate::load_source_bytes(&path)?;
+                let mut ra = ReaderArena::new();
+                let forms = Reader::read_all(&src, &mut ra)
+                    .map_err(|e| format!("{}: {}", path.display(), e.msg))?;
+                let saved_ns = self.current_ns.clone();
+                let line_starts = compute_line_starts(&src);
+                let env = EnvFrame::default();
+                let mut last = Value::nil();
+                for fid in &forms {
+                    let v = Self::form_to_value_with_src(&src, &ra, *fid, Some((&path_s, &line_starts)));
+                    last = self.eval_val(&v, &env)?;
+                }
+                self.set_current_ns(saved_ns);
+                Ok(last)
+            }
+            "eval" => {
+                let form = args.first().cloned().unwrap_or_else(Value::nil);
+                let env = EnvFrame::default();
+                self.eval_val(&form, &env)
+            }
+            "resolve" => {
+                let Some(sym) = args.first().and_then(|v| v.as_symbol()) else {
+                    return Ok(Value::nil());
+                };
+                let name = atom_name(sym);
+                let short = name.strip_prefix("clojure.core/").unwrap_or(&name);
+                let is_special = matches!(
+                    short,
+                    "if" | "do" | "let" | "let*" | "fn" | "fn*" | "def" | "defn" | "defn-"
+                        | "defmacro" | "defmulti" | "defmethod" | "defprotocol" | "defrecord"
+                        | "deftype" | "reify" | "extend-type" | "loop" | "recur" | "try"
+                        | "throw" | "quote" | "var" | "and" | "or" | "when" | "when-not"
+                        | "cond" | "case" | "->" | "->>" | "comment" | "declare" | "ns"
+                        | "require" | "use" | "eval" | "resolve"
+                );
+                if is_special
+                    || self.resolve_symbol(sym).is_some()
+                    || self.resolve_macro(sym).is_some()
+                    || self.is_known_builtin(short)
+                {
+                    Ok(args[0].clone())
+                } else {
+                    Ok(Value::nil())
+                }
+            }
+            "ec.val/lazy-seq?" => {
+                let is_lazy = args
+                    .first()
+                    .and_then(|v| v.as_heap())
+                    .map(|h| matches!(h.payload, HeapPayload::LazySeq(_)))
+                    .unwrap_or(false);
+                Ok(Value::bool(is_lazy))
+            }
+            "ec.val/big-int?" => {
+                let is_big = args
+                    .first()
+                    .and_then(|v| v.as_heap())
+                    .map(|h| matches!(h.payload, HeapPayload::BigInt(_)))
+                    .unwrap_or(false);
+                Ok(Value::bool(is_big))
+            }
+            "bigdec" => {
+                let Some(v) = args.first() else {
+                    return Err("bigdec expects 1 argument".into());
+                };
+                if let Some(s) = v.as_str_owned() {
+                    Decimal::parse(&s)
+                        .map(Value::decimal)
+                        .map_err(|_| format!("bigdec: invalid decimal string {:?}", s))
+                } else if v.as_int().is_some()
+                    || v.as_float().is_some()
+                    || matches!(
+                        v.as_heap().map(|h| &h.payload),
+                        Some(HeapPayload::BigInt(_) | HeapPayload::Decimal(_))
+                    )
+                {
+                    Ok(Value::decimal(val_to_decimal(v)))
+                } else {
+                    Err(format!("bigdec: cannot coerce {}", v))
+                }
+            }
+            "bigint" => {
+                let Some(v) = args.first() else {
+                    return Err("bigint expects 1 argument".into());
+                };
+                if let Some(n) = v.as_int() {
+                    Ok(Value::bigint(BigInt::from_i64(n)))
+                } else if let Some(b) = v.as_bigint() {
+                    Ok(Value::bigint(b))
+                } else if let Some(s) = v.as_str_owned() {
+                    BigInt::parse_decimal(&s)
+                        .map(Value::bigint)
+                        .map_err(|_| format!("bigint: invalid integer string {:?}", s))
+                } else if let Some(f) = v.as_float() {
+                    Ok(Value::bigint(BigInt::from_i64(f as i64)))
+                } else {
+                    Err(format!("bigint: cannot coerce {}", v))
+                }
             }
             "ec.code/analyze-source" => {
                 let filename = args.get(0).map(crate::host_ec::value_to_string_loose).unwrap_or_else(|| "source.bl".to_string());

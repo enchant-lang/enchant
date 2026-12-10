@@ -1052,6 +1052,86 @@ fn parse_intel_flags(args: &[String], default_k: usize) -> (Option<PathBuf>, boo
     (idx_p, pure_only, json_mode, top_k, rest)
 }
 
+const STANDALONE_MAGIC: &[u8; 8] = b"ECSTND01";
+
+/// If the running binary has an appended standalone `.ecimg` trailer (`ECSTND01`),
+/// load and invoke its entry function directly in ~0.2ms and exit.
+fn try_run_embedded_standalone(raw_args: &[String]) {
+    // Fast path: skip `/proc/self/exe` open+seek+read (~0.3ms) when invoked as the
+    // standard `enchant-native` / `ec` CLI binary rather than a standalone executable.
+    if env::var_os("ENCHANT_CLI_NAME").is_some() {
+        return;
+    }
+    if let Some(a0) = raw_args.first() {
+        if let Some(base) = Path::new(a0).file_name().and_then(|s| s.to_str()) {
+            if base == "enchant-native" || base == "ec" {
+                return;
+            }
+        }
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(exe) = env::current_exe() else { return };
+    let Ok(mut f) = fs::File::open(&exe) else { return };
+    let Ok(file_len) = f.metadata().map(|m| m.len()) else { return };
+    if file_len < 20 {
+        return;
+    }
+    if f.seek(SeekFrom::End(-20)).is_err() {
+        return;
+    }
+    let mut tail = [0u8; 20];
+    if f.read_exact(&mut tail).is_err() {
+        return;
+    }
+    if &tail[12..20] != STANDALONE_MAGIC {
+        return;
+    }
+    let entry_len = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]) as u64;
+    let img_len = u64::from_le_bytes([
+        tail[4], tail[5], tail[6], tail[7], tail[8], tail[9], tail[10], tail[11],
+    ]);
+    let total_payload = img_len.saturating_add(entry_len).saturating_add(20);
+    if total_payload > file_len || entry_len == 0 || entry_len > 1024 {
+        return;
+    }
+    let img_start = file_len - total_payload;
+    if f.seek(SeekFrom::Start(img_start)).is_err() {
+        return;
+    }
+    let mut img_bytes = vec![0u8; img_len as usize];
+    if f.read_exact(&mut img_bytes).is_err() {
+        return;
+    }
+    let mut entry_bytes = vec![0u8; entry_len as usize];
+    if f.read_exact(&mut entry_bytes).is_err() {
+        return;
+    }
+    let entry_sym = match std::str::from_utf8(&entry_bytes) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    host_ec::set_script_argv(raw_args.get(1..).unwrap_or(&[]).to_vec());
+    let mut rt = match ecimg::load_ecimg(&img_bytes) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("standalone image load error: {}", e);
+            std::process::exit(1);
+        }
+    };
+    let entry_fn = match rt.resolve_symbol(value::intern_atom(entry_sym)) {
+        Some(v) => v,
+        None => {
+            eprintln!("standalone entry symbol '{}' not found", entry_sym);
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = rt.apply_value(&entry_fn, &[]) {
+        eprintln!("error: {}", e);
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
 fn emit_cli_error(msg: &str, json_mode: bool, exit_code: i32) -> ! {
     if json_mode {
         eprintln!(
@@ -1074,6 +1154,7 @@ fn main() {
         signal(13, 0); // SIGPIPE -> SIG_DFL for clean piping to head/grep
     }
     let raw_args: Vec<String> = env::args().collect();
+    try_run_embedded_standalone(&raw_args);
     let cli_name = cli::detect_cli_name(raw_args.first().map(|s| s.as_str()).unwrap_or("ec"));
 
     let mut extra_paths: Vec<PathBuf> = Vec::new();
@@ -1603,7 +1684,7 @@ fn main() {
         } else {
             1
         };
-        if cmd == "check" && any_json && code == 1 {
+        if matches!(cmd, "check" | "test") && any_json && code == 1 {
             std::process::exit(1);
         }
         emit_cli_error(&e, any_json, code);
@@ -1621,6 +1702,7 @@ fn cmd_build_ecimg(args: &[String]) -> Result<(), String> {
     let mut prewarm: Option<String> = None;
     let mut load_paths: Vec<std::path::PathBuf> = Vec::new();
     let mut opts = ecimg::ImageOptions::default();
+    let mut standalone = false;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -1635,6 +1717,10 @@ fn cmd_build_ecimg(args: &[String]) -> Result<(), String> {
                 load_paths.push(std::path::PathBuf::from(args.get(i).ok_or("missing dir after -I")?));
             }
             "--shake" => opts.shake = true,
+            "--standalone" => {
+                standalone = true;
+                opts.shake = true;
+            }
             "--keep-repl" | "--no-shake" => {
                 opts.shake = false;
                 opts.keep_macros = true;
@@ -1702,6 +1788,36 @@ fn cmd_build_ecimg(args: &[String]) -> Result<(), String> {
     let _rt2 = ecimg::load_ecimg(&bytes)?;
     let load_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
+    if standalone {
+        let entry_sym = opts
+            .roots
+            .first()
+            .cloned()
+            .ok_or_else(|| "usage: --standalone requires --root=<ns/fn> (e.g. --root=app/main)".to_string())?;
+        let exe_path = env::current_exe().map_err(|e| format!("current_exe: {}", e))?;
+        let mut exe_bytes = std::fs::read(&exe_path).map_err(|e| format!("read {}: {}", exe_path.display(), e))?;
+        let eb = entry_sym.as_bytes();
+        exe_bytes.extend_from_slice(&bytes);
+        exe_bytes.extend_from_slice(eb);
+        exe_bytes.extend_from_slice(&(eb.len() as u32).to_le_bytes());
+        exe_bytes.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        exe_bytes.extend_from_slice(STANDALONE_MAGIC);
+        std::fs::write(&out_path, &exe_bytes).map_err(|e| format!("write {}: {}", out_path.display(), e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(0o755));
+        }
+        println!(
+            "standalone binary: {} ({:.2} MB total, {:.1} KB shaken .ecimg, entry={}) | load={:.2}ms",
+            out_path.display(),
+            exe_bytes.len() as f64 / (1024.0 * 1024.0),
+            bytes.len() as f64 / 1024.0,
+            entry_sym,
+            load_ms
+        );
+        return Ok(());
+    }
     std::fs::write(&out_path, &bytes).map_err(|e| format!("write {}: {}", out_path.display(), e))?;
     println!(
         "ecimg (ECIMG003, shake={}, opt={}): {} ({:.1} KB) | fns: {} -> {} ({} bytecode, {} ast-stripped) | atoms: {} -> {} | shapes={} cells={} envs={} | boot={:.1}ms save={:.1}ms load={:.2}ms",

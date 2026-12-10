@@ -1,7 +1,7 @@
 //! Zero-copy UTF-8 byte-slice Enchant reader into a reusable flat arena.
 //!
-//! Eliminates the charlist allocation (16-24 bytes/char) and per-node position map
-//! allocation (70k+ map lookups/file) of the BEAM/Chez reader. Every node is stored
+//! Eliminates charlist allocation (16-24 bytes/char) and per-node position map
+//! allocation (70k+ map lookups/file). Every node is stored
 //! in a contiguous arena with a separate cold Span(u32, u32) table; line/col are
 //! computed lazily via binary search on the newline offset index only when queried.
 
@@ -184,9 +184,7 @@ impl<'a> Reader<'a> {
             if r.pos >= r.src.len() {
                 break;
             }
-            if let Some(form) = r.read_form()? {
-                top.push(form);
-            }
+            r.read_form_into(&mut top)?;
         }
         Ok(top)
     }
@@ -361,6 +359,62 @@ impl<'a> Reader<'a> {
         )))
     }
 
+    fn read_form_into(&mut self, out: &mut Vec<FormId>) -> Result<(), ReadError> {
+        self.skip_ws();
+        if self.pos >= self.src.len() {
+            return Ok(());
+        }
+        if self.src[self.pos] == b'#'
+            && self.pos + 2 < self.src.len()
+            && self.src[self.pos + 1] == b'?'
+            && self.src[self.pos + 2] == b'@'
+        {
+            self.pos += 3; // skip "#?@"
+            self.skip_ws();
+            let list_id = self.read_required_form("splicing reader conditional")?;
+            if let Some(chosen) = self.select_reader_conditional(list_id) {
+                match self.arena.forms[chosen.0 as usize] {
+                    FormKind::List { start: cs, len: cl }
+                    | FormKind::Vector { start: cs, len: cl } => {
+                        let elems: Vec<FormId> = self.arena.child_slice(cs, cl).to_vec();
+                        out.extend(elems);
+                    }
+                    _ => out.push(chosen),
+                }
+            }
+            return Ok(());
+        }
+        if let Some(f) = self.read_form()? {
+            out.push(f);
+        }
+        Ok(())
+    }
+
+    fn select_reader_conditional(&self, list_id: FormId) -> Option<FormId> {
+        if let FormKind::List { start: cs, len: cl } = self.arena.forms[list_id.0 as usize] {
+            let elems = self.arena.child_slice(cs, cl);
+            let mut enchant: Option<FormId> = None;
+            let mut native: Option<FormId> = None;
+            let mut default: Option<FormId> = None;
+            let mut i = 0;
+            while i + 1 < elems.len() {
+                if let FormKind::Keyword(kref) = self.arena.forms[elems[i].0 as usize] {
+                    let kw = self.arena.slice_str(self.src, kref);
+                    match kw {
+                        "enchant" if enchant.is_none() => enchant = Some(elems[i + 1]),
+                        "native" if native.is_none() => native = Some(elems[i + 1]),
+                        "default" if default.is_none() => default = Some(elems[i + 1]),
+                        _ => {}
+                    }
+                }
+                i += 2;
+            }
+            enchant.or(native).or(default)
+        } else {
+            Some(list_id)
+        }
+    }
+
     fn read_delimited(&mut self, closer: u8) -> Result<Vec<FormId>, ReadError> {
         let mut items = Vec::with_capacity(8);
         loop {
@@ -372,9 +426,7 @@ impl<'a> Reader<'a> {
                 self.pos += 1;
                 return Ok(items);
             }
-            if let Some(f) = self.read_form()? {
-                items.push(f);
-            }
+            self.read_form_into(&mut items)?;
         }
     }
 
@@ -585,6 +637,28 @@ impl<'a> Reader<'a> {
                     },
                 )))
             }
+            b'#' => {
+                // Symbolic float values: ##Inf, ##-Inf, ##NaN
+                self.pos += 1;
+                let sym_start = self.pos;
+                while self.pos < self.src.len() && !is_delim(self.src[self.pos]) {
+                    self.pos += 1;
+                }
+                let tok = std::str::from_utf8(&self.src[sym_start..self.pos]).unwrap_or("");
+                let val = match tok {
+                    "Inf" => f64::INFINITY,
+                    "-Inf" => f64::NEG_INFINITY,
+                    "NaN" => f64::NAN,
+                    other => return Err(self.err(format!("unknown symbolic value ##{}", other))),
+                };
+                Ok(Some(self.arena.push_form(
+                    FormKind::Float(val),
+                    Span {
+                        start: start as u32,
+                        len: (self.pos - start) as u32,
+                    },
+                )))
+            }
             b'?' => {
                 self.pos += 1;
                 if self.pos < self.src.len() && self.src[self.pos] == b'@' {
@@ -592,28 +666,8 @@ impl<'a> Reader<'a> {
                 }
                 self.skip_ws();
                 let list_id = self.read_required_form("reader conditional")?;
-                // Select :beam or :default branch if present
-                if let FormKind::List { start: cs, len: cl } = self.arena.forms[list_id.0 as usize]
-                {
-                    let elems: Vec<FormId> = self.arena.child_slice(cs, cl).to_vec();
-                    let mut chosen: Option<FormId> = None;
-                    let mut default: Option<FormId> = None;
-                    let mut i = 0;
-                    while i + 1 < elems.len() {
-                        if let FormKind::Keyword(kref) = self.arena.forms[elems[i].0 as usize] {
-                            let kw = self.arena.slice_str(self.src, kref);
-                            if kw == "beam" || kw == "native" {
-                                chosen = Some(elems[i + 1]);
-                                break;
-                            } else if kw == "default" {
-                                default = Some(elems[i + 1]);
-                            }
-                        }
-                        i += 2;
-                    }
-                    return Ok(chosen.or(default));
-                }
-                Ok(Some(list_id))
+                // Select :enchant, :native, or :default branch if present
+                Ok(self.select_reader_conditional(list_id))
             }
             b':' => {
                 // Namespaced map #:ns{...} or #::{...}

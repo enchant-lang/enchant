@@ -57,6 +57,133 @@
     #{}
     (into #{} coll)))
 
+(defn empty [coll]
+  (cond
+    (nil? coll) nil
+    (list? coll) (list)
+    (seq? coll) (list)
+    (vector? coll) []
+    (set? coll) #{}
+    (map? coll) {}
+    :else nil))
+
+(defn not-empty [x]
+  (when (seq x) x))
+
+(defn map-entry? [x]
+  (and (vector? x) (= 2 (count x))))
+
+(defn uuid [s]
+  {:__type :uuid :value (str s)})
+
+(defn uuid? [x]
+  (and (map? x) (= :uuid (:__type x))))
+
+(defn array [& xs]
+  (vec xs))
+
+(defn char [x]
+  (cond
+    (int? x) x
+    (and (string? x) (= 1 (count x))) (first (ec.str/codepoints x))
+    :else (throw (ex-info "char: cannot coerce" {:value x}))))
+
+(defn byte [x] (int x))
+(defn short [x] (int x))
+(defn float [x] (double x))
+
+(defn into-array
+  ([aseq] (vec aseq))
+  ([_type aseq] (vec aseq)))
+
+(defn create-struct [& keys]
+  {:__struct_keys (vec keys)})
+
+(defmacro defstruct [name & keys]
+  `(def ~name (create-struct ~@keys)))
+
+(defn struct [s & vals]
+  (let [ks (:__struct_keys s)]
+    (reduce (fn [m i]
+              (assoc m (nth ks i) (if (< i (count vals)) (nth vals i) nil)))
+            {}
+            (range (count ks)))))
+
+(defn struct-map [s & inits]
+  (let [base (struct s)]
+    (if (empty? inits)
+      base
+      (apply assoc base inits))))
+
+(defn accessor [_s key]
+  (fn [m] (get m key)))
+
+(defn make-hierarchy []
+  {:parents {} :descendants {} :ancestors {}})
+
+(def ^:private global-hierarchy (atom (make-hierarchy)))
+
+(defn parents
+  ([tag] (parents @global-hierarchy tag))
+  ([h tag] (not-empty (get (:parents h) tag))))
+
+(defn ancestors
+  ([tag] (ancestors @global-hierarchy tag))
+  ([h tag] (not-empty (get (:ancestors h) tag))))
+
+(defn descendants
+  ([tag] (descendants @global-hierarchy tag))
+  ([h tag] (not-empty (get (:descendants h) tag))))
+
+(defn derive
+  ([tag parent]
+   (swap! global-hierarchy derive tag parent)
+   nil)
+  ([h tag parent]
+   (when (= tag parent)
+     (throw (ex-info "cannot derive a tag from itself" {:tag tag})))
+   (when (contains? (get (:ancestors h) parent) tag)
+     (throw (ex-info "cyclic derivation" {:tag tag :parent parent})))
+   (let [tp (:parents h)
+         td (:descendants h)
+         ta (:ancestors h)
+         tf (fn [m source sources target targets]
+              (reduce (fn [ret k]
+                        (assoc ret k (reduce conj (get ret k #{}) (cons target (get targets target)))))
+                      m
+                      (cons source (get sources source))))]
+     (if (contains? (get tp tag) parent)
+       h
+       {:parents (assoc tp tag (conj (get tp tag #{}) parent))
+        :ancestors (tf ta tag td parent ta)
+        :descendants (tf td parent ta tag td)}))))
+
+(defn underive
+  ([tag parent]
+   (swap! global-hierarchy underive tag parent)
+   nil)
+  ([h tag parent]
+   (let [tp (:parents h)
+         cur (get tp tag)]
+     (if (contains? cur parent)
+       (let [new-parents (let [s (disj cur parent)]
+                           (if (empty? s) (dissoc tp tag) (assoc tp tag s)))]
+         (reduce (fn [acc [k ps]]
+                   (reduce (fn [a p] (derive a k p)) acc ps))
+                 (make-hierarchy)
+                 new-parents))
+       h))))
+
+(defn isa?
+  ([child parent] (isa? @global-hierarchy child parent))
+  ([h child parent]
+   (or (= child parent)
+       (contains? (get (:ancestors h) child) parent)
+       (and (vector? child)
+            (vector? parent)
+            (= (count child) (count parent))
+            (every? true? (map (fn [c p] (isa? h c p)) child parent))))))
+
 (defn ok
   ([st] [:ok st])
   ([st extra] [:ok st extra]))
@@ -4107,6 +4234,7 @@
 
 ;; Iterative O(1)-stack, O(N) zero-copy `every?` / `not-every?` overriding core.bl recursive every?
 (ns core)
+(defn second [xs] (first (next xs)))
 (defn every? [pred coll] (ec.core/every? pred coll))
 (defn not-every? [pred coll] (not (ec.core/every? pred coll)))
 

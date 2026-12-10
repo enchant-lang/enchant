@@ -92,8 +92,8 @@
    by `separator`. `(join coll)` concatenates; `(join sep coll)` interposes.
    Arg order is Clojure's (separator first). A char separator (an integer
    codepoint here) is rendered as its character, not its number."
-  ([coll] (apply str (map str (to-list coll))))
-  ([separator coll] (Enum/join (map str (to-list coll)) (ch->str separator))))
+  ([coll] #?(:enchant (ec.str/join coll) :default (apply str (map str (to-list coll)))))
+  ([separator coll] #?(:enchant (ec.str/join (ch->str separator) coll) :default (Enum/join (map str (to-list coll)) (ch->str separator)))))
 
 ;; ── case ─────────────────────────────────────────────────────────────────────
 

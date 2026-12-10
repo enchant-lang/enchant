@@ -185,12 +185,77 @@ Examples:
 .fi
 .RE
 .TP
-.B ec test [\-\-json] [paths...]
-Discovers *_test.ec, *_test.bl, *_test.ec.org, and *_test.bl.org files (defaulting to `test/ec`) and runs each in an isolated runtime.
+.B ec test [SUBCOMMAND|PATHS...] [OPTIONS]
+Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jolt, harness, core, compiler, runtime, reactive, ml, workbench, list) or explicit *_test.ec paths in isolated runtimes, rendering an aligned table for humans or structured JSON for agents.
 .RS
 .TP
+.B all
+
+.TP
+.B compat
+
+.TP
+.B clojure
+
+.TP
+.B clojurescript
+
+.TP
+.B sci
+
+.TP
+.B jank
+
+.TP
+.B jolt
+
+.TP
+.B harness
+
+.TP
+.B core
+
+.TP
+.B compiler
+
+.TP
+.B runtime
+
+.TP
+.B reactive
+
+.TP
+.B ml
+
+.TP
+.B workbench
+
+.TP
+.B list
+
+.RE
+.RS
+.TP
+.B \-\-files
+Expand every individual test file under each suite header
+.TP
 .B \-\-json
-Emit structured JSON pass/fail report
+Emit clean structured JSON report (for agents/CI)
+.TP
+.B \-j, \-\-jobs <N>
+Max parallel test worker processes (default: CPU cores up to 8)
+.TP
+.B \-\-serial
+Run all test files sequentially in one process (same as \-j 1)
+.TP
+.B \-v, \-\-verbose
+Stream test stdout instead of capturing (runs serially)
+.TP
+.B \-x, \-\-fail\-fast
+Stop after first failing test file
+.TP
+.B \-\-no\-color
+Disable ANSI colors
 .TP
 .B \-\-core <FILE>
 Path to core.bl prelude
@@ -200,7 +265,9 @@ Path to core.bl prelude
 Examples:
 .nf
   ec test
-  ec test \-\-json test/ec
+  ec test compat
+  ec test clojure sci \-\-json
+  ec test list
 .fi
 .RE
 .TP

@@ -171,3 +171,48 @@
                         "outputs" (:outputs t)
                         "private" (:private t)})
                      visible)})))
+
+(def ^:private ignored-dirs #{".git" "target" ".local" "_build" ".enchant-cache" "node_modules"})
+
+(defn scan-tree-stat
+  "Recursively scan `dir` using native parallel `ec.fs/ls-stat`, skipping build/VCS dirs.
+   Returns a flat vector of `{:path :name :type :size :mtime}` maps."
+  [dir]
+  (let [res (ec.fs/ls-stat dir)]
+    (if (and (vector? res) (= :ok (first res)))
+      (reduce
+        (fn [acc entry]
+          (let [nm (:name entry)
+                full (str dir "/" nm)]
+            (cond
+              (contains? ignored-dirs nm) acc
+              (= :directory (:type entry)) (into acc (scan-tree-stat full))
+              :else (conj acc (assoc entry :path full)))))
+        []
+        (second res))
+      [])))
+
+(defn git-dep-cache-dir
+  "Deterministic cache path under `.enchant-cache/deps/` for a `:git/url` + `:git/sha` dep."
+  [workspace-root dep-name sha]
+  (let [safe-name (str/replace (str/replace (str dep-name) "/" "_") ":" "")
+        short-sha (if (> (count (str sha)) 12) (subs (str sha) 0 12) (str sha))]
+    (str workspace-root "/.enchant-cache/deps/" safe-name "-" short-sha)))
+
+(defn fetch-git-dep!
+  "Ensure a `{:git/url ... :git/sha ...}` dep is checked out in `.enchant-cache/deps/`."
+  [workspace-root dep-name {:keys [git/url git/sha]}]
+  (when-not (and url sha)
+    (throw (str "fetch-git-dep!: dep " dep-name " requires both :git/url and :git/sha")))
+  (let [dest (git-dep-cache-dir workspace-root dep-name sha)]
+    (if (ec.fs/dir? dest)
+      {:ok true :path dest :cached? true}
+      (do
+        (ec.fs/mkdir-p (str workspace-root "/.enchant-cache/deps"))
+        (let [[out1 c1] (ec.sys/cmd "git" ["clone" "--quiet" "--no-checkout" (str url) dest])]
+          (when-not (zero? c1)
+            (throw (str "git clone failed for " dep-name ": " out1)))
+          (let [[out2 c2] (ec.sys/cmd "git" ["-C" dest "checkout" "--quiet" (str sha)])]
+            (when-not (zero? c2)
+              (throw (str "git checkout " sha " failed for " dep-name ": " out2)))
+            {:ok true :path dest :cached? false}))))))
