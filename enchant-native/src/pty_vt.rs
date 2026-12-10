@@ -167,15 +167,15 @@ extern "C" {
     fn signal(sig: c_int, handler: usize) -> usize;
 
     fn socket(domain: c_int, ty: c_int, protocol: c_int) -> c_int;
-    fn bind(sockfd: c_int, addr: *const SockAddrUn, addrlen: u32) -> c_int;
+    fn bind(sockfd: c_int, addr: *const c_void, addrlen: u32) -> c_int;
     fn listen(sockfd: c_int, backlog: c_int) -> c_int;
     fn accept4(sockfd: c_int, addr: *mut c_void, addrlen: *mut u32, flags: c_int) -> c_int;
     fn connect(sockfd: c_int, addr: *const SockAddrUn, addrlen: u32) -> c_int;
     fn unlink(path: *const c_char) -> c_int;
     fn chmod(path: *const c_char, mode: c_uint) -> c_int;
     fn setsockopt(sockfd: c_int, level: c_int, optname: c_int, optval: *const c_void, optlen: u32) -> c_int;
-    fn sendmsg(sockfd: c_int, msg: *const MsgHdr, flags: c_int) -> isize;
-    fn recvmsg(sockfd: c_int, msg: *mut MsgHdr, flags: c_int) -> isize;
+    fn sendmsg(sockfd: c_int, msg: *const c_void, flags: c_int) -> isize;
+    fn recvmsg(sockfd: c_int, msg: *mut c_void, flags: c_int) -> isize;
 }
 
 fn errno() -> c_int {
@@ -1493,7 +1493,7 @@ fn scm_send_fds(sock_fd: c_int, fds: &[c_int], meta: &[u8]) -> Result<(), String
         msg_flags: 0,
         _pad1: 0,
     };
-    let n = unsafe { sendmsg(sock_fd, &msg, 0) };
+    let n = unsafe { sendmsg(sock_fd, &msg as *const MsgHdr as *const c_void, 0) };
     if n < 0 {
         return Err(format!("sendmsg SCM_RIGHTS failed: errno={}", errno()));
     }
@@ -1523,7 +1523,7 @@ fn scm_recv_fds(sock_fd: c_int) -> Result<(Vec<c_int>, Vec<u8>), String> {
         msg_flags: 0,
         _pad1: 0,
     };
-    let n = unsafe { recvmsg(sock_fd, &mut msg, 0) };
+    let n = unsafe { recvmsg(sock_fd, &mut msg as *mut MsgHdr as *mut c_void, 0) };
     if n <= 0 {
         return Err(format!("recvmsg SCM_RIGHTS failed: errno={}", errno()));
     }
@@ -1827,7 +1827,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 if fd < 0 {
                     return Err(format!("unix socket failed: errno={}", errno()));
                 }
-                if bind(fd, &sa, sa_len) != 0 {
+                if bind(fd, &sa as *const SockAddrUn as *const c_void, sa_len) != 0 {
                     let e = errno();
                     close(fd);
                     return Err(format!("unix bind({}) failed: errno={}", path, e));
@@ -2005,7 +2005,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                     sin_addr: parse_ipv4(&host),
                     sin_zero: [0u8; 8],
                 };
-                if bind(fd, &sa as *const SockAddrIn as *const SockAddrUn, std::mem::size_of::<SockAddrIn>() as u32) != 0 {
+                if bind(fd, &sa as *const SockAddrIn as *const c_void, std::mem::size_of::<SockAddrIn>() as u32) != 0 {
                     let e = errno();
                     close(fd);
                     return Err(format!("tcp bind({}:{}) failed: errno={}", host, port, e));

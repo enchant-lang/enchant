@@ -75,12 +75,12 @@ const EAGAIN: i32 = 11;
 
 extern "C" {
     fn socket(domain: i32, ty: i32, proto: i32) -> i32;
-    fn bind(fd: i32, addr: *const u8, len: u32) -> i32;
+    fn bind(fd: i32, addr: *const core::ffi::c_void, len: u32) -> i32;
     fn listen(fd: i32, backlog: i32) -> i32;
-    fn accept4(fd: i32, addr: *mut u8, len: *mut u32, flags: i32) -> i32;
-    fn setsockopt(fd: i32, level: i32, opt: i32, val: *const u8, len: u32) -> i32;
-    fn recvmsg(fd: i32, msg: *mut MsgHdr, flags: i32) -> isize;
-    fn sendmsg(fd: i32, msg: *const MsgHdr, flags: i32) -> isize;
+    fn accept4(fd: i32, addr: *mut core::ffi::c_void, len: *mut u32, flags: i32) -> i32;
+    fn setsockopt(fd: i32, level: i32, opt: i32, val: *const core::ffi::c_void, len: u32) -> i32;
+    fn recvmsg(fd: i32, msg: *mut core::ffi::c_void, flags: i32) -> isize;
+    fn sendmsg(fd: i32, msg: *const core::ffi::c_void, flags: i32) -> isize;
     fn recv(fd: i32, buf: *mut u8, len: usize, flags: i32) -> isize;
     fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
     fn close(fd: i32) -> i32;
@@ -89,7 +89,7 @@ extern "C" {
     fn mmap(addr: *mut core::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut core::ffi::c_void;
     fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
     fn memfd_create(name: *const i8, flags: u32) -> i32;
-    fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+    fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
     fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
     fn __errno_location() -> *mut i32;
 }
@@ -1248,7 +1248,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             }
             addr.sun_path[..bytes.len()].copy_from_slice(bytes);
             let len = (2 + bytes.len() + 1) as u32;
-            if unsafe { bind(fd, &addr as *const SockAddrUn as *const u8, len) } < 0 {
+            if unsafe { bind(fd, &addr as *const SockAddrUn as *const core::ffi::c_void, len) } < 0 {
                 let e = errno();
                 unsafe { close(fd) };
                 return Err(format!("ec.wl/listen bind failed: errno={e}"));
@@ -1310,7 +1310,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                     msg_controllen: ctrl.len(),
                     msg_flags: 0,
                 };
-                let n = unsafe { recvmsg(fd, &mut hdr, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) };
+                let n = unsafe { recvmsg(fd, &mut hdr as *mut MsgHdr as *mut core::ffi::c_void, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) };
                 if n > 0 {
                     entry.bytes.extend_from_slice(&tmp[..(n as usize)]);
                     // Extract SCM_RIGHTS fds
@@ -1444,7 +1444,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                     }
                 }
             }
-            let n = unsafe { sendmsg(fd, &hdr, MSG_DONTWAIT | MSG_NOSIGNAL) };
+            let n = unsafe { sendmsg(fd, &hdr as *const MsgHdr as *const core::ffi::c_void, MSG_DONTWAIT | MSG_NOSIGNAL) };
             Ok(Some(Value::bool(n > 0)))
         }
 
@@ -1552,7 +1552,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let mut data = XKB_KEYMAP_US.as_bytes().to_vec();
             data.push(0); // NUL terminator required by wl_keyboard.keymap
             unsafe {
-                write(fd, data.as_ptr(), data.len());
+                write(fd, data.as_ptr() as *const core::ffi::c_void, data.len());
                 lseek(fd, 0, 0);
             }
             Ok(Some(mk_map(vec![
@@ -1794,7 +1794,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             }
             let one: i32 = 1;
             unsafe {
-                setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one as *const i32 as *const u8, 4);
+                setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one as *const i32 as *const core::ffi::c_void, 4);
             }
             let addr = SockAddrIn {
                 sin_family: AF_INET as u16,
@@ -1802,7 +1802,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 sin_addr: 0,
                 sin_zero: [0; 8],
             };
-            if unsafe { bind(fd, &addr as *const SockAddrIn as *const u8, std::mem::size_of::<SockAddrIn>() as u32) } < 0 {
+            if unsafe { bind(fd, &addr as *const SockAddrIn as *const core::ffi::c_void, std::mem::size_of::<SockAddrIn>() as u32) } < 0 {
                 let e = errno();
                 unsafe { close(fd) };
                 return Err(format!("ec.rfb/listen bind failed: errno={e}"));
@@ -1828,7 +1828,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             }
             let one: i32 = 1;
             unsafe {
-                setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one as *const i32 as *const u8, 4);
+                setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one as *const i32 as *const core::ffi::c_void, 4);
             }
             let mut client = RfbClient {
                 fd: cfd,
@@ -2171,9 +2171,9 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let fd = unsafe { socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
             if fd < 0 { return Err(format!("ec.ws/listen socket failed: errno={}", errno())); }
             let one: i32 = 1;
-            unsafe { setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one as *const i32 as *const u8, 4); }
+            unsafe { setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one as *const i32 as *const core::ffi::c_void, 4); }
             let addr = SockAddrIn { sin_family: AF_INET as u16, sin_port: port.to_be(), sin_addr: 0, sin_zero: [0; 8] };
-            if unsafe { bind(fd, &addr as *const SockAddrIn as *const u8, std::mem::size_of::<SockAddrIn>() as u32) } < 0 {
+            if unsafe { bind(fd, &addr as *const SockAddrIn as *const core::ffi::c_void, std::mem::size_of::<SockAddrIn>() as u32) } < 0 {
                 let e = errno(); unsafe { close(fd) }; return Err(format!("ec.ws/listen bind failed: errno={e}"));
             }
             if unsafe { listen(fd, 16) } < 0 {
@@ -2188,7 +2188,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let cfd = unsafe { accept4(lfd, std::ptr::null_mut(), std::ptr::null_mut(), SOCK_NONBLOCK | SOCK_CLOEXEC) };
             if cfd < 0 { return Ok(Some(Value::nil())); }
             let one: i32 = 1;
-            unsafe { setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one as *const i32 as *const u8, 4); }
+            unsafe { setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one as *const i32 as *const core::ffi::c_void, 4); }
             let mut st = state().lock().unwrap();
             let cid = st.next_ws_id;
             st.next_ws_id += 1;

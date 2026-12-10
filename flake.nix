@@ -87,6 +87,17 @@
         default = drop.bl-drop;
       };
 
+      devShells.${system}.default = pkgs.mkShell {
+        packages = [
+          rustPkgs.cargo
+          rustPkgs.rustc
+          rustPkgs.rustfmt
+          rustPkgs.clippy
+          pkgs.pkg-config
+          pkgs.python3
+        ];
+      };
+
       # `nix flake check` — the gate (CI runs it too). Fails loudly when the build
       # or its contract (runs with the pinned adapter; glibc floor <= 2.44) breaks.
       checks.${system} = {

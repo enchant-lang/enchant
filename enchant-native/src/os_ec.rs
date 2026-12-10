@@ -81,7 +81,7 @@ extern "C" {
     fn getsockopt(fd: c_int, level: c_int, opt: c_int, val: *mut c_void, len: *mut u32) -> c_int;
     fn setsockopt(fd: c_int, level: c_int, opt: c_int, val: *const c_void, len: u32) -> c_int;
     fn socket(domain: c_int, ty: c_int, proto: c_int) -> c_int;
-    fn bind(fd: c_int, addr: *const SockAddrUn, len: u32) -> c_int;
+    fn bind(fd: c_int, addr: *const c_void, len: u32) -> c_int;
     fn sendto(fd: c_int, buf: *const c_void, len: usize, flags: c_int, addr: *const SockAddrUn, alen: u32) -> isize;
     fn recvfrom(fd: c_int, buf: *mut c_void, len: usize, flags: c_int, addr: *mut c_void, alen: *mut u32) -> isize;
     fn dup2(oldfd: c_int, newfd: c_int) -> c_int;
@@ -459,7 +459,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 }
                 let one: c_int = 1;
                 let _ = setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &one as *const c_int as *const c_void, 4);
-                if bind(fd, &sa, alen) != 0 {
+                if bind(fd, &sa as *const SockAddrUn as *const c_void, alen) != 0 {
                     let e = std::io::Error::last_os_error();
                     close(fd);
                     return Err(format!("dgram bind {}: {}", path, e));

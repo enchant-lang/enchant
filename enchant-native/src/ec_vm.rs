@@ -2104,7 +2104,7 @@ pub fn exec_bc_fn_owned(
     entry_bc: &Arc<BytecodeFn>,
     mut args: Vec<Value>,
 ) -> Result<Value, String> {
-    let mut cur_arity_idx = entry_bc
+    let cur_arity_idx = entry_bc
         .select_index(args.len())
         .ok_or_else(|| format!("vm: wrong arity {}", args.len()))?;
 
@@ -2112,11 +2112,11 @@ pub fn exec_bc_fn_owned(
         return Ok(val);
     }
 
-    let mut cur_bc = Arc::clone(entry_bc);
+    let cur_bc = Arc::clone(entry_bc);
 
     // Re-entrant base pointer on `rt.vm_regs` so CallDynamic -> bytecode works safely!
     let entry_sp = rt.vm_regs.len();
-    let mut bp = entry_sp;
+    let bp = entry_sp;
     {
         let ch = &cur_bc.arities[cur_arity_idx];
         ensure_reg_window(&mut rt.vm_regs, bp, ch.num_regs as usize);

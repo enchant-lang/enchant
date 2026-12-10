@@ -2096,6 +2096,7 @@ pub fn strftime(dt: &Value, fmt: &str) -> String {
                 Some('y') => { let _ = write!(out, "{:02}", y.rem_euclid(100)); }
                 Some('m') => { let _ = write!(out, "{:02}", mo); }
                 Some('d') => { let _ = write!(out, "{:02}", d); }
+                Some('e') => { let _ = write!(out, "{:2}", d); }
                 Some('H') => { let _ = write!(out, "{:02}", h); }
                 Some('M') => { let _ = write!(out, "{:02}", mi); }
                 Some('S') => { let _ = write!(out, "{:02}", s); }
@@ -4744,7 +4745,13 @@ pub fn dispatch_ec_native(
             let include_dots = opts
                 .map(|o| o.map_get(&Value::keyword("include-dots")).is_truthy())
                 .unwrap_or(false);
-            fs_ls_stat(&p, follow, read_links, check_links, all, include_dots)
+            let resolve_names = opts
+                .map(|o| {
+                    let v = o.map_get(&Value::keyword("resolve-names"));
+                    if v.is_nil() { true } else { v.is_truthy() }
+                })
+                .unwrap_or(true);
+            fs_ls_stat(&p, follow, read_links, check_links, all, include_dots, resolve_names)
         }
         "ec.fs/mkdir" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
@@ -5690,6 +5697,16 @@ pub fn dispatch_ec_native(
             Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e)]),
         },
         "ec.time/strftime" => {
+            let is_map = matches!(
+                args.first().and_then(|v| v.as_heap()).map(|h| &h.payload),
+                Some(HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. })
+            );
+            if !is_map {
+                return Err(
+                    "ec.time/strftime: expected a datetime map as first argument (hint: ec.time/from-unix returns [:ok map])"
+                        .to_string(),
+                );
+            }
             let fmt = value_to_string_loose(&args[1]);
             Value::string(&strftime(&args[0], &fmt))
         }
@@ -7393,6 +7410,17 @@ mod host_perf_tests {
         assert_eq!(dt.map_get(&Value::keyword("unix_s")).as_int(), Some(ts));
         assert_eq!(datetime_to_unix(&dt, "second"), ts);
         assert_eq!(strftime(&dt, "%Y-%m-%d %H:%M:%S %b %Z"), "2024-02-29 12:34:56 Feb UTC");
+        let dt_single = datetime_map_from_unix(1709600000, "second"); // 2024-03-05
+        assert_eq!(strftime(&dt_single, "%b %e"), "Mar  5");
+    }
+
+    #[test]
+    fn strftime_builtin_rejects_non_map_input() {
+        let rt = crate::macro_eval::EvalRuntime::new(true);
+        let bad_tuple = Value::vec(vec![Value::keyword("ok"), datetime_map_from_unix(0, "second")]);
+        let err = dispatch_ec_native("ec.time/strftime", &[bad_tuple, Value::string("%Y")], &rt)
+            .expect_err("expected strftime to reject [:ok map] tuple");
+        assert!(err.contains("expected a datetime map"), "unexpected err: {}", err);
     }
 }
 
@@ -7416,6 +7444,10 @@ fn ls_stat_shape_cache() -> &'static LsStatShapeCache {
             intern_atom("ctime"),
             intern_atom("uid"),
             intern_atom("gid"),
+            intern_atom("nlink"),
+            intern_atom("blocks"),
+            intern_atom("user"),
+            intern_atom("group"),
             intern_atom("link-target"),
             intern_atom("broken-link"),
             intern_atom("link-is-dir"),
@@ -7439,9 +7471,108 @@ struct RawLsEntry {
     ctime: i64,
     uid: i64,
     gid: i64,
+    nlink: i64,
+    blocks: i64,
     link_target: Option<String>,
     broken_link: bool,
     link_is_dir: bool,
+}
+
+#[cfg(unix)]
+fn resolve_uid_name_cached(uid: u32, cache: &mut std::collections::HashMap<u32, Value>) -> Value {
+    if let Some(v) = cache.get(&uid) {
+        return v.clone();
+    }
+    #[repr(C)]
+    struct Passwd {
+        pw_name: *mut std::ffi::c_char,
+        pw_passwd: *mut std::ffi::c_char,
+        pw_uid: u32,
+        pw_gid: u32,
+        pw_gecos: *mut std::ffi::c_char,
+        pw_dir: *mut std::ffi::c_char,
+        pw_shell: *mut std::ffi::c_char,
+    }
+    extern "C" {
+        fn getpwuid_r(
+            uid: u32,
+            pwd: *mut Passwd,
+            buf: *mut std::ffi::c_char,
+            buflen: usize,
+            result: *mut *mut Passwd,
+        ) -> std::ffi::c_int;
+    }
+    let mut pwd = std::mem::MaybeUninit::<Passwd>::zeroed();
+    let mut buf = [0u8; 1024];
+    let mut res: *mut Passwd = std::ptr::null_mut();
+    let name = unsafe {
+        if getpwuid_r(
+            uid,
+            pwd.as_mut_ptr(),
+            buf.as_mut_ptr() as *mut std::ffi::c_char,
+            buf.len(),
+            &mut res,
+        ) == 0
+            && !res.is_null()
+            && !(*res).pw_name.is_null()
+        {
+            std::ffi::CStr::from_ptr((*res).pw_name)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            uid.to_string()
+        }
+    };
+    let val = Value::string(&name);
+    cache.insert(uid, val.clone());
+    val
+}
+
+#[cfg(unix)]
+fn resolve_gid_name_cached(gid: u32, cache: &mut std::collections::HashMap<u32, Value>) -> Value {
+    if let Some(v) = cache.get(&gid) {
+        return v.clone();
+    }
+    #[repr(C)]
+    struct Group {
+        gr_name: *mut std::ffi::c_char,
+        gr_passwd: *mut std::ffi::c_char,
+        gr_gid: u32,
+        gr_mem: *mut *mut std::ffi::c_char,
+    }
+    extern "C" {
+        fn getgrgid_r(
+            gid: u32,
+            grp: *mut Group,
+            buf: *mut std::ffi::c_char,
+            buflen: usize,
+            result: *mut *mut Group,
+        ) -> std::ffi::c_int;
+    }
+    let mut grp = std::mem::MaybeUninit::<Group>::zeroed();
+    let mut buf = [0u8; 1024];
+    let mut res: *mut Group = std::ptr::null_mut();
+    let name = unsafe {
+        if getgrgid_r(
+            gid,
+            grp.as_mut_ptr(),
+            buf.as_mut_ptr() as *mut std::ffi::c_char,
+            buf.len(),
+            &mut res,
+        ) == 0
+            && !res.is_null()
+            && !(*res).gr_name.is_null()
+        {
+            std::ffi::CStr::from_ptr((*res).gr_name)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            gid.to_string()
+        }
+    };
+    let val = Value::string(&name);
+    cache.insert(gid, val.clone());
+    val
 }
 
 fn stat_single_ls_entry(
@@ -7491,13 +7622,21 @@ fn stat_single_ls_entry(
         ctime: meta.ctime(),
         uid: meta.uid() as i64,
         gid: meta.gid() as i64,
+        nlink: meta.nlink() as i64,
+        blocks: meta.blocks() as i64,
         link_target,
         broken_link,
         link_is_dir,
     })
 }
 
-fn raw_ls_entry_to_value(e: RawLsEntry, cache: &LsStatShapeCache) -> Value {
+fn raw_ls_entry_to_value(
+    e: RawLsEntry,
+    cache: &LsStatShapeCache,
+    resolve_names: bool,
+    uid_cache: &mut std::collections::HashMap<u32, Value>,
+    gid_cache: &mut std::collections::HashMap<u32, Value>,
+) -> Value {
     let ftype = match e.ftype_idx {
         0 => cache.kw_directory.clone(),
         1 => cache.kw_symlink.clone(),
@@ -7507,6 +7646,21 @@ fn raw_ls_entry_to_value(e: RawLsEntry, cache: &LsStatShapeCache) -> Value {
     let lt = match e.link_target {
         Some(ref s) => Value::string(s),
         None => Value::nil(),
+    };
+    let (user_val, group_val) = if resolve_names {
+        #[cfg(unix)]
+        {
+            (
+                resolve_uid_name_cached(e.uid as u32, uid_cache),
+                resolve_gid_name_cached(e.gid as u32, gid_cache),
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            (Value::string(&e.uid.to_string()), Value::string(&e.gid.to_string()))
+        }
+    } else {
+        (Value::nil(), Value::nil())
     };
     Value::shape_map(
         cache.shape_id,
@@ -7519,6 +7673,10 @@ fn raw_ls_entry_to_value(e: RawLsEntry, cache: &LsStatShapeCache) -> Value {
             Value::int(e.ctime),
             Value::int(e.uid),
             Value::int(e.gid),
+            Value::int(e.nlink),
+            Value::int(e.blocks),
+            user_val,
+            group_val,
             lt,
             Value::bool(e.broken_link),
             Value::bool(e.link_is_dir),
@@ -7533,6 +7691,7 @@ fn fs_ls_stat(
     check_links: bool,
     all: bool,
     include_dots: bool,
+    resolve_names: bool,
 ) -> Value {
     let rd = match fs::read_dir(dir) {
         Ok(r) => r,
@@ -7596,9 +7755,11 @@ fn fs_ls_stat(
     };
 
     let cache = ls_stat_shape_cache();
+    let mut uid_cache: std::collections::HashMap<u32, Value> = std::collections::HashMap::new();
+    let mut gid_cache: std::collections::HashMap<u32, Value> = std::collections::HashMap::new();
     let vals: Vec<Value> = raw_entries
         .into_iter()
-        .map(|e| raw_ls_entry_to_value(e, cache))
+        .map(|e| raw_ls_entry_to_value(e, cache, resolve_names, &mut uid_cache, &mut gid_cache))
         .collect();
     Value::vec(vec![Value::keyword("ok"), Value::vec(vals)])
 }
@@ -7714,7 +7875,7 @@ mod str_join_and_ls_stat_tests {
         fs::write(tmp.join(".hidden"), b"x").unwrap();
         let _ = std::os::unix::fs::symlink("b.txt", tmp.join("lnk"));
 
-        let res = fs_ls_stat(tmp.to_str().unwrap(), false, true, true, false, false);
+        let res = fs_ls_stat(tmp.to_str().unwrap(), false, true, true, false, false, true);
         let items = match &res.as_heap().unwrap().payload {
             HeapPayload::Vec(xs) => {
                 assert_eq!(xs[0], Value::keyword("ok"));
@@ -7735,6 +7896,10 @@ mod str_join_and_ls_stat_tests {
         assert_eq!(items[1].map_get(&Value::keyword("link-target")).as_str_owned().as_deref(), Some("b.txt"));
         assert_eq!(items[1].map_get(&Value::keyword("broken-link")).as_bool(), Some(false));
         assert_eq!(items[2].map_get(&Value::keyword("type")), Value::keyword("directory"));
+        assert!(items[0].map_get(&Value::keyword("nlink")).as_int().unwrap_or(0) >= 1);
+        assert!(items[0].map_get(&Value::keyword("blocks")).as_int().is_some());
+        assert!(!items[0].map_get(&Value::keyword("user")).as_str_owned().unwrap_or_default().is_empty());
+        assert!(!items[0].map_get(&Value::keyword("group")).as_str_owned().unwrap_or_default().is_empty());
 
         let _ = fs::remove_dir_all(&tmp);
     }

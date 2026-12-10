@@ -3808,17 +3808,17 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             }
             Op::First(dst, cr) => {
                 emit_load(&mut b.code, cr, 7);
-                emit_call_abs(&mut b.code, ec_jit_first_borrowed as usize);
+                emit_call_abs(&mut b.code, ec_jit_first_borrowed as *const () as usize);
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Second(dst, cr) => {
                 emit_load(&mut b.code, cr, 7);
-                emit_call_abs(&mut b.code, ec_jit_second_borrowed as usize);
+                emit_call_abs(&mut b.code, ec_jit_second_borrowed as *const () as usize);
                 emit_store_rax(&mut b.code, dst);
             }
             Op::IsVec(dst, sr) => {
                 emit_load(&mut b.code, sr, 7);
-                emit_call_abs(&mut b.code, ec_jit_is_vec_borrowed as usize);
+                emit_call_abs(&mut b.code, ec_jit_is_vec_borrowed as *const () as usize);
                 emit_store_rax(&mut b.code, dst);
             }
             Op::IsMap(dst, sr) => {
@@ -3950,7 +3950,7 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             Op::Eq(dst, a, c) | Op::Neq(dst, a, c) => {
                 emit_load(&mut b.code, a, 7);
                 emit_load(&mut b.code, c, 6);
-                emit_call_abs(&mut b.code, ec_jit_eq_borrowed as usize);
+                emit_call_abs(&mut b.code, ec_jit_eq_borrowed as *const () as usize);
                 if matches!(op, Op::Neq(..)) {
                     // Toggle VJIT_TRUE (..02) <-> VJIT_FALSE (..01): xor rax, 3
                     b.code.extend_from_slice(&[0x48, 0x83, 0xF0, 0x03]);
