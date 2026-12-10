@@ -8,7 +8,8 @@
 ;;   - Live Processes panel from /proc (m sort by RAM, p sort by PID)
 ;;   - Supports `--once` for single-frame snapshot rendering.
 (ns ecinit.top
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [ec.surface.targets :as tui]))
 
 
 (defn to-int [s]
@@ -22,12 +23,15 @@
 (def RST "\u001b[0m")
 (def BOLD "\u001b[1m")
 (def DIM "\u001b[2m")
-(def C-VIOLET "\u001b[38;2;192;132;252m")
-(def C-CYAN "\u001b[38;2;56;189;248m")
-(def C-GREEN "\u001b[38;2;74;222;128m")
-(def C-YELLOW "\u001b[38;2;250;204;21m")
-(def C-RED "\u001b[38;2;248;113;113m")
-(def C-MUTED "\u001b[38;2;100;116;139m")
+(defn- loom-fg [tone]
+  (let [[r g b] (get-in tui/tui-palettes [:loom tone] [226 232 240])]
+    (str ESC "38;2;" r ";" g ";" b "m")))
+(def C-VIOLET (loom-fg :accent))
+(def C-CYAN   (loom-fg :info))
+(def C-GREEN  (loom-fg :success))
+(def C-YELLOW (loom-fg :warning))
+(def C-RED    (loom-fg :danger))
+(def C-MUTED  (loom-fg :muted))
 (def C-TEXT "\u001b[38;2;226;232;240m")
 (def BG-SEL "\u001b[48;2;49;46;129m")
 
