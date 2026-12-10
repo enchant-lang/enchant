@@ -247,7 +247,7 @@ fn tty_raw_enter() -> Result<bool, String> {
         }
         let mut raw = orig;
         cfmakeraw(&mut raw);
-        raw.c_cc[6] = 0; // VMIN = 0
+        raw.c_cc[6] = 1; // VMIN = 1 (with O_NONBLOCK: EAGAIN when idle, 0 only on true EOF)
         raw.c_cc[5] = 0; // VTIME = 0
         if tcsetattr(0, TCSANOW, &raw) != 0 {
             return Err(format!("tcsetattr raw failed: errno={}", errno()));
@@ -1796,7 +1796,20 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             if n > 0 {
                 Value::bytes(&buf[..n as usize])
             } else if n == 0 {
-                Value::keyword("eof")
+                // On a TTY with VMIN=0, read() returns 0 when idle rather than EAGAIN.
+                // Confirm genuine EOF via poll(POLLHUP) before reporting :eof.
+                let mut pfd = PollFd { fd: 0, events: POLLIN, revents: 0 };
+                let is_tty = unsafe { isatty(0) != 0 };
+                if is_tty {
+                    unsafe { let _ = poll(&mut pfd as *mut PollFd, 1, 0); }
+                    if (pfd.revents & (POLLHUP | POLLERR)) != 0 {
+                        Value::keyword("eof")
+                    } else {
+                        Value::nil()
+                    }
+                } else {
+                    Value::keyword("eof")
+                }
             } else {
                 let e = errno();
                 if e == EAGAIN || e == EINTR {

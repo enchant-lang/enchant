@@ -25,6 +25,7 @@
             [ec.ui.keymap         :as km]
             [ec.ui.layout         :as layout]
             [ec.ui.live           :as live]
+            [ec.ui.portable       :as portable]
             [ec.ui.tui            :as tui]
             [ec.ui.wayland-client :as wl]))
 
@@ -50,14 +51,12 @@
         (layout/layout-tree (live/render-hiccup sess) w h metrics (:scrolls ui))))))
 
 (defn repaint!
-  "Force an immediate synchronous repaint of the active window/terminal."
+  "Force an immediate synchronous repaint of ALL attached surfaces (GUI + TUI + Web)."
   []
-  (let [sess (active-session!)
-        sf   (surface-of sess)]
+  (let [sess (active-session!)]
     (live/touch! sess)
-    (when-let [rp (:repaint! sf)]
-      (rp true))
-    {:ok true :rev @(:rev sess)}))
+    (live/repaint-all! sess true)
+    {:ok true :surfaces (vec (keys (live/active-surfaces sess))) :rev @(:rev sess)}))
 
 ;; ── Screenshots (PNG & PPM) ─────────────────────────────────────────────────
 
@@ -336,14 +335,54 @@
   (repaint!)
   {:ok true :rev @(:rev (active-session!))})
 
+(defn surfaces
+  "Inspect all surfaces currently attached to the live session (GUI, TUI, and/or Web)."
+  []
+  (let [sess (active-session!)
+        sfs  (live/active-surfaces sess)]
+    (reduce (fn [acc [k sf]]
+              (assoc acc k
+                     (case k
+                       :gui {:w (when-let [a (:w-atom sf)] @a)
+                             :h (when-let [a (:h-atom sf)] @a)
+                             :scale (when-let [a (:scale-atom sf)] @a)}
+                       :tui {:cols (when-let [a (:w-atom sf)] @a)
+                             :rows (when-let [a (:h-atom sf)] @a)}
+                       :web {:url (:url sf) :port (:port sf)}
+                       {:kind k})))
+            {}
+            sfs)))
+
+(defn web-start!
+  "Attach a live Web server to the CURRENT running session right from the REPL
+   (so GUI/TUI + Web share the exact same live state & REPL port!)."
+  ([] (web-start! 4040))
+  ([port]
+   (let [sess (active-session!)]
+     (if-let [existing (get (live/active-surfaces sess) :web)]
+       {:ok true :already-running? true :url (:url existing) :port (:port existing)}
+       (let [h (portable/start-web! sess {:port port})]
+         {:ok true :url (:url h) :port (:port h) :surfaces (vec (keys (live/active-surfaces sess)))})))))
+
+(defn web-stop!
+  "Detach and stop the Web server attached to the current live session."
+  []
+  (let [sess (active-session!)]
+    (if-let [wsf (get (live/active-surfaces sess) :web)]
+      (do
+        (portable/stop-web! (:handle wsf))
+        {:ok true :stopped true :surfaces (vec (keys (live/active-surfaces sess)))})
+      {:ok false :error "no :web surface attached"})))
+
 (defn stats
-  "Return live diagnostics for the running UI session."
+  "Return live diagnostics for the running UI session (including all attached surfaces)."
   []
   (let [sess (active-session!)
         sf   (surface-of sess)
         ui   @(:ui sess)]
     {:id        (:id sess)
      :target    (or (:kind sf) (:target ui))
+     :surfaces  (surfaces)
      :width     (when-let [wa (:w-atom sf)] @wa)
      :height    (when-let [ha (:h-atom sf)] @ha)
      :logical-w (when-let [lwa (:lw-atom sf)] @lwa)
@@ -359,6 +398,7 @@
   {:commands
    ["(gui/screenshot \"/tmp/shot.png\")"
     "(gui/snapshot-tui 110 30)"
+    "(gui/surfaces) / (gui/web-start! 4040) / (gui/web-stop!)"
     "(gui/nodes) / (gui/node :key) / (gui/hit x y) / (gui/tree)"
     "(gui/click! :key) / (gui/click-at! x y)"
     "(gui/focus! :key) / (gui/hover! :key) / (gui/scroll! :key delta)"

@@ -3962,9 +3962,12 @@ pub(crate) fn push_value_str_bytes(v: &Value, out: &mut Vec<u8>) {
         return;
     }
     if let Some(h) = v.as_heap() {
-        if let HeapPayload::Str { buf, start, len } = &h.payload {
-            out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
-            return;
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
+                out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+                return;
+            }
+            _ => {}
         }
     }
     let _ = write!(out, "{}", v);
@@ -4005,6 +4008,12 @@ pub(crate) fn value_to_str_single(v: &Value) -> Value {
     }
     if let Some(sym) = v.as_symbol() {
         return Value::string(&atom_name(sym));
+    }
+    if let Some(h) = v.as_heap() {
+        if let HeapPayload::Bytes { buf, start, len } = &h.payload {
+            let slice = &buf[*start as usize..(*start + *len) as usize];
+            return Value::string(&String::from_utf8_lossy(slice));
+        }
     }
     let mut out = String::with_capacity(24);
     let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{}", v));

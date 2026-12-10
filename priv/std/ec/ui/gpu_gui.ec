@@ -774,7 +774,7 @@
          nodes      (if (and lc (= (:sig lc) layout-sig))
                       (:nodes lc)
                       (let [metrics (layout/gui-metrics-for st-kw sc)
-                            hiccup  (live/render-hiccup session)
+                            hiccup  (live/render-hiccup session :gui)
                             ns-out  (layout/layout-tree hiccup w h metrics (:scrolls ui))]
                         (reset! LAYOUT-CACHE {:sig layout-sig :nodes ns-out})
                         ns-out))]
@@ -1092,7 +1092,151 @@
     (gpu-sh/free-gpu-ctx! gpu-ctx)
     (assoc res :fb fb :w w :h h :logical-w lw :logical-h lh :scale sc)))
 
-;; ── Live Interactive Wayland Event Loop (Native HiDPI + Fractional Scale!) ──
+;; ── Live Interactive Wayland Lifecycle (`attach!` + `run!`) ─────────────────
+
+(defn attach!
+  "Attach a live Wayland HiDPI GPU GUI surface to `session` (standalone via
+   `gpu-gui/run!` or simultaneously alongside TUI + Web on one shared REPL port!).
+   Returns a lifecycle handle `{:kind :gui :poll-fds :poll-wait-ms :step! :repaint! :close!}`."
+  [session opts]
+  (let [lw0      (or (:width opts) 1080)
+        lh0      (or (:height opts) 720)
+        sc0      (max 1.0 (double (or (:scale opts) 1.0)))
+        wlc      (wl/connect! {:path (:wayland-socket opts)
+                               :title (or (:title opts) (:title session) "Enchant")
+                               :width lw0 :height lh0 :scale (:scale opts)})
+        lw-a     (atom lw0)
+        lh-a     (atom lh0)
+        sc-a     (atom sc0)
+        [pw0 ph0] (wl/phys-dims lw0 lh0 sc0 false)
+        w-a      (atom pw0)
+        h-a      (atom ph0)
+        fb-id    (ec.gfx/create pw0 ph0)
+        gpu-a    (atom (gpu-sh/create-gpu-ctx pw0 ph0))
+        nodes-a  (atom [])
+        ecache-a (atom {})
+        last-rev (atom -1)
+        caret-ts (atom (ec.time/monotonic))
+        blink-on (atom true)
+        closed?  (atom false)
+        reset-blink! (fn []
+                       (reset! caret-ts (ec.time/monotonic))
+                       (when-not @blink-on
+                         (reset! blink-on true)
+                         (swap! (:ui session) assoc :caret-on? true)))
+        sync-fb! (fn [nlw nlh nsc]
+                   (let [lw (max 320 (int nlw))
+                         lh (max 240 (int nlh))
+                         sc (max 1.0 (double nsc))
+                         [pw ph] (wl/phys-dims lw lh sc (some? (:wp-viewport @wlc)))]
+                     (reset! lw-a lw)
+                     (reset! lh-a lh)
+                     (reset! sc-a sc)
+                     (when (or (not= pw @w-a) (not= ph @h-a))
+                       (reset! w-a pw)
+                       (reset! h-a ph)
+                       (ec.gfx/resize! fb-id pw ph)
+                       (gpu-sh/free-gpu-ctx! @gpu-a)
+                       (reset! gpu-a (gpu-sh/create-gpu-ctx pw ph)))
+                     (reset! last-rev -1)))
+        repaint! (fn [force?]
+                   (when-not @closed?
+                     (let [rev @(:rev session)]
+                       (when (and (:configured? @wlc) (or force? (not= rev @last-rev)))
+                         (let [[epw eph] (wl/phys-dims @lw-a @lh-a @sc-a (some? (:wp-viewport @wlc)))]
+                           (when (or (not= epw @w-a) (not= eph @h-a))
+                             (sync-fb! @lw-a @lh-a @sc-a)))
+                         (let [pw  @w-a
+                               ph  @h-a
+                               lw  @lw-a
+                               lh  @lh-a
+                               sc  @sc-a
+                               res (render-frame! session fb-id pw ph @gpu-a sc)]
+                           (reset! nodes-a (:nodes res))
+                           (wl/present-fb! wlc fb-id pw ph lw lh sc)
+                           (reset! last-rev rev))))))
+        sf-map   {:kind :gui
+                  :fb-id fb-id
+                  :w-atom w-a
+                  :h-atom h-a
+                  :lw-atom lw-a
+                  :lh-atom lh-a
+                  :scale-atom sc-a
+                  :set-scale! (fn [nsc]
+                                (swap! wlc assoc :scale (double nsc) :scale-override? true)
+                                (sync-fb! @lw-a @lh-a nsc)
+                                (repaint! true))
+                  :nodes-atom nodes-a
+                  :editor-cache ecache-a
+                  :wlc wlc
+                  :repaint! repaint!
+                  :handle-event! (fn [ev]
+                                   (let [res (handle-gui-event! session @nodes-a (assoc ev :source :gui))]
+                                     (repaint! true)
+                                     res))
+                  :screenshot! (fn [path]
+                                 (repaint! true)
+                                 (if (str/ends-with? (str/lower-case path) ".png")
+                                   (ec.gfx/write-png fb-id path)
+                                   (ec.gfx/write-ppm fb-id path))
+                                 {:ok true :path path :w @w-a :h @h-a
+                                  :logical-w @lw-a :logical-h @lh-a :scale @sc-a
+                                  :style (active-style session)
+                                  :rev @(:rev session) :gpu (:available @gpu-a)})}]
+    (live/register-surface! session :gui sf-map)
+    (swap! (:ui session) assoc :live-blink? true :caret-on? true)
+    (when-not (:quiet? opts)
+      (println (str "[ec.ui.gpu-gui] connected to Wayland (" (:path @wlc) ")"
+                    " | style=" (name (active-style session))
+                    " | FreeType=" (:freetype? (ec.gfx/font-info))
+                    " | GPU=" (:available @gpu-a)
+                    (when (:repl-port opts) (str " | REPL tcp://127.0.0.1:" (:repl-port opts))))))
+    {:kind :gui
+     :wlc wlc
+     :poll-fds (fn [] [(:fd @wlc)])
+     :poll-wait-ms (fn [now-ms] (wl/next-repeat-wait-ms wlc now-ms))
+     :repaint! repaint!
+     :step! (fn [_poll-ev]
+              (let [evs   (wl/poll-events! wlc)
+                    quit? (reduce (fn [q? e]
+                                    (cond
+                                      q? true
+                                      (= (:type e) :resize)
+                                      (do (sync-fb! (:width e) (:height e) @sc-a) false)
+                                      (= (:type e) :scale)
+                                      (do (sync-fb! @lw-a @lh-a (:scale e)) false)
+                                      :else
+                                      (do
+                                        (when (or (= (:type e) :key)
+                                                  (and (= (:type e) :mouse) (= (:action e) :down)))
+                                          (reset-blink!))
+                                        (when (and (= (:type e) :mouse) (= (:action e) :move))
+                                          (sync-cursor! wlc @nodes-a @(:ui session) @w-a @h-a @sc-a (:x e) (:y e)))
+                                        (let [r (= :quit (handle-gui-event! session @nodes-a (assoc e :source :gui)))]
+                                          (when (and (not r)
+                                                     (or (= (:type e) :key)
+                                                         (and (= (:type e) :mouse) (= (:action e) :down))))
+                                            (repaint! false))
+                                          r))))
+                                  false
+                                  evs)]
+                ;; Crisp GPUI 530ms caret blink (always solid while typing/holding!)
+                (let [t-now (ec.time/monotonic)
+                      want? (zero? (mod (quot (max 0 (- t-now @caret-ts)) 530) 2))]
+                  (when (not= want? @blink-on)
+                    (reset! blink-on want?)
+                    (swap! (:ui session) assoc :caret-on? want?)))
+                (if (or quit? (:closed? @wlc))
+                  :quit
+                  (do
+                    (repaint! false)
+                    :ok))))
+     :close! (fn []
+               (when-not @closed?
+                 (reset! closed? true)
+                 (live/unregister-surface! session :gui)
+                 (gpu-sh/free-gpu-ctx! @gpu-a)
+                 (wl/disconnect! wlc)))}))
 
 (defn run!
   [session opts]
@@ -1108,137 +1252,21 @@
                       " gpu=" (:gpu? (:gpu r))
                       " -> " (:screenshot opts)))
         r)
-      (let [wlc      (wl/connect! {:path (:wayland-socket opts)
-                                   :title (or (:title opts) (:title session) "Enchant")
-                                   :width lw0 :height lh0 :scale (:scale opts)})
-            repl-srv (live/start-repl-server! {:port (:repl-port opts)
+      (let [repl-srv (live/start-repl-server! {:port (:repl-port opts)
                                                :socket (:repl-socket opts)})
-            lw-a     (atom lw0)
-            lh-a     (atom lh0)
-            sc-a     (atom sc0)
-            [pw0 ph0] (wl/phys-dims lw0 lh0 sc0 false)
-            w-a      (atom pw0)
-            h-a      (atom ph0)
-            fb-id    (ec.gfx/create pw0 ph0)
-            gpu-a    (atom (gpu-sh/create-gpu-ctx pw0 ph0))
-            nodes-a  (atom [])
-            ecache-a (atom {})
-            last-rev (atom -1)
-            caret-ts (atom (ec.time/monotonic))
-            blink-on (atom true)
-            reset-blink! (fn []
-                           (reset! caret-ts (ec.time/monotonic))
-                           (when-not @blink-on
-                             (reset! blink-on true)
-                             (swap! (:ui session) assoc :caret-on? true)))
-            sync-fb! (fn [nlw nlh nsc]
-                       (let [lw (max 320 (int nlw))
-                             lh (max 240 (int nlh))
-                             sc (max 1.0 (double nsc))
-                             [pw ph] (wl/phys-dims lw lh sc (some? (:wp-viewport @wlc)))]
-                         (reset! lw-a lw)
-                         (reset! lh-a lh)
-                         (reset! sc-a sc)
-                         (when (or (not= pw @w-a) (not= ph @h-a))
-                           (reset! w-a pw)
-                           (reset! h-a ph)
-                           (ec.gfx/resize! fb-id pw ph)
-                           (gpu-sh/free-gpu-ctx! @gpu-a)
-                           (reset! gpu-a (gpu-sh/create-gpu-ctx pw ph)))
-                         (reset! last-rev -1)))
-            repaint! (fn [force?]
-                       (let [rev @(:rev session)]
-                         (when (and (:configured? @wlc) (or force? (not= rev @last-rev)))
-                           (let [[epw eph] (wl/phys-dims @lw-a @lh-a @sc-a (some? (:wp-viewport @wlc)))]
-                             (when (or (not= epw @w-a) (not= eph @h-a))
-                               (sync-fb! @lw-a @lh-a @sc-a)))
-                           (let [pw  @w-a
-                                 ph  @h-a
-                                 lw  @lw-a
-                                 lh  @lh-a
-                                 sc  @sc-a
-                                 res (render-frame! session fb-id pw ph @gpu-a sc)]
-                             (reset! nodes-a (:nodes res))
-                             (wl/present-fb! wlc fb-id pw ph lw lh sc)
-                             (reset! last-rev rev)))))]
-        (reset! (:surface session)
-                {:kind :gui
-                 :fb-id fb-id
-                 :w-atom w-a
-                 :h-atom h-a
-                 :lw-atom lw-a
-                 :lh-atom lh-a
-                 :scale-atom sc-a
-                 :set-scale! (fn [nsc]
-                               (swap! wlc assoc :scale (double nsc) :scale-override? true)
-                               (sync-fb! @lw-a @lh-a nsc)
-                               (repaint! true))
-                 :nodes-atom nodes-a
-                 :editor-cache ecache-a
-                 :wlc wlc
-                 :repaint! repaint!
-                 :handle-event! (fn [ev]
-                                  (let [res (handle-gui-event! session @nodes-a ev)]
-                                    (repaint! true)
-                                    res))
-                 :screenshot! (fn [path]
-                                (repaint! true)
-                                (if (str/ends-with? (str/lower-case path) ".png")
-                                  (ec.gfx/write-png fb-id path)
-                                  (ec.gfx/write-ppm fb-id path))
-                                {:ok true :path path :w @w-a :h @h-a
-                                 :logical-w @lw-a :logical-h @lh-a :scale @sc-a
-                                 :style (active-style session)
-                                 :rev @(:rev session) :gpu (:available @gpu-a)})})
-        (swap! (:ui session) assoc :live-blink? true :caret-on? true)
-        (println (str "[ec.ui.gpu-gui] connected to Wayland (" (:path @wlc) ")"
-                      " | style=" (name (active-style session))
-                      " | FreeType=" (:freetype? (ec.gfx/font-info))
-                      " | GPU=" (:available @gpu-a)
-                      (when (:repl-port opts) (str " | REPL tcp://127.0.0.1:" (:repl-port opts)))))
+            h        (attach! session opts)]
         (try
           (loop []
             (let [now-ms   (ec.time/monotonic)
-                  rep-wait (wl/next-repeat-wait-ms wlc now-ms)
+                  rep-wait ((:poll-wait-ms h) now-ms)
                   poll-ms  (if rep-wait (min 16 (max 1 rep-wait)) 16)
-                  pfds     (into [(:fd @wlc)] (live/repl-poll-fds repl-srv))
-                  _        (ec.pty/poll [] pfds poll-ms)
+                  pfds     (into ((:poll-fds h)) (live/repl-poll-fds repl-srv))
+                  ev       (ec.pty/poll [] pfds poll-ms)
                   _        (live/poll-repl-server! repl-srv session)
-                  evs      (wl/poll-events! wlc)
-                  quit?    (reduce (fn [q? e]
-                                     (cond
-                                       q? true
-                                       (= (:type e) :resize)
-                                       (do (sync-fb! (:width e) (:height e) @sc-a) false)
-                                       (= (:type e) :scale)
-                                       (do (sync-fb! @lw-a @lh-a (:scale e)) false)
-                                       :else
-                                       (do
-                                         (when (or (= (:type e) :key)
-                                                   (and (= (:type e) :mouse) (= (:action e) :down)))
-                                           (reset-blink!))
-                                         (when (and (= (:type e) :mouse) (= (:action e) :move))
-                                           (sync-cursor! wlc @nodes-a @(:ui session) @w-a @h-a @sc-a (:x e) (:y e)))
-                                         (let [r (= :quit (handle-gui-event! session @nodes-a e))]
-                                           (when (and (not r)
-                                                      (or (= (:type e) :key)
-                                                          (and (= (:type e) :mouse) (= (:action e) :down))))
-                                             (repaint! false))
-                                           r))))
-                                   false
-                                   evs)]
-              ;; Crisp GPUI 530ms caret blink (always solid while typing/holding!)
-              (let [t-now (ec.time/monotonic)
-                    want? (zero? (mod (quot (max 0 (- t-now @caret-ts)) 530) 2))]
-                (when (not= want? @blink-on)
-                  (reset! blink-on want?)
-                  (swap! (:ui session) assoc :caret-on? want?)))
-              (if (or quit? (:closed? @wlc))
+                  res      ((:step! h) ev)]
+              (if (= res :quit)
                 :ok
-                (do
-                  (repaint! false)
-                  (recur)))))
+                (recur))))
           (finally
-            (live/stop-repl-server! repl-srv)
-            (gpu-sh/free-gpu-ctx! @gpu-a)
-            (wl/disconnect! wlc)))))))
+            ((:close! h))
+            (live/stop-repl-server! repl-srv)))))))

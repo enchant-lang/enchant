@@ -114,7 +114,7 @@
 (defn render-web-frame
   "Render `session` into `{:html s :css s :rev n :theme kw}` for SSR & live WS push."
   [session]
-  (let [raw-tree (live/render-hiccup session)
+  (let [raw-tree (live/render-hiccup session :web)
         web-tree (normalize-web-node raw-tree)
         compiled (surface/compile-tree web-tree)
         th-css   (theme/theme->web-css @(:theme session))
@@ -212,9 +212,12 @@
 
 (defn start-web!
   "Mount `session` as a live Web server (`ec.http/serve!` + `ec.ws/upgrade` +
-   instant `ec.pubsub` push on every REPL eval!). Non-blocking: returns server map."
+   instant `ec.pubsub` push on every REPL eval!). Non-blocking: returns server map
+   and registers `:web` in `(:surfaces session)` so it can run simultaneously
+   alongside GUI and TUI on one shared REPL port."
   [session opts]
-  (swap! (:ui session) assoc :target :web)
+  (when (empty? (live/active-surfaces session))
+    (swap! (:ui session) assoc :target :web))
   (let [host  (or (:host opts) "127.0.0.1")
         port  (or (:port opts) 4040)
         topic (str "ec.ui.portable/" (name (:id session)) "/" (swap! web-topic-seq inc))
@@ -263,32 +266,73 @@
               {:status  200
                :headers {"content-type" "text/html; charset=utf-8"}
                :resp-body (render-web-document session)})))
-        srv (ec.http/serve! host port handler)]
-    {:server srv
-     :session session
-     :topic topic
-     :port (:port srv)
-     :url (str "http://" host ":" (:port srv))}))
+        srv (ec.http/serve! host port handler)
+        url (str "http://" host ":" (:port srv))
+        handle {:server srv
+                :session session
+                :topic topic
+                :port (:port srv)
+                :url url}]
+    (live/register-surface! session :web
+                            {:kind :web
+                             :url url
+                             :port (:port srv)
+                             :handle handle
+                             :repaint! (fn [_force?] (push! @(:rev session)))})
+    handle))
 
 (defn stop-web! [web-handle]
   (when web-handle
     (live/unsubscribe! (:session web-handle) :web-ws)
+    (live/unregister-surface! (:session web-handle) :web)
     (ec.http/stop! (:id (:server web-handle)))
     :stopped))
 
 ;; ── CLI Arg Parser & Unified Multi-Target Entry Point ───────────────────────
 
+(defn normalize-targets
+  "Normalize target specification (`:tui`, `:gui`, `:web`, `:all`, `:gui,tui,web`,
+   `\"gui,web\"`, or `[:gui :tui :web]`) into a deduplicated ordered vector of
+   valid target keywords from `#{:gui :tui :web}`."
+  [spec]
+  (let [raw-items (cond
+                    (vector? spec) spec
+                    (seq? spec)    (vec spec)
+                    (nil? spec)    [:tui]
+                    :else          [spec])
+        expanded  (reduce (fn [acc item]
+                            (let [s (str/lower-case (if (keyword? item) (name item) (str item)))]
+                              (reduce (fn [a part]
+                                        (let [p (str/trim part)]
+                                          (cond
+                                            (empty? p) a
+                                            (= p "all") (into a [:gui :tui :web])
+                                            :else (conj a (keyword p)))))
+                                      acc
+                                      (str/split s ","))))
+                          []
+                          raw-items)
+        deduped   (reduce (fn [acc t]
+                            (if (some #(= % t) acc) acc (conj acc t)))
+                          []
+                          expanded)]
+    (if (empty? deduped) [:tui] deduped)))
+
 (defn parse-cli-args
-  "Parse `--target gui|tui|web --port N --repl-port N --width W --height H --screenshot path --headless`."
+  "Parse `--target gui|tui|web|all|gui,tui,web --port N --repl-port N --width W --height H --screenshot path --headless`."
   [args]
-  (loop [xs (vec (or args [])) acc {:target :tui :port 4040 :width 1080 :height 720}]
+  (loop [xs (vec (or args [])) acc {:target :tui :targets nil :port 4040 :width 1080 :height 720}]
     (if (empty? xs)
-      acc
+      (let [ts (normalize-targets (or (:targets acc) (:target acc)))]
+        (assoc acc :targets ts :target (first ts)))
       (let [a (first xs)
             r (subvec xs 1)]
         (cond
           (and (= a "--target") (seq r))
-          (recur (subvec r 1) (assoc acc :target (keyword (first r))))
+          (let [more (normalize-targets (first r))
+                prev (or (:targets acc) [])
+                ts   (normalize-targets (into prev more))]
+            (recur (subvec r 1) (assoc acc :targets ts :target (first ts))))
 
           (and (= a "--port") (seq r))
           (recur (subvec r 1) (assoc acc :port (int (read-string (first r)))))
@@ -324,31 +368,69 @@
           (recur r acc))))))
 
 (defn run!
-  "Run any portable Hiccup `app-spec` on `:tui`, `:gui`, or `:web`!
-   Supports `--repl-port N` on ALL targets for live immediate-update REPL coding."
+  "Run any portable Hiccup `app-spec` on one OR MULTIPLE targets simultaneously
+   (`:tui`, `:gui`, `:web`, `:all`, or `[:gui :tui :web]`) sharing ONE live
+   `ec.ui.live` session and ONE `--repl-port N` socket REPL!"
   [app-spec opts]
-  (let [target  (or (:target opts) :tui)
-        spec    (cond-> (assoc app-spec :target target)
-                  (:theme opts) (assoc :theme (:theme opts)))
-        session (live/create-session spec)]
-    (case target
-      :tui (tui/run! session opts)
-      :gui (gpu-gui/run! session opts)
-      :web (let [w        (start-web! session opts)
-                 repl-srv (live/start-repl-server! {:port (:repl-port opts)
-                                                    :socket (:repl-socket opts)})]
-             (println (str "[ec.ui.portable] Web server live at " (:url w)
-                           " (POST " (:url w) "/repl for live eval"
-                           (when (:repl-port opts) (str " | REPL tcp://127.0.0.1:" (:repl-port opts))) ")"))
-             (if (:non-blocking opts)
-               (assoc w :repl-server repl-srv)
-               (try
-                 (loop []
-                   (let [pfds (live/repl-poll-fds repl-srv)]
-                     (ec.pty/poll [] pfds 50)
-                     (live/poll-repl-server! repl-srv session)
-                     (recur)))
-                 (finally
-                   (live/stop-repl-server! repl-srv)
-                   (stop-web! w)))))
-      (throw (str "ec.ui.portable/run!: unknown target " (pr-str target))))))
+  (let [targets (normalize-targets (or (:targets opts) (:target opts) :tui))
+        valid?  (every? #(contains? #{:gui :tui :web} %) targets)]
+    (when-not valid?
+      (throw (str "ec.ui.portable/run!: unknown target(s) " (pr-str targets))))
+    (let [gui?    (boolean (some #(= % :gui) targets))
+          tui?    (boolean (some #(= % :tui) targets))
+          web?    (boolean (some #(= % :web) targets))
+          primary (first targets)
+          spec    (cond-> (assoc app-spec :target primary)
+                    (:theme opts) (assoc :theme (:theme opts)))
+          session (live/create-session spec)]
+      (cond
+        ;; Headless single-frame GUI screenshot shortcut
+        (and gui? (not tui?) (not web?) (:screenshot opts) (:headless opts))
+        (gpu-gui/run! session opts)
+
+        ;; Non-blocking web server mode (used by tests & REPL embedding)
+        (and web? (not gui?) (not tui?) (:non-blocking opts))
+        (let [w        (start-web! session opts)
+              repl-srv (live/start-repl-server! {:port (:repl-port opts)
+                                                 :socket (:repl-socket opts)})]
+          (println (str "[ec.ui.portable] Web server live at " (:url w)
+                        " (POST " (:url w) "/repl for live eval"
+                        (when (:repl-port opts) (str " | REPL tcp://127.0.0.1:" (:repl-port opts))) ")"))
+          (assoc w :repl-server repl-srv))
+
+        ;; Unified multiplexed event loop (1, 2, or ALL 3 surfaces on ONE REPL port!)
+        :else
+        (let [repl-srv (live/start-repl-server! {:port (:repl-port opts)
+                                                 :socket (:repl-socket opts)})
+              web-h    (when web? (start-web! session opts))
+              gui-h    (when gui? (gpu-gui/attach! session (assoc opts :quiet? tui?)))
+              _        (when (and (not tui?) (or web-h (> (count targets) 1)))
+                         (println (str "[ec.ui.portable] live targets=" (pr-str targets)
+                                       (when web-h (str " | Web " (:url web-h)))
+                                       (when (:repl-port opts) (str " | REPL tcp://127.0.0.1:" (:repl-port opts))))))
+              tui-h    (when tui? (tui/attach! session opts))]
+          (try
+            (loop []
+              (let [now-ms   (ec.time/monotonic)
+                    rep-wait (when gui-h ((:poll-wait-ms gui-h) now-ms))
+                    base-ms  (if gui-h 16 (if tui-h 25 50))
+                    poll-ms  (if rep-wait (min base-ms (max 1 rep-wait)) base-ms)
+                    pfds     (cond-> (vec (live/repl-poll-fds repl-srv))
+                               gui-h (into ((:poll-fds gui-h)))
+                               tui-h (into ((:poll-fds tui-h))))
+                    ev       (ec.pty/poll [] pfds poll-ms)
+                    _        (live/poll-repl-server! repl-srv session)
+                    gui-res  (if gui-h ((:step! gui-h) ev) :ok)
+                    tui-res  (if (and tui-h (not= gui-res :quit)) ((:step! tui-h) ev) :ok)]
+                ;; Sync secondary surface immediately if primary mutated state on this tick
+                (when (and gui-h (not= gui-res :quit) (not= tui-res :quit))
+                  ((:repaint! gui-h) false))
+                (if (or (= gui-res :quit) (= tui-res :quit))
+                  :ok
+                  (recur))))
+            (finally
+              ;; Restore terminal FIRST so cleanup/errors print normally!
+              (when tui-h ((:close! tui-h)))
+              (when gui-h ((:close! gui-h)))
+              (when web-h (stop-web! web-h))
+              (live/stop-repl-server! repl-srv))))))))

@@ -57,6 +57,7 @@
                     :listeners listeners
                     :repl-log repl-log
                     :surface (atom nil)
+                    :surfaces (atom {})
                     :notify! notify!}]
     ;; Immediate reactive watches: ANY `swap!` or `reset!` in the REPL repaints immediately!
     (add-watch st-atom :ec-live-state
@@ -140,19 +141,66 @@
         (reset! (:state session) st)
         st))))
 
-(defn render-hiccup
-  "Evaluate the session's live `:view` against `@state` + history/target metadata."
+(defn register-surface!
+  "Attach a live surface (`:gui`, `:tui`, or `:web`) to `session`.
+   Multiple surfaces can run simultaneously on the same session and REPL port!
+   Primary `:surface` prefers `:gui`, then `:tui`, then `:web`."
+  [session kind sf-map]
+  (when-let [sfs (:surfaces session)]
+    (swap! sfs assoc kind (assoc sf-map :kind kind))
+    (let [all @sfs
+          primary (or (get all :gui) (get all :tui) (get all :web) sf-map)]
+      (reset! (:surface session) primary)))
+  sf-map)
+
+(defn unregister-surface!
+  "Detach a live surface (`:gui`, `:tui`, or `:web`) from `session`."
+  [session kind]
+  (when-let [sfs (:surfaces session)]
+    (swap! sfs dissoc kind)
+    (let [all @sfs
+          primary (or (get all :gui) (get all :tui) (get all :web))]
+      (reset! (:surface session) primary)))
+  true)
+
+(defn active-surfaces
+  "Return the map of all currently attached surfaces `{:gui ... :tui ... :web ...}`."
   [session]
-  (let [st @(:state session)
-        h  @(:history session)
-        ui @(:ui session)
-        vfn @(:view session)
-        enriched (assoc st
-                        :theme @(:theme session)
-                        :ui/target (:target ui)
-                        :history/cursor (:cursor h)
-                        :history/count (count (:stack h)))]
-    (vfn enriched)))
+  (if-let [sfs (:surfaces session)]
+    @sfs
+    (if-let [sf (when-let [sa (:surface session)] @sa)]
+      {(or (:kind sf) :primary) sf}
+      {})))
+
+(defn repaint-all!
+  "Synchronously repaint every attached surface (`:gui`, `:tui`, `:web`) on `session`."
+  ([session] (ec.ui.live/repaint-all! session true))
+  ([session force?]
+   (let [sfs (ec.ui.live/active-surfaces session)]
+     (if (seq sfs)
+       (doseq [[_ sf] sfs]
+         (when-let [rp (:repaint! sf)]
+           (try (rp force?) (catch _ nil))))
+       (when-let [sa (:surface session)]
+         (when-let [rp (:repaint! @sa)]
+           (try (rp force?) (catch _ nil))))))))
+
+(defn render-hiccup
+  "Evaluate the session's live `:view` against `@state` + history/target metadata.
+   Optional `target-override` lets simultaneous GUI, TUI, and Web surfaces each
+   display their own `:ui/target` badge while sharing the exact same state!"
+  ([session] (render-hiccup session nil))
+  ([session target-override]
+   (let [st @(:state session)
+         h  @(:history session)
+         ui @(:ui session)
+         vfn @(:view session)
+         enriched (assoc st
+                         :theme @(:theme session)
+                         :ui/target (or target-override (:target ui))
+                         :history/cursor (:cursor h)
+                         :history/count (count (:stack h)))]
+     (vfn enriched))))
 
 (defn eval-code!
   "Evaluate an Enchant expression string live in-process (inside the session's `:ns`
@@ -178,12 +226,10 @@
                   (catch e
                     {:ok false :error (str e) :text (str e)}))]
         (swap! (:repl-log session) conj (assoc res :code src))
-        ;; Always touch AND synchronously repaint active surface so every REPL eval
-        ;; updates the live GUI/TUI/Web representation BEFORE the REPL prompt returns!
+        ;; Always touch AND synchronously repaint ALL attached surfaces (GUI + TUI + Web)
+        ;; so every REPL eval updates every live representation BEFORE the prompt returns!
         ((:notify! session))
-        (when-let [sa (:surface session)]
-          (when-let [rp (:repaint! @sa)]
-            (try (rp true) (catch _ nil))))
+        (ec.ui.live/repaint-all! session true)
         res))))
 
 (defn dispatch!

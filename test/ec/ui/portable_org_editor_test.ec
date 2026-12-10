@@ -520,6 +520,60 @@
                 (= :reactor @(:theme sess))
                 (= :keep/me kept-k))))
 
+(println "=== 7. TUI Byte-Input Tier-Up, Ctrl-D & Simultaneous Multi-Surface Session ===")
+(let [;; Exercise parse-input-bytes 12 times on #bytes<N> (past Tier-0 VM hot-call threshold!)
+      b-inputs (mapv (fn [code] (ec.bytes/copy (ec.bytes/from-iolist [code])))
+                     [97 98 99 100 101 102 103 104 105 106 107 108])
+      parsed   (mapv (fn [b] (:ch (first (tui/parse-input-bytes b)))) b-inputs)
+      ;; Bracketed paste + CSI Shift+Left + UTF-8
+      paste-ev (tui/parse-input-bytes "\u001b[200~Hi\u001b[201~\u001b[1;2D")
+      ;; Ctrl-D exits TUI, duplicates line in GUI editor
+      sess     (live/create-session (org-studio/app-spec))
+      tui-r    (tui/render-headless sess 100 28)
+      tui-q    (tui/handle-input-event! sess (:nodes tui-r) {:type :key :key :char :ch "d" :ctrl? true :source :tui})
+      ;; Multi-target CLI parsing (`--target all`, `--target gui,tui,web`, repeatable)
+      p-all    (portable/parse-cli-args ["--target" "all" "--repl-port" "7888"])
+      p-csv    (portable/parse-cli-args ["--target" "gui,web" "--port" "4040"])
+      p-rep    (portable/parse-cli-args ["--target" "tui" "--target" "web"])
+      ;; Simultaneous multi-surface registration + per-surface target badges
+      gui-rp   (atom 0)
+      tui-rp   (atom 0)
+      _        (live/register-surface! sess :gui {:w-atom (atom 1080) :h-atom (atom 720) :scale-atom (atom 1.0)
+                                                  :repaint! (fn [_] (swap! gui-rp inc))})
+      _        (live/register-surface! sess :tui {:w-atom (atom 120) :h-atom (atom 32)
+                                                  :repaint! (fn [_] (swap! tui-rp inc))})
+      web-res  (gui/web-start! 0)
+      sfs      (gui/surfaces)
+      ;; One REPL eval repaints ALL attached surfaces simultaneously
+      _        (live/eval-code! sess "(swap! STATE assoc :theme :ledger)")
+      w-doc    (portable/render-web-document sess)
+      t-txt    (:text (tui/render-headless sess 100 28))
+      _        (gui/web-stop!)]
+  (assert! "parse-input-bytes decodes #bytes<N> cleanly even after Tier-0 VM compilation"
+           (= parsed ["a" "b" "c" "d" "e" "f" "g" "h" "i" "j" "k" "l"]))
+  (assert! "parse-input-bytes handles bracketed paste and Shift+Left CSI modifiers"
+           (and (= (count paste-ev) 3)
+                (= "H" (:ch (nth paste-ev 0)))
+                (= "i" (:ch (nth paste-ev 1)))
+                (= :left (:key (nth paste-ev 2)))
+                (:shift? (nth paste-ev 2))))
+  (assert! "Ctrl-D returns :quit cleanly in TUI"
+           (= :quit tui-q))
+  (assert! "CLI parses --target all, comma-separated, and repeatable --target flags"
+           (and (= [:gui :tui :web] (:targets p-all))
+                (= 7888 (:repl-port p-all))
+                (= [:gui :web] (:targets p-csv))
+                (= [:tui :web] (:targets p-rep))))
+  (assert! "Simultaneous GUI + TUI + Web surfaces attach on one session & repaint together on REPL eval"
+           (and (:ok web-res)
+                (contains? sfs :gui)
+                (contains? sfs :tui)
+                (contains? sfs :web)
+                (pos? @gui-rp)
+                (pos? @tui-rp)
+                (str/includes? w-doc "WEB")
+                (str/includes? t-txt "TUI"))))
+
 (println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
 (when (pos? @fail-count)
   (throw (str "portable-org-editor-test failed with " @fail-count " failures")))
