@@ -4610,6 +4610,26 @@ pub fn dispatch_ec_native(
             let _ = write_iolist_bytes(a0, std::io::stderr().lock());
             Value::keyword("ok")
         }
+        "ec.verify/check-source" => {
+            let (label, src) = match args.len() {
+                1 => ("<eval>".to_string(), value_to_string_loose(&args[0])),
+                2 => (value_to_string_loose(&args[0]), value_to_string_loose(&args[1])),
+                _ => return Err("ec.verify/check-source requires (src) or (label src)".to_string()),
+            };
+            let rep = crate::analysis::verify::verify_source_bytes(&label, src.as_bytes())?;
+            let findings: Vec<Value> = rep.findings.into_iter().map(|f| {
+                Value::empty_map()
+                    .map_assoc(Value::keyword("severity"), Value::string(f.severity))
+                    .map_assoc(Value::keyword("rule"), Value::string(f.rule))
+                    .map_assoc(Value::keyword("fn"), Value::string(&f.fn_name))
+                    .map_assoc(Value::keyword("message"), Value::string(&f.message))
+            }).collect();
+            Value::empty_map()
+                .map_assoc(Value::keyword("defs"), Value::int(rep.defs as i64))
+                .map_assoc(Value::keyword("pure-defs"), Value::int(rep.pure_defs as i64))
+                .map_assoc(Value::keyword("unbox-defs"), Value::int(rep.unbox_eligible as i64))
+                .map_assoc(Value::keyword("findings"), Value::vec(findings))
+        }
         "ec.buf/new" => {
             let cap = args.first().and_then(|v| v.as_int()).unwrap_or(64).clamp(0, 64 * 1024 * 1024) as usize;
             let id = tl_buf_new(cap);
