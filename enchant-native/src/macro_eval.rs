@@ -3282,6 +3282,17 @@ impl EvalRuntime {
         Ok(EvalFlow::Val(v))
     }
 
+    /// Fast-path builtin dispatch for `ec_vm::Op::CallBuiltin`.
+    pub fn call_symbol_builtin(&mut self, sym: AtomId, args: &[Value]) -> Result<Value, String> {
+        if let Some(&op) = fast_op_table().get(&sym) {
+            if let Some(v) = self.try_fast_op(op, args)? {
+                return Ok(v);
+            }
+        }
+        let name = atom_name(sym);
+        self.call_builtin(&name, args)
+    }
+
     fn call_builtin(&mut self, raw_name: &str, args: &[Value]) -> Result<Value, String> {
         let name = raw_name
             .strip_prefix("core/")

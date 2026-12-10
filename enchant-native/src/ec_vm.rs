@@ -97,6 +97,7 @@ pub enum Op {
     Inc(u16, u16),                      // dst, src (+ x 1)
     Dec(u16, u16),                      // dst, src (- x 1)
     CallUserFn(u32, u16, u16, u8),      // func_id, dst, base, argc
+    CallBuiltin(u32, u16, u16, u8),     // sym_atom, dst, base, argc
     CallDynamic(u16, u16, u16, u8),     // callee_reg, dst, base, argc
     Return(u16),                        // src
 }
@@ -184,9 +185,13 @@ fn list_to_vec(v: &Value) -> Option<Vec<Value>> {
     }
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // Compiler: Macroexpanded Enchant `UserFn` -> Multi-Arity Register Bytecode
-// ============================================================================
+// =====================================================================    }
+}
+
 
 struct BcCompiler<'a> {
     rt: &'a mut EvalRuntime,
@@ -1235,6 +1240,26 @@ impl<'a> BcCompiler<'a> {
                             }
                         }
                     }
+                    // Direct call to an eager native builtin or `ec.*` host primitive?
+                    if self.lookup_local(sym).is_none()
+                        && self.resolve_var_in_def_ns(sym).is_none()
+                        && is_eager_vm_builtin(&full_name, short_name)
+                    {
+                        if args.len() > 255 {
+                            return Err(());
+                        }
+                        let saved = self.next_reg;
+                        let base = self.next_reg;
+                        for _ in 0..args.len() {
+                            self.alloc_reg();
+                        }
+                        for (i, a) in args.iter().enumerate() {
+                            self.emit_expr(a, base + i as u16)?;
+                        }
+                        self.code.push(Op::CallBuiltin(sym.0, dst, base, args.len() as u8));
+                        self.next_reg = saved;
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -1317,7 +1342,8 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         }
         Op::MakeVec(_, base, n) | Op::MakeShapeMap(_, _, base, n)
         | Op::MakeClosure(_, _, _, base, n)
-        | Op::Str(_, base, n) | Op::CallUserFn(_, _, base, n) => {
+        | Op::Str(_, base, n) | Op::CallUserFn(_, _, base, n)
+        | Op::CallBuiltin(_, _, base, n) => {
             reg >= base && reg < base + n as u16
         }
         Op::CallDynamic(f, _, base, n) => f == reg || (reg >= base && reg < base + n as u16),
@@ -1563,9 +1589,13 @@ pub fn compile_user_fn(rt: &mut EvalRuntime, uf: &UserFn) -> Option<BytecodeFn> 
     Some(BytecodeFn { arities })
 }
 
-// ============================================================================
+// =====================================================================    }
+}
+
 // Tier-0 Iterative Frame-Stack VM Execution Loop (Zero AST Walking!)
-// ============================================================================
+// =====================================================================    }
+}
+
 
 #[inline]
 fn num_as_f64(v: &Value) -> f64 {
@@ -2860,6 +2890,26 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = res;
                 pc += 1;
             }
+            Op::CallBuiltin(sym_id, dst, base, argc) => {
+                let arg_start = bp + base as usize;
+                let n = argc as usize;
+                let res = if n <= 8 {
+                    let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
+                    for i in 0..n {
+                        stack_args[i] = rt.vm_regs[arg_start + i].clone();
+                    }
+                    rt.call_symbol_builtin(AtomId(sym_id), &stack_args[..n])
+                } else {
+                    let heap_args: Vec<Value> = rt.vm_regs[arg_start..arg_start + n].to_vec();
+                    rt.call_symbol_builtin(AtomId(sym_id), &heap_args)
+                };
+                let val = match res {
+                    Ok(v) => v,
+                    Err(e) => break Err(e),
+                };
+                rt.vm_regs[bp + dst as usize] = val;
+                pc += 1;
+            }
             Op::CallDynamic(fn_r, dst, base, argc) => {
                 let callee = rt.vm_regs[bp + fn_r as usize].clone();
 
@@ -2932,5 +2982,107 @@ mod fbip_liveness_tests {
             "expected Move(2, 1) to stay Move when reg 1 is read later, got {:?}",
             code[0]
         );
+    }
+}
+
+/// Returns true for known eager native builtins and `ec.*` host primitives
+/// that can be safely dispatched via `Op::CallBuiltin` (never special forms,
+/// macros, or control-flow throwers like `erlang/throw` / `erlang/error`).
+fn is_eager_vm_builtin(full_name: &str, short_name: &str) -> bool {
+    if full_name.starts_with("ec.") {
+        return true;
+    }
+    if full_name.starts_with("erlang/") {
+        return !matches!(full_name, "erlang/error" | "erlang/throw" | "erlang/raise");
+    }
+    if full_name.starts_with("lists/")
+        || full_name.starts_with("File/")
+        || full_name.starts_with("Path/")
+        || full_name.starts_with("String/")
+        || full_name.starts_with("System/")
+        || full_name.starts_with("Map/")
+        || full_name.starts_with("Enum/")
+    {
+        return true;
+    }
+    matches!(
+        short_name,
+        "+" | "-" | "*" | "/" | "quot" | "rem" | "mod" | "abs" | "inc" | "dec"
+            | "max" | "min" | "even?" | "odd?" | "pos?" | "neg?" | "zero?"
+            | "bit-and" | "bit-or" | "bit-xor" | "bit-not"
+            | "bit-shift-left" | "bit-shift-right" | "unsigned-bit-shift-right"
+            | "<" | "<=" | ">" | ">=" | "=" | "not=" | "compare" | "identical?"
+            | "not" | "boolean" | "nil?" | "some?" | "true?" | "false?"
+            | "number?" | "int?" | "integer?" | "float?" | "string?" | "keyword?"
+            | "symbol?" | "vector?" | "map?" | "set?" | "list?" | "seq?" | "coll?"
+            | "fn?" | "atom?" | "int" | "float" | "str" | "subs" | "name"
+            | "keyword" | "symbol" | "pr-str" | "print" | "println" | "prn"
+            | "format" | "read-string" | "vec" | "vector" | "set" | "hash-map"
+            | "hash-set" | "list" | "list*" | "cons" | "conj" | "into" | "concat"
+            | "first" | "second" | "rest" | "next" | "last" | "butlast" | "nth"
+            | "get" | "get-in" | "assoc" | "assoc-in" | "dissoc" | "disj" | "update"
+            | "merge" | "keys" | "vals" | "contains?" | "count" | "empty?"
+            | "not-empty" | "seq" | "reverse" | "sort" | "sort-by" | "range"
+            | "repeat" | "take" | "drop" | "subvec" | "map" | "mapv" | "filter"
+            | "filterv" | "remove" | "keep" | "reduce" | "apply" | "some" | "every?"
+            | "atom" | "reset!" | "swap!" | "type" | "meta" | "with-meta" | "ex-info"
+    )
+}
+
+#[cfg(test)]
+mod call_builtin_tests {
+    use super::*;
+    use crate::ecimg::{load_ecimg, save_ecimg_with_options, ImageOptions};
+
+    #[test]
+    fn compiles_and_executes_ec_and_core_builtins_in_bytecode() {
+        let mut rt = EvalRuntime::new(false);
+        let src = br#"
+          (ns vm.builtin.demo)
+          (defn mask-and-len [mode s]
+            (let [perms (bit-and mode 511)
+                  q (quot perms 64)
+                  r (rem perms 64)
+                  n (ec.str/length s)]
+              (+ (+ (* q 100) r) n)))
+        "#;
+        rt.eval_source(src).expect("eval source");
+
+        // Verify the function compiles to Tier-0 bytecode containing Op::CallBuiltin
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("vm.builtin.demo").unwrap().get(&intern_atom("mask-and-len")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure, got {}", v),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = compile_user_fn(&mut rt, &uf).expect("mask-and-len should compile to Tier-0 bytecode");
+        assert!(
+            bc.arities[0].code.iter().any(|op| matches!(op, Op::CallBuiltin(..))),
+            "expected Op::CallBuiltin in compiled bytecode: {:?}",
+            bc.arities[0].code
+        );
+
+        // Also verify ECIMG003 round-trip with --shake and AST stripping!
+        let opts = ImageOptions {
+            shake: true,
+            roots: vec!["vm.builtin.demo/mask-and-len".to_string()],
+            compile_bytecode: true,
+            strip_bytecode_ast: true,
+            keep_macros: false,
+            optimize_ast: false,
+            prune_pt_prefixes: Vec::new(),
+        };
+        let (bytes, rep) = save_ecimg_with_options(&mut rt, &opts).expect("save shaken ecimg");
+        assert!(rep.bytecode_fns >= 1 && rep.stripped_ast_fns >= 1);
+
+        let mut rt2 = load_ecimg(&bytes).expect("load shaken ecimg");
+        let res = rt2
+            .eval_source(b"(vm.builtin.demo/mask-and-len 16877 \"hello\")")
+            .expect("eval from shaken bytecode");
+        // 16877 & 511 = 493 = 7*64 + 45 => 7*100 + 45 + 5 = 750
+        assert_eq!(res.as_int(), Some(750));
     }
 }
