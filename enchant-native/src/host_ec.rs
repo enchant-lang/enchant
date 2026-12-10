@@ -4402,7 +4402,8 @@ pub fn dispatch_ec_native(
             Value::vec(vec![Value::string(&text), Value::int(code)])
         }
         "ec.sys/shell" => {
-            let prog = value_to_string_loose(&args[0]);
+            let a0 = args.first().ok_or_else(|| "ec.sys/shell requires a program argument".to_string())?;
+            let prog = value_to_string_loose(a0);
             let mut cmd_args: Vec<String> = Vec::new();
             if let Some(a1) = args.get(1) {
                 if let Some(h) = a1.as_heap() {
@@ -4449,11 +4450,13 @@ pub fn dispatch_ec_native(
             std::process::exit(code);
         }
         "ec.sys/write-out" => {
-            let _ = write_value_bytes(&args[0], std::io::stdout().lock());
+            let a0 = args.first().ok_or_else(|| "ec.sys/write-out requires 1 argument".to_string())?;
+            let _ = write_value_bytes(a0, std::io::stdout().lock());
             Value::keyword("ok")
         }
         "ec.sys/write-err" => {
-            let _ = write_value_bytes(&args[0], std::io::stderr().lock());
+            let a0 = args.first().ok_or_else(|| "ec.sys/write-err requires 1 argument".to_string())?;
+            let _ = write_value_bytes(a0, std::io::stderr().lock());
             Value::keyword("ok")
         }
         "ec.sys/unique-id" => Value::int(next_unique_int()),

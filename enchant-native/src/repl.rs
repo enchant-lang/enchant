@@ -795,14 +795,24 @@ fn read_byte<R: Read>(r: &mut R) -> io::Result<Option<u8>> {
     }
 }
 
+const MAX_BENCODE_DEPTH: usize = 64;
+const MAX_BENCODE_STR_LEN: usize = 32 * 1024 * 1024;
+const MAX_BENCODE_INT_LEN: usize = 32;
+
 pub fn decode_bencode<R: Read>(r: &mut R) -> io::Result<Option<BVal>> {
     let Some(first) = read_byte(r)? else {
         return Ok(None);
     };
-    decode_bencode_with_first(r, first).map(Some)
+    decode_bencode_with_first(r, first, 0).map(Some)
 }
 
-fn decode_bencode_with_first<R: Read>(r: &mut R, first: u8) -> io::Result<BVal> {
+fn decode_bencode_with_first<R: Read>(r: &mut R, first: u8, depth: usize) -> io::Result<BVal> {
+    if depth > MAX_BENCODE_DEPTH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bencode nesting depth exceeded",
+        ));
+    }
     match first {
         b'i' => {
             let mut num = Vec::new();
@@ -812,6 +822,12 @@ fn decode_bencode_with_first<R: Read>(r: &mut R, first: u8) -> io::Result<BVal> 
                 })?;
                 if b == b'e' {
                     break;
+                }
+                if num.len() >= MAX_BENCODE_INT_LEN {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "bencode int exceeds maximum length",
+                    ));
                 }
                 num.push(b);
             }
@@ -831,7 +847,7 @@ fn decode_bencode_with_first<R: Read>(r: &mut R, first: u8) -> io::Result<BVal> 
                 if b == b'e' {
                     break;
                 }
-                items.push(decode_bencode_with_first(r, b)?);
+                items.push(decode_bencode_with_first(r, b, depth + 1)?);
             }
             Ok(BVal::List(items))
         }
@@ -844,7 +860,7 @@ fn decode_bencode_with_first<R: Read>(r: &mut R, first: u8) -> io::Result<BVal> 
                 if b == b'e' {
                     break;
                 }
-                let k = match decode_bencode_with_first(r, b)? {
+                let k = match decode_bencode_with_first(r, b, depth + 1)? {
                     BVal::Bytes(kb) => kb,
                     _ => {
                         return Err(io::Error::new(
@@ -856,7 +872,7 @@ fn decode_bencode_with_first<R: Read>(r: &mut R, first: u8) -> io::Result<BVal> 
                 let vf = read_byte(r)?.ok_or_else(|| {
                     io::Error::new(io::ErrorKind::UnexpectedEof, "missing bencode dict value")
                 })?;
-                let v = decode_bencode_with_first(r, vf)?;
+                let v = decode_bencode_with_first(r, vf, depth + 1)?;
                 map.insert(k, v);
             }
             Ok(BVal::Dict(map))
@@ -870,6 +886,12 @@ fn decode_bencode_with_first<R: Read>(r: &mut R, first: u8) -> io::Result<BVal> 
                 if b == b':' {
                     break;
                 }
+                if len_buf.len() >= MAX_BENCODE_INT_LEN {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "bencode length prefix too long",
+                    ));
+                }
                 len_buf.push(b);
             }
             let len_s = std::str::from_utf8(&len_buf)
@@ -877,6 +899,12 @@ fn decode_bencode_with_first<R: Read>(r: &mut R, first: u8) -> io::Result<BVal> 
             let len = len_s
                 .parse::<usize>()
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad bencode len"))?;
+            if len > MAX_BENCODE_STR_LEN {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("bencode byte string length {} exceeds limit {}", len, MAX_BENCODE_STR_LEN),
+                ));
+            }
             let mut buf = vec![0u8; len];
             r.read_exact(&mut buf)?;
             Ok(BVal::Bytes(buf))
@@ -996,7 +1024,7 @@ fn handle_nrepl_stream<R: Read, W: Write>(
             "clone" => {
                 let sid = new_session_id();
                 {
-                    let mut st = state.lock().unwrap();
+                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
                     let base_ns = session
                         .as_deref()
                         .and_then(|s| st.sessions.get(s).cloned())
@@ -1010,7 +1038,7 @@ fn handle_nrepl_stream<R: Read, W: Write>(
             }
             "close" => {
                 if let Some(ref sid) = session {
-                    state.lock().unwrap().sessions.remove(sid);
+                    state.lock().unwrap_or_else(|e| e.into_inner()).sessions.remove(sid);
                 }
                 let mut f = BTreeMap::new();
                 f.insert(b"status".to_vec(), blist_str(&["done", "session-closed"]));
@@ -1044,7 +1072,7 @@ fn handle_nrepl_stream<R: Read, W: Write>(
                 let req_ns = msg.dict_get_str("ns").map(|s| s.to_string());
 
                 let (res, out_str, active_ns) = {
-                    let mut st = state.lock().unwrap();
+                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
                     let target_ns = req_ns.or_else(|| {
                         session
                             .as_deref()
@@ -1102,7 +1130,7 @@ fn handle_nrepl_stream<R: Read, W: Write>(
                     .unwrap_or("")
                     .to_string();
                 let (ns_name, matches) = {
-                    let st = state.lock().unwrap();
+                    let st = state.lock().unwrap_or_else(|e| e.into_inner());
                     let ns = st.repl.rt.current_ns.clone();
                     let syms = st.repl.rt.list_visible_symbols();
                     let m: Vec<(String, &'static str)> = syms
@@ -1134,7 +1162,7 @@ fn handle_nrepl_stream<R: Read, W: Write>(
                     .unwrap_or("")
                     .to_string();
                 let found = {
-                    let st = state.lock().unwrap();
+                    let st = state.lock().unwrap_or_else(|e| e.into_inner());
                     let val_opt = st.repl.rt.resolve_symbol(intern_atom(&sym));
                     val_opt.map(|v| (st.repl.rt.current_ns.clone(), EvalRuntime::value_type_tag(&v)))
                 };
@@ -1592,5 +1620,17 @@ mod tests {
 
         handle.join().unwrap();
         let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn bencode_rejects_oversized_string_and_excessive_nesting() {
+        let mut huge = io::Cursor::new(b"999999999:abc".to_vec());
+        let err = decode_bencode(&mut huge).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let deep_bytes = format!("{}{}", "l".repeat(80), "e".repeat(80)).into_bytes();
+        let mut deep = io::Cursor::new(deep_bytes);
+        let err2 = decode_bencode(&mut deep).unwrap_err();
+        assert_eq!(err2.kind(), io::ErrorKind::InvalidData);
     }
 }
