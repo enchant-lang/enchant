@@ -3296,6 +3296,7 @@ impl EvalRuntime {
     fn call_builtin(&mut self, raw_name: &str, args: &[Value]) -> Result<Value, String> {
         let name = raw_name
             .strip_prefix("core/")
+            .or_else(|| raw_name.strip_prefix("ec.core/"))
             .or_else(|| raw_name.strip_prefix("bl.core/"))
             .or_else(|| raw_name.strip_prefix("clojure.core/"))
             .unwrap_or(raw_name);
@@ -5022,6 +5023,92 @@ impl EvalRuntime {
                 }
                 Ok(m)
             }
+            "compare" | "native-compare" if args.len() == 2 => {
+                let ord = match cmp_clojure_vals(&args[0], &args[1]) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                };
+                Ok(Value::int(ord))
+            }
+            "sort" | "native-sort" if args.len() == 1 || args.len() == 2 => {
+                let (comp_opt, coll) = if args.len() == 1 {
+                    (None, &args[0])
+                } else {
+                    (Some(&args[0]), &args[1])
+                };
+                let mut xs = self.seq_to_vec_forced(coll)?;
+                if xs.len() > 1 {
+                    match comp_opt {
+                        None => xs.sort_by(cmp_clojure_vals),
+                        Some(cmp_fn) if self.is_default_asc_cmp(cmp_fn) => {
+                            xs.sort_by(cmp_clojure_vals);
+                        }
+                        Some(cmp_fn) if self.is_default_desc_cmp(cmp_fn) => {
+                            xs.sort_by(|a, b| cmp_clojure_vals(b, a));
+                        }
+                        Some(cmp_fn) => {
+                            self.stable_merge_sort_by_cmp(&mut xs, cmp_fn, |v| v)?;
+                        }
+                    }
+                }
+                Ok(Value::list_from_slice(&xs))
+            }
+            "sort-by" | "native-sort-by" if args.len() == 2 || args.len() == 3 => {
+                let (keyfn, comp_opt, coll) = if args.len() == 2 {
+                    (&args[0], None, &args[1])
+                } else {
+                    (&args[0], Some(&args[1]), &args[2])
+                };
+                let xs = self.seq_to_vec_forced(coll)?;
+                if xs.is_empty() {
+                    return Ok(Value::empty_list());
+                }
+                // Schwartzian transform: evaluate `keyfn` once per element (O(N)),
+                // with zero-VM-call fast paths for keyword lookup and identity.
+                let mut pairs: Vec<(Value, Value)> = Vec::with_capacity(xs.len());
+                if keyfn.as_atom().is_some() {
+                    for x in xs {
+                        let k = x.map_get(keyfn);
+                        pairs.push((k, x));
+                    }
+                } else if self.is_identity_fn(keyfn) {
+                    for x in xs {
+                        let k = x.clone();
+                        pairs.push((k, x));
+                    }
+                } else {
+                    let mut cached_bc = self.cached_bc_fn_for_arity(keyfn, 1);
+                    for x in xs {
+                        let k = if let Some(ref bc) = cached_bc {
+                            crate::ec_vm::exec_bc_fn_1_owned(self, bc, x.clone())?
+                        } else {
+                            let r = self.apply_value(keyfn, &[x.clone()])?;
+                            if cached_bc.is_none() {
+                                cached_bc = self.cached_bc_fn_for_arity(keyfn, 1);
+                            }
+                            r
+                        };
+                        pairs.push((k, x));
+                    }
+                }
+                if pairs.len() > 1 {
+                    match comp_opt {
+                        None => pairs.sort_by(|a, b| cmp_clojure_vals(&a.0, &b.0)),
+                        Some(cmp_fn) if self.is_default_asc_cmp(cmp_fn) => {
+                            pairs.sort_by(|a, b| cmp_clojure_vals(&a.0, &b.0));
+                        }
+                        Some(cmp_fn) if self.is_default_desc_cmp(cmp_fn) => {
+                            pairs.sort_by(|a, b| cmp_clojure_vals(&b.0, &a.0));
+                        }
+                        Some(cmp_fn) => {
+                            self.stable_merge_sort_by_cmp(&mut pairs, cmp_fn, |p| &p.0)?;
+                        }
+                    }
+                }
+                let out: Vec<Value> = pairs.into_iter().map(|(_, v)| v).collect();
+                Ok(Value::list_from_slice(&out))
+            }
             "transduce" => {
                 let (xform, rf, init, coll) = if args.len() == 4 {
                     (&args[0], &args[1], args[2].clone(), &args[3])
@@ -5994,6 +6081,176 @@ impl EvalRuntime {
         }
         Ok(())
     }
+
+    fn cached_bc_fn_for_arity(&mut self, f: &Value, arity: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
+        match f.as_heap().map(|h| &h.payload) {
+            Some(HeapPayload::Closure { func_id, .. }) => {
+                let fid = *func_id as usize;
+                self.get_bc_fn_cached(fid)
+                    .or_else(|| self.maybe_promote_bc_fn(fid))
+                    .filter(|bc| bc.accepts_arity(arity))
+            }
+            _ => None,
+        }
+    }
+
+    fn is_default_asc_cmp(&mut self, f: &Value) -> bool {
+        if let Some(sym) = f.as_symbol() {
+            let name = atom_name(sym);
+            let short = name
+                .strip_prefix("core/")
+                .or_else(|| name.strip_prefix("ec.core/"))
+                .or_else(|| name.strip_prefix("bl.core/"))
+                .or_else(|| name.strip_prefix("clojure.core/"))
+                .unwrap_or(&name);
+            return matches!(short, "compare" | "native-compare" | "<");
+        }
+        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+            let uf = self.get_user_fn_cached(*func_id as usize);
+            if matches!(uf.def_ns.as_str(), "ec.core" | "core" | "bl.core") {
+                if let Some(nm) = uf.name {
+                    return atom_name(nm) == "compare";
+                }
+            }
+        }
+        false
+    }
+
+    fn is_default_desc_cmp(&self, f: &Value) -> bool {
+        if let Some(sym) = f.as_symbol() {
+            let name = atom_name(sym);
+            let short = name
+                .strip_prefix("core/")
+                .or_else(|| name.strip_prefix("ec.core/"))
+                .or_else(|| name.strip_prefix("bl.core/"))
+                .or_else(|| name.strip_prefix("clojure.core/"))
+                .unwrap_or(&name);
+            return short == ">";
+        }
+        false
+    }
+
+    fn is_identity_fn(&mut self, f: &Value) -> bool {
+        if let Some(sym) = f.as_symbol() {
+            let name = atom_name(sym);
+            let short = name
+                .strip_prefix("core/")
+                .or_else(|| name.strip_prefix("ec.core/"))
+                .or_else(|| name.strip_prefix("bl.core/"))
+                .or_else(|| name.strip_prefix("clojure.core/"))
+                .unwrap_or(&name);
+            return short == "identity";
+        }
+        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+            let uf = self.get_user_fn_cached(*func_id as usize);
+            if matches!(uf.def_ns.as_str(), "ec.core" | "core" | "bl.core") {
+                if let Some(nm) = uf.name {
+                    return atom_name(nm) == "identity";
+                }
+            }
+        }
+        false
+    }
+
+    fn call_cmp_lt(
+        &mut self,
+        comp_fn: &Value,
+        cached_bc: &mut Option<Arc<crate::ec_vm::BytecodeFn>>,
+        a: &Value,
+        b: &Value,
+    ) -> Result<bool, String> {
+        let r = if let Some(ref bc) = cached_bc {
+            crate::ec_vm::exec_bc_fn_2_owned(self, bc, a.clone(), b.clone())?
+        } else {
+            let v = self.apply_value(comp_fn, &[a.clone(), b.clone()])?;
+            if cached_bc.is_none() {
+                *cached_bc = self.cached_bc_fn_for_arity(comp_fn, 2);
+            }
+            v
+        };
+        Ok(cmp_result_is_lt(&r))
+    }
+
+    /// Stable bottom-up merge sort using a Clojure/Enchant comparator (`comp_fn`).
+    /// Takes the right element only when `comp_fn(right, left)` indicates `<`,
+    /// preserving input order for equal elements and never panicking on
+    /// non-transitive user comparators.
+    fn stable_merge_sort_by_cmp<T: Clone, F: Fn(&T) -> &Value>(
+        &mut self,
+        items: &mut [T],
+        comp_fn: &Value,
+        key_of: F,
+    ) -> Result<(), String> {
+        let n = items.len();
+        if n <= 1 {
+            return Ok(());
+        }
+        let mut cached_bc = self.cached_bc_fn_for_arity(comp_fn, 2);
+        let mut scratch: Vec<T> = Vec::with_capacity(n);
+        let mut width = 1usize;
+        while width < n {
+            scratch.clear();
+            let mut lo = 0usize;
+            while lo < n {
+                let mid = (lo + width).min(n);
+                let hi = (lo + 2 * width).min(n);
+                let mut i = lo;
+                let mut j = mid;
+                while i < mid && j < hi {
+                    if self.call_cmp_lt(comp_fn, &mut cached_bc, key_of(&items[j]), key_of(&items[i]))? {
+                        scratch.push(items[j].clone());
+                        j += 1;
+                    } else {
+                        scratch.push(items[i].clone());
+                        i += 1;
+                    }
+                }
+                while i < mid {
+                    scratch.push(items[i].clone());
+                    i += 1;
+                }
+                while j < hi {
+                    scratch.push(items[j].clone());
+                    j += 1;
+                }
+                lo = hi;
+            }
+            items.clone_from_slice(&scratch);
+            width *= 2;
+        }
+        Ok(())
+    }
+}
+
+#[inline]
+fn cmp_clojure_vals(a: &Value, b: &Value) -> std::cmp::Ordering {
+    if a == b {
+        std::cmp::Ordering::Equal
+    } else if a.is_nil() {
+        std::cmp::Ordering::Less
+    } else if b.is_nil() {
+        std::cmp::Ordering::Greater
+    } else {
+        cmp_vals(a, b)
+    }
+}
+
+#[inline]
+fn cmp_result_is_lt(v: &Value) -> bool {
+    if let Some(b) = v.as_bool() {
+        b
+    } else if let Some(n) = v.as_int() {
+        n < 0
+    } else if let Some(f) = v.as_float() {
+        f < 0.0
+    } else if matches!(
+        v.as_heap().map(|h| &h.payload),
+        Some(HeapPayload::BigInt(_) | HeapPayload::Decimal(_))
+    ) {
+        cmp_vals(v, &Value::int(0)) == std::cmp::Ordering::Less
+    } else {
+        v.is_truthy()
+    }
 }
 
 fn val_to_decimal(v: &Value) -> Decimal {
@@ -6535,5 +6792,71 @@ mod fast_op_ext_tests {
         assert_eq!(rt.eval_source(b"(ec.str/ends-with? \"els.ec\" \".ec\")").unwrap().as_bool(), Some(true));
         assert_eq!(rt.eval_source(b"(ec.str/ends-with? \"els.ec\" \".rs\")").unwrap().as_bool(), Some(false));
         assert!(rt.eval_source(b"(quot 1 0)").is_err());
+    }
+}
+
+#[cfg(test)]
+mod native_sort_tests {
+    use super::*;
+
+    fn eval_booted(code: &str) -> Value {
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl"))
+            .expect("boot_standard_env");
+        let mut ra = ReaderArena::new();
+        let forms = Reader::read_all(code.as_bytes(), &mut ra).expect("read_all");
+        let env = EnvFrame::default();
+        let mut last = Value::nil();
+        for fid in forms {
+            let v = EvalRuntime::form_to_value(code.as_bytes(), &ra, fid);
+            last = rt.eval_val(&v, &env).expect("eval_val");
+        }
+        last
+    }
+
+    #[test]
+    fn sort_and_sort_by_semantics_and_stability() {
+        // Default ascending + nil-first Clojure ordering + list return type
+        assert_eq!(
+            eval_booted("(let [s (sort [3 nil 1 2])] [(list? s) (vec s)])"),
+            eval_booted("[true [nil 1 2 3]]")
+        );
+        // Empty collection
+        assert_eq!(
+            eval_booted("[(= '() (sort [])) (= '() (sort-by :k []))]"),
+            eval_booted("[true true]")
+        );
+        // Builtin comparator fast paths (<, >, compare) preserve stability
+        assert_eq!(
+            eval_booted(
+                "(vec (sort-by :k > [{:k 1 :id :a} {:k 2 :id :b} {:k 2 :id :c} {:k 3 :id :d}]))"
+            ),
+            eval_booted("[{:k 3 :id :d} {:k 2 :id :b} {:k 2 :id :c} {:k 1 :id :a}]")
+        );
+        assert_eq!(
+            eval_booted(
+                "(vec (sort-by :k compare [{:k 2 :id :a} {:k 1 :id :b} {:k 2 :id :c}]))"
+            ),
+            eval_booted("[{:k 1 :id :b} {:k 2 :id :a} {:k 2 :id :c}]")
+        );
+        // Custom 3-way comparator + stability + O(N) keyfn evaluation (Schwartzian transform)
+        assert_eq!(
+            eval_booted(
+                "(let [calls (atom 0)
+                       xs [{:k 3 :id :a} {:k 1 :id :b} {:k 2 :id :c} {:k 2 :id :d}]
+                       res (sort-by (fn [m] (swap! calls inc) (:k m))
+                                    (fn [a b] (compare b a))
+                                    xs)]
+                   [(list? res) @calls (mapv :id res)])"
+            ),
+            eval_booted("[true 4 [:a :c :d :b]]")
+        );
+        // Custom boolean comparator in 2-arg sort
+        assert_eq!(
+            eval_booted(
+                "(vec (sort (fn [a b] (> (:k a) (:k b))) [{:k 1 :id :a} {:k 2 :id :b} {:k 2 :id :c} {:k 3 :id :d}]))"
+            ),
+            eval_booted("[{:k 3 :id :d} {:k 2 :id :b} {:k 2 :id :c} {:k 1 :id :a}]")
+        );
     }
 }

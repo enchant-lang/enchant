@@ -1359,40 +1359,15 @@
     (when (some? idx) (ec.str/subs raw 0 idx))))
 
 (ns ec.core)
-(defn compare [a b]
-  (cond
-    (= a b) 0
-    (nil? a) -1
-    (nil? b) 1
-    (< a b) -1
-    :else 1))
-
-(defn- ec-lt? [comp-fn a b]
-  (let [r (comp-fn a b)]
-    (cond
-      (boolean? r) r
-      (number? r) (< r 0)
-      :else (boolean r))))
-
-(defn- ec-merge [comp-fn xs ys]
-  (loop [a xs b ys acc []]
-    (cond
-      (empty? a) (concat acc b)
-      (empty? b) (concat acc a)
-      (ec-lt? comp-fn (first b) (first a)) (recur a (rest b) (conj acc (first b)))
-      :else (recur (rest a) b (conj acc (first a))))))
+(defn compare [a b] (ec.core/native-compare a b))
 
 (defn sort
-  ([coll] (sort compare coll))
-  ([comp-fn coll]
-   (let [v (vec (or coll []))
-         n (count v)]
-     (if (<= n 1)
-       (seq v)
-       (let [mid (quot n 2)
-             left (sort comp-fn (subvec v 0 mid))
-             right (sort comp-fn (subvec v mid n))]
-         (ec-merge comp-fn left right))))))
+  ([coll] (ec.core/native-sort coll))
+  ([comp-fn coll] (ec.core/native-sort comp-fn coll)))
+
+(defn sort-by
+  ([keyfn coll] (ec.core/native-sort-by keyfn coll))
+  ([keyfn cmp coll] (ec.core/native-sort-by keyfn cmp coll)))
 
 (ns ec.core)
 (defn disj
