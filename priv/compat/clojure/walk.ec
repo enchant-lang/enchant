@@ -15,6 +15,9 @@
     (seq? form)
     (outer (with-meta (doall (map inner form)) (meta form)))
 
+    (record? form)
+    (outer (with-meta (reduce (fn [r [k v]] (conj r (inner [k v]))) form form) (meta form)))
+
     (map? form)
     (outer (with-meta (into (empty form)
                             (map (fn [[k v]] (inner [k v])) form))

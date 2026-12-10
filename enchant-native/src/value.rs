@@ -1297,7 +1297,7 @@ impl Value {
     }
 
     #[inline]
-    pub fn meta(&self) -> Value {
+    pub fn raw_meta(&self) -> Value {
         if let Some(h) = self.as_heap() {
             if let HeapPayload::WithMeta(_, m) = &h.payload {
                 return m.clone();
@@ -1307,8 +1307,106 @@ impl Value {
     }
 
     #[inline]
+    pub fn internal_type_tag(&self) -> Option<AtomId> {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(_, m) = &h.payload {
+                let t = m.map_get(&Value::keyword("__ec_type"));
+                if let Some(kw) = t.as_atom() {
+                    return Some(kw);
+                }
+            }
+        }
+        None
+    }
+
+    #[inline]
+    pub fn is_special_deref(&self) -> bool {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(_, m) = &h.payload {
+                if !m.map_get(&Value::keyword("__ec_delay")).is_nil()
+                    || !m.map_get(&Value::keyword("__ec_promise")).is_nil()
+                    || !m.map_get(&Value::keyword("__ec_var")).is_nil()
+                    || !m.map_get(&Value::keyword("__ec_reify")).is_nil()
+                    || !m.map_get(&Value::keyword("__ec_deftype")).is_nil()
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[inline]
+    pub fn meta(&self) -> Value {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(_, m) = &h.payload {
+                if m.is_map_like() {
+                    let entries = m.map_entries();
+                    let has_internal = entries.iter().any(|(k, _)| {
+                        k.as_atom()
+                            .map(|a| atom_name(a).starts_with("__ec_"))
+                            .unwrap_or(false)
+                    });
+                    if !has_internal {
+                        return m.clone();
+                    }
+                    let mut out = Value::empty_map();
+                    let mut count = 0usize;
+                    for (k, v) in entries {
+                        let is_int = k
+                            .as_atom()
+                            .map(|a| atom_name(a).starts_with("__ec_"))
+                            .unwrap_or(false);
+                        if !is_int {
+                            out = out.map_assoc(k, v);
+                            count += 1;
+                        }
+                    }
+                    return if count == 0 { Value::nil() } else { out };
+                }
+                return m.clone();
+            }
+        }
+        Value::nil()
+    }
+
+    #[inline]
+    pub fn with_raw_meta(&self, meta: Value) -> Value {
+        let inner = self.unwrap_meta().clone();
+        if meta.is_nil() {
+            inner
+        } else {
+            Self::alloc(HeapPayload::WithMeta(inner, meta))
+        }
+    }
+
+    #[inline]
     pub fn with_meta(&self, meta: Value) -> Value {
         let inner = self.unwrap_meta().clone();
+        let cur_raw = self.raw_meta();
+        if cur_raw.is_map_like() {
+            let entries = cur_raw.map_entries();
+            let mut preserved: Vec<(Value, Value)> = Vec::new();
+            for (k, v) in entries {
+                if k.as_atom()
+                    .map(|a| atom_name(a).starts_with("__ec_"))
+                    .unwrap_or(false)
+                {
+                    preserved.push((k, v));
+                }
+            }
+            if !preserved.is_empty() {
+                let mut combined = if meta.is_map_like() {
+                    meta
+                } else {
+                    Value::empty_map()
+                };
+                for (k, v) in preserved {
+                    combined = combined.map_assoc(k, v);
+                }
+                return Self::alloc(HeapPayload::WithMeta(inner, combined));
+            }
+        }
         if meta.is_nil() {
             inner
         } else {
@@ -1356,6 +1454,7 @@ impl Value {
             Some(
                 HeapPayload::Cons(_, _)
                     | HeapPayload::Vec(_)
+                    | HeapPayload::Tuple(_)
                     | HeapPayload::ChampMap(_)
                     | HeapPayload::ShapeMap { .. }
                     | HeapPayload::SortedMap { .. }
@@ -2476,6 +2575,13 @@ impl PartialEq for Value {
         let self_u = self.unwrap_meta();
         let other_u = other.unwrap_meta();
         if !std::ptr::eq(self_u, self) || !std::ptr::eq(other_u, other) {
+            let t_self = self.internal_type_tag();
+            let t_other = other.internal_type_tag();
+            if t_self.is_some() || t_other.is_some() {
+                if t_self != t_other {
+                    return false;
+                }
+            }
             return self_u == other_u;
         }
         // Zero-copy string comparison (covers short-str vs heap-str and heap-str vs heap-str)

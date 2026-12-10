@@ -322,11 +322,107 @@
   (is (= 2 (inspector/get-child-count {:a 1 :b 2})))
   (is (= 2 (:row-count (inspector/inspect-table [{:a 1} {:a 2}])))))
 
+(def ^:dynamic *test-dyn* :root)
+(defn- read-test-dyn [] *test-dyn*)
+
+(defprotocol PDescribable
+  (describe [this]))
+
+(defrecord Point2D [x y]
+  PDescribable
+  (describe [_] (str "Point(" x "," y ")")))
+
+(deftype BoxedVal [v]
+  PDescribable
+  (describe [_] (str "Box(" v ")")))
+
+(deftest protocols-defrecord-deftype-reify
+  (let [p (->Point2D 3 4)
+        b (->BoxedVal 99)
+        r (reify PDescribable
+            (describe [_] "Reified!"))]
+    (is (record? p))
+    (is (not (record? b)))
+    (is (not (map? b)))
+    (is (= {:x 3 :y 4} (into {} p)))
+    (is (not (= p {:x 3 :y 4})))
+    (is (= p (map->Point2D {:x 3 :y 4})))
+    (is (instance? Point2D p))
+    (is (instance? BoxedVal b))
+    (is (extends? PDescribable Point2D))
+    (is (extends? PDescribable BoxedVal))
+    (is (satisfies? PDescribable p))
+    (is (satisfies? PDescribable b))
+    (is (satisfies? PDescribable r))
+    (is (= "Point(3,4)" (describe p)))
+    (is (= "Box(99)" (describe b)))
+    (is (= "Reified!" (describe r)))
+    ;; Runtime `extend` on built-in type
+    (extend String PDescribable {:describe (fn [s] (str "Str:" s))})
+    (is (= "Str:hi" (describe "hi")))))
+
+(deftest full-multimethods-and-preferences
+  (let [h (-> (make-hierarchy)
+              (derive :rect :shape)
+              (derive :square :rect))]
+    (defmulti area (fn [x y] [x y]) :hierarchy h)
+    (defmethod area [:rect :shape] [_ _] :rect-shape)
+    (defmethod area [:shape :rect] [_ _] :shape-rect)
+    (defmethod area :default [_ _] :other)
+    (is (thrown? Exception (area :rect :rect)))
+    (prefer-method area [:rect :shape] [:shape :rect])
+    (is (= :rect-shape (area :rect :rect)))
+    (is (= {[:rect :shape] #{[:shape :rect]}} (prefers area)))
+    (is (= #{[:rect :shape] [:shape :rect] :default} (set (keys (methods area)))))
+    (is (fn? (get-method area [:rect :shape])))
+    (remove-method area [:rect :shape])
+    (is (= :shape-rect (area :rect :rect)))
+    (remove-all-methods area)
+    (is (= {} (methods area)))))
+
+(deftest dynamic-binding-with-redefs-and-delays
+  ;; Dynamic binding + nested with-redefs
+  (is (= :root (read-test-dyn)))
+  (binding [*test-dyn* :bound]
+    (is (= :bound (read-test-dyn)))
+    (with-redefs [*test-dyn* :redef]
+      (is (= :bound (read-test-dyn)))))
+  (is (= :root (read-test-dyn)))
+  ;; with-local-vars + while
+  (is (= 120
+         (with-local-vars [acc 1 cnt 5]
+           (while (> @cnt 0)
+             (var-set acc (* @acc @cnt))
+             (var-set cnt (dec @cnt)))
+           @acc)))
+  ;; delay, force, realized?, exception identity caching
+  (let [calls (atom 0)
+        d (delay (swap! calls inc) :done)
+        bad (delay (throw (Exception. "boom")))]
+    (is (delay? d))
+    (is (not (atom? d)))
+    (is (not (realized? d)))
+    (is (= :done @d))
+    (is (= :done (force d)))
+    (is (realized? d))
+    (is (= 1 @calls))
+    (let [e1 (try @bad (catch e e))
+          e2 (try @bad (catch e e))]
+      (is (identical? e1 e2))))
+  ;; promise & deliver
+  (let [p (promise)]
+    (is (not (realized? p)))
+    (is (= :timeout (deref p 1 :timeout)))
+    (deliver p 42)
+    (deliver p 99)
+    (is (realized? p))
+    (is (= 42 @p))))
+
 (let [r (run-ns-report "ec.compat.harness-test")]
   (println (str "__EC_TEST_DETAIL__\t"
                 (count (:passed r)) " deftests, "
                 (:assertions r) " asserts"))
   (assert (= 0 (count (:failed r))))
-  (assert (= 14 (count (:passed r)))))
+  (assert (= 17 (count (:passed r)))))
 
 :ok

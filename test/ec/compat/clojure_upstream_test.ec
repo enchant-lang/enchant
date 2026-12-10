@@ -16,13 +16,13 @@
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/clojure_walk.clj"
     :ns "clojure.test-clojure.clojure-walk"
-    :xfail #{"walk"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/clojure_zip.clj"
     :ns "clojure.test-clojure.clojure-zip"
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/control.clj"
     :ns "clojure.test-clojure.control"
-    :xfail #{"test-do" "test-cond" "test-condp" "test-while" "test-case"}}
+    :xfail #{"test-do" "test-cond" "test-condp" "test-case"}}
    {:path "test/fixtures/clojure-compat/clojure/data.clj"
     :ns "clojure.test-clojure.data"
     :xfail #{}}
@@ -37,7 +37,7 @@
     :xfail #{"test-if" "test-not"}}
    {:path "test/fixtures/clojure-compat/clojure/multimethods.clj"
     :ns "clojure.test-clojure.multimethods"
-    :xfail #{"cycles-are-forbidden" "derivation-world-bridges-to-java-inheritance" "global-hierarchy-test" "basic-multimethod-test" "isA-multimethod-test" "preferences-multimethod-test" "indirect-preferences-mulitmethod-test" "remove-all-methods-test" "methods-test" "get-method-test"}}
+    :xfail #{"cycles-are-forbidden" "derivation-world-bridges-to-java-inheritance" "isA-multimethod-test"}}
    {:path "test/fixtures/clojure-compat/clojure/other_functions.clj"
     :ns "clojure.test-clojure.other-functions"
     :xfail #{"test-fnil" "test-juxt" "test-every-pred" "test-some-fn" "test-max-min-key" "test-regex-matcher" "test-update-vals" "test-update-keys"}}
@@ -49,7 +49,7 @@
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/transients.clj"
     :ns "clojure.test-clojure.transients"
-    :xfail #{"dissocing" "empty-transient" "persistent-assoc-on-collision" "transient-mod-after-persistent" "transient-mod-ok-across-threads"}}
+    :xfail #{"empty-transient" "transient-mod-after-persistent"}}
    {:path "test/fixtures/clojure-compat/clojure/vectors.clj"
     :ns "clojure.test-clojure.vectors"
     :xfail #{"test-reversed-vec" "test-vecseq" "test-vec-compare" "test-vec-associative" "test-vec-creation" "empty-vector-equality" "test-vec" "test-reduce-kv-prim-vectors" "test-vector-eqv-to-non-counted-types" "test-empty-vector-spliterator" "test-spliterator-trySplit" "test-vector-parallel-stream"}}
@@ -58,7 +58,7 @@
     :xfail #{"swap-vals-returns-old-value" "deref-swap-arities" "deref-reset-returns-old-value" "reset-on-deref-reset-equality" "atoms-are-suppliers"}}
    {:path "test/fixtures/clojure-compat/clojure/delays.clj"
     :ns "clojure.test-clojure.delays"
-    :xfail #{"calls-once" "calls-once-in-parallel" "saves-exceptions" "saves-exceptions-in-parallel" "delays-are-suppliers"}}
+    :xfail #{"calls-once-in-parallel" "saves-exceptions-in-parallel" "delays-are-suppliers"}}
    {:path "test/fixtures/clojure-compat/clojure/edn.clj"
     :ns "clojure.test-clojure.edn"
     :xfail #{}}
@@ -76,7 +76,7 @@
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/metadata.clj"
     :ns "clojure.test-clojure.metadata"
-    :xfail #{"interaction-of-def-with-metadata"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/numbers.clj"
     :ns "clojure.test-clojure.numbers"
     :xfail #{"test-nan-comparison" "test-add" "test-mod" "unchecked-negate-overflow" "unchecked-inc-overflow" "test-bit-flip" "clj-868" "BigInteger-conversions" "comparisons" "test-multiply-longs-at-edge" "test-unsigned-bit-shift-right" "test-multiply" "test-bit-shift-left" "test-bit-shift-right" "test-bit-test" "test-ratios" "unchecked-multiply-overflow" "unchecked-cast-num-prim" "unchecked-dec-overflow" "unchecked-cast-char" "test-subtract" "test-min-max" "test-expected-casts" "test-rem" "unchecked-add-overflow" "Coerced-BigDecimal" "test-abs" "test-prim-with-matching-hint" "test-nan-as-operand" "test-quot" "unchecked-subtract-overflow" "test-arbitrary-precision-subtract" "test-bit-clear" "test-array-types" "test-bit-set" "unchecked-cast-num-obj" "warn-on-boxed" "equality-tests"}}
@@ -88,7 +88,7 @@
     :xfail #{"print-length-empty-seq" "print-length-seq" "print-length-empty-vec" "print-length-vec" "print-level-seq" "print-level-length-coll" "print-dup-expected" "print-dup-readable" "print-var" "print-meta" "print-throwable" "print-ns-maps" "print-symbol-values"}}
    {:path "test/fixtures/clojure-compat/clojure/reader.cljc"
     :ns "clojure.test-clojure.reader"
-    :xfail #{"Symbols" "Strings" "Numbers" "t-Characters" "t-Keywords" "reading-keywords" "t-line-column-numbers" "set-line-number" "t-Anonymous-function-literal" "division" "Instants" "UUID" "unknown-tag" "preserve-read-cond-test" "reader-conditionals" "eof-option" "namespaced-maps" "namespaced-map-errors" "invalid-symbol-value" "test-read+string" "t-Explicit-line-column-numbers" "unicode-in-tagged"}}
+    :xfail #{"Strings" "Numbers" "t-Characters" "reading-keywords" "t-line-column-numbers" "set-line-number" "t-Anonymous-function-literal" "division" "Instants" "UUID" "preserve-read-cond-test" "reader-conditionals" "eof-option" "namespaced-maps" "namespaced-map-errors" "invalid-symbol-value" "test-read+string" "t-Explicit-line-column-numbers"}}
    {:path "test/fixtures/clojure-compat/clojure/reducers.clj"
     :ns "clojure.test-clojure.reducers"
     :xfail #{}
@@ -107,14 +107,14 @@
     :xfail #{"catch-receives-checked-exception-from-eval" "catch-receives-checked-exception-from-reflective-call"}}
    {:path "test/fixtures/clojure-compat/clojure/vars.clj"
     :ns "clojure.test-clojure.vars"
-    :xfail #{"test-binding" "test-with-local-vars" "test-with-precision" "test-settable-math-context" "test-with-redefs-fn" "test-with-redefs" "test-with-redefs-throw" "test-with-redefs-inside-binding" "test-vars-apply-lazily"}}
+    :xfail #{"test-with-precision" "test-settable-math-context" "test-with-redefs-fn" "test-with-redefs"}}
    {:path "test/fixtures/clojure-compat/clojure/volatiles.clj"
     :ns "clojure.test-clojure.volatiles"
     :xfail #{}}
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 224)
+  (assert (>= (:passed summary) 248)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok

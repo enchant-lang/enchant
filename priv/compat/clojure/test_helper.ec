@@ -27,3 +27,6 @@
 
 (defmacro with-err-print-writer [& body]
   `(do ~@body))
+
+(defmacro with-var-roots [root-map & body]
+  `(ec.core/with-redefs-fn ~root-map (fn [] ~@body)))

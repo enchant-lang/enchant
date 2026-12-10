@@ -136,29 +136,30 @@
 (defn make-hierarchy []
   {:parents {} :descendants {} :ancestors {}})
 
-(def ^:private global-hierarchy (atom (make-hierarchy)))
+(def global-hierarchy (make-hierarchy))
 
 (defn parents
-  ([tag] (parents @global-hierarchy tag))
+  ([tag] (parents global-hierarchy tag))
   ([h tag] (not-empty (get (:parents h) tag))))
 
 (defn ancestors
-  ([tag] (ancestors @global-hierarchy tag))
+  ([tag] (ancestors global-hierarchy tag))
   ([h tag] (not-empty (get (:ancestors h) tag))))
 
 (defn descendants
-  ([tag] (descendants @global-hierarchy tag))
+  ([tag] (descendants global-hierarchy tag))
   ([h tag] (not-empty (get (:descendants h) tag))))
 
 (defn derive
   ([tag parent]
-   (swap! global-hierarchy derive tag parent)
+   (ec.var/alter-root #'global-hierarchy derive tag parent)
    nil)
   ([h tag parent]
    (when (= tag parent)
-     (throw (ex-info "cannot derive a tag from itself" {:tag tag})))
+     (throw (ex-info "Assert failed: (not= tag parent)" {:tag tag})))
    (when (contains? (get (:ancestors h) parent) tag)
-     (throw (ex-info "cyclic derivation" {:tag tag :parent parent})))
+     (throw (ex-info (str "Cyclic derivation: " parent " has " tag " as ancestor")
+                     {:tag tag :parent parent})))
    (let [tp (:parents h)
          td (:descendants h)
          ta (:ancestors h)
@@ -175,7 +176,7 @@
 
 (defn underive
   ([tag parent]
-   (swap! global-hierarchy underive tag parent)
+   (ec.var/alter-root #'global-hierarchy underive tag parent)
    nil)
   ([h tag parent]
    (let [tp (:parents h)
@@ -190,7 +191,7 @@
        h))))
 
 (defn isa?
-  ([child parent] (isa? @global-hierarchy child parent))
+  ([child parent] (isa? global-hierarchy child parent))
   ([h child parent]
    (or (= child parent)
        (contains? (get (:ancestors h) child) parent)
@@ -5096,10 +5097,10 @@
 ;; Pure-Enchant Volatiles (zero extra Rust types — tagged atom handles)
 ;; ---------------------------------------------------------------------------
 (defn volatile! [val]
-  (with-meta (atom val) {:__ec_volatile true}))
+  (ec.val/with-raw-meta (atom val) {:__ec_volatile true}))
 
 (defn volatile? [x]
-  (boolean (:__ec_volatile (meta x))))
+  (boolean (:__ec_volatile (ec.val/raw-meta x))))
 
 (defn vreset! [vol newval]
   (when-not (volatile? vol)
@@ -5914,5 +5915,336 @@
 (ns Math)
 (defn abs [x] (if (< x 0) (- x) x))
 (defn sqrt [x] (ec.math/sqrt (double x)))
+
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant Delays, Promises, Futures (meta-tagged atoms)
+;; ---------------------------------------------------------------------------
+(ns ec.core)
+
+(defn delay? [x]
+  (boolean (:__ec_delay (ec.val/raw-meta x))))
+
+(defn make-delay [thunk]
+  (ec.val/with-raw-meta (atom {:status :pending :thunk thunk}) {:__ec_delay true}))
+
+(defmacro delay [& body]
+  `(ec.core/make-delay (fn [] ~@body)))
+
+(defn- atom-deref-raw [a]
+  ;; Read underlying atom state directly via swap! identity (bypasses delay deref hook)
+  (swap! a identity))
+
+(defn force [x]
+  (if (delay? x)
+    (let [st (atom-deref-raw x)]
+      (cond
+        (= :ok (:status st)) (:val st)
+        (= :error (:status st)) (throw (:err st))
+        :else
+        (try
+          (let [v ((:thunk st))]
+            (reset! x {:status :ok :val v})
+            v)
+          (catch e
+            (reset! x {:status :error :err e})
+            (throw e)))))
+    x))
+
+(defn promise []
+  (ec.val/with-raw-meta (atom {:delivered? false :val nil}) {:__ec_promise true}))
+
+(defn promise? [x]
+  (boolean (:__ec_promise (ec.val/raw-meta x))))
+
+(defn deliver [p val]
+  (when (promise? p)
+    (let [prev (atom-deref-raw p)]
+      (when-not (:delivered? prev)
+        (reset! p {:delivered? true :val val})
+        p))))
+
+(defn deref-promise
+  ([p]
+   (let [st (atom-deref-raw p)]
+     (if (:delivered? st)
+       (:val st)
+       nil)))
+  ([p _timeout-ms timeout-val]
+   (let [st (atom-deref-raw p)]
+     (if (:delivered? st)
+       (:val st)
+       timeout-val))))
+
+(defn future-call [f]
+  (let [d (make-delay f)]
+    ;; Eagerly force on native single-shot or memoized delay
+    (try (force d) (catch _ nil))
+    d))
+
+(defmacro future [& body]
+  `(ec.core/future-call (fn [] ~@body)))
+
+(defn future? [x]
+  (delay? x))
+
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant Vars, Dynamic `binding`, `with-redefs`, `with-local-vars`
+;; ---------------------------------------------------------------------------
+(defn var? [x]
+  (boolean (or (:__ec_var (ec.val/raw-meta x))
+               (:__ec_local_var (ec.val/raw-meta x)))))
+
+(defn var-get [v]
+  (deref v))
+
+(defn var-set [v val]
+  (if (:__ec_local_var (ec.val/raw-meta v))
+    (reset! v val)
+    (ec.var/alter-root v (fn [_] val))))
+
+(defn alter-var-root [v f & args]
+  (apply ec.var/alter-root v f args))
+
+(defn with-bindings* [binding-map f & args]
+  (ec.var/push-bindings binding-map)
+  (try
+    (apply f args)
+    (finally
+      (ec.var/pop-bindings))))
+
+(defmacro with-bindings [binding-map & body]
+  `(ec.core/with-bindings* ~binding-map (fn [] ~@body)))
+
+(defmacro binding [bindings & body]
+  (let [pairs (partition 2 bindings)
+        bmap (reduce (fn [m [sym expr]]
+                       (assoc m `(var ~sym) expr))
+                     {}
+                     pairs)]
+    `(ec.core/with-bindings* ~bmap (fn [] ~@body))))
+
+(defn with-redefs-fn [binding-map func]
+  (let [entries (vec binding-map)
+        olds (mapv (fn [[v _]] [v (ec.var/get-root v)]) entries)]
+    (try
+      (doseq [[v nv] entries]
+        (ec.var/alter-root v (fn [_] nv)))
+      (func)
+      (finally
+        (doseq [[v ov] olds]
+          (ec.var/alter-root v (fn [_] ov)))))))
+
+(defmacro with-redefs [bindings & body]
+  (let [pairs (partition 2 bindings)
+        bmap (reduce (fn [m [sym expr]]
+                       (assoc m `(var ~sym) expr))
+                     {}
+                     pairs)]
+    `(ec.core/with-redefs-fn ~bmap (fn [] ~@body))))
+
+(defmacro with-local-vars [name-vals-vec & body]
+  (let [pairs (partition 2 name-vals-vec)
+        let-binds (vec (mapcat (fn [[sym init]]
+                                 [sym `(ec.val/with-raw-meta (atom ~init) {:__ec_local_var true})])
+                               pairs))]
+    `(let ~let-binds ~@body)))
+
+(defn ns-publics [ns]
+  (ec.var/ns-publics (if (symbol? ns) (name ns) (str ns))))
+
+(defmacro while [test & body]
+  `(loop []
+     (when ~test
+       ~@body
+       (recur))))
+
+(defn .comparator [c]
+  (ec.coll/sorted-cmp c))
+
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant Full Clojure Multimethods (zero new Rust types)
+;; ---------------------------------------------------------------------------
+(ns ec.multi)
+
+(defn- get-hierarchy [st]
+  (let [h (:hierarchy st)]
+    (cond
+      (nil? h) ec.core/global-hierarchy
+      (ec.core/var? h) (deref h)
+      (atom? h) @h
+      (map? h) h
+      :else ec.core/global-hierarchy)))
+
+(defn- prefers-pair? [h pref-table x y]
+  (let [x-prefs (get pref-table x)]
+    (or (and x-prefs (contains? x-prefs y))
+        (some (fn [p] (ec.core/isa? h y p)) x-prefs)
+        (some (fn [anc] (prefers-pair? h pref-table anc y))
+              (ec.core/parents h x)))))
+
+(defn- dominates? [h pref-table x y]
+  (or (prefers-pair? h pref-table x y)
+      (ec.core/isa? h x y)))
+
+(defn- find-best-method [st dval]
+  (let [mt (:methods st)
+        pref (:prefers st)
+        h (get-hierarchy st)]
+    (if (contains? mt dval)
+      (get mt dval)
+      (let [matches (filter (fn [[k _]] (ec.core/isa? h dval k)) mt)]
+        (cond
+          (empty? matches)
+          (get mt (:default st))
+
+          (= 1 (count matches))
+          (second (first matches))
+
+          :else
+          (let [best (reduce
+                       (fn [best-entry cand]
+                         (let [bk (first best-entry)
+                               ck (first cand)]
+                           (cond
+                             (nil? best-entry) cand
+                             (dominates? h pref ck bk) cand
+                             :else best-entry)))
+                       nil
+                       matches)
+                bk (first best)
+                ambiguous (some (fn [[ck _]]
+                                  (and (not= ck bk)
+                                       (not (dominates? h pref bk ck))))
+                                matches)]
+            (if ambiguous
+              (throw (ex-info
+                       (str "IllegalArgumentException: Multiple methods in multimethod '"
+                            (:name st) "' match dispatch value: " dval)
+                       {:multi (:name st) :dispatch-val dval}))
+              (second best))))))))
+
+(defn make-multi [name dispatch-fn default-val hierarchy]
+  (let [state (atom {:name name
+                     :dispatch-fn dispatch-fn
+                     :default default-val
+                     :hierarchy hierarchy
+                     :methods {}
+                     :prefers {}})
+        caller (fn [& args]
+                 (let [st @state
+                       dval (apply (:dispatch-fn st) args)
+                       mfn (find-best-method st dval)]
+                   (if mfn
+                     (apply mfn args)
+                     (throw (ex-info
+                              (str "IllegalArgumentException: No method in multimethod '"
+                                   (:name st) "' for dispatch value: " dval)
+                              {:multi (:name st) :dispatch-val dval})))))]
+    (ec.val/with-raw-meta caller {:__ec_multi state})))
+
+(defn multi-state [mm]
+  (or (:__ec_multi (ec.val/raw-meta mm))
+      (throw (ex-info "Expected a multimethod" {:value mm}))))
+
+(ns ec.core)
+
+(defmacro defmulti [name & args]
+  (let [args (if (string? (first args)) (rest args) args)
+        args (if (map? (first args)) (rest args) args)
+        dispatch-fn (first args)
+        opts (apply hash-map (rest args))
+        default-val (get opts :default :default)
+        hierarchy (get opts :hierarchy nil)]
+    `(def ~name (ec.multi/make-multi '~name ~dispatch-fn ~default-val ~hierarchy))))
+
+(defmacro defmethod [multifn dispatch-val & fn-tail]
+  `(do
+     (swap! (ec.multi/multi-state ~multifn)
+            assoc-in [:methods ~dispatch-val] (fn ~@fn-tail))
+     ~multifn))
+
+(defn remove-method [multifn dispatch-val]
+  (swap! (ec.multi/multi-state multifn) update :methods dissoc dispatch-val)
+  multifn)
+
+(defn remove-all-methods [multifn]
+  (swap! (ec.multi/multi-state multifn) assoc :methods {})
+  multifn)
+
+(defn prefer-method [multifn dispatch-val-x dispatch-val-y]
+  (swap! (ec.multi/multi-state multifn)
+         update-in [:prefers dispatch-val-x]
+         (fn [s] (conj (or s #{}) dispatch-val-y)))
+  multifn)
+
+(defn prefers [multifn]
+  (:prefers @(ec.multi/multi-state multifn)))
+
+(defn methods [multifn]
+  (:methods @(ec.multi/multi-state multifn)))
+
+(defn get-method [multifn dispatch-val]
+  (let [st @(ec.multi/multi-state multifn)]
+    (or (get (:methods st) dispatch-val)
+        (get (:methods st) (:default st)))))
+
+;; ---------------------------------------------------------------------------
+;; Pure-Enchant `extend` & `instance?`
+;; ---------------------------------------------------------------------------
+(defn extend [atype & proto+mmaps]
+  (doseq [[proto mmap] (partition 2 proto+mmaps)]
+    (ec.proto/extend-type-map atype proto mmap))
+  nil)
+
+(defn instance? [c x]
+  (let [cname (cond
+                (keyword? c) (name c)
+                (symbol? c) (name c)
+                (string? c) c
+                :else (str c))
+        short (let [parts (ec.str/split cname ".")]
+                (last parts))
+        rm (ec.val/raw-meta x)
+        ec-type (:__ec_type rm)]
+    (cond
+      (and ec-type (= (name ec-type) short)) true
+      (= short "Object") (some? x)
+      (= short "Throwable") (and (map? x) (contains? x :message))
+      (= short "Exception") (and (map? x) (contains? x :message))
+      (= short "RuntimeException") (and (map? x) (contains? x :message))
+      (= short "IllegalArgumentException") (and (map? x) (contains? x :message))
+      (= short "NullPointerException") (and (map? x) (contains? x :message))
+      (= short "ArithmeticException") (and (map? x) (contains? x :message))
+      (= short "IndexOutOfBoundsException") (and (map? x) (contains? x :message))
+      (= short "String") (string? x)
+      (= short "CharSequence") (string? x)
+      (= short "Number") (number? x)
+      (= short "Long") (int? x)
+      (= short "Integer") (int? x)
+      (= short "Double") (float? x)
+      (= short "Float") (float? x)
+      (= short "Boolean") (boolean? x)
+      (= short "Keyword") (keyword? x)
+      (= short "Symbol") (symbol? x)
+      (= short "Named") (or (keyword? x) (symbol? x))
+      (= short "Seqable") (or (nil? x) (coll? x) (string? x) (seq? x))
+      (= short "Sequential") (sequential? x)
+      (= short "IPersistentVector") (vector? x)
+      (= short "PersistentVector") (vector? x)
+      (= short "IPersistentMap") (map? x)
+      (= short "PersistentHashMap") (map? x)
+      (= short "IPersistentSet") (set? x)
+      (= short "PersistentHashSet") (set? x)
+      (= short "PersistentTreeMap") (ec.coll/sorted-map? x)
+      (= short "PersistentTreeSet") (ec.coll/sorted-set? x)
+      (= short "ISeq") (seq? x)
+      (= short "IFn") (ifn? x)
+      (= short "IDeref") (or (atom? x) (volatile? x) (delay? x) (promise? x) (var? x))
+      (= short "Var") (var? x)
+      (= short "IRecord") (record? x)
+      (= short "Atom") (atom? x)
+      (= short "Delay") (delay? x)
+      (= short "Volatile") (volatile? x)
+      :else false)))
 
 (ns ec.core)
