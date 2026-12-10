@@ -96,7 +96,7 @@ fn scan_anf_guarantees(
                 if matches!(cname, "quot" | "rem" | "mod" | "/") && args.len() >= 2 {
                     let has_zero_div = args[1..].iter().any(|&a| match arena.node(a) {
                         AnfNode::Lit(LitVal::Int(0)) => true,
-                        AnfNode::Lit(LitVal::Float(f)) if *f == 0.0 => true,
+                        AnfNode::Lit(LitVal::Float(f)) if f == 0.0 => true,
                         _ => false,
                     });
                     if has_zero_div {
@@ -209,7 +209,52 @@ fn scan_anf_guarantees(
             }
             scan_anf_guarantees(arena, body, fn_name, has_swap, has_append, has_eviction_or_bound, findings);
         }
-        AnfNode::Arith { lhs, rhs, .. } => {
+        AnfNode::Remote { mod_sym, fun_sym, args_start, args_len } => {
+            let mname = arena.sym_str(mod_sym);
+            let fname = arena.sym_str(fun_sym);
+            let args = arena.child_slice(args_start, args_len);
+            let min_a: Option<usize> = match (mname, fname) {
+                ("ec.sys", "shell" | "write-out" | "write-err" | "write-iolist")
+                | ("ec.buf", "len" | "freeze" | "freeze-bytes") => Some(1),
+                ("ec.buf", "push!" | "push-u8!") => Some(2),
+                _ => None,
+            };
+            if let Some(ma) = min_a {
+                if args.len() < ma {
+                    findings.push(VerifyFinding {
+                        severity: "WARN",
+                        rule: "TOTALITY_ARITY_MISMATCH",
+                        fn_name: fn_name.to_string(),
+                        message: format!(
+                            "`{}/{}` requires at least {} argument(s), got {}; would fail at runtime",
+                            mname, fname, ma, args.len()
+                        ),
+                    });
+                }
+            }
+            for &a in args {
+                scan_anf_guarantees(arena, a, fn_name, has_swap, has_append, has_eviction_or_bound, findings);
+            }
+        }
+        AnfNode::Arith { op, lhs, rhs } => {
+            if matches!(op, crate::anf::ArithOp::Div | crate::anf::ArithOp::Quot | crate::anf::ArithOp::Rem) {
+                let is_zero = match arena.node(rhs) {
+                    AnfNode::Lit(LitVal::Int(0)) => true,
+                    AnfNode::Lit(LitVal::Float(f)) if f == 0.0 => true,
+                    _ => false,
+                };
+                if is_zero {
+                    findings.push(VerifyFinding {
+                        severity: "WARN",
+                        rule: "TOTALITY_DIV_BY_ZERO",
+                        fn_name: fn_name.to_string(),
+                        message: format!(
+                            "`{}` called with literal zero divisor; guaranteed runtime exception (add a non-zero guard)",
+                            format!("{:?}", op)
+                        ),
+                    });
+                }
+            }
             scan_anf_guarantees(arena, lhs, fn_name, has_swap, has_append, has_eviction_or_bound, findings);
             scan_anf_guarantees(arena, rhs, fn_name, has_swap, has_append, has_eviction_or_bound, findings);
         }
@@ -560,11 +605,7 @@ mod totality_verify_tests {
     use super::*;
 
     fn verify_src(src: &str) -> FileVerifyReport {
-        let tmp = std::env::temp_dir().join(format!("ec_verify_totality_{}.ec", std::process::id()));
-        std::fs::write(&tmp, src).unwrap();
-        let rep = verify_file(&tmp).expect("verify_file");
-        let _ = std::fs::remove_file(&tmp);
-        rep
+        verify_source_bytes("totality_demo.ec", src.as_bytes()).expect("verify_source_bytes")
     }
 
     #[test]
