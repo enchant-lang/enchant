@@ -171,3 +171,23 @@
                         "outputs" (:outputs t)
                         "private" (:private t)})
                      visible)})))
+
+(def ^:private ignored-dirs #{".git" "target" ".local" "_build" ".enchant-cache" "node_modules"})
+
+(defn scan-tree-stat
+  "Recursively scan `dir` using native parallel `ec.fs/ls-stat`, skipping build/VCS dirs.
+   Returns a flat vector of `{:path :name :type :size :mtime}` maps."
+  [dir]
+  (let [res (ec.fs/ls-stat dir)]
+    (if (and (vector? res) (= :ok (first res)))
+      (reduce
+        (fn [acc entry]
+          (let [nm (:name entry)
+                full (str dir "/" nm)]
+            (cond
+              (contains? ignored-dirs nm) acc
+              (= :directory (:type entry)) (into acc (scan-tree-stat full))
+              :else (conj acc (assoc entry :path full)))))
+        []
+        (second res))
+      [])))
