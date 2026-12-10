@@ -64,7 +64,7 @@ impl Interval {
 fn count_buf_slot_ops(
     arena: &AnfArena,
     node: NodeId,
-    slot: u32,
+    slot: u16,
     freezes: &mut usize,
     use_after_freeze: &mut usize,
 ) {
@@ -75,7 +75,7 @@ fn count_buf_slot_ops(
             let args = arena.child_slice(args_start, args_len);
             let is_this_buf = args
                 .first()
-                .map(|&a| matches!(arena.node(a), AnfNode::Local(s) if s == slot))
+                .map(|&a| matches!(arena.node(a), AnfNode::Var { slot: s, .. } if s == slot))
                 .unwrap_or(false);
             if mname == "ec.buf" && is_this_buf {
                 if matches!(fname, "freeze" | "freeze-bytes") {

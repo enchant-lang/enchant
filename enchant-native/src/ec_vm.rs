@@ -107,6 +107,10 @@ pub enum Op {
     CallUserFn(u32, u16, u16, u8),      // func_id, dst, base, argc
     CallBuiltin(u32, u16, u16, u8),     // sym_atom, dst, base, argc
     CallDynamic(u16, u16, u16, u8),     // callee_reg, dst, base, argc
+    BufNew(u16, u16),                   // dst, cap_reg (ec.buf/new)
+    BufPush(u16, u16, u16),             // dst, buf_reg, val_reg (ec.buf/push!)
+    BufPushU8(u16, u16, u16),           // dst, buf_reg, byte_reg (ec.buf/push-u8!)
+    BufFreeze(u16, u16),                // dst, buf_reg (ec.buf/freeze)
     Return(u16),                        // src
 }
 
@@ -1396,6 +1400,8 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         }
         Op::CallDynamic(f, _, base, n) => f == reg || (reg >= base && reg < base + n as u16),
         Op::MakeMap(_, base, pairs) => reg >= base && reg < base + (pairs as u16) * 2,
+        Op::BufNew(_, s) | Op::BufFreeze(_, s) => s == reg,
+        Op::BufPush(_, a, b) | Op::BufPushU8(_, a, b) => a == reg || b == reg,
         Op::LoadConst(..) | Op::LoadVar(..) | Op::DerefConst(..) | Op::Jump(..) => false,
     }
 }
