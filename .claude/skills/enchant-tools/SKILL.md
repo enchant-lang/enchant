@@ -7,13 +7,25 @@ description: Practical tools and workflows for deep code understanding, proof-gu
 
 Use `ec` (`./bin/ec` or `ec` on `PATH`) throughout every stage of building Enchant / Beam-Lisp applications (`.ec`, `.ec.org`, `.bl`, `.bl.org`). It unites **proof-gutter LSP navigation**, **AST-aware structural editing**, **live millisecond experimentation**, **resumable debugging & atomic multi-file transactions**, **stackless M:N fiber actors**, **deterministic trace replay**, and **automatic formal guarantees with auto-synthesized regression tests** in one cohesive ~5–39 MB substrate.
 
-## Setup
+## Setup & REPL-First Interactive Workflow
+
+**Always develop Enchant projects interactively inside the living project realm REPL first** — via `ec mcp` (`enchant_repl_*` tools) or `ec repl` / `ec realm serve` — instead of blind edit → full-suite loops:
 
 ```sh
 EC=./bin/ec  # or `ec` on PATH (wraps ~/.local/bin/enchant-native)
+# Optional: start a shared living project realm socket that both `ec repl` and `ec mcp` attach to:
+$EC realm serve --socket .enchant/realm.sock
+# Or open the smart Common Lisp / Smalltalk terminal REPL directly:
+$EC repl
 # Build the persistent incremental index once per repo (~98 ms warm reload for 16,000+ fns):
 $EC index priv/boot priv/host priv/std priv/lib
 ```
+
+**REPL-First Loop (for Agents & Humans):**
+1. **Explore live (Smalltalk style):** Use `enchant_repl_discover` (`browse`, `spotter`, `doc`, `source`, `senders`, `implementors`, `what-can`, `find-fn`, `proof`) and `enchant_repl_inspect` before editing files. Use `trace` / `trace-log` instead of `println`.
+2. **Prototype & debug in place (Common Lisp / Smalltalk restarts):** Run expressions with `enchant_repl_eval`. When an error returns `status: "suspended"` (`debug_id`, `frames`, `restarts`), inspect live locals via `enchant_repl_debug` (`eval-in-frame`, `inspect`), implement missing fns (`implement-and-retry`), extend missing protocols (`extend-protocol-and-retry`), or fix buggy fns (`redefine-and-retry-frame`), and resume execution without unwinding.
+3. **Promote & capture:** Freeze fixed calls with `capture-example`, promote verified REPL defs into `.ec` files via `enchant_repl_commit_def` (`ec.edit` + `ec.workbench` tx + `ec.anf/inspect`), and test risky changes safely in `enchant_repl_fork` (`ec.realm/run-isolated {:reap? true}`).
+4. **Gate before commit:** Run `$EC verify --deep`, `$EC test`, and `$EC gate`.
 
 ---
 
@@ -170,18 +182,23 @@ $EC gate --git HEAD --run path/to/file.ec
   - `ec.spirv.nn/train-mlp-gpu!`: generalized arbitrary-width `[D_in H 1]` ReLU MLP pure-Enchant SPIR-V 1.3 compiler in 1 `VkCommandBuffer`, paired with `ec.ui.train-board/mount-wasm-board!` and `ec.living-workspace/run-with-ui-restarts!` (streaming live MPK AI Agent Restart Cards straight into browser WASM!).
   - End-to-end Showcases: `test/ec/showcases/showcase_01_zero_js_ledger.ec` through `showcase_04_living_control_plane.ec`.
 
-## 5. Native MCP Server (`ec mcp` stdio & `ec daemon` HTTP + MCP JSON-RPC 2.0)
+## 5. Native Stateful Realm MCP Server (`ec mcp` stdio & `ec daemon` HTTP + MCP JSON-RPC 2.0)
 
-`ec mcp` is wired directly into provisioned workstation harnesses (Claude Code, Codex, Gemini/Antigravity) over stdio with zero background daemon required, or run `$EC daemon --port 7420 --index .enchant-cache/code.ecidx` for HTTP + `POST /mcp`:
-- `enchant_ask` — ANF-TriHybrid semantic + BM25 + structural search
-- `enchant_impact` — exact reverse call-graph impact
-- `enchant_radar` — live duplicate/overlap scan
-- `enchant_check` — fast syntax + flat bl-ANF check
-- `enchant_probe` — live `< 5 ms` eval with timing, purity & FBIP stats
-- `enchant_verify` (optional `"deep": true`) — fast static OR deep 6-stage IC3/PDR + AARA + QTT + concolic witness verification
-- `enchant_hover` — live proof-carrying hover at `file:line:col`
-- `enchant_trace` — snapshot the lock-free 16B Flight Recorder ring buffer
-- `enchant_edit` — AST-aware structural edit (`replace-defn` | `insert-after-defn` | `add-example`) with pre-commit syntax & verify gate
+`ec mcp` runs the pure-Enchant stateful project-realm MCP server (`priv/std/ec/mcp/server.ec`) over stdio — automatically attaching to `.enchant/realm.sock` or booting the project's `env.ec` realm — and injects the REPL-first protocol directly in `initialize.instructions`:
+- **Live Project Realm REPL & CL/Smalltalk Debugger:**
+  - `enchant_repl_eval` — stateful eval in project realm (returns value/out/ns OR suspended debug frame + smart restarts)
+  - `enchant_repl_debug` — `eval-in-frame`, `inspect`, `redefine`, `capture-example`, `restart` (`implement-and-retry`, `extend-protocol-and-retry`, `redefine-and-retry-frame`, `use-symbol`, `require-ns`, `stub-and-retry`, `use-value`, `abort`)
+  - `enchant_repl_inspect` — bounded moldable Smalltalk inspector (`path`, `view`: `summary`|`keys`|`indexed`|`atom`|`actor`|`source`|`proof`|`protocol-methods`|`raw`)
+  - `enchant_repl_discover` — Smalltalk discoverability (`browse`, `spotter`, `doc`, `source`, `dir`, `apropos`, `find-doc`, `senders`, `impact`, `implementors`, `what-can`, `find-fn`, `proof`, `trace`, `untrace`, `trace-log`, `dirty`, `macroexpand`)
+  - `enchant_repl_reload` — load/reload files & namespaces into the live realm
+  - `enchant_repl_commit_def` — promote live REPL def into `.ec`/`.ec.org` via `ec.edit` + atomic rollback + proof check
+  - `enchant_repl_fork` — speculative isolated child realm (`ec.realm/run-isolated {:reap? true}`)
+  - `enchant_repl_status` — active namespace, loaded paths, suspended debug sessions, dirty unsaved REPL vars
+- **Static Code Intelligence, Formal Proofs & Structural Edits:**
+  - `enchant_ask` — ANF-TriHybrid semantic + BM25 + structural search
+  - `enchant_impact` — exact reverse call-graph impact
+  - `enchant_verify` — static & deep verification (`ec.anf/inspect`)
+  - `enchant_edit` — AST-aware structural edit (`replace-defn` | `add-example`) with syntax & verify gate
 
 Verify anytime with `$EC mcp --self-test` and `$EC daemon --self-test`.
 

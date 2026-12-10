@@ -1,0 +1,53 @@
+(ns ec.mcp.instructions)
+
+;; ============================================================================
+;; ec.mcp.instructions — Single Source of Truth for Agent REPL-First Workflow
+;;
+;; One pure-Enchant corpus rendered identically into:
+;;   1. MCP `initialize` result's `instructions` field (`ec.mcp.server`)
+;;   2. `.claude/skills/enchant-tools/SKILL.md`
+;;   3. `AGENTS.md` / `ec init` project templates
+;; ============================================================================
+
+(def protocol-steps
+  [{:id    "realm-first"
+    :title "1. Develop inside the live Enchant project realm REPL"
+    :text  "Always start by exploring and testing inside the living project realm via `enchant_repl_eval` and `enchant_repl_discover` (the MCP server attaches to `.enchant/realm.sock` or boots the project's `env.ec` realm automatically). Do NOT fall back to blind edit-file -> batch-test loops."}
+
+   {:id    "smalltalk-discover"
+    :title "2. Discover live before editing (Smalltalk style)"
+    :text  "Use `enchant_repl_discover` (`browse`, `spotter`, `doc`, `source`, `senders`, `implementors`, `what-can`, `find-fn`, `proof`) and `enchant_repl_inspect` to inspect live namespaces, values, protocols, and call graphs before writing code. Use `trace` / `trace-log` instead of scattering `println` statements."}
+
+   {:id    "cl-restarts"
+    :title "3. Fix & implement in place when suspended (Common Lisp / Smalltalk restarts)"
+    :text  "When `enchant_repl_eval` returns `status: \"suspended\"` with a `debug_id`, `frames`, and `restarts`, DO NOT start over from scratch. Inspect live locals with `enchant_repl_debug` (`eval-in-frame`, `inspect`), implement missing functions (`implement-and-retry`), extend missing protocols (`extend-protocol-and-retry`), or fix buggy functions (`redefine-and-retry-frame`), and resume execution in place."}
+
+   {:id    "promote-and-capture"
+    :title "4. Promote verified REPL definitions to source & capture regression examples"
+    :text  "Check `dirty` via `enchant_repl_discover`, capture fixed bugs with `capture-example`, and sync live definitions cleanly into `.ec`/`.ec.org` files via `enchant_repl_commit_def` (AST-span structural splice + atomic rollback + deep verification)."}
+
+   {:id    "speculative-forks-and-gate"
+    :title "5. Use speculative realm forks for risky changes and finish with `ec gate`"
+    :text  "Test risky migrations or competing implementations safely in an isolated child realm via `enchant_repl_fork`, then finish every task with `ec verify --deep` / `ec test` / `ec gate`."}])
+
+(defn render-mcp-instructions
+  "Compact, high-signal instructions injected in MCP `initialize` result."
+  []
+  (str
+    "Enchant Interactive Realm-REPL Protocol (REQUIRED):\n"
+    (ec.str/join
+      "\n"
+      (mapv (fn [s] (str "- " (:title s) ": " (:text s)))
+            protocol-steps))))
+
+(defn render-markdown-section
+  "Markdown section for AGENTS.md and SKILL.md (rendered from the same corpus)."
+  []
+  (str
+    "## Interactive Development: Living Project Realm REPL (REPL-First)\n\n"
+    "When working on an Enchant project (`.ec` / `.ec.org`), **always develop interactively inside the project's living realm REPL** via `ec mcp` (`enchant_repl_*` tools) or `ec realm` / `ec repl` rather than running blind edit → full-suite loops:\n\n"
+    (ec.str/join
+      "\n"
+      (mapv (fn [s] (str "- **" (:title s) ":** " (:text s)))
+            protocol-steps))
+    "\n"))

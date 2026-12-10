@@ -7,6 +7,10 @@
  {:compat {:extra-paths ["test/fixtures/clojure-compat/clojure"
                          "test/fixtures/clojure-compat/jank-cts"]}
   :test   {:extra-paths ["test/ec"]}}
+ :repl
+ {:init-ns user
+  :aliases [:test]
+  :socket  ".enchant/realm.sock"}
  :tasks
  {:test
   {:doc "Run Enchant-native Clojure compatibility and core suites"
