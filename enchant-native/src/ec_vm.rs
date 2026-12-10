@@ -3763,4 +3763,50 @@ mod call_builtin_tests {
                 .unwrap()
         );
     }
+
+    #[test]
+    fn differential_ast_vs_tier0_vs_tier1_semantic_oracle() {
+        // Calls every function 1x (AST), 5x (Tier-0 bytecode), and 80x (Tier-1 JIT)
+        // and asserts bit-for-bit Value equality across all three execution tiers!
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("")).expect("boot");
+        let src = br#"
+            (ns diff.oracle)
+            (defn f-str-kw [k n] (str k ":" n ":" (nil? k)))
+            (defn f-arith [a b] (+ (* a 3) (- (quot b 2) (rem b 3)) (bit-and a 15)))
+            (defn f-loop-sum [n]
+              (loop [i 0 acc 0]
+                (if (>= i n) acc (recur (inc i) (+ acc i)))))
+            (defn f-map-shape [x y]
+              (let [m {:a x :b y :sum (+ x y)}]
+                [(:a m) (:b m) (:sum m) (contains? m :a) (contains? m :z)]))
+            (defn f-vec-conj [n]
+              (loop [i 0 v []]
+                (if (>= i n) v (recur (inc i) (conj v (* i 2))))))
+            (defn f-str-ops [s]
+              [(ec.str/length s) (ec.str/downcase s) (ec.str/upcase s) (ec.str/starts-with? s "En")])
+        "#;
+        rt.eval_source(src).expect("define oracle fns");
+        let cases = [
+            "(diff.oracle/f-str-kw :alpha 42)",
+            "(diff.oracle/f-arith 27 19)",
+            "(diff.oracle/f-loop-sum 25)",
+            "(diff.oracle/f-map-shape 10 32)",
+            "(diff.oracle/f-vec-conj 6)",
+            "(diff.oracle/f-str-ops "Enchant")",
+        ];
+        for expr in cases {
+            let v_ast = rt.eval_source(expr.as_bytes()).expect("tier-ast");
+            let mut v_t0 = Value::nil();
+            for _ in 0..8 {
+                v_t0 = rt.eval_source(expr.as_bytes()).expect("tier-0");
+            }
+            assert_eq!(v_ast, v_t0, "AST vs Tier-0 mismatch for {}", expr);
+            let mut v_t1 = Value::nil();
+            for _ in 0..80 {
+                v_t1 = rt.eval_source(expr.as_bytes()).expect("tier-1");
+            }
+            assert_eq!(v_ast, v_t1, "AST vs Tier-1 JIT mismatch for {}", expr);
+        }
+    }
 }
