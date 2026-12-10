@@ -96,6 +96,12 @@ pub const GLOBAL_OPTIONS: &[OptionSpec] = &[
         description: "Add a module load path (repeatable)",
     },
     OptionSpec {
+        short: Some("-A"),
+        long: "--alias",
+        arg: Some("ALIASES"),
+        description: "Activate env.ec/env.bl :aliases (e.g. -A:dev:test or --alias dev,test)",
+    },
+    OptionSpec {
         short: None,
         long: "--core",
         arg: Some("FILE"),
@@ -181,6 +187,46 @@ pub const COMMANDS: &[CommandSpec] = &[
             "{cli} repl",
             "{cli} repl --init app.ec",
             "{cli} repl --socket 127.0.0.1:1666",
+        ],
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "tasks",
+        group: Group::Run,
+        summary: "List project tasks declared in env.ec / env.bl",
+        description: "Inspects `:tasks` and `:aliases` in the nearest `env.ec` (or legacy `env.bl`) without executing any code. Run any task with `ec <task>` or `ec task <name>`.",
+        usage: "{cli} tasks [--all] [--json] [-f <manifest>]",
+        supports_json: true,
+        options: &[
+            OptionSpec { short: Some("-a"), long: "--all", arg: None, description: "Include private (`:private true` or `-`-prefixed) tasks" },
+            OptionSpec { short: Some("-f"), long: "--manifest", arg: Some("FILE"), description: "Use a specific env.ec / env.bl manifest file" },
+            OptionSpec { short: None, long: "--json", arg: None, description: "Emit structured JSON task catalog (for agents & tools)" },
+        ],
+        subcommands: &[],
+        examples: &[
+            "{cli} tasks",
+            "{cli} tasks --all --json",
+        ],
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "task",
+        group: Group::Run,
+        summary: "Run (or plan) a task and its :depends DAG from env.ec / env.bl",
+        description: "Executes a project task (`:run`, inline `:task`, `:shell`, or `:fn`) after running its deduplicated `:depends` DAG. Skips tasks whose `:inputs` are older than `:outputs` unless `--force` is passed. Tasks that do not shadow a built-in command can also be invoked directly as `ec <name>`.",
+        usage: "{cli} task [OPTIONS] <name> [-- args...]",
+        supports_json: true,
+        options: &[
+            OptionSpec { short: None, long: "--plan", arg: None, description: "Show the resolved DAG execution plan without running (alias: --dry-run)" },
+            OptionSpec { short: None, long: "--force", arg: None, description: "Bypass :inputs/:outputs up-to-date caching" },
+            OptionSpec { short: Some("-f"), long: "--manifest", arg: Some("FILE"), description: "Use a specific env.ec / env.bl manifest file" },
+            OptionSpec { short: None, long: "--json", arg: None, description: "Emit structured JSON plan or execution summary" },
+        ],
+        subcommands: &[],
+        examples: &[
+            "{cli} task build",
+            "{cli} task --plan --json test",
+            "{cli} demo",
         ],
         aliases: &[],
     },
@@ -830,6 +876,7 @@ pub fn print_root_help(cli: &str) {
         (format!("{} repl", cli), "Start an interactive REPL immediately"),
         (format!("{} eval '(map inc [1 2 3])'", cli), "Evaluate a one-shot expression"),
         (format!("{} run hello.ec", cli), "Run an .ec or literate .ec.org file"),
+        (format!("{} tasks", cli), "List project tasks from env.ec / env.bl"),
         (format!("{} nrepl-server", cli), "Start an nREPL server for CIDER/Calva/brepl"),
         (format!("{} gate --json app.ec", cli), "Run check + lint + verify as JSON"),
         (format!("{} man", cli), "Open the full built-in manual page"),
@@ -863,7 +910,7 @@ pub fn print_root_help(cli: &str) {
     println!();
     println!("{}FILES & ENVIRONMENT:{}", st.yellow, st.reset);
     println!("  Sources: *.ec (plain), *.ec.org (literate Org `#+begin_src enchant`), legacy *.bl");
-    println!("  Config:  optional env.bl in project root for :paths and :env");
+    println!("  Config:  optional env.ec (or env.bl) for :paths, :deps, :aliases, :tasks, and :env");
     println!("  Prelude: core.bl is embedded; set ENCHANT_CORE_BL or --core only to override\n");
     println!(
         "{}More help:  `{} help <cmd>` | `{} <cmd> --help` | `{} man` | `{} help --json`{}",
@@ -1251,7 +1298,7 @@ pub fn render_man_page(cli: &str) -> String {
         ("*.ec, *.bl", "Plain Enchant / Beam-Lisp source files."),
         ("*.ec.org, *.bl.org", "Literate Org-mode files; code inside `#+begin_src enchant` blocks is extracted with line-number preservation."),
         ("*_test.ec, *_test.bl", "Test files discovered automatically by `test`."),
-        ("env.bl", "Optional project manifest in the working directory or parent directory providing `:paths`, `:source/imports`, and `:env`."),
+        ("env.ec, env.bl", "Optional project manifest in the working directory or parent directory providing `:paths`, `:deps` (`:local/root`), `:aliases`, `:tasks`, and `:env`."),
         (".enchant-cache/code.ecidx", "Default incremental semantic + ANF index generated by `index`."),
         ("*.ecimg", "Pre-compiled snapshot images produced by `image build`."),
     ] {

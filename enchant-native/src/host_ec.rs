@@ -4096,9 +4096,9 @@ pub fn dispatch_ec_native(
     let realm_id = rt.realm_id;
 
     // Fail-closed RI-5 TenantCaps chokepoint for cmd & net/tls primitives.
-    if name == "ec.sys/cmd" || name.starts_with("ec.net/") || name.starts_with("ec.tls/") {
+    if name == "ec.sys/cmd" || name == "ec.sys/shell" || name.starts_with("ec.net/") || name.starts_with("ec.tls/") {
         if let Some(ref caps) = rt.world.read().unwrap().caps {
-            if name == "ec.sys/cmd" {
+            if name == "ec.sys/cmd" || name == "ec.sys/shell" {
                 caps.check_cmd(name)?;
             } else {
                 caps.check_net(name)?;
@@ -4257,6 +4257,49 @@ pub fn dispatch_ec_native(
             }
             let code = out.status.code().unwrap_or(-1) as i64;
             Value::vec(vec![Value::string(&text), Value::int(code)])
+        }
+        "ec.sys/shell" => {
+            let prog = value_to_string_loose(&args[0]);
+            let mut cmd_args: Vec<String> = Vec::new();
+            if let Some(a1) = args.get(1) {
+                if let Some(h) = a1.as_heap() {
+                    if let HeapPayload::Vec(xs) = &h.payload {
+                        cmd_args = xs.iter().map(value_to_string_loose).collect();
+                    } else if let HeapPayload::Cons(_, _) = &h.payload {
+                        let mut cur = a1.clone();
+                        while let Some(ch) = cur.as_heap() {
+                            if let HeapPayload::Cons(hd, tl) = &ch.payload {
+                                cmd_args.push(value_to_string_loose(hd));
+                                cur = tl.clone();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let mut command = Command::new(&prog);
+            command.args(&cmd_args);
+            if let Some(opts) = args.get(2) {
+                let cd = opts.map_get(&Value::keyword("cd"));
+                if !cd.is_nil() {
+                    command.current_dir(value_to_string_loose(&cd));
+                }
+                let env_val = opts.map_get(&Value::keyword("env"));
+                if !env_val.is_nil() {
+                    for (k, v) in env_val.map_entries() {
+                        if v.is_nil() {
+                            command.env_remove(value_to_string_loose(&k));
+                        } else {
+                            command.env(value_to_string_loose(&k), value_to_string_loose(&v));
+                        }
+                    }
+                }
+            }
+            let status = command
+                .status()
+                .map_err(|e| format!("ec.sys/shell({}): {}", prog, e))?;
+            Value::int(status.code().unwrap_or(-1) as i64)
         }
         "ec.sys/exit" => {
             let code = args.first().and_then(|v| v.as_int()).unwrap_or(0) as i32;
