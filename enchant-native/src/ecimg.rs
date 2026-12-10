@@ -369,7 +369,9 @@ impl<'a> Shaker<'a> {
             }
             for op in &ch.code {
                 match *op {
-                    Op::CallUserFn(fid, _, _, _) => self.mark_fn(fid as usize),
+                    Op::CallUserFn(fid, _, _, _) | Op::MakeClosure(_, fid, _, _, _) => {
+                        self.mark_fn(fid as usize);
+                    }
                     Op::LoadVar(_, ns_id, sym_id) => {
                         let ns = atom_name(AtomId(ns_id));
                         self.trace_symbol(&ns, AtomId(sym_id));
@@ -1077,7 +1079,10 @@ impl Writer {
                 Op::Subvec(a, b, c) => { self.u8(69); self.varu16(a); self.varu16(b); self.varu16(c); }
                 Op::SubvecEnd(a, b, c, d) => { self.u8(70); self.varu16(a); self.varu16(b); self.varu16(c); self.varu16(d); }
                 Op::StrIndexOf(a, b, c) => { self.u8(71); self.varu16(a); self.varu16(b); self.varu16(c); }
-                Op::MakeClosure(dst, fid, syms_ci, base, n) => { self.u8(72); self.varu16(dst); self.varu32(fid); self.varu16(syms_ci); self.varu16(base); self.u8(n); }
+                Op::MakeClosure(dst, fid, syms_ci, base, n) => {
+                    let nfid = self.remap_fn(fid)?;
+                    self.u8(72); self.varu16(dst); self.varu32(nfid); self.varu16(syms_ci); self.varu16(base); self.u8(n);
+                }
                 Op::IsReduced(a, b) => { self.u8(73); self.varu16(a); self.varu16(b); }
                 Op::UnwrapReduced(a, b) => { self.u8(74); self.varu16(a); self.varu16(b); }
                 Op::Inc(a, b) => { self.u8(75); self.varu16(a); self.varu16(b); }
@@ -2407,4 +2412,50 @@ pub fn promote_world_constants_immortal(world: &mut crate::macro_eval::SharedWor
         }
     }
     promoted
+}
+
+#[cfg(test)]
+mod shake_make_closure_tests {
+    use super::*;
+
+    #[test]
+    fn shake_traces_and_remaps_make_closure() {
+        let mut rt = EvalRuntime::new(false);
+        let src = br#"
+          (ns shake.demo)
+          ;; Dead functions defined before our root so func_ids shift under --shake
+          (defn dead-1 [a] (+ a 1))
+          (defn dead-2 [a] (+ a 2))
+          (defn dead-3 [a] (+ a 3))
+          (defn apply-fn [f v] (f v))
+          ;; Enclosing defn compiles to Tier-0 bytecode and emits Op::MakeClosure
+          (defn add-offset [base x]
+            (let [adder (fn [n] (+ base n))]
+              (apply-fn adder x)))
+        "#;
+        rt.eval_source(src).expect("eval source");
+
+        let opts = ImageOptions {
+            shake: true,
+            roots: vec!["shake.demo/add-offset".to_string()],
+            compile_bytecode: true,
+            strip_bytecode_ast: true,
+            keep_macros: false,
+            optimize_ast: false,
+            prune_pt_prefixes: Vec::new(),
+        };
+        let (bytes, rep) = save_ecimg_with_options(&mut rt, &opts).expect("save shaken ecimg");
+        assert!(
+            rep.kept_fns < rep.total_fns_before,
+            "expected shaking to prune dead fns ({} -> {})",
+            rep.total_fns_before,
+            rep.kept_fns
+        );
+
+        let mut rt2 = load_ecimg(&bytes).expect("load shaken ecimg");
+        let res = rt2
+            .eval_source(b"(shake.demo/add-offset 32 10)")
+            .expect("eval shaken closure");
+        assert_eq!(res.as_int(), Some(42));
+    }
 }
