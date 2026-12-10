@@ -7,6 +7,16 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURC
 ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
 BIN="${ENCHANT_NATIVE_BIN:-$ROOT/enchant-native/target/release/enchant-native}"
 
+if [ ! -x "$BIN" ] && [ -z "${ENCHANT_NATIVE_BIN:-}" ]; then
+  COMMON_GIT_DIR="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  if [ -n "$COMMON_GIT_DIR" ]; then
+    COMMON_BIN="$(dirname "$COMMON_GIT_DIR")/enchant-native/target/release/enchant-native"
+    if [ -x "$COMMON_BIN" ]; then
+      BIN="$COMMON_BIN"
+    fi
+  fi
+fi
+
 if [ ! -x "$BIN" ]; then
   echo "ec: native binary not built yet at $BIN" >&2
   echo "ec: build once with: cargo build --release --bin enchant-native --manifest-path $ROOT/enchant-native/Cargo.toml" >&2
