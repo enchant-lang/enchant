@@ -16,7 +16,7 @@
 //!   5. Emit compact LEB128 binary `ECIMG002` for sub-15ms Wasmi cold boot!
 
 use crate::macro_eval::{EnvFrame, EvalRuntime, FnClause, SharedWorld, UserFn};
-use crate::numeric::{BigInt, Decimal};
+use crate::numeric::{BigInt, Decimal, Ratio};
 use crate::value::{preload_atoms_remapped, register_shape, AtomId, ShapeId, Value};
 use crate::ec_vm::{ArityChunk, BytecodeFn, Op};
 use std::collections::{HashMap, HashSet};
@@ -55,6 +55,7 @@ const TAG_BOXED_CLOSURE: u8 = 22;
 const TAG_LAZY_THUNK: u8 = 23;
 const TAG_LAZY_REALIZED: u8 = 24;
 const TAG_REGEX: u8 = 25;
+const TAG_RATIO: u8 = 26;
 
 #[derive(Clone, Debug)]
 pub struct ImageOptions {
@@ -973,6 +974,10 @@ impl Writer {
                 HeapPayload::BigInt(b) => {
                     self.u8(TAG_BIGINT);
                     self.str(&b.to_string());
+                }
+                HeapPayload::Ratio(r) => {
+                    self.u8(TAG_RATIO);
+                    self.str(&r.to_string());
                 }
                 HeapPayload::Decimal(d) => {
                     self.u8(TAG_DECIMAL);
@@ -2008,6 +2013,10 @@ impl<'a> ImgReader<'a> {
             TAG_BIGINT => {
                 let s = self.str_slice()?;
                 Value::bigint(BigInt::parse_decimal(s)?)
+            }
+            TAG_RATIO => {
+                let s = self.str_slice()?;
+                Value::ratio(Ratio::parse(s)?)
             }
             TAG_DECIMAL => {
                 let s = self.str_slice()?;

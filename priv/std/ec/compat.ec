@@ -22,9 +22,18 @@
 (defn map-keys [m] (keys m))
 (defn seq-sort ([xs] (sort xs)) ([f xs] (sort f xs)))
 (defn boolean [x] (if x true false))
-(defn pos? [n] (> n 0))
-(defn neg? [n] (< n 0))
-(defn zero? [n] (= n 0))
+(defn pos? [n]
+  (if (number? n)
+    (> n 0)
+    (throw (ex-info "pos? requires a number" {:value n}))))
+(defn neg? [n]
+  (if (number? n)
+    (< n 0)
+    (throw (ex-info "neg? requires a number" {:value n}))))
+(defn zero? [n]
+  (if (number? n)
+    (== n 0)
+    (throw (ex-info "zero? requires a number" {:value n}))))
 
 (defn fnil
   ([f default]
@@ -1417,10 +1426,8 @@
 (defn counted? [x] (or (vector? x) (map? x) (set? x) (string? x) (tuple? x)))
 (defn ifn? [x] (or (fn? x) (keyword? x) (map? x) (set? x) (vector? x)))
 (defn char? [x] (int? x))
-(defn ratio? [_] false)
-(defn decimal? [_] false)
 (defn bytes? [_] false)
-(defn double [x] (+ 0.0 x))
+(defn double [x] (if (float? x) x (+ 0.0 x)))
 (defn int [x] (erlang/trunc x))
 (defn long [x] (erlang/trunc x))
 
@@ -3758,10 +3765,7 @@
 
 
 (ns ec.core)
-(defn ==
-  ([_] true)
-  ([a b] (= a b))
-  ([a b & more] (if (= a b) (apply == b more) false)))
+;; `==` is handled by native exact numeric equality (`numeric_eq`).
 
 ;; OTP 27 `:json` module adapter (`:json/decode`, `:json/encode`).
 (ns json)
@@ -4469,3 +4473,172 @@
         (if (>= i n)
           (reverse acc)
           (recur (+ i 1) (conj acc (erlang/bxor (ec.bytes/at a i) (ec.bytes/at b i)))))))))
+
+;; ============================================================================
+;; Clojure Numeric Tower, Parsers & Portable Math Host Constants (Pure Enchant)
+;; ============================================================================
+
+(ns Long)
+(def MAX_VALUE 9223372036854775807)
+(def MIN_VALUE -9223372036854775808)
+
+(ns Double)
+(def MAX_VALUE 1.7976931348623157E308)
+(def MIN_VALUE 4.9E-324)
+(def MAX_EXPONENT 1023)
+(def MIN_EXPONENT -1022)
+(def POSITIVE_INFINITY ##Inf)
+(def NEGATIVE_INFINITY ##-Inf)
+(def NaN ##NaN)
+(defn isNaN [x] (and (float? x) (not (= x x))))
+(defn isInfinite [x] (and (float? x) (or (= x ##Inf) (= x ##-Inf))))
+(defn compare [a b]
+  (let [fa (if (float? a) a (+ 0.0 a))
+        fb (if (float? b) b (+ 0.0 b))
+        na (isNaN fa)
+        nb (isNaN fb)]
+    (cond
+      (and na nb) 0
+      na 1
+      nb -1
+      (< fa fb) -1
+      (> fa fb) 1
+      :else
+      ;; Distinguish -0.0 vs +0.0 via IEEE-754 sign bit
+      (let [ba (ec.float/to-bits fa)
+            bb (ec.float/to-bits fb)]
+        (cond
+          (= ba bb) 0
+          (< ba bb) -1
+          :else 1)))))
+
+(ns UUID)
+(defn randomUUID []
+  (let [hex "0123456789abcdef"
+        bs (ec.crypto/rand-bytes 16)
+        byte-hex (fn [idx]
+                   (let [b (ec.bytes/at bs idx)
+                         b (cond
+                             (= idx 6) (bit-or (bit-and b 0x0f) 0x40)
+                             (= idx 8) (bit-or (bit-and b 0x3f) 0x80)
+                             :else b)]
+                     (str (ec.str/subs hex (bit-shift-right b 4) (inc (bit-shift-right b 4)))
+                          (ec.str/subs hex (bit-and b 0x0f) (inc (bit-and b 0x0f))))))]
+    (uuid (str (byte-hex 0) (byte-hex 1) (byte-hex 2) (byte-hex 3) "-"
+               (byte-hex 4) (byte-hex 5) "-"
+               (byte-hex 6) (byte-hex 7) "-"
+               (byte-hex 8) (byte-hex 9) "-"
+               (byte-hex 10) (byte-hex 11) (byte-hex 12) (byte-hex 13) (byte-hex 14) (byte-hex 15)))))
+
+(ns core)
+
+(defn NaN? [x]
+  (and (float? x) (not (= x x))))
+
+(defn infinite? [x]
+  (and (float? x) (or (= x ##Inf) (= x ##-Inf))))
+
+(defn rational? [x]
+  (or (integer? x) (ratio? x) (decimal? x)))
+
+(defn rationalize [x]
+  (cond
+    (integer? x) x
+    (ratio? x) x
+    (decimal? x) (/ (bigint (ec.float/from-f64-exact-ratio (double x))) 1)
+    (float? x) (ec.float/from-f64-exact-ratio x)
+    :else (throw (ex-info (str "cannot rationalize " x) {:value x}))))
+
+(defn nat-int? [x] (and (integer? x) (>= x 0)))
+(defn pos-int? [x] (and (integer? x) (> x 0)))
+(defn neg-int? [x] (and (integer? x) (< x 0)))
+
+(defn even? [n]
+  (if (integer? n)
+    (= 0 (rem n 2))
+    (throw (ex-info "even? requires an integer" {:value n}))))
+
+(defn odd? [n]
+  (if (integer? n)
+    (not (= 0 (rem n 2)))
+    (throw (ex-info "odd? requires an integer" {:value n}))))
+
+(defn abs [x]
+  (if (number? x)
+    (if (< x 0) (- x) x)
+    (throw (ex-info "abs requires a number" {:value x}))))
+
+(defn max
+  ([x] x)
+  ([x y]
+   (when-not (and (number? x) (number? y))
+     (throw (ex-info "max requires numbers" {:x x :y y})))
+   (cond
+     (or (NaN? x) (NaN? y)) ##NaN
+     (> x y) x
+     :else y))
+  ([x y & more]
+   (reduce max (max x y) more)))
+
+(defn min
+  ([x] x)
+  ([x y]
+   (when-not (and (number? x) (number? y))
+     (throw (ex-info "min requires numbers" {:x x :y y})))
+   (cond
+     (or (NaN? x) (NaN? y)) ##NaN
+     (< x y) x
+     :else y))
+  ([x y & more]
+   (reduce min (min x y) more)))
+
+(def +' +)
+(def -' -)
+(def *' *)
+(def inc' inc)
+(def dec' dec)
+
+(defn .toString [x]
+  (if (and (map? x) (= :uuid (:__type x)))
+    (:value x)
+    (str x)))
+
+(defn parse-long [s]
+  (when-not (string? s)
+    (throw (ex-info "parse-long requires a string" {:value s})))
+  (when (ec.re/find #"^[+-]?[0-9]+$" s)
+    (let [neg? (ec.str/starts-with? s "-")
+          digits (if (or neg? (ec.str/starts-with? s "+"))
+                   (ec.str/subs s 1)
+                   s)
+          n (bigint digits)
+          signed (if neg? (- n) n)]
+      (when (and (>= signed Long/MIN_VALUE) (<= signed Long/MAX_VALUE))
+        signed))))
+
+(defn parse-double [s]
+  (when-not (string? s)
+    (throw (ex-info "parse-double requires a string" {:value s})))
+  (let [t (ec.str/trim s)]
+    (cond
+      (or (= t "") (not (= t s))) nil
+      (or (= s "Infinity") (= s "+Infinity")) ##Inf
+      (= s "-Infinity") ##-Inf
+      (or (= s "NaN") (= s "+NaN") (= s "-NaN")) ##NaN
+      (ec.re/find #"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$" s)
+      (ec.str/parse-double-raw s)
+      :else nil)))
+
+(defn parse-boolean [s]
+  (when-not (string? s)
+    (throw (ex-info "parse-boolean requires a string" {:value s})))
+  (cond
+    (= s "true") true
+    (= s "false") false
+    :else nil))
+
+(defn parse-uuid [s]
+  (when-not (string? s)
+    (throw (ex-info "parse-uuid requires a string" {:value s})))
+  (when (ec.re/find #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" s)
+    (uuid s)))

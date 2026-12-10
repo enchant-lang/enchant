@@ -98,9 +98,9 @@ pub fn cmd_boot_core(core_bl_path: &Path) -> Result<(), String> {
     )?;
     run_gate(
         &mut rt,
-        "4. Q3 Decimal & map-key equality (1==1.0==1.00M)",
-        "[(= 1 1.0) (= 1 1.00M) (= 0.10M 0.1M) (get {1 :hit} 1.00M) (get {1.0 :hit} 1) (+ 0.10M 0.20M)]",
-        "[true true true :hit :hit 0.3M]",
+        "4. Clojure Numeric Tower (Ratio, Decimal, = vs ==)",
+        "[(= 1 1.0) (== 1 1.0 1N 1M 2/2) (= 5/6 (+ 1/2 1/3)) (+ 0.10M 0.20M)]",
+        "[false true true 0.30M]",
     )?;
     run_gate(
         &mut rt,

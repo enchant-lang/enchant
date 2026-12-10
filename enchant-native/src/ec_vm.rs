@@ -1614,15 +1614,7 @@ pub fn compile_user_fn(rt: &mut EvalRuntime, uf: &UserFn) -> Option<BytecodeFn> 
 
 #[inline]
 fn num_as_f64(v: &Value) -> f64 {
-    if let Some(i) = v.as_int() {
-        i as f64
-    } else if let Some(f) = v.as_float() {
-        f
-    } else if let Some(b) = v.as_bigint() {
-        format!("{}", b).parse::<f64>().unwrap_or(0.0)
-    } else {
-        0.0
-    }
+    crate::value::numeric_as_f64(v).unwrap_or(0.0)
 }
 
 #[inline]
@@ -2285,8 +2277,10 @@ fn exec_bc_loop(
                     i > 0
                 } else if let Some(f) = v.as_float() {
                     f > 0.0
+                } else if v.is_number() {
+                    crate::value::numeric_partial_cmp(v, &Value::int(0)) == Some(std::cmp::Ordering::Greater)
                 } else {
-                    false
+                    break Err(format!("pos? requires a number: {}", v));
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(b);
                 pc += 1;
@@ -2311,14 +2305,12 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => match x.checked_add(y) {
                         Some(z) => Value::int(z),
-                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(x as i128 + y as i128).to_string()).unwrap()),
+                        None => Value::bigint(crate::numeric::BigInt::from_i128(x as i128 + y as i128)),
                     },
-                    _ if va.as_float().is_none() && vb.as_float().is_none() && (va.as_bigint().is_some() || vb.as_bigint().is_some()) => {
-                        let ba = va.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        let bb = vb.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        Value::bigint(ba.add(&bb))
-                    }
-                    _ => Value::float(num_as_f64(va) + num_as_f64(vb)),
+                    _ => match crate::value::numeric_add(va, vb) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    },
                 };
                 pc += 1;
             }
@@ -2328,14 +2320,12 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => match x.checked_sub(y) {
                         Some(z) => Value::int(z),
-                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(x as i128 - y as i128).to_string()).unwrap()),
+                        None => Value::bigint(crate::numeric::BigInt::from_i128(x as i128 - y as i128)),
                     },
-                    _ if va.as_float().is_none() && vb.as_float().is_none() && (va.as_bigint().is_some() || vb.as_bigint().is_some()) => {
-                        let ba = va.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        let bb = vb.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        Value::bigint(ba.sub(&bb))
-                    }
-                    _ => Value::float(num_as_f64(va) - num_as_f64(vb)),
+                    _ => match crate::value::numeric_sub(va, vb) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    },
                 };
                 pc += 1;
             }
@@ -2345,14 +2335,12 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => match x.checked_mul(y) {
                         Some(z) => Value::int(z),
-                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(x as i128 * y as i128).to_string()).unwrap()),
+                        None => Value::bigint(crate::numeric::BigInt::from_i128(x as i128 * y as i128)),
                     },
-                    _ if va.as_float().is_none() && vb.as_float().is_none() && (va.as_bigint().is_some() || vb.as_bigint().is_some()) => {
-                        let ba = va.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        let bb = vb.as_bigint().unwrap_or_else(crate::numeric::BigInt::zero);
-                        Value::bigint(ba.mul(&bb))
-                    }
-                    _ => Value::float(num_as_f64(va) * num_as_f64(vb)),
+                    _ => match crate::value::numeric_mul(va, vb) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    },
                 };
                 pc += 1;
             }
@@ -2436,6 +2424,9 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x < y,
+                    _ if va.is_number() && vb.is_number() => {
+                        crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Less)
+                    }
                     _ => crate::value::cmp_erlang_term(va, vb) == std::cmp::Ordering::Less,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
@@ -2446,6 +2437,12 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x <= y,
+                    _ if va.is_number() && vb.is_number() => {
+                        matches!(
+                            crate::value::numeric_partial_cmp(va, vb),
+                            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                        )
+                    }
                     _ => crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Greater,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
@@ -2456,6 +2453,9 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x > y,
+                    _ if va.is_number() && vb.is_number() => {
+                        crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Greater)
+                    }
                     _ => crate::value::cmp_erlang_term(va, vb) == std::cmp::Ordering::Greater,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
@@ -2466,6 +2466,12 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 let r = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => x >= y,
+                    _ if va.is_number() && vb.is_number() => {
+                        matches!(
+                            crate::value::numeric_partial_cmp(va, vb),
+                            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                        )
+                    }
                     _ => crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Less,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
@@ -2486,13 +2492,16 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => Value::int(x.max(y)),
-                    _ => {
-                        if crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Less {
+                    _ if va.is_number() && vb.is_number() => {
+                        if va.is_nan_float() || vb.is_nan_float() {
+                            Value::float(f64::NAN)
+                        } else if crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Greater) {
                             va.clone()
                         } else {
                             vb.clone()
                         }
                     }
+                    _ => break Err(format!("max requires numbers: {} and {}", va, vb)),
                 };
                 pc += 1;
             }
@@ -2501,13 +2510,16 @@ fn exec_bc_loop(
                 let vb = &rt.vm_regs[bp + b as usize];
                 rt.vm_regs[bp + dst as usize] = match (va.as_int(), vb.as_int()) {
                     (Some(x), Some(y)) => Value::int(x.min(y)),
-                    _ => {
-                        if crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Greater {
+                    _ if va.is_number() && vb.is_number() => {
+                        if va.is_nan_float() || vb.is_nan_float() {
+                            Value::float(f64::NAN)
+                        } else if crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Less) {
                             va.clone()
                         } else {
                             vb.clone()
                         }
                     }
+                    _ => break Err(format!("min requires numbers: {} and {}", va, vb)),
                 };
                 pc += 1;
             }
@@ -2696,14 +2708,13 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = if let Some(i) = v.as_int() {
                     match i.checked_add(1) {
                         Some(n) => Value::int(n),
-                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(i as i128 + 1).to_string()).unwrap()),
+                        None => Value::bigint(crate::numeric::BigInt::from_i128(i as i128 + 1)),
                     }
-                } else if v.as_float().is_none() && v.as_bigint().is_some() {
-                    let ba = v.as_bigint().unwrap();
-                    let one = crate::numeric::BigInt::parse_decimal("1").unwrap();
-                    Value::bigint(ba.add(&one))
                 } else {
-                    Value::float(num_as_f64(v) + 1.0)
+                    match crate::value::numeric_add(v, &Value::int(1)) {
+                        Ok(res) => res,
+                        Err(e) => break Err(e),
+                    }
                 };
                 pc += 1;
             }
@@ -2712,14 +2723,13 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = if let Some(i) = v.as_int() {
                     match i.checked_sub(1) {
                         Some(n) => Value::int(n),
-                        None => Value::bigint(crate::numeric::BigInt::parse_decimal(&(i as i128 - 1).to_string()).unwrap()),
+                        None => Value::bigint(crate::numeric::BigInt::from_i128(i as i128 - 1)),
                     }
-                } else if v.as_float().is_none() && v.as_bigint().is_some() {
-                    let ba = v.as_bigint().unwrap();
-                    let one = crate::numeric::BigInt::parse_decimal("1").unwrap();
-                    Value::bigint(ba.sub(&one))
                 } else {
-                    Value::float(num_as_f64(v) - 1.0)
+                    match crate::value::numeric_sub(v, &Value::int(1)) {
+                        Ok(res) => res,
+                        Err(e) => break Err(e),
+                    }
                 };
                 pc += 1;
             }
@@ -3895,6 +3905,11 @@ mod call_builtin_tests {
                 (if (>= i n) v (recur (inc i) (conj v (* i 2))))))
             (defn f-str-ops [s]
               [(ec.str/length s) (ec.str/downcase s) (ec.str/upcase s) (ec.str/starts-with? s "En")])
+            (defn f-numeric-tower [x y]
+              [(+ 1/2 1/3) (- 1/2 1/3) (* 2/3 3/2) (/ x y)
+               (= 1 1.0) (== 1 1.0) (== 1/2 0.5)
+               (= ##NaN ##NaN) (< ##NaN 0) (> ##NaN 0) (<= ##NaN 0) (>= ##NaN 0)
+               (= 1.0M 1.00M) (== 1.0M 1.00M)])
         "#;
         rt.eval_source(src).expect("define oracle fns");
         let cases = [
@@ -3904,6 +3919,7 @@ mod call_builtin_tests {
             "(diff.oracle/f-map-shape 10 32)",
             "(diff.oracle/f-vec-conj 6)",
             r#"(diff.oracle/f-str-ops "Enchant")"#,
+            "(diff.oracle/f-numeric-tower 3 4)",
         ];
         for expr in cases {
             let v_ast = rt.eval_source(expr.as_bytes()).expect("tier-ast");

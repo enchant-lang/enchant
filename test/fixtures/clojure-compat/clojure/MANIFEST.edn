@@ -49,17 +49,17 @@
   {:file "logic.clj" :ns "clojure.test-clojure.logic" :portability :portable :category :core-language :status :partial :passed 4 :failed 2 :assertions 124 :blocker nil}
   {:file "macros.clj" :ns "clojure.test-clojure.macros" :portability :mixed :category :core-language :status :timeout :passed 0 :failed 0 :assertions 0 :blocker "timeout >5s"}
   {:file "main.clj" :ns "clojure.test-clojure.main" :portability :mixed :category :testing-and-tooling :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.main` not found in load_paths"}
-  {:file "math.clj" :ns "clojure.test-clojure.math" :portability :portable :category :numbers-and-math :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.math` not found in load_paths"}
+  {:file "math.clj" :ns "clojure.test-clojure.math" :portability :portable :category :numbers-and-math :status :pass :passed 41 :failed 0 :assertions 190 :blocker nil}
   {:file "metadata.clj" :ns "clojure.test-clojure.metadata" :portability :mixed :category :core-language :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.inspector` not found in load_paths"}
   {:file "method_thunks.clj" :ns "clojure.test-clojure.method-thunks" :portability :jvm-only :category :jvm-interop-and-compiler :status :fail :passed 0 :failed 4 :assertions 20 :blocker nil}
   {:file "multimethods.clj" :ns "clojure.test-clojure.multimethods" :portability :mixed :category :core-language :status :partial :passed 1 :failed 10 :assertions 39 :blocker nil}
   {:file "ns_libs.clj" :ns "clojure.test-clojure.ns-libs" :portability :mixed :category :namespaces-and-vars :status :fail :passed 0 :failed 10 :assertions 18 :blocker nil}
   {:file "ns_libs_load_later.clj" :ns "clojure.test-clojure.ns-libs-load-later" :portability :helper :category :helper :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
-  {:file "numbers.clj" :ns "clojure.test-clojure.numbers" :portability :mixed :category :numbers-and-math :status :fail :passed 0 :failed 44 :assertions 502 :blocker nil}
+  {:file "numbers.clj" :ns "clojure.test-clojure.numbers" :portability :mixed :category :numbers-and-math :status :partial :passed 6 :failed 38 :assertions 509 :blocker nil}
   {:file "other_functions.clj" :ns "clojure.test-clojure.other-functions" :portability :mixed :category :core-language :status :partial :passed 6 :failed 9 :assertions 244 :blocker nil}
   {:file "parallel.clj" :ns "clojure.test-clojure.parallel" :portability :jvm-only :category :concurrency-and-state :status :fail :passed 0 :failed 2 :assertions 3 :blocker nil}
   {:file "param_tags.clj" :ns "clojure.test-clojure.param-tags" :portability :jvm-only :category :jvm-interop-and-compiler :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.reflect` not found in load_paths"}
-  {:file "parse.clj" :ns "clojure.test-clojure.parse" :portability :portable :category :numbers-and-math :status :fail :passed 0 :failed 6 :assertions 54 :blocker nil}
+  {:file "parse.clj" :ns "clojure.test-clojure.parse" :portability :portable :category :numbers-and-math :status :pass :passed 6 :failed 0 :assertions 54 :blocker nil}
   {:file "pprint.clj" :ns "clojure.test-clojure.pprint" :portability :portable :category :reader-and-printer :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.test-clojure.pprint.test-helper` not found in load_paths"}
   {:file "pprint/test_cl_format.clj" :ns nil :portability :portable :category :reader-and-printer :status :no-ns :passed 0 :failed 0 :assertions 0 :blocker "no ns form"}
   {:file "pprint/test_helper.clj" :ns "clojure.test-clojure.pprint.test-helper" :portability :helper :category :helper :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
