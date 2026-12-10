@@ -2514,6 +2514,9 @@ fn term_rank(v: &Value) -> u8 {
     if v.is_nil() || v.as_bool().is_some() || v.as_atom().is_some() || v.as_symbol().is_some() {
         return 1; // Atom / Keyword / Bool / Nil
     }
+    if v.is_short_str() {
+        return 8; // Inline ShortStr (<= 5 UTF-8 bytes) shares rank with heap Str/Bytes
+    }
     if let Some(h) = v.as_heap() {
         match &h.payload {
             HeapPayload::Decimal(_) | HeapPayload::Int64(_) | HeapPayload::BigInt(_) => 0,
@@ -2639,8 +2642,22 @@ pub fn cmp_erlang_term(a: &Value, b: &Value) -> std::cmp::Ordering {
             xa.len().cmp(&xb.len())
         }
         8 => {
-            let ba = bytes_for_ord(a).unwrap_or(&[]);
-            let bb = bytes_for_ord(b).unwrap_or(&[]);
+            let sb_a;
+            let ba: &[u8] = if a.is_short_str() {
+                let (buf, len) = a.short_str_bytes();
+                sb_a = buf;
+                &sb_a[..len]
+            } else {
+                bytes_for_ord(a).unwrap_or(&[])
+            };
+            let sb_b;
+            let bb: &[u8] = if b.is_short_str() {
+                let (buf, len) = b.short_str_bytes();
+                sb_b = buf;
+                &sb_b[..len]
+            } else {
+                bytes_for_ord(b).unwrap_or(&[])
+            };
             ba.cmp(bb)
         }
         _ => a.raw_bits().cmp(&b.raw_bits()),
@@ -2664,5 +2681,40 @@ impl PartialOrd for OrdValue {
 impl Ord for OrdValue {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         cmp_erlang_term(&self.0, &other.0)
+    }
+}
+
+#[cfg(test)]
+mod short_str_ord_tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    #[test]
+    fn short_str_lexicographic_order() {
+        // Inline ShortStr (<= 5 bytes) vs inline ShortStr
+        assert_eq!(cmp_erlang_term(&Value::string("ab"), &Value::string("b")), Ordering::Less);
+        assert_eq!(cmp_erlang_term(&Value::string("b"), &Value::string("ab")), Ordering::Greater);
+        assert_eq!(cmp_erlang_term(&Value::string(""), &Value::string("a")), Ordering::Less);
+        assert_eq!(cmp_erlang_term(&Value::string("."), &Value::string("..")), Ordering::Less);
+        assert_eq!(cmp_erlang_term(&Value::string("abcde"), &Value::string("abcde")), Ordering::Equal);
+    }
+
+    #[test]
+    fn short_str_vs_heap_str_order() {
+        // Inline ShortStr (<= 5 bytes) vs HeapPayload::Str (>= 6 bytes)
+        assert_eq!(cmp_erlang_term(&Value::string("els"), &Value::string("els.ec")), Ordering::Less);
+        assert_eq!(cmp_erlang_term(&Value::string("els.ec"), &Value::string("els")), Ordering::Greater);
+        assert_eq!(cmp_erlang_term(&Value::string("z"), &Value::string("abcdef")), Ordering::Greater);
+        assert_eq!(cmp_erlang_term(&Value::string("abcdef"), &Value::string("z")), Ordering::Less);
+
+        // Sorting a mixed vector of short and heap strings matches Rust &str ordering
+        let mut names = vec!["README.md", "els.ec", ".", "..", "els", "a", "ab", "b", "build.sh"];
+        let mut expected = names.clone();
+        expected.sort();
+
+        let mut vals: Vec<OrdValue> = names.drain(..).map(|s| OrdValue(Value::string(s))).collect();
+        vals.sort();
+        let actual: Vec<String> = vals.into_iter().map(|v| v.0.as_str_owned().unwrap()).collect();
+        assert_eq!(actual, expected);
     }
 }
