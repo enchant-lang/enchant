@@ -53,6 +53,7 @@ pub enum Op {
     Max(u16, u16, u16),                 // dst, lhs, rhs
     Min(u16, u16, u16),                 // dst, lhs, rhs
     MakeVec(u16, u16, u8),              // dst, base, len
+    MakeVecWithCap(u16, u16),           // dst, cap_reg (pre-sized empty Vec for fused mapv)
     MakeMap(u16, u16, u8),              // dst, base, pair_count (2*pair_count regs)
     MakeShapeMap(u16, u32, u16, u8),    // dst, shape_id, base, len (values only!)
     MapGet(u16, u16, u16),              // dst, map_reg, key_reg
@@ -812,6 +813,9 @@ impl<'a> BcCompiler<'a> {
                                 let cn = self.add_const(Value::nil());
                                 self.code.push(Op::LoadConst(r_acc, cn));
                             }
+                            "mapv" => {
+                                self.code.push(Op::MakeVecWithCap(r_acc, r_len));
+                            }
                             _ => {
                                 self.code.push(Op::MakeVec(r_acc, r_acc, 0));
                             }
@@ -1320,7 +1324,7 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         | Op::IsSymbol(_, s) | Op::IsVec(_, s) | Op::IsMap(_, s) | Op::IsInt(_, s)
         | Op::GetKw(_, s, _) | Op::Reduced(_, s)
         | Op::IsReduced(_, s) | Op::UnwrapReduced(_, s)
-        | Op::Inc(_, s) | Op::Dec(_, s) => s == reg,
+        | Op::Inc(_, s) | Op::Dec(_, s) | Op::MakeVecWithCap(_, s) => s == reg,
         Op::Add(_, a, b) | Op::Sub(_, a, b) | Op::Mul(_, a, b)
         | Op::Max(_, a, b) | Op::Min(_, a, b)
         | Op::Lt(_, a, b) | Op::Le(_, a, b) | Op::Gt(_, a, b) | Op::Ge(_, a, b)
@@ -2335,13 +2339,29 @@ fn exec_bc_loop(
             }
             Op::MakeVec(dst, base, len) => {
                 let start = bp + base as usize;
-                let items = rt.vm_regs[start..start + len as usize].to_vec();
+                let n = len as usize;
+                let mut items = Vec::with_capacity(n);
+                for i in 0..n {
+                    items.push(std::mem::replace(&mut rt.vm_regs[start + i], Value::nil()));
+                }
                 rt.vm_regs[bp + dst as usize] = Value::vec(items);
+                pc += 1;
+            }
+            Op::MakeVecWithCap(dst, cap_r) => {
+                let cap = rt.vm_regs[bp + cap_r as usize]
+                    .as_int()
+                    .unwrap_or(0)
+                    .clamp(0, 1 << 20) as usize;
+                rt.vm_regs[bp + dst as usize] = Value::vec(Vec::with_capacity(cap));
                 pc += 1;
             }
             Op::MakeShapeMap(dst, sid, base, len) => {
                 let start = bp + base as usize;
-                let values = rt.vm_regs[start..start + len as usize].to_vec();
+                let n = len as usize;
+                let mut values = Vec::with_capacity(n);
+                for i in 0..n {
+                    values.push(std::mem::replace(&mut rt.vm_regs[start + i], Value::nil()));
+                }
                 rt.vm_regs[bp + dst as usize] = Value::shape_map(ShapeId(sid), values);
                 pc += 1;
             }
@@ -2349,8 +2369,8 @@ fn exec_bc_loop(
                 let mut m = Value::empty_map();
                 let start = bp + base as usize;
                 for i in 0..pairs as usize {
-                    let k = rt.vm_regs[start + i * 2].clone();
-                    let v = rt.vm_regs[start + i * 2 + 1].clone();
+                    let k = std::mem::replace(&mut rt.vm_regs[start + i * 2], Value::nil());
+                    let v = std::mem::replace(&mut rt.vm_regs[start + i * 2 + 1], Value::nil());
                     m = m.map_assoc(k, v);
                 }
                 rt.vm_regs[bp + dst as usize] = m;
@@ -3295,6 +3315,51 @@ mod call_builtin_tests {
                 b"[4950 \"hi 42 world true\" \"abc\" 2 11 4 \"already\" \"mixed\" \"UPPER\" \"ABC\" true false]"
             )
             .unwrap()
+        );
+    }
+
+    #[test]
+    fn presized_fused_mapv_and_moved_temp_literals_roundtrip_ecimg() {
+        let mut rt = EvalRuntime::new(true);
+        let src = br#"
+            (ns vm.presize.demo)
+            (defn build-items [xs]
+              (mapv (fn [x] {:id x :pair [x (+ x 1)]}) xs))
+        "#;
+        rt.eval_source(src).expect("eval source");
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("vm.presize.demo").unwrap().get(&intern_atom("build-items")).unwrap();
+            match &v.as_heap().unwrap().payload {
+                HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = compile_user_fn(&mut rt, &uf).expect("compile build-items");
+        assert!(
+            bc.arities[0].code.iter().any(|op| matches!(op, Op::MakeVecWithCap(..))),
+            "expected Op::MakeVecWithCap in fused mapv: {:?}",
+            bc.arities[0].code
+        );
+
+        let opts = ImageOptions {
+            shake: true,
+            roots: vec!["vm.presize.demo/build-items".to_string()],
+            compile_bytecode: true,
+            strip_bytecode_ast: true,
+            keep_macros: false,
+            optimize_ast: false,
+            prune_pt_prefixes: Vec::new(),
+        };
+        let (bytes, _) = save_ecimg_with_options(&mut rt, &opts).expect("save ecimg");
+        let mut rt2 = load_ecimg(&bytes).expect("load ecimg");
+        let res = rt2
+            .eval_source(b"(vm.presize.demo/build-items [1 2 3])")
+            .expect("eval build-items");
+        assert_eq!(
+            res,
+            rt2.eval_source(b"[{:id 1 :pair [1 2]} {:id 2 :pair [2 3]} {:id 3 :pair [3 4]}]").unwrap()
         );
     }
 }

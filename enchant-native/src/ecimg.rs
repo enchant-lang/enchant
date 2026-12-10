@@ -409,6 +409,7 @@ impl<'a> Shaker<'a> {
                     | Op::Max(..)
                     | Op::Min(..)
                     | Op::MakeVec(..)
+                    | Op::MakeVecWithCap(..)
                     | Op::MakeMap(..)
                     | Op::MakeShapeMap(..)
                     | Op::MapGet(..)
@@ -1168,6 +1169,7 @@ impl Writer {
                     let ns = self.remap_atom(AtomId(sym_id));
                     self.u8(77); self.varu32(ns); self.varu16(dst); self.varu16(base); self.u8(argc);
                 }
+                Op::MakeVecWithCap(a, b) => { self.u8(78); self.varu16(a); self.varu16(b); }
             }
             }
         }
@@ -2179,6 +2181,7 @@ impl<'a> ImgReader<'a> {
                 75 => Op::Inc(self.varu16()?, self.varu16()?),
                 76 => Op::Dec(self.varu16()?, self.varu16()?),
                 77 => Op::CallBuiltin(self.atom_id()?.0, self.varu16()?, self.varu16()?, self.u8()?),
+                78 => Op::MakeVecWithCap(self.varu16()?, self.varu16()?),
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);
