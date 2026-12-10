@@ -418,11 +418,43 @@
     (is (realized? p))
     (is (= 42 @p))))
 
+(deftest clojure-11-and-13-destructuring-and-selector
+  ;; Clojure 1.11 trailing map kwargs destructuring
+  (let [add (fn [n & {:keys [a b]}] (+ n a b))]
+    (is (= 13 (add 10 :a 1 :b 2)))
+    (is (= 13 (add 10 {:a 1 :b 2})))
+    (is (= 107 ((partial add 100 :a 1) {:a 5 :b 2}))))
+  ;; Clojure 1.13 :keys! / :syms! / :strs! / & / :req! / :missing / :select / :excess / :all / :or
+  (let [m {:a 1 :b 2 :extra 99 :nested {:x 10 :y 20}}
+        {:keys! [a & :b]
+         :keys [z]
+         :req! {{:keys! [x]} :nested}
+         :or {z 42}
+         :select sel
+         :excess exc
+         :all all-m} m]
+    (is (= [1 42 10] [a z x]))
+    (is (= {:a 1 :b 2 :z 42 :nested {:x 10}} sel))
+    (is (= {:extra 99 :nested {:y 20}} exc))
+    (is (= all-m (merge-deep sel exc)))
+    (is (thrown? Exception (let [{:keys! [a b]} {:a 1}] a)))
+    (is (= {:b nil} (let [{:keys! [a b] :missing miss} {:a 1}] miss))))
+  ;; Clojure 1.13 selector macro + req! + assoc-some + merge-deep + auto-resolved ::kw
+  (let [s (selector {:keys! [a] :keys [z] :or {z 7} :select _ :missing _ :excess _})]
+    (is (= {:select {:a 1 :z 7} :excess {:b 2}} (s {:a 1 :b 2})))
+    (is (= {:select {:z 7} :missing {:a nil}} (s {}))))
+  (is (= 1 (req! {:a 1} :a)))
+  (is (thrown? Exception (req! {} :a)))
+  (is (= {:a 1} (assoc-some {:a 1} :b nil)))
+  (is (= {:a {:x 1 :y 2}} (merge-deep {:a {:x 1}} {:a {:y 2}})))
+  (is (= :ec.compat.harness-test/local-kw ::local-kw))
+  (is (= {:ec.compat.harness-test/a 1} #::{:a 1})))
+
 (let [r (run-ns-report "ec.compat.harness-test")]
   (println (str "__EC_TEST_DETAIL__\t"
                 (count (:passed r)) " deftests, "
                 (:assertions r) " asserts"))
   (assert (= 0 (count (:failed r))))
-  (assert (= 17 (count (:passed r)))))
+  (assert (= 18 (count (:passed r)))))
 
 :ok

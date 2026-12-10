@@ -28,7 +28,7 @@
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojure/data_structures.clj"
     :ns "clojure.test-clojure.data-structures"
-    :xfail #{"test-equality" "test-count" "test-conj" "test-contains?" "test-req!" "test-map-entry?" "test-hash-set" "test-set" "test-queues" "test-duplicates" "test-assoc-some" "test-merge-deep" "test-merge-deep-with" "test-merge" "ordered-collection-equality-test" "set-equality-test" "map-equality-test" "ireduce-reduced" "test-seq-iter-match" "record-hashing" "singleton-map-in-destructure-context" "trailing-map-destructuring" "keys-bang" "syms-bang" "strs-bang" "missing-directive" "select-directive" "select-or" "all-directive" "excess" "req!-directive" "selector-test"}}
+    :xfail #{"test-equality" "test-count" "test-conj" "test-contains?" "test-map-entry?" "test-hash-set" "test-set" "test-queues" "test-duplicates" "test-merge" "ordered-collection-equality-test" "set-equality-test" "map-equality-test" "ireduce-reduced" "test-seq-iter-match" "record-hashing"}}
    {:path "test/fixtures/clojure-compat/clojure/evaluation.clj"
     :ns "clojure.test-clojure.evaluation"
     :xfail #{"Eval" "Literals" "SymbolResolution" "Metadata" "Collections"}}
@@ -37,13 +37,13 @@
     :xfail #{"test-if" "test-not"}}
    {:path "test/fixtures/clojure-compat/clojure/multimethods.clj"
     :ns "clojure.test-clojure.multimethods"
-    :xfail #{"cycles-are-forbidden" "derivation-world-bridges-to-java-inheritance" "isA-multimethod-test"}}
+    :xfail #{"derivation-world-bridges-to-java-inheritance" "isA-multimethod-test"}}
    {:path "test/fixtures/clojure-compat/clojure/other_functions.clj"
     :ns "clojure.test-clojure.other-functions"
     :xfail #{"test-fnil" "test-juxt" "test-every-pred" "test-some-fn" "test-max-min-key" "test-regex-matcher" "test-update-vals" "test-update-keys"}}
    {:path "test/fixtures/clojure-compat/clojure/special.clj"
     :ns "clojure.test-clojure.special"
-    :xfail #{"multiple-keys-in-destructuring" "empty-list-with-:as-destructuring" "keywords-in-destructuring" "namespaced-keywords-in-destructuring" "namespaced-keys-in-destructuring" "namespaced-syms-in-destructuring" "namespaced-keys-syntax" "namespaced-syms-syntax" "binding-types-not-allowed" "keywords-not-allowed-in-let-bindings" "namespaced-syms-only-allowed-in-map-destructuring" "or-doesnt-create-bindings" "amp-not-allowed-as-let-or-loop*-binding-name" "resolve-keyword-ns-alias-in-destructuring" "quote-with-multiple-args"}}
+    :xfail #{"empty-list-with-:as-destructuring" "binding-types-not-allowed" "keywords-not-allowed-in-let-bindings" "namespaced-syms-only-allowed-in-map-destructuring" "or-doesnt-create-bindings" "amp-not-allowed-as-let-or-loop*-binding-name" "quote-with-multiple-args"}}
    {:path "test/fixtures/clojure-compat/clojure/string.clj"
     :ns "clojure.test-clojure.string"
     :xfail #{}}
@@ -114,7 +114,7 @@
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 248)
+  (assert (>= (:passed summary) 273)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok

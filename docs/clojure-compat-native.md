@@ -27,12 +27,12 @@ Exact repository URLs, branches, commit SHAs, and file counts are recorded in
 
 | Suite | Upstream source | Runner (`test/ec/compat/`) | Vendored | Wired & locked baseline |
 |---|---|---|---:|---|
-| **Clojure (full `test_clojure/`)** | `clojure/clojure` (`test/clojure/test_clojure/`) | `clojure_upstream_test.ec` | **88 files (entire tree)** | 33 files, **248 passing deftests** (`math.clj` 41/41, `string.clj` 24/24, `for.clj` 17/17, `clojure_set.clj` 12/12, `clojure_walk.clj` 9/9, `reducers.clj` 8/8, `metadata.clj` 6/6, `parse.clj` 6/6, `tap.clj` 2/2, `volatiles.clj` 2/2, `data.clj` 1/1 full-green; `reader.cljc` 21/39, `transducers.clj` 18/19, `multimethods.clj` 8/11, `vars.clj` 5/9; 12,042 assertions); all 88 classified in `MANIFEST.edn` |
-| **ClojureScript** | `clojure/clojurescript` (`src/test/cljs/cljs/`) | `clojurescript_upstream_test.ec` | 9 `.cljs`/`.cljc` files | 6 files, **13 passing deftests** (412 assertions) |
+| **Clojure (full `test_clojure/`)** | `clojure/clojure` (`test/clojure/test_clojure/`) | `clojure_upstream_test.ec` | **88 files (entire tree)** | 33 files, **273 passing deftests** (`math.clj` 41/41, `string.clj` 24/24, `for.clj` 17/17, `clojure_set.clj` 12/12, `clojure_walk.clj` 9/9, `reducers.clj` 8/8, `metadata.clj` 6/6, `parse.clj` 6/6, `tap.clj` 2/2, `volatiles.clj` 2/2, `data.clj` 1/1 full-green; `data_structures.clj` 33/49 incl. 16/16 Clojure 1.11/1.13 destructuring, `reader.cljc` 21/39, `transducers.clj` 18/19, `special.clj` 11/18, `multimethods.clj` 9/11, `vars.clj` 5/9; 12,080 assertions); all 88 classified in `MANIFEST.edn` |
+| **ClojureScript** | `clojure/clojurescript` (`src/test/cljs/cljs/`) | `clojurescript_upstream_test.ec` | 9 `.cljs`/`.cljc` files | 6 files, **14 passing deftests** (412 assertions) |
 | **SCI** | `babashka/sci` (`test/sci/`) | `sci_upstream_test.ec` | 6 `.cljc` files | 5 files, **24 passing deftests** (`multimethods_test` full-green, `defrecords_and_deftype_test` 16 pass, `protocols_test` 2 pass) |
-| **jank (`clojure-test-suite`)** | `jank-lang/clojure-test-suite` (`test/clojure/core_test/`) | `jank_cts_upstream_test.ec` | 93 `.cljc` files | 45 files, **22 full-green core files** + 23 tracked (957 assertions) |
-| **Jolt** | `jolt-lang/jolt` (`test/chez/corpus.edn` `:common` rows) | `jolt_corpus_test.ec` | 5,229 `:common` rows | 45 suites, **268 passing JVM-certified assertions** |
-| **Harness** | Enchant-native compat primitives | `harness_test.ec` | — | **17 passing deftests** (239 assertions) |
+| **jank (`clojure-test-suite`)** | `jank-lang/clojure-test-suite` (`test/clojure/core_test/`) | `jank_cts_upstream_test.ec` | 93 `.cljc` files | 45 files, **22 full-green core files** + 23 tracked (1,033 assertions) |
+| **Jolt** | `jolt-lang/jolt` (`test/chez/corpus.edn` `:common` rows) | `jolt_corpus_test.ec` | 5,229 `:common` rows | 45 suites, **304 passing JVM-certified assertions** |
+| **Harness** | Enchant-native compat primitives | `harness_test.ec` | — | **18 passing deftests** (256 assertions) |
 
 ## Full JVM Clojure (`test_clojure/`) classification
 
@@ -85,6 +85,13 @@ Remove the test name from `:xfail` (or add the label to `:required` in `jolt_cor
 4. **Lazy `second` on infinite sequences** (`compat.ec`): `(second (range))` previously forced the entire infinite sequence via destructuring; overridden with `(first (next xs))`.
 5. **Hierarchy API** (`compat.ec`): added `make-hierarchy`, `derive`, `underive`, `parents`, `ancestors`, `descendants`, `isa?`, `not-empty`, `empty`, `uuid`/`uuid?`.
 
-## Highest-leverage next gaps to close
+## Completed 6-PR Portable Clojure Compatibility Roadmap
 
-- **Clojure 1.11 trailing kwargs & Clojure 1.13 destructuring** (`:keys!`, `:syms!`, `:strs!`, `:ns/keys!`, `:missing`, `:excess`, key-based `:or`, `selector`) + remaining core polish & Jolt ratchet.
+All 6 phases are implemented under a strict **zero external Rust crates** and **minimal Rust / maximum pure Enchant** policy:
+
+1. **Numeric Tower**: arbitrary-precision `BigInt`/`Ratio`/`Decimal`, IEEE `NaN`, `=` vs `==`, `parse-*`, pure-Enchant `clojure.math`, `:ec` reader conditionals.
+2. **Metadata, Sorted Collections & `clojure.instant`**: zero-overhead `WithMeta`, `SortedMap`/`SortedSet` (`subseq`/`rsubseq`/`rseq`), order-independent CHAMP hashing, `#inst`/`#uuid`/`#:ns{...}`/`*data-readers*`/`tagged-literal`.
+3. **Option A Hybrid Laziness & Full Transducers**: concrete finite collections stay eager/FBIP/JIT while `LazySeq` inputs stream lazily; `for`/`doseq`/`lazy-cat`, full transducer arities (`cat`/`completing`/`eduction`/`sequence`/`halt-when`/`distinct`/`dedupe`/`partition-*`/`interpose`/`map-indexed`/`keep-indexed`), pure-Enchant `volatile!` and `tap>`.
+4. **Pure-Enchant Clojure Stdlib**: `clojure.string`, `clojure.data`, `clojure.zip`, `clojure.walk` (incl. `transform-keys`), `clojure.edn`, `clojure.pprint`, `clojure.stacktrace`, `clojure.inspector`, `clojure.core.reducers`.
+5. **Protocols, Multimethods, Dynamic `binding` & `delay`**: clean `defrecord`, `deftype`, `reify`, `extend`/`extends?`/`satisfies?`/`record?`/`instance?`, 100% pure-Enchant multimethods with hierarchy & indirect preferences, fiber-local `binding`/`with-redefs`/`with-local-vars`, lazy variadic `apply`, and `delay`/`force`/`promise`/`future`.
+6. **Clojure 1.11 Trailing Kwargs & Clojure 1.13 Destructuring**: `::kw` & `#::{...}`, `seq-to-map-for-destructuring`, `:keys!`, `:syms!`, `:strs!`, `:ns/keys!`, `&` non-binding keys, `:req!`, `:missing`, `:select`, `:excess`, `:all`, key-based `:or`, `selector`, `req!`, `assoc-some`, `some-vals`, `merge-deep`, `merge-deep-with`.
