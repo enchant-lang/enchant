@@ -357,10 +357,17 @@ impl DaemonState {
             "initialize" => {
                 let proto = extract_json_str(body, "protocolVersion")
                     .unwrap_or_else(|| "2024-11-05".to_string());
+                let instr = "Enchant REPL-First Interactive Protocol (REQUIRED for ALL Enchant development, in any repository — libraries, scripts, servers, CLIs, and UI apps): \
+1) Always develop interactively inside the living Enchant REPL (ec mcp / ec repl / running app --repl-port) rather than blind edit-file -> batch-test -> restart loops. \
+2) Discover live before editing (Smalltalk style: inspect namespaces, docs, source, callers, values, and live traces via enchant_probe / enchant_ask / enchant_impact / enchant_hover / enchant_trace / enchant_repl_*). \
+3) Never ask the user to restart a running Enchant process for .ec/.ec.org changes — reload modules live in-place (enchant_repl_reload, ec.sys/load-file, or (gui/reload!) for live UI windows) preserving state, undo history, keymap, and Wayland/network connections; only native Rust enchant-native rebuilds require a restart. \
+4) For running Enchant UI apps (--repl-port 7888), connect via ec.ui.repl-client/eval! and inspect/drive live via gui/stats, gui/screenshot, gui/click!, gui/type!, gui/key!, and (gui/reload!). \
+5) When suspended on an error, inspect locals and resume in place via restarts rather than starting over. Promote verified REPL definitions to source (enchant_edit / enchant_repl_commit_def) and finish with enchant_check / enchant_verify / ec gate.";
                 format!(
-                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"{}\",\"serverInfo\":{{\"name\":\"enchant-native\",\"version\":\"0.1.0\"}},\"capabilities\":{{\"tools\":{{}}}}}}}}",
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"{}\",\"serverInfo\":{{\"name\":\"enchant-native\",\"version\":\"0.1.0\"}},\"capabilities\":{{\"tools\":{{}}}},\"instructions\":\"{}\"}}}}",
                     id,
-                    json_esc(&proto)
+                    json_esc(&proto),
+                    json_esc(instr)
                 )
             }
             "ping" => format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{}}}}", id),

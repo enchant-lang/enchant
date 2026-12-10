@@ -41,6 +41,30 @@ ec run notebook.ec.org
 ec gate \-\-json hello.ec
 .fi
 .RE
+.SH REPL-FIRST DEVELOPMENT
+All Enchant development (libraries, scripts, servers, CLIs, and portable UI apps) is designed to be \fBREPL-first\fR rather than blind edit\-compile\-restart loops. Both humans and AI coding agents should work inside the living Enchant REPL (\fBec mcp\fR, \fBec repl\fR, \fBec realm\fR, or a running app's \fB\-\-repl\-port\fR):
+.IP \(bu 2
+Develop ALL Enchant code (.ec / .ec.org — libraries, scripts, servers, CLIs, and UI apps) interactively inside the living REPL rather than blind edit \-> batch\-test \-> restart loops.
+.IP \(bu 2
+Discover live before editing (Smalltalk style): inspect namespaces, vars, docs, source, callers, protocols, and live traces via `ec mcp` (`enchant_repl_*` / `enchant_probe`) or `ec repl`.
+.IP \(bu 2
+Fix & resume in place when suspended (Common Lisp restarts): inspect locals in frame, redefine/implement functions, and retry without losing session state.
+.IP \(bu 2
+Reload `.ec` changes live with ZERO process restart (`enchant_repl_reload`, `ec.sys/load\-file`, or `(gui/reload!)` in live UI apps); only native Rust `enchant\-native` rebuilds require restarting.
+.IP \(bu 2
+For live UI apps (`ec.ui.*` running with `\-\-repl\-port <port>`): inspect & drive the running window via `gui/*` (`gui/stats`, `gui/screenshot`, `gui/click!`, `gui/type!`, `gui/reload!`) and `ec.ui.repl\-client/eval!`.
+.IP \(bu 2
+Promote verified REPL definitions cleanly to source (`enchant_repl_commit_def` / `enchant_edit`), test risky refactors in isolated forks, and finish with `ec gate` / `ec test` / `ec verify \-\-deep`.
+.PP
+Reloading live UI apps without restarting:
+.PP
+.RS 4
+.nf
+(gui/stats)
+(gui/reload!)
+(gui/screenshot "/tmp/live.png")
+.fi
+.RE
 .SH GLOBAL OPTIONS
 .TP
 .B \-p, \-\-path <DIR>
@@ -64,7 +88,7 @@ Print version information
 .SS RUN & DEVELOP
 .TP
 .B ec run [OPTIONS] <file|expr> [\-\- args...]
-Loads and executes an Enchant/Beam\-Lisp source file (.ec, .ec.org, .bl, .bl.org, .bl.md), an inline expression, or runs against a pre\-built snapshot image. Arguments after `\-\-` are passed directly to the script.
+Loads and executes an Enchant/Beam\-Lisp source file (.ec, .ec.org, .bl, .bl.org, .bl.md), an inline expression, or runs against a pre\-built snapshot image. Arguments after `\-\-` are passed directly to the script. For interactive apps/UI, pass `\-\- \-\-repl\-port 7888` so edits apply live via REPL without restarting.
 .RS
 .TP
 .B \-p, \-\-path <DIR>
@@ -85,7 +109,7 @@ Examples:
 .nf
   ec run hello.ec
   ec run notebook.ec.org
-  ec run script.ec \-\- \-\-arg1 value
+  ec run app.ec \-\- \-\-target gui \-\-repl\-port 7888
 .fi
 .RE
 .TP
@@ -109,7 +133,7 @@ Examples:
 .RE
 .TP
 .B ec repl [OPTIONS]
-Boots an interactive Enchant session with multi\-line S\-expression balancing, `*1`/`*2`/`*3`/`*e` history vars, and `:help`, `:ns`, `:vars`, `:load`, `:reset`, `:quit` meta\-commands. Works standalone with the embedded core prelude. Pass `\-\-socket` to start a socket REPL.
+Primary REPL\-first development entrypoint for all Enchant projects (libraries, scripts, servers, and UI apps). Boots an interactive Enchant session with multi\-line S\-expression balancing, `*1`/`*2`/`*3`/`*e` history vars, live reload, and `:help`, `:ns`, `:vars`, `:load`, `:reset`, `:quit` meta\-commands. Works standalone with the embedded core prelude. Pass `\-\-socket` to expose a live TCP/Unix socket REPL.
 .RS
 .TP
 .B \-i, \-\-init <FILE>
@@ -743,7 +767,7 @@ Examples:
 .RE
 .TP
 .B ec mcp [OPTIONS]
-Exposes Enchant code\-intelligence and verification tools to AI coding agents over newline\-delimited JSON\-RPC 2.0 stdio.
+Exposes Enchant's living realm REPL, code\-intelligence, structural editing, and formal verification tools to AI coding agents over newline\-delimited JSON\-RPC 2.0 stdio, advertising the required REPL\-first development protocol on initialize.
 .RS
 .TP
 .B \-\-index <FILE>

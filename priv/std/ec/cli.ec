@@ -32,7 +32,7 @@
    {:name "run"
     :group :run
     :summary "Run an .ec/.ec.org/.bl file, expression, or snapshot image"
-    :description "Loads and executes an Enchant/Beam-Lisp source file (.ec, .ec.org, .bl, .bl.org, .bl.md), an inline expression, or runs against a pre-built snapshot image. Arguments after `--` are passed directly to the script."
+    :description "Loads and executes an Enchant/Beam-Lisp source file (.ec, .ec.org, .bl, .bl.org, .bl.md), an inline expression, or runs against a pre-built snapshot image. Arguments after `--` are passed directly to the script. For interactive apps/UI, pass `-- --repl-port 7888` so edits apply live via REPL without restarting."
     :usage "{cli} run [OPTIONS] <file|expr> [-- args...]"
     :supports-json false
     :options [{:short "-p" :long "--path"  :arg "DIR"  :description "Add a module load path (repeatable)"}
@@ -42,7 +42,7 @@
     :subcommands []
     :examples ["{cli} run hello.ec"
                "{cli} run notebook.ec.org"
-               "{cli} run script.ec -- --arg1 value"]
+               "{cli} run app.ec -- --target gui --repl-port 7888"]
     :aliases []}
 
    {:name "eval"
@@ -62,7 +62,7 @@
    {:name "repl"
     :group :run
     :summary "Start an interactive Enchant REPL (or `--socket` for TCP/Unix)"
-    :description "Boots an interactive Enchant session with multi-line S-expression balancing, `*1`/`*2`/`*3`/`*e` history vars, and `:help`, `:ns`, `:vars`, `:load`, `:reset`, `:quit` meta-commands. Works standalone with the embedded core prelude. Pass `--socket` to start a socket REPL."
+    :description "Primary REPL-first development entrypoint for all Enchant projects (libraries, scripts, servers, and UI apps). Boots an interactive Enchant session with multi-line S-expression balancing, `*1`/`*2`/`*3`/`*e` history vars, live reload, and `:help`, `:ns`, `:vars`, `:load`, `:reset`, `:quit` meta-commands. Works standalone with the embedded core prelude. Pass `--socket` to expose a live TCP/Unix socket REPL."
     :usage "{cli} repl [OPTIONS]"
     :supports-json false
     :options [{:short "-i" :long "--init"   :arg "FILE" :description "Pre-load an .ec/.ec.org/.bl file into the REPL session"}
@@ -427,7 +427,7 @@
    {:name "mcp"
     :group :servers
     :summary "Run Model Context Protocol (MCP) JSON-RPC server over stdio"
-    :description "Exposes Enchant code-intelligence and verification tools to AI coding agents over newline-delimited JSON-RPC 2.0 stdio."
+    :description "Exposes Enchant's living realm REPL, code-intelligence, structural editing, and formal verification tools to AI coding agents over newline-delimited JSON-RPC 2.0 stdio, advertising the required REPL-first development protocol on initialize."
     :usage "{cli} mcp [OPTIONS]"
     :supports-json false
     :options [{:short nil :long "--index"     :arg "FILE" :description "Path to .ecidx code index"}
@@ -496,6 +496,14 @@
     :examples ["{cli} dev boot-core priv/boot/core.bl"
                "{cli} dev track4"]
     :aliases ["boot-core" "build-image" "horizons" "track3a" "track3b" "track4" "track6"]}])
+
+(def repl-first-workflow
+  ["Develop ALL Enchant code (.ec / .ec.org — libraries, scripts, servers, CLIs, and UI apps) interactively inside the living REPL rather than blind edit -> batch-test -> restart loops."
+   "Discover live before editing (Smalltalk style): inspect namespaces, vars, docs, source, callers, protocols, and live traces via `ec mcp` (`enchant_repl_*` / `enchant_probe`) or `ec repl`."
+   "Fix & resume in place when suspended (Common Lisp restarts): inspect locals in frame, redefine/implement functions, and retry without losing session state."
+   "Reload `.ec` changes live with ZERO process restart (`enchant_repl_reload`, `ec.sys/load-file`, or `(gui/reload!)` in live UI apps); only native Rust `enchant-native` rebuilds require restarting."
+   "For live UI apps (`ec.ui.*` running with `--repl-port <port>`): inspect & drive the running window via `gui/*` (`gui/stats`, `gui/screenshot`, `gui/click!`, `gui/type!`, `gui/reload!`) and `ec.ui.repl-client/eval!`."
+   "Promote verified REPL definitions cleanly to source (`enchant_repl_commit_def` / `enchant_edit`), test risky refactors in isolated forks, and finish with `ec gate` / `ec test` / `ec verify --deep`."])
 
 (def env-vars
   [["ENCHANT_CORE_BL"    "Override path to priv/boot/core.bl (optional; a copy is embedded in the binary)."]
@@ -625,6 +633,11 @@
       "env.ec / env.bl        Optional project manifest (:paths, :deps, :aliases, :tasks, :env)"
       "ENCHANT_CORE_BL        Optional override for embedded priv/boot/core.bl"
       "NO_COLOR               Disable ANSI color styling"]
+     ""
+     (section-heading "REPL-FIRST WORKFLOW (required for all Enchant development & agents):")
+     [:div {:look [:stack :pad [:none :tight]]}
+      (for [step repl-first-workflow]
+        [:div (str "- " step)])]
      ""
      (section-heading "AGENTS & AUTOMATION:")
      [:div {:look [:stack :pad [:none :tight]]}
@@ -769,6 +782,7 @@
              {"schema_version" schema-version
               "cli" cli
               "version" version
+              "repl_first_workflow" repl-first-workflow
               "exit_codes" {"ok" 0 "runtime_or_check_error" 1 "usage_error" 2}
               "groups" (mapv (fn [g] {"id" (:id g) "title" (:title g)}) groups)
               "global_options" (mapv option->json-map global-options)
@@ -813,6 +827,15 @@
     (add! ".PP\nOr run a literate Org\\-mode notebook (\\fInotebook.ec.org\\fR):")
     (add! ".PP\n.RS 4\n.nf")
     (add! (str cli-r " run notebook.ec.org\n" cli-r " gate \\-\\-json hello.ec"))
+    (add! ".fi\n.RE")
+
+    (add! ".SH REPL-FIRST DEVELOPMENT")
+    (add! "All Enchant development (libraries, scripts, servers, CLIs, and portable UI apps) is designed to be \\fBREPL-first\\fR rather than blind edit\\-compile\\-restart loops. Both humans and AI coding agents should work inside the living Enchant REPL (\\fBec mcp\\fR, \\fBec repl\\fR, \\fBec realm\\fR, or a running app's \\fB\\-\\-repl\\-port\\fR):")
+    (doseq [step repl-first-workflow]
+      (add! (str ".IP \\(bu 2\n" (roff-escape step))))
+    (add! ".PP\nReloading live UI apps without restarting:")
+    (add! ".PP\n.RS 4\n.nf")
+    (add! "(gui/stats)\n(gui/reload!)\n(gui/screenshot \"/tmp/live.png\")")
     (add! ".fi\n.RE")
 
     (add! ".SH GLOBAL OPTIONS")
