@@ -25,7 +25,7 @@
   {:file "compilation/load_ns.clj" :ns "clojure.test-clojure.compilation.load-ns" :portability :helper :category :helper :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: no protocol impl of `f` for type `vector`"}
   {:file "control.clj" :ns "clojure.test-clojure.control" :portability :portable :category :core-language :status :partial :passed 11 :failed 4 :assertions 165 :blocker nil}
   {:file "data.clj" :ns "clojure.test-clojure.data" :portability :portable :category :stdlib :status :pass :passed 1 :failed 0 :assertions 17 :blocker nil}
-  {:file "data_structures.clj" :ns "clojure.test-clojure.data-structures" :portability :mixed :category :collections-and-seqs :status :partial :passed 17 :failed 32 :assertions 925 :blocker nil}
+  {:file "data_structures.clj" :ns "clojure.test-clojure.data-structures" :portability :mixed :category :collections-and-seqs :status :partial :passed 33 :failed 16 :assertions 1120 :blocker nil}
   {:file "data_structures_interop.clj" :ns "clojure.test-clojure.data-structures-interop" :portability :jvm-only :category :jvm-interop-and-compiler :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
   {:file "def.clj" :ns "clojure.test-clojure.def" :portability :mixed :category :core-language :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.test-clojure.protocols` not found in load_paths"}
   {:file "delays.clj" :ns "clojure.test-clojure.delays" :portability :mixed :category :concurrency-and-state :status :partial :passed 2 :failed 3 :assertions 21 :blocker nil}
@@ -52,7 +52,7 @@
   {:file "math.clj" :ns "clojure.test-clojure.math" :portability :portable :category :numbers-and-math :status :pass :passed 41 :failed 0 :assertions 190 :blocker nil}
   {:file "metadata.clj" :ns "clojure.test-clojure.metadata" :portability :mixed :category :core-language :status :pass :passed 6 :failed 0 :assertions 53 :blocker nil}
   {:file "method_thunks.clj" :ns "clojure.test-clojure.method-thunks" :portability :jvm-only :category :jvm-interop-and-compiler :status :fail :passed 0 :failed 4 :assertions 20 :blocker nil}
-  {:file "multimethods.clj" :ns "clojure.test-clojure.multimethods" :portability :mixed :category :core-language :status :partial :passed 8 :failed 3 :assertions 120 :blocker nil}
+  {:file "multimethods.clj" :ns "clojure.test-clojure.multimethods" :portability :mixed :category :core-language :status :partial :passed 9 :failed 2 :assertions 122 :blocker nil}
   {:file "ns_libs.clj" :ns "clojure.test-clojure.ns-libs" :portability :mixed :category :namespaces-and-vars :status :fail :passed 0 :failed 10 :assertions 18 :blocker nil}
   {:file "ns_libs_load_later.clj" :ns "clojure.test-clojure.ns-libs-load-later" :portability :helper :category :helper :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
   {:file "numbers.clj" :ns "clojure.test-clojure.numbers" :portability :mixed :category :numbers-and-math :status :partial :passed 6 :failed 38 :assertions 509 :blocker nil}
@@ -82,7 +82,7 @@
   {:file "sequences.clj" :ns "clojure.test-clojure.sequences" :portability :mixed :category :collections-and-seqs :status :timeout :passed 0 :failed 0 :assertions 0 :blocker "timeout >5s"}
   {:file "serialization.clj" :ns "clojure.test-clojure.serialization" :portability :jvm-only :category :jvm-interop-and-compiler :status :partial :passed 3 :failed 6 :assertions 77 :blocker nil}
   {:file "server.clj" :ns "clojure.test-clojure.server" :portability :mixed :category :testing-and-tooling :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.core.server` not found in load_paths"}
-  {:file "special.clj" :ns "clojure.test-clojure.special" :portability :mixed :category :core-language :status :partial :passed 3 :failed 15 :assertions 39 :blocker nil}
+  {:file "special.clj" :ns "clojure.test-clojure.special" :portability :mixed :category :core-language :status :partial :passed 11 :failed 7 :assertions 39 :blocker nil}
   {:file "streams.clj" :ns "clojure.test-clojure.streams" :portability :jvm-only :category :jvm-interop-and-compiler :status :fail :passed 0 :failed 5 :assertions 13 :blocker nil}
   {:file "string.clj" :ns "clojure.test-clojure.string" :portability :portable :category :stdlib :status :pass :passed 24 :failed 0 :assertions 140 :blocker nil}
   {:file "tap.clj" :ns "clojure.test-clojure.tap" :portability :portable :category :testing-and-tooling :status :pass :passed 2 :failed 0 :assertions 2 :blocker nil}

@@ -573,6 +573,9 @@ impl<'a> BcCompiler<'a> {
                                 for ksym_v in ks {
                                     let ksym = ksym_v.as_symbol().ok_or(())?;
                                     let kname = atom_name(ksym);
+                                    if kname == "&" || kname.contains('/') {
+                                        return Err(());
+                                    }
                                     let kw_atom = intern_atom(&kname);
                                     let r_v = self.alloc_reg();
                                     self.code.push(Op::GetKw(r_v, src_reg, kw_atom.0));
@@ -4497,6 +4500,14 @@ mod call_builtin_tests {
                  (satisfies? PScale r)
                  (mm-op [:add n 4])
                  (mm-op [:other])]))
+            (defn f-destructure-113 [n]
+              (let [add-kw (fn [& {:keys [a b]}] (+ a b))
+                    {:keys! [a & :b] :keys [z] :or {z 10} :select sel :excess exc :all all-m} {:a n :b 2 :extra 99}]
+                [(add-kw :a n :b 5)
+                 (add-kw {:a n :b 5})
+                 a z sel exc all-m
+                 (req! {:k n} :k)
+                 (merge-deep {:x {:a 1}} {:x {:b n}})]))
         "#;
         rt.eval_source(src).expect("define oracle fns");
         let cases = [
@@ -4511,6 +4522,7 @@ mod call_builtin_tests {
             "(diff.oracle/f-meta-sorted :b 2)",
             "(diff.oracle/f-lazy-transducers 7)",
             "(diff.oracle/f-protocols-multi-binding 6)",
+            "(diff.oracle/f-destructure-113 7)",
         ];
         for expr in cases {
             let v_ast = rt.eval_source(expr.as_bytes()).expect("tier-ast");
