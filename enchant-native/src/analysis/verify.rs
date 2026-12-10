@@ -200,8 +200,8 @@ fn scan_anf_guarantees(
                 let min_arity: Option<usize> = match cname {
                     "ec.sys/shell" | "ec.sys/write-out" | "ec.sys/write-err" | "ec.sys/write-iolist"
                     | "ec.buf/len" | "ec.buf/freeze" | "ec.buf/freeze-bytes" => Some(1),
-                    "ec.buf/push!" | "ec.buf/push-u8!" | "nth" | "reset!" | "swap!" => Some(2),
-                    "assoc" => Some(3),
+                    "ec.buf/push!" | "ec.buf/push-u8!" | "nth" | "reset!" | "swap!" | "req!" => Some(2),
+                    "assoc" | "assoc-some" => Some(3),
                     _ => None,
                 };
                 if let Some(min_a) = min_arity {
