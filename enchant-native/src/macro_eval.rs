@@ -978,6 +978,30 @@ impl EvalRuntime {
             let v = Self::form_to_value(compat_bytes, &ra, *fid);
             self.eval_val(&v, &env)?;
         }
+        // Unshadow core collection functions that have faster native Rust
+        // implementations in EvalRuntime::call_builtin (and Op::CallBuiltin /
+        // FastOp), preventing BEAM-era cons-list wrappers in core.bl from
+        // shadowing them at runtime.
+        {
+            const NATIVE_CORE_COLLS: &[&str] = &[
+                "mapv", "filterv", "keep", "some", "every?", "group-by",
+                "reduce", "reverse", "into", "vec", "second",
+            ];
+            let mut w = self.world.write().unwrap();
+            for &nm in NATIVE_CORE_COLLS {
+                let id = intern_atom(nm);
+                w.globals.remove(&id);
+                w.globals.remove(&intern_atom(&format!("core/{}", nm)));
+                w.globals.remove(&intern_atom(&format!("ec.core/{}", nm)));
+                if let Some(m) = w.ns_vars.get_mut("core") {
+                    m.remove(&id);
+                }
+                if let Some(m) = w.ns_vars.get_mut("ec.core") {
+                    m.remove(&id);
+                }
+            }
+        }
+        self.bump_world_ver();
         self.set_current_ns(saved_ns);
         Ok(())
     }
@@ -3750,7 +3774,15 @@ impl EvalRuntime {
                 Ok(Value::list_from_slice(&out))
             }
             "reader-macro!" => Ok(Value::nil()),
-            "vec" | "BeamLisp.Vector/new" => Ok(Value::vec(self.seq_to_vec_forced(&args[0])?)),
+            "vec" | "BeamLisp.Vector/new" => {
+                if args.is_empty() {
+                    Ok(Value::vec(Vec::new()))
+                } else if matches!(args[0].as_heap().map(|h| &h.payload), Some(HeapPayload::Vec(_))) {
+                    Ok(args[0].clone())
+                } else {
+                    Ok(Value::vec(self.seq_to_vec_forced(&args[0])?))
+                }
+            }
             "vector" => Ok(Value::vec(args.to_vec())),
             "BeamLisp.Vector/to_list" | "BeamLisp.Set/to_list" | "Enum/to_list"
             | "BeamLisp.Ns.Rt/k-to-list" => {
@@ -4836,31 +4868,39 @@ impl EvalRuntime {
                 }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
-                let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
-                    Some(HeapPayload::Closure { func_id, .. }) => {
-                        let fid = *func_id as usize;
-                        self.get_bc_fn_cached(fid)
-                            .or_else(|| self.maybe_promote_bc_fn(fid))
-                            .filter(|bc| bc.accepts_arity(1))
-                    }
-                    _ => None,
-                };
                 let mut out = Vec::with_capacity(xs.len() / 2);
-                for x in xs {
-                    let keep = if let Some(ref bc) = cached_bc {
-                        crate::ec_vm::exec_bc_fn_1_owned(self, bc, x.clone())?.is_truthy()
-                    } else {
-                        let r = self.apply_value(f, &[x.clone()])?.is_truthy();
-                        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
-                            let fid = *func_id as usize;
-                            cached_bc = self.get_bc_fn_cached(fid)
-                                .or_else(|| self.maybe_promote_bc_fn(fid))
-                                .filter(|bc| bc.accepts_arity(1));
+                if f.as_atom().is_some() {
+                    for x in xs {
+                        if x.map_get(f).is_truthy() {
+                            out.push(x);
                         }
-                        r
+                    }
+                } else {
+                    let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                        Some(HeapPayload::Closure { func_id, .. }) => {
+                            let fid = *func_id as usize;
+                            self.get_bc_fn_cached(fid)
+                                .or_else(|| self.maybe_promote_bc_fn(fid))
+                                .filter(|bc| bc.accepts_arity(1))
+                        }
+                        _ => None,
                     };
-                    if keep {
-                        out.push(x);
+                    for x in xs {
+                        let keep = if let Some(ref bc) = cached_bc {
+                            crate::ec_vm::exec_bc_fn_1_owned(self, bc, x.clone())?.is_truthy()
+                        } else {
+                            let r = self.apply_value(f, &[x.clone()])?.is_truthy();
+                            if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                                let fid = *func_id as usize;
+                                cached_bc = self.get_bc_fn_cached(fid)
+                                    .or_else(|| self.maybe_promote_bc_fn(fid))
+                                    .filter(|bc| bc.accepts_arity(1));
+                            }
+                            r
+                        };
+                        if keep {
+                            out.push(x);
+                        }
                     }
                 }
                 Ok(if name == "filterv" { Value::vec(out) } else { Value::list_from_slice(&out) })
@@ -4868,61 +4908,83 @@ impl EvalRuntime {
             "mapv" if args.len() == 2 => {
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
-                let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
-                    Some(HeapPayload::Closure { func_id, .. }) => {
-                        let fid = *func_id as usize;
-                        self.get_bc_fn_cached(fid)
-                            .or_else(|| self.maybe_promote_bc_fn(fid))
-                            .filter(|bc| bc.accepts_arity(1))
-                    }
-                    _ => None,
-                };
                 let mut out = Vec::with_capacity(xs.len());
-                for x in xs {
-                    let v = if let Some(ref bc) = cached_bc {
-                        crate::ec_vm::exec_bc_fn_1_owned(self, bc, x)?
-                    } else {
-                        let r = self.apply_value(f, &[x])?;
-                        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                if f.as_atom().is_some() {
+                    for x in xs {
+                        out.push(x.map_get(f));
+                    }
+                } else {
+                    let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                        Some(HeapPayload::Closure { func_id, .. }) => {
                             let fid = *func_id as usize;
-                            cached_bc = self.get_bc_fn_cached(fid)
+                            self.get_bc_fn_cached(fid)
                                 .or_else(|| self.maybe_promote_bc_fn(fid))
-                                .filter(|bc| bc.accepts_arity(1));
+                                .filter(|bc| bc.accepts_arity(1))
                         }
-                        r
+                        _ => None,
                     };
-                    out.push(v);
+                    for x in xs {
+                        let v = if let Some(ref bc) = cached_bc {
+                            crate::ec_vm::exec_bc_fn_1_owned(self, bc, x)?
+                        } else {
+                            let r = self.apply_value(f, &[x])?;
+                            if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                                let fid = *func_id as usize;
+                                cached_bc = self.get_bc_fn_cached(fid)
+                                    .or_else(|| self.maybe_promote_bc_fn(fid))
+                                    .filter(|bc| bc.accepts_arity(1));
+                            }
+                            r
+                        };
+                        out.push(v);
+                    }
                 }
                 Ok(Value::vec(out))
+            }
+            "keep" if args.len() == 1 => {
+                let mut xenv = EnvFrame::default();
+                xenv.insert(intern_atom("__xf_f"), args[0].clone());
+                self.eval_val(&self.parse_single_form(
+                    b"(fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [v (__xf_f x)] (if (nil? v) acc (rf acc v))))))"
+                )?, &xenv)
             }
             "keep" if args.len() == 2 => {
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
-                let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
-                    Some(HeapPayload::Closure { func_id, .. }) => {
-                        let fid = *func_id as usize;
-                        self.get_bc_fn_cached(fid)
-                            .or_else(|| self.maybe_promote_bc_fn(fid))
-                            .filter(|bc| bc.accepts_arity(1))
-                    }
-                    _ => None,
-                };
                 let mut out = Vec::with_capacity(xs.len() / 2);
-                for x in xs {
-                    let v = if let Some(ref bc) = cached_bc {
-                        crate::ec_vm::exec_bc_fn_1_owned(self, bc, x)?
-                    } else {
-                        let r = self.apply_value(f, &[x])?;
-                        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
-                            let fid = *func_id as usize;
-                            cached_bc = self.get_bc_fn_cached(fid)
-                                .or_else(|| self.maybe_promote_bc_fn(fid))
-                                .filter(|bc| bc.accepts_arity(1));
+                if f.as_atom().is_some() {
+                    for x in xs {
+                        let v = x.map_get(f);
+                        if !v.is_nil() {
+                            out.push(v);
                         }
-                        r
+                    }
+                } else {
+                    let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                        Some(HeapPayload::Closure { func_id, .. }) => {
+                            let fid = *func_id as usize;
+                            self.get_bc_fn_cached(fid)
+                                .or_else(|| self.maybe_promote_bc_fn(fid))
+                                .filter(|bc| bc.accepts_arity(1))
+                        }
+                        _ => None,
                     };
-                    if !v.is_nil() {
-                        out.push(v);
+                    for x in xs {
+                        let v = if let Some(ref bc) = cached_bc {
+                            crate::ec_vm::exec_bc_fn_1_owned(self, bc, x)?
+                        } else {
+                            let r = self.apply_value(f, &[x])?;
+                            if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                                let fid = *func_id as usize;
+                                cached_bc = self.get_bc_fn_cached(fid)
+                                    .or_else(|| self.maybe_promote_bc_fn(fid))
+                                    .filter(|bc| bc.accepts_arity(1));
+                            }
+                            r
+                        };
+                        if !v.is_nil() {
+                            out.push(v);
+                        }
                     }
                 }
                 Ok(Value::list_from_slice(&out))
@@ -4930,6 +4992,15 @@ impl EvalRuntime {
             "some" if args.len() == 2 => {
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
+                if f.as_atom().is_some() {
+                    for x in xs {
+                        let v = x.map_get(f);
+                        if v.is_truthy() {
+                            return Ok(v);
+                        }
+                    }
+                    return Ok(Value::nil());
+                }
                 let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
                     Some(HeapPayload::Closure { func_id, .. }) => {
                         let fid = *func_id as usize;
@@ -4961,6 +5032,14 @@ impl EvalRuntime {
             "every?" | "ec.core/every?" if args.len() == 2 => {
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
+                if f.as_atom().is_some() {
+                    for x in xs {
+                        if !x.map_get(f).is_truthy() {
+                            return Ok(Value::bool(false));
+                        }
+                    }
+                    return Ok(Value::bool(true));
+                }
                 let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
                     Some(HeapPayload::Closure { func_id, .. }) => {
                         let fid = *func_id as usize;
@@ -4992,30 +5071,37 @@ impl EvalRuntime {
             "group-by" if args.len() == 2 => {
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
-                let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
-                    Some(HeapPayload::Closure { func_id, .. }) => {
-                        let fid = *func_id as usize;
-                        self.get_bc_fn_cached(fid)
-                            .or_else(|| self.maybe_promote_bc_fn(fid))
-                            .filter(|bc| bc.accepts_arity(1))
-                    }
-                    _ => None,
-                };
                 let mut groups: std::collections::HashMap<Value, Vec<Value>> = std::collections::HashMap::new();
-                for x in xs {
-                    let k = if let Some(ref bc) = cached_bc {
-                        crate::ec_vm::exec_bc_fn_1_owned(self, bc, x.clone())?
-                    } else {
-                        let r = self.apply_value(f, &[x.clone()])?;
-                        if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                if f.as_atom().is_some() {
+                    for x in xs {
+                        let k = x.map_get(f);
+                        groups.entry(k).or_default().push(x);
+                    }
+                } else {
+                    let mut cached_bc = match f.as_heap().map(|h| &h.payload) {
+                        Some(HeapPayload::Closure { func_id, .. }) => {
                             let fid = *func_id as usize;
-                            cached_bc = self.get_bc_fn_cached(fid)
+                            self.get_bc_fn_cached(fid)
                                 .or_else(|| self.maybe_promote_bc_fn(fid))
-                                .filter(|bc| bc.accepts_arity(1));
+                                .filter(|bc| bc.accepts_arity(1))
                         }
-                        r
+                        _ => None,
                     };
-                    groups.entry(k).or_default().push(x);
+                    for x in xs {
+                        let k = if let Some(ref bc) = cached_bc {
+                            crate::ec_vm::exec_bc_fn_1_owned(self, bc, x.clone())?
+                        } else {
+                            let r = self.apply_value(f, &[x.clone()])?;
+                            if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
+                                let fid = *func_id as usize;
+                                cached_bc = self.get_bc_fn_cached(fid)
+                                    .or_else(|| self.maybe_promote_bc_fn(fid))
+                                    .filter(|bc| bc.accepts_arity(1));
+                            }
+                            r
+                        };
+                        groups.entry(k).or_default().push(x);
+                    }
                 }
                 let mut m = Value::empty_map();
                 for (k, vs) in groups {
@@ -5131,13 +5217,19 @@ impl EvalRuntime {
                 self.apply_value(&step_fn, &[acc])
             }
             "into" => {
-                if args.len() == 2 {
+                if args.is_empty() {
+                    Ok(Value::vec(Vec::new()))
+                } else if args.len() == 1 {
+                    Ok(args[0].clone())
+                } else if args.len() == 2 {
                     let xs = self.seq_to_vec_forced(&args[1])?;
                     let mut acc = args[0].clone();
                     match acc.as_heap().map(|h| &h.payload) {
-                        Some(HeapPayload::Vec(_)) => {
-                            for x in xs { acc = acc.vec_conj(x); }
-                            Ok(acc)
+                        Some(HeapPayload::Vec(v)) => {
+                            let mut out = Vec::with_capacity(v.len() + xs.len());
+                            out.extend_from_slice(v);
+                            out.extend(xs);
+                            Ok(Value::vec(out))
                         }
                         Some(HeapPayload::Set(_)) => {
                             for x in xs { acc = acc.set_conj(x); }
@@ -6792,6 +6884,62 @@ mod fast_op_ext_tests {
         assert_eq!(rt.eval_source(b"(ec.str/ends-with? \"els.ec\" \".ec\")").unwrap().as_bool(), Some(true));
         assert_eq!(rt.eval_source(b"(ec.str/ends-with? \"els.ec\" \".rs\")").unwrap().as_bool(), Some(false));
         assert!(rt.eval_source(b"(quot 1 0)").is_err());
+    }
+
+    #[test]
+    fn unshadowed_native_core_collections_work_after_boot() {
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl"))
+            .expect("boot_standard_env");
+        // Verify core.bl closures no longer shadow native Rust builtins
+        assert_eq!(rt.eval_source(b"(pr-str mapv)").unwrap().as_str_owned().as_deref(), Some("mapv"));
+        assert_eq!(rt.eval_source(b"(pr-str filterv)").unwrap().as_str_owned().as_deref(), Some("filterv"));
+        assert_eq!(rt.eval_source(b"(pr-str reduce)").unwrap().as_str_owned().as_deref(), Some("reduce"));
+        assert_eq!(rt.eval_source(b"(pr-str reverse)").unwrap().as_str_owned().as_deref(), Some("reverse"));
+        assert_eq!(rt.eval_source(b"(pr-str into)").unwrap().as_str_owned().as_deref(), Some("into"));
+        assert_eq!(rt.eval_source(b"(pr-str group-by)").unwrap().as_str_owned().as_deref(), Some("group-by"));
+
+        // Verify keyword fast paths and full collection semantics
+        assert_eq!(
+            rt.eval_source(b"(mapv :k [{:k 1} {:k 2} {:k 3}])").unwrap(),
+            rt.eval_source(b"[1 2 3]").unwrap()
+        );
+        assert_eq!(
+            rt.eval_source(b"(filterv :ok [{:ok true :v 1} {:ok false :v 2} {:ok true :v 3}])").unwrap(),
+            rt.eval_source(b"[{:ok true :v 1} {:ok true :v 3}]").unwrap()
+        );
+        assert_eq!(
+            rt.eval_source(b"(vec (keep :v [{:v 1} {} {:v 3}]))").unwrap(),
+            rt.eval_source(b"[1 3]").unwrap()
+        );
+        assert_eq!(
+            rt.eval_source(b"(some :v [{} {:v 42} {:v 99}])").unwrap().as_int(),
+            Some(42)
+        );
+        assert_eq!(
+            rt.eval_source(b"(every? :ok [{:ok 1} {:ok true}])").unwrap().as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            rt.eval_source(b"(group-by :t [{:t :a :v 1} {:t :b :v 2} {:t :a :v 3}])").unwrap(),
+            rt.eval_source(b"{:a [{:t :a :v 1} {:t :a :v 3}] :b [{:t :b :v 2}]}").unwrap()
+        );
+        assert_eq!(
+            rt.eval_source(b"(into [1 2] [3 4])").unwrap(),
+            rt.eval_source(b"[1 2 3 4]").unwrap()
+        );
+        assert_eq!(
+            rt.eval_source(b"(vec (reverse [1 2 3]))").unwrap(),
+            rt.eval_source(b"[3 2 1]").unwrap()
+        );
+        assert_eq!(
+            rt.eval_source(b"(reduce + 0 [1 2 3 4])").unwrap().as_int(),
+            Some(10)
+        );
+        assert_eq!(
+            rt.eval_source(b"(second [10 20 30])").unwrap().as_int(),
+            Some(20)
+        );
     }
 }
 
