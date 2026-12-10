@@ -21,6 +21,13 @@
   :test {:extra-paths ["test"]
          :extra-deps {my/fixtures {:local/root "../fixtures"}}}}
 
+ ;; Living project realm REPL configuration (used by `ec repl`, `ec realm serve`, and `ec mcp`)
+ :repl
+ {:init-ns my-app.dev
+  :aliases [:dev]
+  :preload [my-app.core]
+  :socket  ".enchant/realm.sock"}
+
  ;; Native Enchant tasks (`ec tasks`, `ec task <name>`, or shorthand `ec <name>`)
  :tasks
  {;; Optional prelude evaluated once before inline/fn tasks

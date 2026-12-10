@@ -6110,6 +6110,131 @@ pub fn dispatch_ec_native(
                 Value::nil()
             }
         }
+        "ec.idx/reload!" => {
+            let idx_path = args
+                .first()
+                .filter(|v| !v.is_nil())
+                .map(value_to_string_loose)
+                .unwrap_or_else(|| ".enchant-cache/code.ecidx".to_string());
+            let loaded = reload_cached_ecidx(std::path::Path::new(&idx_path));
+            Value::empty_map()
+                .map_assoc(Value::keyword("ok"), Value::bool(loaded > 0))
+                .map_assoc(Value::keyword("records"), Value::int(loaded as i64))
+                .map_assoc(Value::keyword("path"), Value::string(&idx_path))
+        }
+        "ec.idx/ask" => {
+            let query = args.first().map(value_to_string_loose).unwrap_or_default();
+            let opts = args.get(1).cloned().unwrap_or_else(Value::empty_map);
+            let top_k = opts.map_get(&Value::keyword("k")).as_int().unwrap_or(10).max(1) as usize;
+            let pure_only = opts.map_get(&Value::keyword("pure")).is_truthy();
+            let ns_prefix = opts.map_get(&Value::keyword("ns")).as_str_owned();
+            let idx_path = opts
+                .map_get(&Value::keyword("index"))
+                .as_str_owned()
+                .unwrap_or_else(|| ".enchant-cache/code.ecidx".to_string());
+            with_cached_ecidx(std::path::Path::new(&idx_path), |idx, _| {
+                let hits = idx.search_query(
+                    &query,
+                    &crate::semantic::SearchFilter {
+                        ns_prefix,
+                        pure_only,
+                        arity: None,
+                        top_k,
+                    },
+                );
+                let mut out = Vec::with_capacity(hits.len());
+                for h in hits {
+                    let m = Value::empty_map()
+                        .map_assoc(Value::keyword("qname"), Value::string(&h.qname))
+                        .map_assoc(Value::keyword("score"), Value::float(h.score as f64))
+                        .map_assoc(Value::keyword("sem"), Value::float(h.sem_score as f64))
+                        .map_assoc(Value::keyword("bm25"), Value::float(h.bm25_score as f64))
+                        .map_assoc(Value::keyword("pure"), Value::bool(h.pure))
+                        .map_assoc(Value::keyword("file"), Value::string(&h.file))
+                        .map_assoc(Value::keyword("line"), Value::int(h.line as i64));
+                    out.push(m);
+                }
+                Value::vec(out)
+            })
+        }
+        "ec.idx/callers" | "ec.idx/impact" => {
+            let transitive = name == "ec.idx/impact";
+            let target = args.first().map(value_to_string_loose).unwrap_or_default();
+            let idx_path = args
+                .get(1)
+                .filter(|v| !v.is_nil())
+                .map(value_to_string_loose)
+                .unwrap_or_else(|| ".enchant-cache/code.ecidx".to_string());
+            with_cached_ecidx(std::path::Path::new(&idx_path), |idx, rev| {
+                let mut visited: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+                let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+                queue.push_back(target.clone());
+                if let Some((_, short)) = target.split_once('/') {
+                    queue.push_back(short.to_string());
+                }
+                while let Some(cur) = queue.pop_front() {
+                    if let Some(cids) = rev.get(&cur) {
+                        for &cid in cids {
+                            if visited.insert(cid) && transitive {
+                                queue.push_back(idx.records[cid].qname.clone());
+                            }
+                        }
+                    }
+                    if !transitive {
+                        continue;
+                    }
+                }
+                let mut out = Vec::with_capacity(visited.len());
+                for cid in visited {
+                    let r = &idx.records[cid];
+                    let m = Value::empty_map()
+                        .map_assoc(Value::keyword("qname"), Value::string(&r.qname))
+                        .map_assoc(Value::keyword("ns"), Value::string(&r.ns))
+                        .map_assoc(Value::keyword("name"), Value::string(&r.name))
+                        .map_assoc(Value::keyword("file"), Value::string(&r.file))
+                        .map_assoc(Value::keyword("line"), Value::int(r.line as i64))
+                        .map_assoc(Value::keyword("pure"), Value::bool(r.pure));
+                    out.push(m);
+                }
+                Value::vec(out)
+            })
+        }
+        "ec.idx/symbols" => {
+            let filter_s = args.first().filter(|v| !v.is_nil()).map(value_to_string_loose);
+            let limit = args.get(1).and_then(|v| v.as_int()).unwrap_or(100).max(1) as usize;
+            let idx_path = args
+                .get(2)
+                .filter(|v| !v.is_nil())
+                .map(value_to_string_loose)
+                .unwrap_or_else(|| ".enchant-cache/code.ecidx".to_string());
+            with_cached_ecidx(std::path::Path::new(&idx_path), |idx, _| {
+                let mut out = Vec::new();
+                for r in &idx.records {
+                    if let Some(ref f) = filter_s {
+                        if !r.qname.contains(f.as_str())
+                            && !r.file.contains(f.as_str())
+                            && !r.docstring.contains(f.as_str())
+                        {
+                            continue;
+                        }
+                    }
+                    let m = Value::empty_map()
+                        .map_assoc(Value::keyword("qname"), Value::string(&r.qname))
+                        .map_assoc(Value::keyword("ns"), Value::string(&r.ns))
+                        .map_assoc(Value::keyword("name"), Value::string(&r.name))
+                        .map_assoc(Value::keyword("arity"), Value::int(r.arity as i64))
+                        .map_assoc(Value::keyword("file"), Value::string(&r.file))
+                        .map_assoc(Value::keyword("line"), Value::int(r.line as i64))
+                        .map_assoc(Value::keyword("pure"), Value::bool(r.pure))
+                        .map_assoc(Value::keyword("doc"), Value::string(&r.docstring));
+                    out.push(m);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+                Value::vec(out)
+            })
+        }
         "ec.kernel/check-invariant" => {
             let m = &args[0];
             let g = |k: &str, d: i64| m.map_get(&Value::keyword(k)).as_int().unwrap_or(d);
@@ -8600,6 +8725,67 @@ pub(crate) fn tl_buf_take(id: i64) -> Result<Vec<u8>, String> {
             .and_then(|o| o.take())
             .ok_or_else(|| format!("ec.buf/freeze: invalid or already-frozen buffer id {}", id))
     })
+}
+
+struct CachedEcidx {
+    path: PathBuf,
+    idx: crate::semantic::CodeSearchIndex,
+    rev: HashMap<String, Vec<usize>>,
+}
+
+static CACHED_ECIDX: OnceLock<Mutex<Option<CachedEcidx>>> = OnceLock::new();
+
+fn build_rev_graph(idx: &crate::semantic::CodeSearchIndex) -> HashMap<String, Vec<usize>> {
+    let mut rev: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, r) in idx.records.iter().enumerate() {
+        for c in &r.callees {
+            rev.entry(c.clone()).or_default().push(i);
+            if let Some((_, short)) = c.split_once('/') {
+                rev.entry(short.to_string()).or_default().push(i);
+            }
+        }
+    }
+    rev
+}
+
+fn reload_cached_ecidx(path: &std::path::Path) -> usize {
+    let idx = crate::ecidx::load_fast_readonly(path)
+        .map(|(i, _)| i)
+        .unwrap_or_else(|_| crate::semantic::CodeSearchIndex::from_records(Vec::new(), 0, false, 0.0));
+    let n = idx.records.len();
+    let rev = build_rev_graph(&idx);
+    let cell = CACHED_ECIDX.get_or_init(|| Mutex::new(None));
+    *cell.lock().unwrap() = Some(CachedEcidx {
+        path: path.to_path_buf(),
+        idx,
+        rev,
+    });
+    n
+}
+
+fn with_cached_ecidx<R, F>(path: &std::path::Path, f: F) -> R
+where
+    F: FnOnce(&crate::semantic::CodeSearchIndex, &HashMap<String, Vec<usize>>) -> R,
+{
+    let cell = CACHED_ECIDX.get_or_init(|| Mutex::new(None));
+    let mut guard = cell.lock().unwrap();
+    let needs_load = match guard.as_ref() {
+        Some(c) => c.path != path,
+        None => true,
+    };
+    if needs_load {
+        let idx = crate::ecidx::load_fast_readonly(path)
+            .map(|(i, _)| i)
+            .unwrap_or_else(|_| crate::semantic::CodeSearchIndex::from_records(Vec::new(), 0, false, 0.0));
+        let rev = build_rev_graph(&idx);
+        *guard = Some(CachedEcidx {
+            path: path.to_path_buf(),
+            idx,
+            rev,
+        });
+    }
+    let c = guard.as_ref().unwrap();
+    f(&c.idx, &c.rev)
 }
 
 #[cfg(test)]

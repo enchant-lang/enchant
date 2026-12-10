@@ -1489,7 +1489,25 @@ fn main() {
         }
         "repl" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            repl::cmd_repl(raw_sub_args, &extra_paths, &core_p)
+            let use_classic = raw_sub_args.iter().any(|a| {
+                matches!(a.as_str(), "--classic" | "--socket" | "--image" | "--init" | "-i")
+            });
+            let has_smart = Path::new("priv/std/ec/repl/terminal.ec").is_file()
+                || core_p
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.join("std/ec/repl/terminal.ec").is_file())
+                    .unwrap_or(false);
+            if !use_classic && has_smart {
+                daemon::run_pure_enchant_entry(
+                    Path::new("."),
+                    &core_p,
+                    &extra_paths,
+                    "(require [ec.repl.terminal :as term]) (term/run-repl! \".\")",
+                )
+            } else {
+                repl::cmd_repl(raw_sub_args, &extra_paths, &core_p)
+            }
         }
         "socket-repl" => {
             let core_p = discover_core_bl(core_override.as_deref());
@@ -1638,7 +1656,43 @@ fn main() {
         "daemon" => daemon::cmd_daemon(raw_sub_args, Path::new(".")),
         "realm" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            web_ec::cmd_realm(raw_sub_args, &core_p)
+            match raw_sub_args.first().map(|s| s.as_str()) {
+                Some("serve") => {
+                    let mut root = ".".to_string();
+                    let mut sock = ".enchant/realm.sock".to_string();
+                    let mut i = 1;
+                    while i < raw_sub_args.len() {
+                        match raw_sub_args[i].as_str() {
+                            "--root" if i + 1 < raw_sub_args.len() => {
+                                root = raw_sub_args[i + 1].clone();
+                                i += 2;
+                            }
+                            "--socket" if i + 1 < raw_sub_args.len() => {
+                                sock = raw_sub_args[i + 1].clone();
+                                i += 2;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    let code = format!(
+                        "(require [ec.realm.host :as rh]) (ec.fs/mkdir-p {:?}) (let [r (rh/boot-project-realm! {:?})] (println (str \"[ec realm] living project realm listening on unix://\" {:?} \" (project=\" (:project r) \", ns=\" (:init-ns r) \")\")) (rh/serve-unix! r {:?}))",
+                        Path::new(&sock).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| ".".into()),
+                        root,
+                        sock,
+                        sock
+                    );
+                    daemon::run_pure_enchant_entry(Path::new(&root), &core_p, &extra_paths, &code)
+                }
+                Some("repl") => {
+                    let root = raw_sub_args.get(1).cloned().unwrap_or_else(|| ".".into());
+                    let code = format!(
+                        "(require [ec.repl.terminal :as term]) (term/run-repl! {:?})",
+                        root
+                    );
+                    daemon::run_pure_enchant_entry(Path::new(&root), &core_p, &extra_paths, &code)
+                }
+                _ => web_ec::cmd_realm(raw_sub_args, &core_p),
+            }
         }
         "man" => {
             let mut out_file: Option<PathBuf> = None;
