@@ -3867,6 +3867,12 @@ mod call_builtin_tests {
                 (if (>= i n) v (recur (inc i) (conj v (* i 2))))))
             (defn f-str-ops [s]
               [(ec.str/length s) (ec.str/downcase s) (ec.str/upcase s) (ec.str/starts-with? s "En")])
+            (defn f-buf-build [n]
+              (let [b (ec.buf/new 32)]
+                (loop [i 0]
+                  (if (>= i n)
+                    (ec.buf/freeze b)
+                    (do (ec.buf/push! b "x") (ec.buf/push-u8! b 45) (recur (inc i)))))))
         "#;
         rt.eval_source(src).expect("define oracle fns");
         let cases = [
@@ -3876,6 +3882,7 @@ mod call_builtin_tests {
             "(diff.oracle/f-map-shape 10 32)",
             "(diff.oracle/f-vec-conj 6)",
             r#"(diff.oracle/f-str-ops "Enchant")"#,
+            "(diff.oracle/f-buf-build 5)",
         ];
         for expr in cases {
             let v_ast = rt.eval_source(expr.as_bytes()).expect("tier-ast");
