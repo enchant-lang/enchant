@@ -34,11 +34,11 @@
   (assert-true "catches NaN equality" (contains? rules "TOTALITY_NAN_EQUALITY"))
   (assert-true "catches div by zero" (contains? rules "TOTALITY_DIV_BY_ZERO"))
   (let [rendered (tui/render-tui (verify/report-view rep) {:color? false :palette :workstation})]
-    (assert-true "Loom report renders rule name" (ec.str/includes? rendered "TOTALITY_NAN_EQUALITY"))))
+    (assert-true "Loom report renders rule name" (ec.str/contains? rendered "TOTALITY_NAN_EQUALITY"))))
 
 ;; 2. Custom Enchant-authored rule runs alongside native ANF/QTT rules with zero Rust recompile
 (let [no-todo-rule (fn [_label src]
-                     (when (ec.str/includes? src "TODO_FORBIDDEN")
+                     (when (ec.str/contains? src "TODO_FORBIDDEN")
                        [{:severity "WARN"
                          :rule "CUSTOM_NO_TODO"
                          :fn "<module>"

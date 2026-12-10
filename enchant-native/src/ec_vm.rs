@@ -167,7 +167,7 @@ pub fn compute_arity_proof_flags(consts: &[Value], code: &[Op]) -> u32 {
                     if n != 0 {
                         nonzero_const_regs.insert(dst);
                     }
-                    if n.abs() <= 1_000_000 {
+                    if (-1_000_000..=1_000_000).contains(&n) {
                         small_i48_regs.insert(dst);
                     }
                 }
