@@ -13,8 +13,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const EMBEDDED_CLOJURE_STRING_BL: &str = r#"(ns clojure.string)
 (defn join
-  ([coll] (apply str coll))
-  ([sep coll] (apply str (interpose sep coll))))
+  ([coll] (ec.str/join coll))
+  ([sep coll] (ec.str/join sep coll)))
 (defn replace [s match replacement]
   (String/replace (str s) (str match) (str replacement)))
 (defn split [s sep]
@@ -49,23 +49,6 @@ pub fn json_escape(s: &str) -> String {
     out
 }
 
-fn ec_str_lit(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 fn boot_cli_rt() -> Result<EvalRuntime, String> {
     let mut rt = EvalRuntime::new(true);
     rt.boot_standard_env(Path::new(""))?;
@@ -83,15 +66,21 @@ fn val_to_string(v: &crate::value::Value) -> String {
         .unwrap_or_else(|| format!("{}", v))
 }
 
-fn eval_cli_str(expr: &str) -> Result<String, String> {
+fn call_cli_fn(sym: &str, args: &[crate::value::Value]) -> Result<crate::value::Value, String> {
     let mut rt = boot_cli_rt()?;
-    let val = rt.eval_source(expr.as_bytes())?;
+    let f = rt
+        .resolve_symbol(crate::value::intern_atom(sym))
+        .ok_or_else(|| format!("ec.cli symbol not found: {}", sym))?;
+    rt.apply_value(&f, args)
+}
+
+fn call_cli_str(sym: &str, args: &[crate::value::Value]) -> Result<String, String> {
+    let val = call_cli_fn(sym, args)?;
     Ok(val_to_string(&val))
 }
 
-fn eval_cli_result(expr: &str) -> Result<String, String> {
-    let mut rt = boot_cli_rt()?;
-    let val = rt.eval_source(expr.as_bytes())?;
+fn call_cli_result(sym: &str, args: &[crate::value::Value]) -> Result<String, String> {
+    let val = call_cli_fn(sym, args)?;
     let ok = val.map_get(&crate::value::Value::keyword("ok")).is_truthy();
     if ok {
         let text_v = val.map_get(&crate::value::Value::keyword("text"));
@@ -160,13 +149,11 @@ pub fn stdout_is_tty() -> bool {
 }
 
 pub fn print_version(cli: &str, json_mode: bool) {
-    let expr = format!(
-        "(ec.cli/render-version {} {} {})",
-        ec_str_lit(cli),
-        ec_str_lit(VERSION),
-        if json_mode { "true" } else { "false" }
-    );
-    match eval_cli_str(&expr) {
+    use crate::value::Value;
+    match call_cli_str(
+        "ec.cli/render-version",
+        &[Value::string(cli), Value::string(VERSION), Value::bool(json_mode)],
+    ) {
         Ok(s) => println!("{}", s),
         Err(_) => {
             if json_mode {
@@ -183,56 +170,53 @@ pub fn print_version(cli: &str, json_mode: bool) {
 }
 
 pub fn print_root_help(cli: &str) {
-    let expr = format!("(ec.cli/render-root-help {})", ec_str_lit(cli));
-    match eval_cli_str(&expr) {
+    use crate::value::Value;
+    match call_cli_str("ec.cli/render-root-help", &[Value::string(cli)]) {
         Ok(s) => println!("{}", s),
         Err(e) => eprintln!("error rendering help: {}", e),
     }
 }
 
 pub fn print_command_help(cli: &str, cmd_name: &str) -> Result<(), String> {
-    let expr = format!(
-        "(ec.cli/render-command-help {} {})",
-        ec_str_lit(cli),
-        ec_str_lit(cmd_name)
-    );
-    let text = eval_cli_result(&expr)?;
+    use crate::value::Value;
+    let text = call_cli_result(
+        "ec.cli/render-command-help",
+        &[Value::string(cli), Value::string(cmd_name)],
+    )?;
     println!("{}", text);
     Ok(())
 }
 
 pub fn print_help_json(cli: &str, target: Option<&str>) -> Result<(), String> {
+    use crate::value::Value;
     let tgt = match target {
-        Some(t) => ec_str_lit(t),
-        None => "nil".to_string(),
+        Some(t) => Value::string(t),
+        None => Value::nil(),
     };
-    let expr = format!(
-        "(ec.cli/render-help-json {} {} {})",
-        ec_str_lit(cli),
-        ec_str_lit(VERSION),
-        tgt
-    );
-    let text = eval_cli_result(&expr)?;
+    let text = call_cli_result(
+        "ec.cli/render-help-json",
+        &[Value::string(cli), Value::string(VERSION), tgt],
+    )?;
     println!("{}", text);
     Ok(())
 }
 
 pub fn render_man_page(cli: &str) -> String {
-    let expr = format!(
-        "(ec.cli/render-man-page {} {})",
-        ec_str_lit(cli),
-        ec_str_lit(VERSION)
-    );
-    eval_cli_str(&expr).unwrap_or_else(|e| format!(".\\\" error: {}\n", e))
+    use crate::value::Value;
+    call_cli_str(
+        "ec.cli/render-man-page",
+        &[Value::string(cli), Value::string(VERSION)],
+    )
+    .unwrap_or_else(|e| format!(".\\\" error: {}\n", e))
 }
 
 pub fn format_unknown_command(cli: &str, unknown: &str) -> String {
-    let expr = format!(
-        "(ec.cli/format-unknown-command {} {})",
-        ec_str_lit(cli),
-        ec_str_lit(unknown)
-    );
-    eval_cli_str(&expr).unwrap_or_else(|_| {
+    use crate::value::Value;
+    call_cli_str(
+        "ec.cli/format-unknown-command",
+        &[Value::string(cli), Value::string(unknown)],
+    )
+    .unwrap_or_else(|_| {
         format!(
             "unknown command '{}'\n\nRun '{} --help' to list all commands.",
             unknown, cli
@@ -258,8 +242,7 @@ mod tests {
         let msg = format_unknown_command("ec", "chekc");
         assert!(msg.contains("did you mean: ec check"), "got: {}", msg);
 
-        let expr = "(ec.cli/render-help-json \"ec\" \"0.1.0\" \"ask\")";
-        let j = eval_cli_result(expr).expect("help json");
+        let j = call_cli_result("ec.cli/render-help-json", &[crate::value::Value::string("ec"), crate::value::Value::string("0.1.0"), crate::value::Value::string("ask")]).expect("help json");
         assert!(j.starts_with('{') && j.ends_with('}'));
         assert!(j.contains("\"name\":\"ask\""));
         assert!(j.contains("\"supports_json\":true"));
