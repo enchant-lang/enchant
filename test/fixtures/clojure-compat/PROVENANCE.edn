@@ -1,0 +1,17 @@
+;; Pinned upstream provenance for Enchant-native Clojure compatibility suites.
+;; All vendored .clj/.cljc/.cljs files are unmodified upstream copies.
+{:sources {
+  :clojure {:repo "https://github.com/clojure/clojure" :branch "master" :sha "fa861c4ea728b99cdd8daee82de3ae7bb8dfea77"}
+  :clojurescript {:repo "https://github.com/clojure/clojurescript" :branch "master" :sha "90a18ef8e50bff1778f80c1f7937b0424a26a3a1"}
+  :sci {:repo "https://github.com/babashka/sci" :branch "master" :sha "6d2d66193f0fd60286552d36e20b4c92489a5b77"}
+  :jank-cts {:repo "https://github.com/jank-lang/clojure-test-suite" :branch "main" :sha "7afb2d4b946e2cdccabea02e8a7b3c3e2f336ee6"}
+  :jolt {:repo "https://github.com/jolt-lang/jolt" :branch "main" :sha "74c6b806bba44947502aded42acca5999b9bae1e"}
+ }
+ :counts {
+  :clojure 88
+  :clojurescript 9
+  :sci 6
+  :jank-cts 93
+  :jolt 1
+  :jolt-common-rows 5227
+ }}

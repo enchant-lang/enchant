@@ -108,15 +108,36 @@
 
    {:name "test"
     :group :run
-    :summary "Discover and run *_test.ec / *_test.bl files"
-    :description "Discovers *_test.ec, *_test.bl, *_test.ec.org, and *_test.bl.org files (defaulting to `test/ec`) and runs each in an isolated runtime."
-    :usage "{cli} test [--json] [paths...]"
+    :summary "Run Enchant-native test suites with table or --json output"
+    :description "Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jolt, harness, core, compiler, runtime, reactive, ml, workbench, list) or explicit *_test.ec paths in isolated runtimes, rendering an aligned table for humans or structured JSON for agents."
+    :usage "{cli} test [SUBCOMMAND|PATHS...] [OPTIONS]"
     :supports-json true
-    :options [{:short nil :long "--json" :arg nil    :description "Emit structured JSON pass/fail report"}
-              {:short nil :long "--core" :arg "FILE" :description "Path to core.bl prelude"}]
-    :subcommands []
+    :options [{:short nil  :long "--json"      :arg nil    :description "Emit clean structured JSON report (for agents/CI)"}
+              {:short "-j" :long "--jobs"      :arg "N"    :description "Max parallel test worker processes (default: CPU cores up to 8)"}
+              {:short nil  :long "--serial"    :arg nil    :description "Run all test files sequentially in one process (same as -j 1)"}
+              {:short "-v" :long "--verbose"   :arg nil    :description "Stream test stdout instead of capturing (runs serially)"}
+              {:short "-x" :long "--fail-fast" :arg nil    :description "Stop after first failing test file"}
+              {:short nil  :long "--no-color"  :arg nil    :description "Disable ANSI colors"}
+              {:short nil  :long "--core"      :arg "FILE" :description "Path to core.bl prelude"}]
+    :subcommands [{:name "all"           :description "All Enchant-native test suites under test/ec (default)"}
+                  {:name "compat"        :description "All 5 upstream Clojure compat suites + harness"}
+                  {:name "clojure"       :description "JVM Clojure (clojure/clojure test_clojure/) suite"}
+                  {:name "clojurescript" :description "ClojureScript (clojure/clojurescript) suite"}
+                  {:name "sci"           :description "SCI (babashka/sci) suite"}
+                  {:name "jank"          :description "jank (jank-lang/clojure-test-suite) suite"}
+                  {:name "jolt"          :description "Jolt (jolt-lang/jolt) JVM-certified :common corpus"}
+                  {:name "harness"       :description "Clojure compat harness self-tests"}
+                  {:name "core"          :description "Core Enchant CLI, tasks, and workbench suites"}
+                  {:name "compiler"      :description "Compiler, verifier, and JIT suites"}
+                  {:name "runtime"       :description "Runtime, actors, memory, and networking suites"}
+                  {:name "reactive"      :description "DBSP, live DOM, lenses, and sync suites"}
+                  {:name "ml"            :description "Tensor, autodiff, and SPIR-V/GPU suites"}
+                  {:name "workbench"     :description "Living workspace and workbench suites"}
+                  {:name "list"          :description "List available test subcommands and file counts"}]
     :examples ["{cli} test"
-               "{cli} test --json test/ec"]
+               "{cli} test compat"
+               "{cli} test clojure sci --json"
+               "{cli} test list"]
     :aliases []}
 
    {:name "serve"

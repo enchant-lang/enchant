@@ -16,6 +16,7 @@
 //!       iterative 100K-Cons drop, and epoll HTTP cold-accept latency.
 
 use crate::anf::{AnfArena, Compiler};
+use crate::cli::stdout_is_tty;
 use crate::ecidx::{cmd_drift, cmd_radar, DEFAULT_ECIDX_PATH};
 use crate::facts::FactTable;
 use crate::literate::load_source_bytes;
@@ -24,9 +25,13 @@ use crate::mem::MemStats;
 use crate::reader::{Reader, ReaderArena};
 use crate::tools::{cmd_check, cmd_lint, collect_target_files};
 use crate::value::{fbip_stats, reset_fbip_counters, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::cli::json_escape as json_esc;
@@ -331,82 +336,1204 @@ fn collect_test_files(paths: &[String]) -> Vec<PathBuf> {
     out
 }
 
-/// `ec test <paths...> [--json]` — discover and run modular Enchant test files in isolated runtimes.
-pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
-    let mut targets: Vec<String> = Vec::new();
-    let mut json_mode = false;
-    for a in args {
-        if a == "--json" {
-            json_mode = true;
-        } else if !a.starts_with('-') {
-            targets.push(a.clone());
+struct NamedSuite {
+    name: &'static str,
+    aliases: &'static [&'static str],
+    paths: &'static [&'static str],
+    doc: &'static str,
+}
+
+const NAMED_SUITES: &[NamedSuite] = &[
+    NamedSuite {
+        name: "all",
+        aliases: &[],
+        paths: &["test/ec"],
+        doc: "All Enchant-native test suites under test/ec",
+    },
+    NamedSuite {
+        name: "compat",
+        aliases: &[],
+        paths: &["test/ec/compat"],
+        doc: "All 5 upstream Clojure compat suites (Clojure, CLJS, SCI, jank, Jolt) + harness",
+    },
+    NamedSuite {
+        name: "clojure",
+        aliases: &["clj"],
+        paths: &["test/ec/compat/clojure_upstream_test.ec"],
+        doc: "JVM Clojure (clojure/clojure test_clojure/) compatibility suite",
+    },
+    NamedSuite {
+        name: "clojurescript",
+        aliases: &["cljs"],
+        paths: &["test/ec/compat/clojurescript_upstream_test.ec"],
+        doc: "ClojureScript (clojure/clojurescript) compatibility suite",
+    },
+    NamedSuite {
+        name: "sci",
+        aliases: &[],
+        paths: &["test/ec/compat/sci_upstream_test.ec"],
+        doc: "SCI (babashka/sci) compatibility suite",
+    },
+    NamedSuite {
+        name: "jank",
+        aliases: &["cts"],
+        paths: &["test/ec/compat/jank_cts_upstream_test.ec"],
+        doc: "jank (jank-lang/clojure-test-suite) compatibility suite",
+    },
+    NamedSuite {
+        name: "jolt",
+        aliases: &[],
+        paths: &["test/ec/compat/jolt_corpus_test.ec"],
+        doc: "Jolt (jolt-lang/jolt) JVM-certified :common corpus",
+    },
+    NamedSuite {
+        name: "harness",
+        aliases: &[],
+        paths: &["test/ec/compat/harness_test.ec"],
+        doc: "Enchant-native Clojure compat harness self-tests",
+    },
+    NamedSuite {
+        name: "core",
+        aliases: &[],
+        paths: &[
+            "test/ec/cli_loom_test.ec",
+            "test/ec/tasks_ec_test.ec",
+            "test/ec/workbench",
+        ],
+        doc: "Core Enchant CLI, tasks, and workbench suites",
+    },
+    NamedSuite {
+        name: "compiler",
+        aliases: &[],
+        paths: &["test/ec/compiler"],
+        doc: "Compiler, verifier, and JIT suites",
+    },
+    NamedSuite {
+        name: "runtime",
+        aliases: &[],
+        paths: &["test/ec/runtime"],
+        doc: "Runtime, actors, memory, and networking suites",
+    },
+    NamedSuite {
+        name: "reactive",
+        aliases: &[],
+        paths: &["test/ec/reactive"],
+        doc: "DBSP, live DOM, lenses, and sync suites",
+    },
+    NamedSuite {
+        name: "ml",
+        aliases: &[],
+        paths: &["test/ec/ml"],
+        doc: "Tensor, autodiff, and SPIR-V/GPU suites",
+    },
+    NamedSuite {
+        name: "workbench",
+        aliases: &[],
+        paths: &["test/ec/workbench"],
+        doc: "Living workspace, transactions, and workbench suites",
+    },
+];
+
+fn lookup_named_suite(token: &str) -> Option<&'static NamedSuite> {
+    NAMED_SUITES
+        .iter()
+        .find(|s| s.name == token || s.aliases.contains(&token))
+}
+
+fn suite_and_name_for_path(p: &Path) -> (String, String) {
+    let s = p.display().to_string();
+    let trimmed = s.strip_prefix("./").unwrap_or(&s);
+    let suite = if let Some(rest) = trimmed.strip_prefix("test/ec/") {
+        if let Some((dir, _)) = rest.split_once('/') {
+            dir.to_string()
+        } else {
+            "core".to_string()
+        }
+    } else if let Some(parent) = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()) {
+        parent.to_string()
+    } else {
+        "root".to_string()
+    };
+    let stem = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(trimmed)
+        .trim_end_matches(".ec.org")
+        .trim_end_matches(".bl.org")
+        .trim_end_matches(".ec")
+        .trim_end_matches(".bl")
+        .to_string();
+    (suite, stem)
+}
+
+fn format_duration_ms(ms: f64) -> String {
+    if ms >= 1000.0 {
+        format!("{:.2} s", ms / 1000.0)
+    } else {
+        format!("{:.1} ms", ms)
+    }
+}
+
+fn format_mem_mb(mb: f64) -> String {
+    if mb >= 1024.0 {
+        format!("{:.2} GB", mb / 1024.0)
+    } else {
+        format!("{:.1} MB", mb)
+    }
+}
+
+fn run_test_file_isolated(
+    file: &Path,
+    core_path: &Path,
+    fuel: Option<u64>,
+    silent: bool,
+) -> (Result<(), String>, f64, Vec<String>) {
+    let t0 = Instant::now();
+    let src = match load_source_bytes(file) {
+        Ok(b) => b,
+        Err(e) => return (Err(e), t0.elapsed().as_secs_f64() * 1000.0, Vec::new()),
+    };
+    let mut ra = ReaderArena::new();
+    let forms = match Reader::read_all(&src, &mut ra) {
+        Ok(f) => f,
+        Err(e) => return (Err(e.msg), t0.elapsed().as_secs_f64() * 1000.0, Vec::new()),
+    };
+    let mut rt = match boot_runtime_for_file(file, core_path, silent) {
+        Ok(r) => r,
+        Err(e) => return (Err(e), t0.elapsed().as_secs_f64() * 1000.0, Vec::new()),
+    };
+    rt.fuel_limit = fuel;
+    let env = EnvFrame::default();
+    for fid in &forms {
+        let v = EvalRuntime::form_to_value(&src, &ra, *fid);
+        if let Err(e) = rt.eval_val(&v, &env) {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            return (Err(e), ms, rt.output_log);
         }
     }
-    if targets.is_empty() {
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    (Ok(()), ms, rt.output_log)
+}
+
+fn cmd_test_list(json_mode: bool, use_color: bool) -> Result<(), String> {
+    if json_mode {
+        let mut items = Vec::new();
+        for s in NAMED_SUITES {
+            let paths: Vec<String> = s.paths.iter().map(|p| p.to_string()).collect();
+            let count = collect_test_files(&paths).len();
+            let aliases_json: Vec<String> = s.aliases.iter().map(|a| format!("\"{}\"", a)).collect();
+            items.push(format!(
+                "{{\"name\":\"{}\",\"aliases\":[{}],\"files\":{},\"doc\":\"{}\"}}",
+                s.name,
+                aliases_json.join(","),
+                count,
+                json_esc(s.doc)
+            ));
+        }
+        println!("{{\"ok\":true,\"suites\":[{}]}}", items.join(","));
+        return Ok(());
+    }
+
+    let (bold, dim, cyan, reset) = if use_color {
+        ("\x1b[1m", "\x1b[2m", "\x1b[36m", "\x1b[0m")
+    } else {
+        ("", "", "", "")
+    };
+    println!("{}ec test{} — available test subcommands\n", bold, reset);
+    println!("  {}{:<16} {:>5}   {}{}", dim, "SUBCOMMAND", "FILES", "DESCRIPTION", reset);
+    println!("  {}{}{}", dim, "─".repeat(76), reset);
+    for s in NAMED_SUITES {
+        let paths: Vec<String> = s.paths.iter().map(|p| p.to_string()).collect();
+        let count = collect_test_files(&paths).len();
+        println!("  {}{:<16}{} {:>5}   {}", cyan, s.name, reset, count, s.doc);
+    }
+    println!(
+        "\n  {}Usage:{} ec test [subcommand|paths...] [--json] [-v|--verbose] [--fail-fast] [--no-color]",
+        dim, reset
+    );
+    Ok(())
+}
+
+struct TestRow {
+    file: String,
+    suite: String,
+    name: String,
+    parallel: bool,
+    ok: bool,
+    ms: f64,
+    hwm_mb: f64,
+    error: Option<String>,
+    output: Vec<String>,
+}
+
+fn file_needs_serial(path: &Path) -> bool {
+    let s = path.display().to_string();
+    let norm = s.strip_prefix("./").unwrap_or(&s);
+    if norm.starts_with("test/ec/ml/") {
+        return true;
+    }
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if fname.contains("gpu")
+        || fname.contains("vulkan")
+        || fname.contains("spirv")
+        || fname.contains("flagship_control_plane")
+        || fname.contains("self_healing_immune")
+        || fname.contains("live_app_wasm_cutover")
+    {
+        return true;
+    }
+    if let Ok(head) = fs::read_to_string(path) {
+        if head.contains(";; @serial") || head.contains("ec.gpu/") || head.contains("ec.vulkan/") {
+            return true;
+        }
+    }
+    false
+}
+
+fn esc_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unesc_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+const WORKER_PREFIX: &str = "__EC_TEST_WORKER__\t";
+
+fn run_test_worker_mode(file: &Path, core_path: &Path) -> Result<(), String> {
+    let (res, ms, output) = run_test_file_isolated(file, core_path, Some(20_000_000), true);
+    let hwm = MemStats::read_self().hwm_mb();
+    let tail: Vec<String> = output
+        .iter()
+        .rev()
+        .take(10)
+        .rev()
+        .map(|l| esc_field(l))
+        .collect();
+    let joined_tail = tail.join("\x1f");
+    match res {
+        Ok(()) => {
+            println!("{}OK\t{:.3}\t{:.2}\t{}", WORKER_PREFIX, ms, hwm, joined_tail);
+        }
+        Err(e) => {
+            println!(
+                "{}ERR\t{:.3}\t{:.2}\t{}\t{}",
+                WORKER_PREFIX,
+                ms,
+                hwm,
+                esc_field(&e),
+                joined_tail
+            );
+        }
+    }
+    let _ = io::stdout().flush();
+    Ok(())
+}
+
+fn spawn_test_worker(
+    exe: &Path,
+    file: &Path,
+    core_path: &Path,
+) -> (Result<(), String>, f64, f64, Vec<String>) {
+    let t0 = Instant::now();
+    let mut cmd = Command::new(exe);
+    cmd.arg("test")
+        .arg("--worker")
+        .arg(file)
+        .env("ENCHANT_CORE_BL", core_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = match cmd.output() {
+        Ok(o) => o,
+        Err(e) => {
+            return (
+                Err(format!("failed to spawn test worker: {}", e)),
+                t0.elapsed().as_secs_f64() * 1000.0,
+                0.0,
+                Vec::new(),
+            );
+        }
+    };
+    let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let stdout_s = String::from_utf8_lossy(&out.stdout);
+    for line in stdout_s.lines().rev() {
+        if let Some(rest) = line.strip_prefix(WORKER_PREFIX) {
+            let parts: Vec<&str> = rest.split('\t').collect();
+            let status = parts.first().copied().unwrap_or("");
+            let ms = parts.get(1).and_then(|s| s.parse::<f64>().ok()).unwrap_or(wall_ms);
+            let hwm = parts.get(2).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+            if status == "OK" {
+                let logs = parts
+                    .get(3)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.split('\x1f').map(unesc_field).collect())
+                    .unwrap_or_default();
+                return (Ok(()), ms, hwm, logs);
+            } else if status == "ERR" {
+                let err = parts.get(3).map(|s| unesc_field(s)).unwrap_or_else(|| "test failed".into());
+                let logs = parts
+                    .get(4)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.split('\x1f').map(unesc_field).collect())
+                    .unwrap_or_default();
+                return (Err(err), ms, hwm, logs);
+            }
+        }
+    }
+    let stderr_s = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let msg = if !stderr_s.is_empty() {
+        stderr_s.lines().last().unwrap_or("worker crashed").to_string()
+    } else {
+        format!("test worker exited abnormally ({})", out.status)
+    };
+    (Err(msg), wall_ms, 0.0, Vec::new())
+}
+
+enum WorkerEvent {
+    Started {
+        idx: usize,
+        started_at: Instant,
+    },
+    Finished {
+        idx: usize,
+        ok: bool,
+        ms: f64,
+        hwm_mb: f64,
+        error: Option<String>,
+        output: Vec<String>,
+    },
+}
+
+fn clear_live_footer(out: &mut io::Stdout, footer_lines: &mut usize) {
+    if *footer_lines > 0 {
+        let _ = write!(out, "\x1b[{}A\r\x1b[J", *footer_lines);
+        *footer_lines = 0;
+    }
+}
+
+fn draw_live_footer(
+    out: &mut io::Stdout,
+    footer_lines: &mut usize,
+    active: &BTreeMap<usize, Instant>,
+    planned: &[(String, String, bool)],
+    suite_w: usize,
+    name_w: usize,
+    done: usize,
+    total: usize,
+    passed: usize,
+    failed: usize,
+    t_all: Instant,
+    tick: usize,
+) {
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let frame = FRAMES[tick % FRAMES.len()];
+    let mut lines_written = 0usize;
+
+    // Show up to 4 active tests spinning live in table columns.
+    let max_active_rows = 4usize;
+    for (&idx, &started) in active.iter().take(max_active_rows) {
+        let (ref suite, ref name, _) = planned[idx];
+        let display_name = if name.len() > name_w {
+            format!("{}…", &name[..name_w.saturating_sub(1)])
+        } else {
+            name.clone()
+        };
+        let el = format_duration_ms(started.elapsed().as_secs_f64() * 1000.0);
+        let status_cell = format!("{} RUN", frame);
+        let _ = writeln!(
+            out,
+            "  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  \x1b[2m{:>10}\x1b[0m",
+            status_cell,
+            suite,
+            display_name,
+            el,
+            suite_w = suite_w,
+            name_w = name_w
+        );
+        lines_written += 1;
+    }
+    if active.len() > max_active_rows {
+        let _ = writeln!(
+            out,
+            "  \x1b[2m  … +{} more running\x1b[0m",
+            active.len() - max_active_rows
+        );
+        lines_written += 1;
+    }
+
+    let bar_w = 20usize;
+    let filled = if total > 0 { (done * bar_w) / total } else { 0 };
+    let bar = format!(
+        "{}{}",
+        "█".repeat(filled),
+        "░".repeat(bar_w.saturating_sub(filled))
+    );
+    let total_el = format_duration_ms(t_all.elapsed().as_secs_f64() * 1000.0);
+    let _ = writeln!(
+        out,
+        "  \x1b[2m[{}] {}/{}  {} pass  {} fail  {} active  {}\x1b[0m",
+        bar,
+        done,
+        total,
+        passed,
+        failed,
+        active.len(),
+        total_el
+    );
+    lines_written += 1;
+
+    *footer_lines = lines_written;
+    let _ = out.flush();
+}
+
+/// `ec test [subcommand|paths...] [--json] [-j N|--jobs N|--serial] [-v|--verbose] [--fail-fast] [--no-color]`
+pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
+    let mut raw_tokens: Vec<String> = Vec::new();
+    let mut json_mode = false;
+    let mut verbose = false;
+    let mut fail_fast = false;
+    let mut no_color = std::env::var_os("NO_COLOR").is_some();
+    let mut jobs_override: Option<usize> = None;
+    let mut worker_file: Option<PathBuf> = None;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--worker" => {
+                if i + 1 >= args.len() {
+                    return Err("ec test --worker requires a file path".into());
+                }
+                worker_file = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--json" => {
+                json_mode = true;
+                i += 1;
+            }
+            "-v" | "--verbose" => {
+                verbose = true;
+                i += 1;
+            }
+            "-x" | "--fail-fast" => {
+                fail_fast = true;
+                i += 1;
+            }
+            "--no-color" => {
+                no_color = true;
+                i += 1;
+            }
+            "--serial" => {
+                jobs_override = Some(1);
+                i += 1;
+            }
+            "-j" | "--jobs" => {
+                if i + 1 >= args.len() {
+                    return Err("usage: ec test -j|--jobs requires a positive integer".into());
+                }
+                let n = args[i + 1]
+                    .parse::<usize>()
+                    .map_err(|_| format!("usage: invalid --jobs value '{}'", args[i + 1]))?;
+                jobs_override = Some(n.max(1));
+                i += 2;
+            }
+            s if s.starts_with("--jobs=") => {
+                let val = &s["--jobs=".len()..];
+                let n = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("usage: invalid --jobs value '{}'", val))?;
+                jobs_override = Some(n.max(1));
+                i += 1;
+            }
+            s if s.starts_with("-j") && s.len() > 2 => {
+                let val = &s[2..];
+                let n = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("usage: invalid -j value '{}'", val))?;
+                jobs_override = Some(n.max(1));
+                i += 1;
+            }
+            s if s.starts_with('-') => {
+                return Err(format!(
+                    "usage: ec test [subcommand|paths...] [--json] [-j N|--jobs N|--serial] [-v|--verbose] [--fail-fast] [--no-color] (unknown flag: {})",
+                    s
+                ));
+            }
+            s => {
+                raw_tokens.push(s.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    if let Some(wf) = worker_file {
+        return run_test_worker_mode(&wf, core_path);
+    }
+
+    let use_color = !json_mode && !no_color && stdout_is_tty();
+
+    if raw_tokens.len() == 1 && raw_tokens[0] == "list" {
+        return cmd_test_list(json_mode, use_color);
+    }
+
+    let mut targets: Vec<String> = Vec::new();
+    let mut label_parts: Vec<String> = Vec::new();
+
+    if raw_tokens.is_empty() {
         targets.push("test/ec".to_string());
-    }
-    let files = collect_test_files(&targets);
-    if files.is_empty() {
-        return Err(format!("ec test: no *_test.ec / *_test.bl files found under {:?}", targets));
-    }
-
-    let t_all = Instant::now();
-    let mut passed = 0usize;
-    let mut failed = 0usize;
-    let mut results_json: Vec<String> = Vec::new();
-
-    for f in &files {
-        match probe_file_eval(f, None, core_path, Some(20_000_000)) {
-            Ok((_, us, _, _, _, _)) => {
-                passed += 1;
-                if json_mode {
-                    results_json.push(format!(
-                        "{{\"file\":\"{}\",\"ok\":true,\"ms\":{:.2}}}",
-                        json_esc(&f.display().to_string()),
-                        us / 1000.0
-                    ));
-                } else {
-                    println!("  [PASS] {} ({:.2} ms)", f.display(), us / 1000.0);
+        label_parts.push("all".to_string());
+    } else {
+        for tok in &raw_tokens {
+            if !Path::new(tok).exists() {
+                if let Some(suite) = lookup_named_suite(tok) {
+                    label_parts.push(suite.name.to_string());
+                    for p in suite.paths {
+                        targets.push((*p).to_string());
+                    }
+                    continue;
                 }
             }
-            Err(e) => {
-                failed += 1;
-                if json_mode {
-                    results_json.push(format!(
-                        "{{\"file\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
-                        json_esc(&f.display().to_string()),
-                        json_esc(&e)
-                    ));
-                } else {
-                    eprintln!("  [FAIL] {} => {}", f.display(), e);
+            label_parts.push(tok.clone());
+            targets.push(tok.clone());
+        }
+    }
+
+    let files = collect_test_files(&targets);
+    if files.is_empty() {
+        return Err(format!(
+            "ec test: no *_test.ec / *_test.bl files found for {:?} (run `ec test list` to see subcommands)",
+            raw_tokens
+        ));
+    }
+
+    let default_jobs = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let requested_jobs = jobs_override.unwrap_or(default_jobs).min(files.len()).max(1);
+
+    // Pre-compute suite/name/parallelizability and table column widths upfront.
+    let planned: Vec<(String, String, bool)> = files
+        .iter()
+        .map(|f| {
+            let (s, n) = suite_and_name_for_path(f);
+            let par = !file_needs_serial(f);
+            (s, n, par)
+        })
+        .collect();
+    let parallel_count = planned.iter().filter(|(_, _, par)| *par).count();
+    let serial_count = files.len() - parallel_count;
+
+    // Use child-process parallelism whenever requested_jobs > 1 and at least 2 files can benefit.
+    let use_parallel_pool = requested_jobs > 1 && files.len() > 1 && !verbose;
+    let effective_jobs = if use_parallel_pool { requested_jobs } else { 1 };
+
+    let suite_w = planned.iter().map(|(s, _, _)| s.len()).max().unwrap_or(5).max(5);
+    let name_w = planned.iter().map(|(_, n, _)| n.len()).max().unwrap_or(4).max(4).min(46);
+    let rule_w = 6 + 2 + suite_w + 2 + name_w + 2 + 10;
+
+    let (bold, dim, green, red, cyan, reset) = if use_color {
+        ("\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[31m", "\x1b[36m", "\x1b[0m")
+    } else {
+        ("", "", "", "", "", "")
+    };
+
+    let command_label = label_parts.join(" ");
+    let t_all = Instant::now();
+    let mut rows: Vec<TestRow> = Vec::with_capacity(files.len());
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut max_worker_hwm_mb = 0.0f64;
+
+    let silent = json_mode || !verbose;
+    let animate = use_color && !verbose && !json_mode;
+
+    if !json_mode {
+        let mode_str = if effective_jobs > 1 {
+            if serial_count > 0 && parallel_count > 0 {
+                format!(
+                    "{} files, {} jobs: {} parallel + {} serial",
+                    files.len(),
+                    effective_jobs,
+                    parallel_count,
+                    serial_count
+                )
+            } else if parallel_count > 0 {
+                format!("{} files, {} jobs", files.len(), effective_jobs)
+            } else {
+                format!("{} files, serial", files.len())
+            }
+        } else {
+            format!("{} files", files.len())
+        };
+        println!(
+            "{}ec test {}{} {}({}){}\n",
+            bold, command_label, reset, dim, mode_str, reset
+        );
+        println!(
+            "  {}{:<6}  {:<suite_w$}  {:<name_w$}  {:>10}{}",
+            dim,
+            "STATUS",
+            "SUITE",
+            "TEST",
+            "TIME",
+            reset,
+            suite_w = suite_w,
+            name_w = name_w
+        );
+        println!("  {}{}{}", dim, "─".repeat(rule_w), reset);
+        let _ = io::stdout().flush();
+    }
+
+    let total_files = files.len();
+
+    if use_parallel_pool {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("ec test: cannot determine current exe: {}", e))?;
+        let core_owned = core_path.to_path_buf();
+        let mut par_indices: VecDeque<usize> = VecDeque::new();
+        let mut ser_indices: VecDeque<usize> = VecDeque::new();
+        for (idx, (_, _, par)) in planned.iter().enumerate() {
+            if *par {
+                par_indices.push_back(idx);
+            } else {
+                ser_indices.push_back(idx);
+            }
+        }
+
+        let (tx, rx) = mpsc::channel::<WorkerEvent>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let files_arc = Arc::new(files.clone());
+        let mut handles = Vec::new();
+
+        // Dedicated 1-slot serial lane for GPU / Vulkan / browser tests (never overlaps with itself).
+        if !ser_indices.is_empty() {
+            let tx_s = tx.clone();
+            let cancel_s = Arc::clone(&cancel);
+            let files_s = Arc::clone(&files_arc);
+            let exe_s = exe.clone();
+            let core_s = core_owned.clone();
+            handles.push(std::thread::spawn(move || {
+                for idx in ser_indices {
+                    if cancel_s.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let _ = tx_s.send(WorkerEvent::Started {
+                        idx,
+                        started_at: Instant::now(),
+                    });
+                    let (res, ms, hwm_mb, output) =
+                        spawn_test_worker(&exe_s, &files_s[idx], &core_s);
+                    let (ok, error) = match res {
+                        Ok(()) => (true, None),
+                        Err(e) => (false, Some(e)),
+                    };
+                    let _ = tx_s.send(WorkerEvent::Finished {
+                        idx,
+                        ok,
+                        ms,
+                        hwm_mb,
+                        error,
+                        output,
+                    });
                 }
+            }));
+        }
+
+        // Parallel worker pool for all isolated pure-CPU test files.
+        if !par_indices.is_empty() {
+            let par_workers = if serial_count > 0 {
+                (effective_jobs.saturating_sub(1)).max(1).min(par_indices.len())
+            } else {
+                effective_jobs.min(par_indices.len())
+            };
+            let shared_q = Arc::new(Mutex::new(par_indices));
+            for _ in 0..par_workers {
+                let q = Arc::clone(&shared_q);
+                let tx_w = tx.clone();
+                let cancel_w = Arc::clone(&cancel);
+                let files_w = Arc::clone(&files_arc);
+                let exe_w = exe.clone();
+                let core_w = core_owned.clone();
+                handles.push(std::thread::spawn(move || {
+                    loop {
+                        if cancel_w.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let next_idx = {
+                            let mut guard = q.lock().unwrap();
+                            guard.pop_front()
+                        };
+                        let Some(idx) = next_idx else { break };
+                        let _ = tx_w.send(WorkerEvent::Started {
+                            idx,
+                            started_at: Instant::now(),
+                        });
+                        let (res, ms, hwm_mb, output) =
+                            spawn_test_worker(&exe_w, &files_w[idx], &core_w);
+                        let (ok, error) = match res {
+                            Ok(()) => (true, None),
+                            Err(e) => (false, Some(e)),
+                        };
+                        let _ = tx_w.send(WorkerEvent::Finished {
+                            idx,
+                            ok,
+                            ms,
+                            hwm_mb,
+                            error,
+                            output,
+                        });
+                    }
+                }));
+            }
+        }
+        drop(tx); // So rx disconnects cleanly once all worker threads finish.
+
+        let mut active: BTreeMap<usize, Instant> = BTreeMap::new();
+        let mut footer_lines = 0usize;
+        let mut tick = 0usize;
+        let mut out = io::stdout();
+
+        loop {
+            match rx.recv_timeout(Duration::from_millis(55)) {
+                Ok(WorkerEvent::Started { idx, started_at }) => {
+                    active.insert(idx, started_at);
+                    if animate {
+                        clear_live_footer(&mut out, &mut footer_lines);
+                        draw_live_footer(
+                            &mut out,
+                            &mut footer_lines,
+                            &active,
+                            &planned,
+                            suite_w,
+                            name_w,
+                            rows.len(),
+                            total_files,
+                            passed,
+                            failed,
+                            t_all,
+                            tick,
+                        );
+                    }
+                }
+                Ok(WorkerEvent::Finished {
+                    idx,
+                    ok,
+                    ms,
+                    hwm_mb,
+                    error,
+                    output,
+                }) => {
+                    active.remove(&idx);
+                    if hwm_mb > max_worker_hwm_mb {
+                        max_worker_hwm_mb = hwm_mb;
+                    }
+                    if ok {
+                        passed += 1;
+                    } else {
+                        failed += 1;
+                        if fail_fast {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    let (ref suite, ref name, par) = planned[idx];
+                    let display_name = if name.len() > name_w {
+                        format!("{}…", &name[..name_w.saturating_sub(1)])
+                    } else {
+                        name.clone()
+                    };
+                    if !json_mode {
+                        if animate {
+                            clear_live_footer(&mut out, &mut footer_lines);
+                        }
+                        let (st_col, st_txt) = if ok { (green, "PASS") } else { (red, "FAIL") };
+                        let _ = writeln!(
+                            out,
+                            "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:>10}{}",
+                            st_col,
+                            st_txt,
+                            reset,
+                            cyan,
+                            suite,
+                            reset,
+                            display_name,
+                            dim,
+                            format_duration_ms(ms),
+                            reset,
+                            suite_w = suite_w,
+                            name_w = name_w
+                        );
+                        if animate && !active.is_empty() {
+                            draw_live_footer(
+                                &mut out,
+                                &mut footer_lines,
+                                &active,
+                                &planned,
+                                suite_w,
+                                name_w,
+                                rows.len() + 1,
+                                total_files,
+                                passed,
+                                failed,
+                                t_all,
+                                tick,
+                            );
+                        } else {
+                            let _ = out.flush();
+                        }
+                    }
+                    rows.push(TestRow {
+                        file: files[idx].display().to_string(),
+                        suite: suite.clone(),
+                        name: name.clone(),
+                        parallel: par,
+                        ok,
+                        ms,
+                        hwm_mb,
+                        error,
+                        output,
+                    });
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    tick = tick.wrapping_add(1);
+                    if animate && !active.is_empty() {
+                        clear_live_footer(&mut out, &mut footer_lines);
+                        draw_live_footer(
+                            &mut out,
+                            &mut footer_lines,
+                            &active,
+                            &planned,
+                            suite_w,
+                            name_w,
+                            rows.len(),
+                            total_files,
+                            passed,
+                            failed,
+                            t_all,
+                            tick,
+                        );
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if animate {
+            clear_live_footer(&mut out, &mut footer_lines);
+            let _ = out.flush();
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        // Keep JSON output deterministically ordered by file path.
+        if json_mode {
+            rows.sort_by(|a, b| a.file.cmp(&b.file));
+        }
+    } else {
+        // Sequential in-process path (`-j 1` / `--serial`, single file, or `--verbose`).
+        for (idx, f) in files.iter().enumerate() {
+            let (suite, name, par) = planned[idx].clone();
+            let display_name = if name.len() > name_w {
+                format!("{}…", &name[..name_w.saturating_sub(1)])
+            } else {
+                name.clone()
+            };
+
+            let spinner_stop = Arc::new(AtomicBool::new(false));
+            let spinner_handle = if animate {
+                let stop_flag = Arc::clone(&spinner_stop);
+                let s_suite = suite.clone();
+                let s_name = display_name.clone();
+                let done_so_far = idx;
+                let p_now = passed;
+                let f_now = failed;
+                let t_file = Instant::now();
+                Some(std::thread::spawn(move || {
+                    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+                    let mut tick = 0usize;
+                    let bar_w = 20usize;
+                    let filled = if total_files > 0 {
+                        (done_so_far * bar_w) / total_files
+                    } else {
+                        0
+                    };
+                    let bar = format!(
+                        "{}{}",
+                        "█".repeat(filled),
+                        "░".repeat(bar_w.saturating_sub(filled))
+                    );
+                    let mut out = io::stdout();
+                    while !stop_flag.load(Ordering::Relaxed) {
+                        let frame = FRAMES[tick % FRAMES.len()];
+                        let el = format_duration_ms(t_file.elapsed().as_secs_f64() * 1000.0);
+                        let total_el = format_duration_ms(t_all.elapsed().as_secs_f64() * 1000.0);
+                        let status_cell = format!("{} RUN", frame);
+                        let _ = write!(
+                            out,
+                            "\r\x1b[2K  \x1b[33m{:<6}\x1b[0m  \x1b[36m{:<suite_w$}\x1b[0m  {:<name_w$}  \x1b[2m{:>10}\x1b[0m\n\r\x1b[2K  \x1b[2m[{}] {}/{}  {} pass  {} fail  {}\x1b[0m\x1b[1A\r",
+                            status_cell,
+                            s_suite,
+                            s_name,
+                            el,
+                            bar,
+                            done_so_far,
+                            total_files,
+                            p_now,
+                            f_now,
+                            total_el,
+                            suite_w = suite_w,
+                            name_w = name_w
+                        );
+                        let _ = out.flush();
+                        tick = tick.wrapping_add(1);
+                        std::thread::park_timeout(Duration::from_millis(55));
+                    }
+                }))
+            } else {
+                None
+            };
+
+            let (res, ms, output) = run_test_file_isolated(f, core_path, Some(20_000_000), silent);
+            let hwm_mb = MemStats::read_self().hwm_mb();
+            if hwm_mb > max_worker_hwm_mb {
+                max_worker_hwm_mb = hwm_mb;
+            }
+
+            if let Some(h) = spinner_handle {
+                spinner_stop.store(true, Ordering::Relaxed);
+                h.thread().unpark();
+                let _ = h.join();
+                let mut out = io::stdout();
+                let _ = write!(out, "\r\x1b[2K\n\r\x1b[2K\x1b[1A\r");
+                let _ = out.flush();
+            }
+
+            let (ok, err_opt) = match res {
+                Ok(()) => {
+                    passed += 1;
+                    (true, None)
+                }
+                Err(e) => {
+                    failed += 1;
+                    (false, Some(e))
+                }
+            };
+
+            if !json_mode {
+                let (st_col, st_txt) = if ok { (green, "PASS") } else { (red, "FAIL") };
+                println!(
+                    "  {}{:<6}{}  {}{:<suite_w$}{}  {:<name_w$}  {}{:>10}{}",
+                    st_col,
+                    st_txt,
+                    reset,
+                    cyan,
+                    suite,
+                    reset,
+                    display_name,
+                    dim,
+                    format_duration_ms(ms),
+                    reset,
+                    suite_w = suite_w,
+                    name_w = name_w
+                );
+                let _ = io::stdout().flush();
+            }
+
+            rows.push(TestRow {
+                file: f.display().to_string(),
+                suite,
+                name,
+                parallel: par,
+                ok,
+                ms,
+                hwm_mb,
+                error: err_opt,
+                output,
+            });
+
+            if !ok && fail_fast {
+                break;
             }
         }
     }
 
     let total_ms = t_all.elapsed().as_secs_f64() * 1000.0;
-    let mem = MemStats::read_self();
+    let peak_hwm_mb = max_worker_hwm_mb.max(MemStats::read_self().hwm_mb());
+
+    // Aggregate per-suite stats in stable sorted order
+    let mut suite_stats: BTreeMap<String, (usize, usize, f64)> = BTreeMap::new();
+    for r in &rows {
+        let entry = suite_stats.entry(r.suite.clone()).or_insert((0, 0, 0.0));
+        if r.ok {
+            entry.0 += 1;
+        } else {
+            entry.1 += 1;
+        }
+        entry.2 += r.ms;
+    }
+
     if json_mode {
+        let suites_json: Vec<String> = suite_stats
+            .iter()
+            .map(|(sname, (sp, sf, sms))| {
+                format!(
+                    "{{\"suite\":\"{}\",\"passed\":{},\"failed\":{},\"total\":{},\"elapsed_ms\":{:.2}}}",
+                    json_esc(sname),
+                    sp,
+                    sf,
+                    sp + sf,
+                    sms
+                )
+            })
+            .collect();
+        let results_json: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                let mut fields = vec![
+                    format!("\"file\":\"{}\"", json_esc(&r.file)),
+                    format!("\"suite\":\"{}\"", json_esc(&r.suite)),
+                    format!("\"name\":\"{}\"", json_esc(&r.name)),
+                    format!("\"parallel\":{}", r.parallel),
+                    format!("\"ok\":{}", r.ok),
+                    format!("\"ms\":{:.2}", r.ms),
+                ];
+                if let Some(ref e) = r.error {
+                    fields.push(format!("\"error\":\"{}\"", json_esc(e)));
+                }
+                if !r.ok && !r.output.is_empty() {
+                    let tail: Vec<String> = r
+                        .output
+                        .iter()
+                        .rev()
+                        .take(10)
+                        .rev()
+                        .map(|l| format!("\"{}\"", json_esc(l)))
+                        .collect();
+                    fields.push(format!("\"output\":[{}]", tail.join(",")));
+                }
+                format!("{{{}}}", fields.join(","))
+            })
+            .collect();
         println!(
-            "{{\"ok\":{},\"passed\":{},\"failed\":{},\"total\":{},\"elapsed_ms\":{:.2},\"vm_hwm_mb\":{:.2},\"results\":[{}]}}",
+            "{{\"ok\":{},\"command\":\"{}\",\"jobs\":{},\"parallel_files\":{},\"serial_files\":{},\"passed\":{},\"failed\":{},\"total\":{},\"elapsed_ms\":{:.2},\"vm_hwm_mb\":{:.2},\"suites\":[{}],\"results\":[{}]}}",
             failed == 0,
+            json_esc(&command_label),
+            effective_jobs,
+            parallel_count,
+            serial_count,
             passed,
             failed,
-            files.len(),
+            rows.len(),
             total_ms,
-            mem.hwm_mb(),
+            peak_hwm_mb,
+            suites_json.join(","),
             results_json.join(",")
         );
     } else {
+        if suite_stats.len() > 1 {
+            println!("  {}{}{}", dim, "─".repeat(rule_w), reset);
+            println!(
+                "\n  {}{:<12}  {:>6}  {:>6}  {:>6}  {:>10}{}",
+                dim, "SUITE", "PASS", "FAIL", "TOTAL", "TIME", reset
+            );
+            println!("  {}{}{}", dim, "─".repeat(48), reset);
+            for (sname, (sp, sf, sms)) in &suite_stats {
+                let fail_col = if *sf > 0 { red } else { dim };
+                println!(
+                    "  {}{:<12}{}  {}{:>6}{}  {}{:>6}{}  {:>6}  {}{:>10}{}",
+                    cyan,
+                    sname,
+                    reset,
+                    green,
+                    sp,
+                    reset,
+                    fail_col,
+                    sf,
+                    reset,
+                    sp + sf,
+                    dim,
+                    format_duration_ms(*sms),
+                    reset
+                );
+            }
+        }
+
+        if failed > 0 {
+            println!("\n  {}{}Failures ({}):{}", bold, red, failed, reset);
+            for r in rows.iter().filter(|r| !r.ok) {
+                println!(
+                    "    {}✗{} {}{}{}  {}({}){}",
+                    red,
+                    reset,
+                    bold,
+                    r.file,
+                    reset,
+                    dim,
+                    format_duration_ms(r.ms),
+                    reset
+                );
+                if let Some(ref e) = r.error {
+                    println!("      {}{}{}", red, e, reset);
+                }
+                if !r.output.is_empty() {
+                    let tail_start = r.output.len().saturating_sub(5);
+                    for line in &r.output[tail_start..] {
+                        println!("      {}| {}{}", dim, line, reset);
+                    }
+                }
+            }
+        }
+
+        println!("  {}{}{}", dim, "─".repeat(rule_w), reset);
+        let (badge_col, badge_txt) = if failed == 0 {
+            (green, "PASS")
+        } else {
+            (red, "FAIL")
+        };
         println!(
-            "[ec test] {}/{} passed ({} failed) | {:.2} ms | VmHWM={:.2} MB",
+            "  {}{}{}{}  {}/{} passed  {} failed  {}  {}peak {}{}",
+            bold,
+            badge_col,
+            badge_txt,
+            reset,
             passed,
-            files.len(),
+            rows.len(),
             failed,
-            total_ms,
-            mem.hwm_mb()
+            format_duration_ms(total_ms),
+            dim,
+            format_mem_mb(peak_hwm_mb),
+            reset
         );
     }
+
     if failed > 0 {
         Err(format!("{} test file(s) failed", failed))
     } else {
