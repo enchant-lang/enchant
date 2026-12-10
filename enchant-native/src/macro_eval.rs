@@ -9295,11 +9295,11 @@ impl EvalRuntime {
     }
 
     fn bind_pattern_val(&mut self, pat: &Value, val: Value, env: &mut EnvFrame) -> Result<(), String> {
+        // `_` is an ordinary symbol in let/loop/fn bindings (as in Clojure):
+        // `(loop [_ 0] (when (< _ n) (recur (inc _))))` must see the bound value.
+        // Wildcard semantics belong only to `match` (see `try_match_pattern`).
         if let Some(sym) = pat.as_symbol() {
-            let n = atom_name(sym);
-            if n != "_" {
-                env.insert(sym, val);
-            }
+            env.insert(sym, val);
             return Ok(());
         }
         if let Some(pvec) = as_vec_items(pat) {
