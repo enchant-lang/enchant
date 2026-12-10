@@ -497,7 +497,7 @@ pub fn verify_source_bytes(file_label: &str, src: &[u8]) -> Result<FileVerifyRep
                 });
             }
             if decl_total {
-                let has_totality_err = findings.iter().any(|f| f.fn_name == summary.name && f.rule.starts_with("TOTALITY_"));
+                let has_totality_err = findings.iter().any(|f| f.fn_name == summary.name && f.rule.starts_with("TOTALITY_") && f.rule != "TOTALITY_CONTRACT_VIOLATION");
                 if has_totality_err {
                     findings.push(VerifyFinding {
                         severity: "ERROR",
