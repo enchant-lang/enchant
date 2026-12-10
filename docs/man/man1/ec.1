@@ -107,6 +107,34 @@ Evaluate inside a pre\-built .ecimg snapshot
 .fi
 .RE
 .TP
+.B ec repl [OPTIONS]
+Boots an interactive Enchant session with multi\-line S\-expression balancing, `*1`/`*2`/`*3`/`*e` history vars, and `:help`, `:ns`, `:vars`, `:load`, `:reset`, `:quit` meta\-commands. Works standalone with the embedded core prelude. Pass `\-\-socket` to start a socket REPL.
+.RS 4
+.TP
+.B \-i, \-\-init <FILE>
+Pre\-load an .ec/.ec.org/.bl file into the REPL session
+.TP
+.B \-\-image <FILE>
+Boot the REPL from a pre\-built .ecimg snapshot
+.TP
+.B \-p, \-\-path <DIR>
+Add a module load path (repeatable)
+.TP
+.B \-\-core <FILE>
+Override path to core.bl prelude
+.TP
+.B \-\-socket <ADDR>
+Start a TCP ([host:]port) or Unix socket REPL instead of stdio
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec repl
+  ec repl \-\-init app.ec
+  ec repl \-\-socket 127.0.0.1:1666
+.fi
+.RE
+.TP
 .B ec test [\-\-json] [paths...]
 Discovers *_test.ec, *_test.bl, *_test.ec.org, and *_test.bl.org files (defaulting to `test/ec`) and runs each in an isolated runtime.
 .br
@@ -518,6 +546,73 @@ Execute an expression in a snapshot with script argv (compat alias: exec\-image)
 .fi
 .RE
 .SS SERVERS & AGENTS
+.TP
+.B ec socket\-repl [OPTIONS] [[HOST:]PORT | SOCKET_PATH]
+Serves a live shared Enchant REPL over TCP (default 127.0.0.1:1666) or a Unix domain socket (`\-\-socket /path/to/repl.sock`). Supports multiple clients, multi\-line forms, stdout capture, and `:repl/quit`.
+.RS 4
+.TP
+.B \-\-host <HOST>
+TCP bind host (default: 127.0.0.1)
+.TP
+.B \-\-port <PORT>
+TCP bind port (default: 1666; 0 for ephemeral)
+.TP
+.B \-\-socket <PATH>
+Bind a Unix domain socket instead of TCP
+.TP
+.B \-i, \-\-init <FILE>
+Pre\-load an .ec/.ec.org/.bl file on startup
+.TP
+.B \-\-image <FILE>
+Boot from a pre\-built .ecimg snapshot
+.TP
+.B \-p, \-\-path <DIR>
+Add a module load path (repeatable)
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec socket\-repl 1666
+  ec socket\-repl \-\-socket /tmp/enchant\-repl.sock
+.fi
+.RE
+.TP
+.B ec nrepl\-server [OPTIONS] [[HOST:]PORT | SOCKET_PATH]
+Runs a zero\-dependency bencode nREPL server supporting `clone`, `close`, `describe`, `eval`, `load\-file`, `ls\-sessions`, `completions`/`complete`, `info`/`lookup`, `interrupt`, and `stdin`. Listens on TCP (default 127.0.0.1:1667, writing `.nrepl\-port`) or a Unix domain socket (`\-\-socket`).
+.RS 4
+.TP
+.B \-\-host <HOST>
+TCP bind host (default: 127.0.0.1)
+.TP
+.B \-\-port <PORT>
+TCP bind port (default: 1667; 0 for ephemeral)
+.TP
+.B \-\-socket <PATH>
+Bind a Unix domain socket (`nrepl+unix://`) instead of TCP
+.TP
+.B \-\-port\-file <FILE>
+Write bound TCP port to FILE (default: .nrepl\-port)
+.TP
+.B \-\-no\-port\-file
+Do not write a .nrepl\-port file
+.TP
+.B \-i, \-\-init <FILE>
+Pre\-load an .ec/.ec.org/.bl file on startup
+.TP
+.B \-\-image <FILE>
+Boot from a pre\-built .ecimg snapshot
+.TP
+.B \-p, \-\-path <DIR>
+Add a module load path (repeatable)
+.RE
+.RS 4
+.I Examples:
+.nf
+  ec nrepl\-server
+  ec nrepl\-server 127.0.0.1:7888
+  ec nrepl\-server \-\-socket /tmp/enchant\-nrepl.sock
+.fi
+.RE
 .TP
 .B ec lsp [\-\-self\-test]
 Zero\-dependency LSP JSON\-RPC 2.0 server backed by the flat Reader, ANF Arena, FactTable, and verifier (live diagnostics, proof hover, outline, definitions, references, codeLens).

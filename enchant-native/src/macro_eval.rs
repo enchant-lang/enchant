@@ -500,7 +500,7 @@ impl EvalRuntime {
     }
 
     #[inline]
-    fn set_current_ns(&mut self, ns: String) {
+    pub fn set_current_ns(&mut self, ns: String) {
         self.current_ns_id = intern_atom(&ns);
         self.current_ns = ns;
     }
@@ -626,6 +626,55 @@ impl EvalRuntime {
 
     pub fn macros_len(&self) -> usize {
         self.world.read().unwrap().macros.len()
+    }
+
+    /// List visible symbols in the current namespace + global core + macros for REPL/nREPL completion.
+    pub fn list_visible_symbols(&self) -> Vec<(String, &'static str)> {
+        let w = self.world.read().unwrap();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        if let Some(ns_map) = w.ns_vars.get(&self.current_ns) {
+            for &aid in ns_map.keys() {
+                let name = atom_name(aid);
+                if seen.insert(name.clone()) {
+                    out.push((name, "var"));
+                }
+            }
+        }
+        if let Some(ns_m) = w.ns_macros.get(&self.current_ns) {
+            for &aid in ns_m.keys() {
+                let name = atom_name(aid);
+                if seen.insert(name.clone()) {
+                    out.push((name, "macro"));
+                }
+            }
+        }
+        for &aid in w.globals.keys() {
+            let name = atom_name(aid);
+            if seen.insert(name.clone()) {
+                out.push((name, "var"));
+            }
+        }
+        for &aid in w.macros.keys() {
+            let name = atom_name(aid);
+            if seen.insert(name.clone()) {
+                out.push((name, "macro"));
+            }
+        }
+        if let Some(aliases) = w.ns_aliases.get(&self.current_ns) {
+            for (alias, target_ns) in aliases {
+                if let Some(tmap) = w.ns_vars.get(target_ns) {
+                    for &aid in tmap.keys() {
+                        let q = format!("{}/{}", alias, atom_name(aid));
+                        if seen.insert(q.clone()) {
+                            out.push((q, "var"));
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 
     pub fn add_load_path(&self, p: PathBuf) {
@@ -6194,7 +6243,7 @@ fn rewrite_anon_body(v: &Value) -> Value {
     v.clone()
 }
 
-fn pr_str_val(v: &Value) -> String {
+pub fn pr_str_val(v: &Value) -> String {
     if let Some(s) = v.as_str_owned() {
         return format!("{:?}", s);
     }
