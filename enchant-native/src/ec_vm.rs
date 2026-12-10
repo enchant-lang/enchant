@@ -743,6 +743,23 @@ impl<'a> BcCompiler<'a> {
                     }
                     return self.emit_call(&items[0], &items[1..], dst);
                 }
+                HeapPayload::Set(_) | HeapPayload::SortedSet { .. } => {
+                    let elems = form.set_elems();
+                    let all_lit = elems.iter().all(|e| {
+                        e.is_nil()
+                            || e.as_bool().is_some()
+                            || e.as_int().is_some()
+                            || e.as_float().is_some()
+                            || e.as_atom().is_some()
+                            || e.as_str_owned().is_some()
+                    });
+                    if !all_lit {
+                        return Err(());
+                    }
+                    let ci = self.add_const(form.clone());
+                    self.code.push(Op::LoadConst(dst, ci));
+                    return Ok(());
+                }
                 _ => {
                     let ci = self.add_const(form.clone());
                     self.code.push(Op::LoadConst(dst, ci));
@@ -1017,7 +1034,7 @@ impl<'a> BcCompiler<'a> {
                     if let Some(asym) = args[0].as_symbol() {
                         if self.lookup_local(asym).is_none() {
                             if let Some(val) = self.resolve_var_in_def_ns(asym) {
-                                if val.is_atom_ref() {
+                                if val.is_atom_ref() && !val.is_special_deref() {
                                     let ci = self.add_const(val);
                                     self.code.push(Op::DerefConst(dst, ci));
                                     return Ok(());
@@ -2563,7 +2580,14 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::Deref(dst, src) => {
-                let val = atom_deref(&rt.vm_regs[bp + src as usize]).unwrap_or_else(|_| Value::nil());
+                let sv = rt.vm_regs[bp + src as usize].clone();
+                let val = if let Some(HeapPayload::Reduced(inner)) = sv.payload_ref() {
+                    inner.clone()
+                } else if sv.is_special_deref() || !sv.is_atom_ref() {
+                    rt.deref_value(&sv, None)?
+                } else {
+                    atom_deref(&sv).unwrap_or_else(|_| Value::nil())
+                };
                 rt.vm_regs[bp + dst as usize] = val;
                 pc += 1;
             }
@@ -2662,7 +2686,13 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::IsEmpty(dst, src) => {
-                let b = value_is_empty(&rt.vm_regs[bp + src as usize]);
+                let sv = &rt.vm_regs[bp + src as usize];
+                let b = if matches!(sv.payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    let v = sv.clone();
+                    rt.call_builtin("empty?", &[v])?.is_truthy()
+                } else {
+                    value_is_empty(sv)
+                };
                 rt.vm_regs[bp + dst as usize] = Value::bool(b);
                 pc += 1;
             }
@@ -2878,12 +2908,28 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::Eq(dst, a, b) => {
-                let r = rt.vm_regs[bp + a as usize] == rt.vm_regs[bp + b as usize];
+                let va = &rt.vm_regs[bp + a as usize];
+                let vb = &rt.vm_regs[bp + b as usize];
+                let r = if EvalRuntime::needs_lazy_eq(va, vb) {
+                    let a_cl = va.clone();
+                    let b_cl = vb.clone();
+                    rt.values_eq(&a_cl, &b_cl)?
+                } else {
+                    va == vb
+                };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
             }
             Op::Neq(dst, a, b) => {
-                let r = rt.vm_regs[bp + a as usize] != rt.vm_regs[bp + b as usize];
+                let va = &rt.vm_regs[bp + a as usize];
+                let vb = &rt.vm_regs[bp + b as usize];
+                let r = if EvalRuntime::needs_lazy_eq(va, vb) {
+                    let a_cl = va.clone();
+                    let b_cl = vb.clone();
+                    !rt.values_eq(&a_cl, &b_cl)?
+                } else {
+                    va != vb
+                };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
             }
@@ -3347,7 +3393,13 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::Count(dst, cr) => {
-                let n = value_count(&rt.vm_regs[bp + cr as usize]) as i64;
+                let sv = &rt.vm_regs[bp + cr as usize];
+                let n = if matches!(sv.payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    let v = sv.clone();
+                    rt.call_builtin("count", &[v])?.as_int().unwrap_or(0)
+                } else {
+                    value_count(sv) as i64
+                };
                 rt.vm_regs[bp + dst as usize] = Value::int(n);
                 pc += 1;
             }
@@ -4420,6 +4472,41 @@ mod call_builtin_tests {
                  (sorted? ss)
                  (= sm {:a 1 :c 3 k v})
                  (= ss #{1 2 3})]))
+            (defn f-lazy-transducers [n]
+              (let [v (volatile! 0)]
+                (vswap! v + n)
+                [@v
+                 (volatile? v)
+                 (atom? v)
+                 (into [] (comp (filter odd?) (map #(* % 2)) (take 3)) (range))
+                 (into [] (dedupe) [1 1 2 2 2 3 1 1])
+                 (into [] (distinct) [1 2 1 3 2 4])
+                 (transduce cat conj [] [[1 2] [] [3 4]])
+                 (into [] (eduction (partition-all 2) (range 5)))
+                 (= (take 4 (range)) [0 1 2 3])]))
+            (def ^:dynamic *dyn-x* 10)
+            (defn read-dyn [] *dyn-x*)
+            (defprotocol PScale (scale [this k]))
+            (defrecord Pt [x y] PScale (scale [_ k] [(* x k) (* y k)]))
+            (defmulti mm-op first)
+            (defmethod mm-op :add [[_ a b]] (+ a b))
+            (defmethod mm-op :default [_] :none)
+            (defn f-protocols-multi-binding [n]
+              (let [d (delay (* n 2))
+                    p (->Pt n (inc n))
+                    r (reify PScale (scale [_ k] (+ n k)))]
+                [(realized? d)
+                 @d
+                 (realized? d)
+                 (binding [*dyn-x* (+ n 100)] (read-dyn))
+                 *dyn-x*
+                 (scale p 3)
+                 (scale r 5)
+                 (record? p)
+                 (satisfies? PScale p)
+                 (satisfies? PScale r)
+                 (mm-op [:add n 4])
+                 (mm-op [:other])]))
         "#;
         rt.eval_source(src).expect("define oracle fns");
         let cases = [
@@ -4432,6 +4519,8 @@ mod call_builtin_tests {
             "(diff.oracle/f-numeric-tower 3 4)",
             "(diff.oracle/f-buf-build 5)",
             "(diff.oracle/f-meta-sorted :b 2)",
+            "(diff.oracle/f-lazy-transducers 7)",
+            "(diff.oracle/f-protocols-multi-binding 6)",
         ];
         for expr in cases {
             let v_ast = rt.eval_source(expr.as_bytes()).expect("tier-ast");

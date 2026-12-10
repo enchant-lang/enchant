@@ -2527,6 +2527,7 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
 
     let world = SharedWorld {
         globals,
+        var_meta: HashMap::new(),
         ns_vars,
         ns_aliases,
         ns_refers,

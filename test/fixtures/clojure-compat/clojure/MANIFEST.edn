@@ -16,24 +16,24 @@
   {:file "atoms.clj" :ns "clojure.test-clojure.atoms" :portability :mixed :category :concurrency-and-state :status :fail :passed 0 :failed 5 :assertions 24 :blocker nil}
   {:file "clearing.clj" :ns "clojure.test-clojure.clearing" :portability :jvm-only :category :jvm-interop-and-compiler :status :fail :passed 0 :failed 3 :assertions 31 :blocker nil}
   {:file "clojure_set.clj" :ns "clojure.test-clojure.clojure-set" :portability :portable :category :stdlib :status :pass :passed 12 :failed 0 :assertions 111 :blocker nil}
-  {:file "clojure_walk.clj" :ns "clojure.test-clojure.clojure-walk" :portability :portable :category :stdlib :status :partial :passed 7 :failed 2 :assertions 14 :blocker nil}
-  {:file "clojure_xml.clj" :ns "clojure.test-clojure.clojure-xml" :portability :jvm-only :category :stdlib :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.xml` not found in load_paths"}
-  {:file "clojure_zip.clj" :ns "clojure.test-clojure.clojure-zip" :portability :portable :category :stdlib :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.zip` not found in load_paths"}
+  {:file "clojure_walk.clj" :ns "clojure.test-clojure.clojure-walk" :portability :portable :category :stdlib :status :pass :passed 9 :failed 0 :assertions 19 :blocker nil}
+  {:file "clojure_xml.clj" :ns "clojure.test-clojure.clojure-xml" :portability :jvm-only :category :stdlib :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
+  {:file "clojure_zip.clj" :ns "clojure.test-clojure.clojure-zip" :portability :portable :category :stdlib :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
   {:file "compilation.clj" :ns "clojure.test-clojure.compilation" :portability :jvm-only :category :jvm-interop-and-compiler :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.test-clojure.compilation.line-number-examples` not found in load_paths"}
   {:file "compilation/examples.clj" :ns "clojure.test-clojure.compilation.examples" :portability :helper :category :helper :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: unknown builtin/symbol: deftype"}
   {:file "compilation/line_number_examples.clj" :ns "clojure.test-clojure.compilation.line-number-examples" :portability :helper :category :helper :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
   {:file "compilation/load_ns.clj" :ns "clojure.test-clojure.compilation.load-ns" :portability :helper :category :helper :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: no protocol impl of `f` for type `vector`"}
-  {:file "control.clj" :ns "clojure.test-clojure.control" :portability :portable :category :core-language :status :partial :passed 10 :failed 5 :assertions 165 :blocker nil}
-  {:file "data.clj" :ns "clojure.test-clojure.data" :portability :portable :category :stdlib :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.data` not found in load_paths"}
+  {:file "control.clj" :ns "clojure.test-clojure.control" :portability :portable :category :core-language :status :partial :passed 11 :failed 4 :assertions 165 :blocker nil}
+  {:file "data.clj" :ns "clojure.test-clojure.data" :portability :portable :category :stdlib :status :pass :passed 1 :failed 0 :assertions 17 :blocker nil}
   {:file "data_structures.clj" :ns "clojure.test-clojure.data-structures" :portability :mixed :category :collections-and-seqs :status :partial :passed 17 :failed 32 :assertions 925 :blocker nil}
   {:file "data_structures_interop.clj" :ns "clojure.test-clojure.data-structures-interop" :portability :jvm-only :category :jvm-interop-and-compiler :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
   {:file "def.clj" :ns "clojure.test-clojure.def" :portability :mixed :category :core-language :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.test-clojure.protocols` not found in load_paths"}
-  {:file "delays.clj" :ns "clojure.test-clojure.delays" :portability :mixed :category :concurrency-and-state :status :fail :passed 0 :failed 5 :assertions 21 :blocker nil}
+  {:file "delays.clj" :ns "clojure.test-clojure.delays" :portability :mixed :category :concurrency-and-state :status :partial :passed 2 :failed 3 :assertions 21 :blocker nil}
   {:file "edn.clj" :ns "clojure.test-clojure.edn" :portability :portable :category :reader-and-printer :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
   {:file "errors.clj" :ns "clojure.test-clojure.errors" :portability :mixed :category :core-language :status :fail :passed 0 :failed 7 :assertions 19 :blocker nil}
   {:file "evaluation.clj" :ns "clojure.test-clojure.evaluation" :portability :mixed :category :core-language :status :partial :passed 2 :failed 5 :assertions 8 :blocker nil}
   {:file "fn.clj" :ns "clojure.test-clojure.fn" :portability :portable :category :core-language :status :fail :passed 0 :failed 1 :assertions 8 :blocker nil}
-  {:file "for.clj" :ns "clojure.test-clojure.for" :portability :portable :category :core-language :status :timeout :passed 0 :failed 0 :assertions 0 :blocker "timeout >5s"}
+  {:file "for.clj" :ns "clojure.test-clojure.for" :portability :portable :category :core-language :status :pass :passed 17 :failed 0 :assertions 51 :blocker nil}
   {:file "genclass.clj" :ns nil :portability :jvm-only :category :jvm-interop-and-compiler :status :no-ns :passed 0 :failed 0 :assertions 0 :blocker "no ns form"}
   {:file "genclass/examples.clj" :ns nil :portability :helper :category :helper :status :no-ns :passed 0 :failed 0 :assertions 0 :blocker "no ns form"}
   {:file "generated_all_fi_adapters_in_let.clj" :ns "clojure.test-clojure.generated-all-fi-adapters-in-let" :portability :jvm-only :category :jvm-interop-and-compiler :status :fail :passed 0 :failed 1 :assertions 1 :blocker nil}
@@ -50,9 +50,9 @@
   {:file "macros.clj" :ns "clojure.test-clojure.macros" :portability :mixed :category :core-language :status :timeout :passed 0 :failed 0 :assertions 0 :blocker "timeout >5s"}
   {:file "main.clj" :ns "clojure.test-clojure.main" :portability :mixed :category :testing-and-tooling :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.main` not found in load_paths"}
   {:file "math.clj" :ns "clojure.test-clojure.math" :portability :portable :category :numbers-and-math :status :pass :passed 41 :failed 0 :assertions 190 :blocker nil}
-  {:file "metadata.clj" :ns "clojure.test-clojure.metadata" :portability :mixed :category :core-language :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.inspector` not found in load_paths"}
+  {:file "metadata.clj" :ns "clojure.test-clojure.metadata" :portability :mixed :category :core-language :status :pass :passed 6 :failed 0 :assertions 53 :blocker nil}
   {:file "method_thunks.clj" :ns "clojure.test-clojure.method-thunks" :portability :jvm-only :category :jvm-interop-and-compiler :status :fail :passed 0 :failed 4 :assertions 20 :blocker nil}
-  {:file "multimethods.clj" :ns "clojure.test-clojure.multimethods" :portability :mixed :category :core-language :status :partial :passed 1 :failed 10 :assertions 39 :blocker nil}
+  {:file "multimethods.clj" :ns "clojure.test-clojure.multimethods" :portability :mixed :category :core-language :status :partial :passed 8 :failed 3 :assertions 120 :blocker nil}
   {:file "ns_libs.clj" :ns "clojure.test-clojure.ns-libs" :portability :mixed :category :namespaces-and-vars :status :fail :passed 0 :failed 10 :assertions 18 :blocker nil}
   {:file "ns_libs_load_later.clj" :ns "clojure.test-clojure.ns-libs-load-later" :portability :helper :category :helper :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
   {:file "numbers.clj" :ns "clojure.test-clojure.numbers" :portability :mixed :category :numbers-and-math :status :partial :passed 6 :failed 38 :assertions 509 :blocker nil}
@@ -71,7 +71,7 @@
   {:file "protocols/hash_collisions.clj" :ns "clojure.test-clojure.protocols.hash-collisions" :portability :jvm-only :category :jvm-interop-and-compiler :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: unknown builtin/symbol: deftype"}
   {:file "protocols/more_examples.clj" :ns "clojure.test-clojure.protocols.more-examples" :portability :helper :category :helper :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
   {:file "proxy/examples.clj" :ns nil :portability :helper :category :helper :status :no-ns :passed 0 :failed 0 :assertions 0 :blocker "no ns form"}
-  {:file "reducers.clj" :ns "clojure.test-clojure.reducers" :portability :mixed :category :collections-and-seqs :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.core.reducers` not found in load_paths"}
+  {:file "reducers.clj" :ns "clojure.test-clojure.reducers" :portability :mixed :category :collections-and-seqs :status :partial :passed 8 :failed 0 :assertions 18 :blocker nil}
   {:file "reflect.clj" :ns "clojure.test-clojure.reflect" :portability :jvm-only :category :jvm-interop-and-compiler :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.data` not found in load_paths"}
   {:file "refs.clj" :ns "clojure.test-clojure.refs" :portability :jvm-only :category :concurrency-and-state :status :zero :passed 0 :failed 0 :assertions 0 :blocker nil}
   {:file "repl.clj" :ns "clojure.test-clojure.repl" :portability :mixed :category :testing-and-tooling :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.test-clojure.repl.example` not found in load_paths"}
@@ -84,15 +84,15 @@
   {:file "server.clj" :ns "clojure.test-clojure.server" :portability :mixed :category :testing-and-tooling :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.core.server` not found in load_paths"}
   {:file "special.clj" :ns "clojure.test-clojure.special" :portability :mixed :category :core-language :status :partial :passed 3 :failed 15 :assertions 39 :blocker nil}
   {:file "streams.clj" :ns "clojure.test-clojure.streams" :portability :jvm-only :category :jvm-interop-and-compiler :status :fail :passed 0 :failed 5 :assertions 13 :blocker nil}
-  {:file "string.clj" :ns "clojure.test-clojure.string" :portability :portable :category :stdlib :status :partial :passed 10 :failed 14 :assertions 117 :blocker nil}
-  {:file "tap.clj" :ns "clojure.test-clojure.tap" :portability :portable :category :testing-and-tooling :status :fail :passed 0 :failed 2 :assertions 2 :blocker nil}
+  {:file "string.clj" :ns "clojure.test-clojure.string" :portability :portable :category :stdlib :status :pass :passed 24 :failed 0 :assertions 140 :blocker nil}
+  {:file "tap.clj" :ns "clojure.test-clojure.tap" :portability :portable :category :testing-and-tooling :status :pass :passed 2 :failed 0 :assertions 2 :blocker nil}
   {:file "test.clj" :ns "clojure.test-clojure.test" :portability :portable :category :testing-and-tooling :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.stacktrace` not found in load_paths"}
   {:file "test_fixtures.clj" :ns "clojure.test-clojure.test-fixtures" :portability :portable :category :testing-and-tooling :status :fail :passed 0 :failed 5 :assertions 7 :blocker nil}
-  {:file "transducers.clj" :ns "clojure.test-clojure.transducers" :portability :portable :category :collections-and-seqs :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: uncaught exception: FunctionClauseError: no matching clause for distinct/0 (ns=core)"}
-  {:file "transients.clj" :ns "clojure.test-clojure.transients" :portability :mixed :category :collections-and-seqs :status :partial :passed 6 :failed 5 :assertions 23 :blocker nil}
+  {:file "transducers.clj" :ns "clojure.test-clojure.transducers" :portability :portable :category :collections-and-seqs :status :partial :passed 18 :failed 1 :assertions 108 :blocker nil}
+  {:file "transients.clj" :ns "clojure.test-clojure.transients" :portability :mixed :category :collections-and-seqs :status :partial :passed 9 :failed 2 :assertions 23 :blocker nil}
   {:file "try_catch.clj" :ns "clojure.test-clojure.try-catch" :portability :mixed :category :core-language :status :fail :passed 0 :failed 2 :assertions 5 :blocker nil}
-  {:file "vars.clj" :ns "clojure.test-clojure.vars" :portability :mixed :category :namespaces-and-vars :status :fail :passed 0 :failed 9 :assertions 21 :blocker nil}
-  {:file "vectors.clj" :ns "clojure.test-clojure.vectors" :portability :mixed :category :collections-and-seqs :status :partial :passed 4 :failed 15 :assertions 1108 :blocker nil}
-  {:file "volatiles.clj" :ns "clojure.test-clojure.volatiles" :portability :portable :category :concurrency-and-state :status :fail :passed 0 :failed 2 :assertions 2 :blocker nil}
-  {:file "reader.cljc" :ns "clojure.test-clojure.reader" :portability :mixed :category :reader-and-printer :status :load-err :passed 0 :failed 0 :assertions 0 :blocker "error: require: namespace `clojure.instant` not found in load_paths"}
+  {:file "vars.clj" :ns "clojure.test-clojure.vars" :portability :mixed :category :namespaces-and-vars :status :partial :passed 5 :failed 4 :assertions 21 :blocker nil}
+  {:file "vectors.clj" :ns "clojure.test-clojure.vectors" :portability :mixed :category :collections-and-seqs :status :partial :passed 6 :failed 13 :assertions 1172 :blocker nil}
+  {:file "volatiles.clj" :ns "clojure.test-clojure.volatiles" :portability :portable :category :concurrency-and-state :status :pass :passed 2 :failed 0 :assertions 2 :blocker nil}
+  {:file "reader.cljc" :ns "clojure.test-clojure.reader" :portability :mixed :category :reader-and-printer :status :partial :passed 21 :failed 18 :assertions 7649 :blocker nil}
 ]

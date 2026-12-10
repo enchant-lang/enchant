@@ -1,6 +1,13 @@
 (ns ec.compat.harness-test
   (:require [clojure.test :refer [deftest is are testing run-ns-report]]
             [clojure.instant :as instant]
+            [clojure.zip :as zip]
+            [clojure.data :as data]
+            [clojure.edn :as edn]
+            [clojure.pprint :as pprint]
+            [clojure.stacktrace :as stacktrace]
+            [clojure.inspector :as inspector]
+            [clojure.core.reducers :as r]
             [cljs.test :as cljs-t]
             [clojure.core-test.portability :as p]
             [sci.core :as sci]))
@@ -180,11 +187,242 @@
   (is (= {:user/a 1 :b 2 :other/c 3} #:user{:a 1 :_/b 2 :other/c 3}))
   (is (thrown? Exception (read-string "#no.such/tag [1 2]"))))
 
+(deftest option-a-hybrid-laziness-and-for
+  ;; Infinite streams compose lazily without forcing
+  (let [evens (filter even? (map #(* % 3) (range)))
+        big (take 5 (drop 1000 (range 100000000)))
+        cat-inf (take 7 (lazy-cat [1 2] (range)))]
+    (is (not (realized? evens)))
+    (is (= [0 6 12 18 24] (vec (take 5 evens))))
+    (is (= [1000 1001 1002 1003 1004] (vec big)))
+    (is (= [1 2 0 1 2 3 4] (vec cat-inf)))
+    ;; Streaming structural equality short-circuits on infinite seqs
+    (is (not (= (range) (cons 99 (range)))))
+    (is (= (take 4 (range)) [0 1 2 3]))
+    ;; Lazy `for` with :let / :when / :while modifiers over huge ranges
+    (is (= [0 4 16 36]
+           (vec (for [x (range 100000000)
+                      :let [sq (* x x)]
+                      :while (< sq 50)
+                      :when (even? x)]
+                  sq))))
+    ;; `doseq` with :let / :when / :while
+    (let [acc (atom [])]
+      (doseq [x (range)
+              :while (< x 6)
+              :when (odd? x)
+              :let [y (* x 10)]]
+        (swap! acc conj y))
+      (is (= [10 30 50] @acc)))
+    ;; Streaming `some`, `every?`, `zipmap`, `cycle`, `interleave`, `interpose`
+    (is (= 10 (some #(when (>= % 10) %) (range))))
+    (is (false? (every? #(< % 5) (range))))
+    (is (= {:a 0 :b 1 :c 2} (zipmap [:a :b :c] (range))))
+    (is (= [:a :b :a :b :a] (vec (take 5 (cycle [:a :b])))))
+    (is (= [0 :s 1 :s 2] (vec (take 5 (interpose :s (range))))))))
+
+(deftest complete-transducers-and-eduction
+  ;; Stateless & stateful transducers
+  (is (= [1 2 3 4] (into [] cat [[1 2] [] [3 4]])))
+  (is (= [1 2 3] (into [] (distinct) [1 2 1 3 2])))
+  (is (= [1 2 1 3] (into [] (dedupe) [1 1 2 2 2 1 3 3])))
+  (is (= [[1 2] [3 4] [5]] (into [] (partition-all 2) [1 2 3 4 5])))
+  (is (= [[1 1] [2] [3 3 3]] (into [] (partition-by identity) [1 1 2 3 3 3])))
+  (is (= [0 :x 1 :x 2] (into [] (interpose :x) [0 1 2])))
+  (is (= [[0 :a] [1 :b]] (into [] (map-indexed vector) [:a :b])))
+  (is (= [[1 :b]] (into [] (keep-indexed #(when (odd? %1) [%1 %2])) [:a :b :c])))
+  (is (= [:A 1 :b 2] (into [] (replace {:a :A}) [:a 1 :b 2])))
+  (is (= [0 2 4] (into [] (take-nth 2) (range 6))))
+  (is (= [1 2] (into [] (take-while #(< % 3)) [1 2 3 4])))
+  (is (= [3 4] (into [] (drop-while #(< % 3)) [1 2 3 4])))
+  (is (= :stop (into [] (halt-when #{:stop}) [1 2 :stop 3])))
+  (is (= {:hit :stop :seen [1 2]}
+         (into [] (halt-when #{:stop} (fn [r v] {:hit v :seen r})) [1 2 :stop 3])))
+  ;; `completing`, `eduction`, `sequence` (single & multi-coll), `run!` short-circuit
+  (let [c (atom 0)
+        rf (completing conj #(do (swap! c inc) (vec %)))
+        ed (eduction (map inc) (filter even?) (range 6))]
+    (is (= [2 4 6] ed))
+    (is (= ["2" "4" "6"] (transduce (map str) rf [] ed)))
+    (is (= 1 @c)))
+  (is (= [11 12 13] (vec (sequence (map +) [1 2 3] (repeat 10)))))
+  (is (nil? (run! reduced (range)))))
+
+(deftest volatiles-and-tap-system
+  ;; Pure-Enchant volatiles
+  (let [v (volatile! 10)]
+    (is (volatile? v))
+    (is (not (atom? v)))
+    (is (= 10 @v))
+    (is (= 20 (vreset! v 20)))
+    (is (= 25 (vswap! v + 5)))
+    (is (= 25 @v)))
+  ;; Pure-Enchant tap> / add-tap / remove-tap / tap->
+  (let [seen (atom [])
+        f (fn [x] (swap! seen conj x))]
+    (add-tap f)
+    (is (true? (tap> :hello)))
+    (is (= 42 (tap-> 42)))
+    (remove-tap f)
+    (tap> :ignored)
+    (is (= [:hello 42] @seen))))
+
+(deftest pure-enchant-clojure-zip
+  (let [z (zip/vector-zip [[1 2] [3 [4 5]] 6])]
+    (is (zip/branch? z))
+    (is (= [1 2] (zip/node (zip/down z))))
+    (is (= 1 (zip/node (-> z zip/down zip/down))))
+    (is (= 2 (zip/node (-> z zip/down zip/down zip/right))))
+    (is (= [1] (vec (zip/lefts (-> z zip/down zip/down zip/right)))))
+    (is (= [[1 99 2] [3 [4 5]] 6]
+           (-> z zip/down zip/down (zip/insert-right 99) zip/root)))
+    (is (= [[10 2] [3 [4 5]] 6]
+           (-> z zip/down zip/down (zip/edit * 10) zip/root)))
+    (is (= [[0 1 2 3] [3 [4 5]] 6]
+           (-> z zip/down (zip/insert-child 0) (zip/append-child 3) zip/root)))
+    (is (= [[2] [3 [4 5]] 6]
+           (-> z zip/down zip/down zip/remove zip/root)))
+    ;; Depth-first walk collecting leaves
+    (let [leaves (loop [loc z acc []]
+                   (if (zip/end? loc)
+                     acc
+                     (recur (zip/next loc)
+                            (if (zip/branch? loc) acc (conj acc (zip/node loc))))))]
+      (is (= [1 2 3 4 5 6] leaves)))))
+
+(deftest pure-enchant-data-and-reducers
+  ;; clojure.data/diff
+  (is (= [{:a 1} {:a 2 :c 3} {:b 4}]
+         (data/diff {:a 1 :b 4} {:a 2 :b 4 :c 3})))
+  (is (= [#{1} #{3} #{2}] (data/diff #{1 2} #{2 3})))
+  (is (= [nil [nil 2] [1]] (data/diff [1] [1 2])))
+  ;; clojure.core.reducers
+  (is (= [2 4 6] (into [] (r/filter even? (r/map inc (range 6))))))
+  (is (= [1 2 3 4 5] (into [] (r/flatten [1 [2 [3 4]] 5]))))
+  (is (= [10 20 30] (r/foldcat (r/map #(* % 10) [1 2 3]))))
+  (is (= 15 (r/fold + (r/map inc [0 1 2 3 4]))))
+  (is (= 6 (r/reduce + (r/take 3 [1 2 3 4 5])))))
+
+(deftest pure-enchant-edn-pprint-stacktrace-inspector
+  ;; clojure.edn with :readers, :default, :eof
+  (is (= :my-eof (edn/read-string {:eof :my-eof} "   ")))
+  (is (= {:x 42} (edn/read-string {:readers {'double #(* 2 %)}} "{:x #double 21}")))
+  (is (= ['custom/tag [1 2]]
+         (edn/read-string {:default (fn [t f] [t f])} "#custom/tag [1 2]")))
+  (is (= "{:a 1, :b [2 3]}" (edn/write-string {:b [2 3] :a 1})))
+  ;; clojure.pprint
+  (is (= "[1 2 3]" (pprint/write [1 2 3] :stream nil)))
+  (is (= "hello 42!" (pprint/cl-format nil "hello ~d!" 42)))
+  ;; clojure.stacktrace
+  (is (= {:message "root"}
+         (stacktrace/root-cause {:message "outer" :cause {:message "root"}})))
+  ;; clojure.inspector
+  (is (true? (inspector/atom? 42)))
+  (is (false? (inspector/atom? [1 2])))
+  (is (= 2 (inspector/get-child-count {:a 1 :b 2})))
+  (is (= 2 (:row-count (inspector/inspect-table [{:a 1} {:a 2}])))))
+
+(def ^:dynamic *test-dyn* :root)
+(defn- read-test-dyn [] *test-dyn*)
+
+(defprotocol PDescribable
+  (describe [this]))
+
+(defrecord Point2D [x y]
+  PDescribable
+  (describe [_] (str "Point(" x "," y ")")))
+
+(deftype BoxedVal [v]
+  PDescribable
+  (describe [_] (str "Box(" v ")")))
+
+(deftest protocols-defrecord-deftype-reify
+  (let [p (->Point2D 3 4)
+        b (->BoxedVal 99)
+        r (reify PDescribable
+            (describe [_] "Reified!"))]
+    (is (record? p))
+    (is (not (record? b)))
+    (is (not (map? b)))
+    (is (= {:x 3 :y 4} (into {} p)))
+    (is (not (= p {:x 3 :y 4})))
+    (is (= p (map->Point2D {:x 3 :y 4})))
+    (is (instance? Point2D p))
+    (is (instance? BoxedVal b))
+    (is (extends? PDescribable Point2D))
+    (is (extends? PDescribable BoxedVal))
+    (is (satisfies? PDescribable p))
+    (is (satisfies? PDescribable b))
+    (is (satisfies? PDescribable r))
+    (is (= "Point(3,4)" (describe p)))
+    (is (= "Box(99)" (describe b)))
+    (is (= "Reified!" (describe r)))
+    ;; Runtime `extend` on built-in type
+    (extend String PDescribable {:describe (fn [s] (str "Str:" s))})
+    (is (= "Str:hi" (describe "hi")))))
+
+(deftest full-multimethods-and-preferences
+  (let [h (-> (make-hierarchy)
+              (derive :rect :shape)
+              (derive :square :rect))]
+    (defmulti area (fn [x y] [x y]) :hierarchy h)
+    (defmethod area [:rect :shape] [_ _] :rect-shape)
+    (defmethod area [:shape :rect] [_ _] :shape-rect)
+    (defmethod area :default [_ _] :other)
+    (is (thrown? Exception (area :rect :rect)))
+    (prefer-method area [:rect :shape] [:shape :rect])
+    (is (= :rect-shape (area :rect :rect)))
+    (is (= {[:rect :shape] #{[:shape :rect]}} (prefers area)))
+    (is (= #{[:rect :shape] [:shape :rect] :default} (set (keys (methods area)))))
+    (is (fn? (get-method area [:rect :shape])))
+    (remove-method area [:rect :shape])
+    (is (= :shape-rect (area :rect :rect)))
+    (remove-all-methods area)
+    (is (= {} (methods area)))))
+
+(deftest dynamic-binding-with-redefs-and-delays
+  ;; Dynamic binding + nested with-redefs
+  (is (= :root (read-test-dyn)))
+  (binding [*test-dyn* :bound]
+    (is (= :bound (read-test-dyn)))
+    (with-redefs [*test-dyn* :redef]
+      (is (= :bound (read-test-dyn)))))
+  (is (= :root (read-test-dyn)))
+  ;; with-local-vars + while
+  (is (= 120
+         (with-local-vars [acc 1 cnt 5]
+           (while (> @cnt 0)
+             (var-set acc (* @acc @cnt))
+             (var-set cnt (dec @cnt)))
+           @acc)))
+  ;; delay, force, realized?, exception identity caching
+  (let [calls (atom 0)
+        d (delay (swap! calls inc) :done)
+        bad (delay (throw (Exception. "boom")))]
+    (is (delay? d))
+    (is (not (atom? d)))
+    (is (not (realized? d)))
+    (is (= :done @d))
+    (is (= :done (force d)))
+    (is (realized? d))
+    (is (= 1 @calls))
+    (let [e1 (try @bad (catch e e))
+          e2 (try @bad (catch e e))]
+      (is (identical? e1 e2))))
+  ;; promise & deliver
+  (let [p (promise)]
+    (is (not (realized? p)))
+    (is (= :timeout (deref p 1 :timeout)))
+    (deliver p 42)
+    (deliver p 99)
+    (is (realized? p))
+    (is (= 42 @p))))
+
 (let [r (run-ns-report "ec.compat.harness-test")]
   (println (str "__EC_TEST_DETAIL__\t"
                 (count (:passed r)) " deftests, "
                 (:assertions r) " asserts"))
   (assert (= 0 (count (:failed r))))
-  (assert (= 8 (count (:passed r)))))
+  (assert (= 17 (count (:passed r)))))
 
 :ok
