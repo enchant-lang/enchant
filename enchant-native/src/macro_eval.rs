@@ -185,6 +185,7 @@ enum FastOp {
     Get, Assoc, Conj, Count, First, Second, Rest, Nth,
     Str, StringP, VectorP, MapP, KeywordP, EmptyP,
     StrLen, StrStartsWith, StrEndsWith,
+    TimeFromUnix, TimeToUnix,
     HtmlRender, HtmlEscape, HtmlRealize,
 }
 
@@ -209,6 +210,8 @@ fn fast_op_table() -> &'static HashMap<AtomId, FastOp> {
             ("ec.str/length", FastOp::StrLen),
             ("ec.str/starts-with?", FastOp::StrStartsWith),
             ("ec.str/ends-with?", FastOp::StrEndsWith),
+            ("ec.time/from-unix", FastOp::TimeFromUnix),
+            ("ec.time/to-unix", FastOp::TimeToUnix),
             ("ec.html/render", FastOp::HtmlRender),
             ("ec.html/escape", FastOp::HtmlEscape),
             ("ec.html/realize", FastOp::HtmlRealize),
@@ -3264,6 +3267,22 @@ impl EvalRuntime {
             }
             FastOp::HtmlRealize if args.len() == 1 => {
                 Ok(Some(crate::html_ec::realize_tree(self, &args[0])?))
+            }
+            FastOp::TimeFromUnix if args.len() == 1 || args.len() == 2 => {
+                let n = args[0].as_int().unwrap_or(0);
+                let unit_owned = args.get(1).and_then(|v| v.as_atom()).map(atom_name);
+                let unit = unit_owned.as_deref().unwrap_or("second");
+                static KW_OK: OnceLock<Value> = OnceLock::new();
+                let ok = KW_OK.get_or_init(|| Value::keyword("ok"));
+                Ok(Some(Value::vec(vec![
+                    ok.clone(),
+                    crate::host_ec::datetime_map_from_unix(n, unit),
+                ])))
+            }
+            FastOp::TimeToUnix if args.len() == 1 || args.len() == 2 => {
+                let unit_owned = args.get(1).and_then(|v| v.as_atom()).map(atom_name);
+                let unit = unit_owned.as_deref().unwrap_or("second");
+                Ok(Some(Value::int(crate::host_ec::datetime_to_unix(&args[0], unit))))
             }
             _ => Ok(None),
         }

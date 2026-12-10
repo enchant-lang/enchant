@@ -409,13 +409,67 @@ pub fn shape_transition(from: Option<ShapeId>, key: AtomId) -> Option<ShapeId> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+struct ShapeSlotCacheEntry {
+    shape: u32,
+    key: u32,
+    /// `>= 0` = slot index, `-1` = key absent in shape
+    slot: i16,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const SHAPE_SLOT_CACHE_LEN: usize = 256;
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    static SHAPE_SLOT_CACHE: std::cell::UnsafeCell<[ShapeSlotCacheEntry; SHAPE_SLOT_CACHE_LEN]> =
+        const {
+            std::cell::UnsafeCell::new(
+                [ShapeSlotCacheEntry { shape: u32::MAX, key: u32::MAX, slot: -1 }; SHAPE_SLOT_CACHE_LEN]
+            )
+        };
+}
+
+#[inline]
 pub fn shape_slot(shape: ShapeId, key: AtomId) -> Option<usize> {
     #[cfg(target_arch = "wasm32")]
     { shapes().read_ref().descs[shape.0 as usize].keys.iter().position(|&k| k == key) }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let r = shapes().read().unwrap();
-        r.descs[shape.0 as usize].keys.iter().position(|&k| k == key)
+        // Registered ShapeId -> keys mappings are immutable for process lifetime,
+        // so a direct-mapped thread-local cache eliminates the global RwLock and
+        // linear key scan on hot ShapeMap keyword lookups.
+        let idx = ((shape.0.wrapping_mul(2654435761)) ^ key.0.wrapping_mul(40503)) as usize
+            & (SHAPE_SLOT_CACHE_LEN - 1);
+        let cached = SHAPE_SLOT_CACHE.with(|cell| {
+            // SAFETY: thread-local, non-reentrant read/write of Copy struct.
+            let entry = unsafe { (&*cell.get())[idx] };
+            if entry.shape == shape.0 && entry.key == key.0 {
+                Some(entry.slot)
+            } else {
+                None
+            }
+        });
+        if let Some(s) = cached {
+            return if s >= 0 { Some(s as usize) } else { None };
+        }
+        let found = {
+            let r = shapes().read().unwrap();
+            r.descs[shape.0 as usize].keys.iter().position(|&k| k == key)
+        };
+        let encoded: i16 = found.map(|i| i as i16).unwrap_or(-1);
+        SHAPE_SLOT_CACHE.with(|cell| {
+            // SAFETY: thread-local, non-reentrant write of Copy struct.
+            unsafe {
+                (&mut *cell.get())[idx] = ShapeSlotCacheEntry {
+                    shape: shape.0,
+                    key: key.0,
+                    slot: encoded,
+                };
+            }
+        });
+        found
     }
 }
 
@@ -1902,7 +1956,11 @@ impl Value {
         SPECIAL_NIL
     }
 
+    #[inline]
     pub fn map_get(&self, key: &Value) -> Value {
+        if let Some(ka) = key.as_atom() {
+            return self.map_get_atom(ka);
+        }
         let key = &key.canonical_key();
         if let Some(h) = self.as_heap() {
             match &h.payload {
@@ -2716,5 +2774,35 @@ mod short_str_ord_tests {
         vals.sort();
         let actual: Vec<String> = vals.into_iter().map(|v| v.0.as_str_owned().unwrap()).collect();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn shape_slot_cache_handles_hits_misses_and_multiple_shapes() {
+        let k_a = intern_atom("__ssc_a");
+        let k_b = intern_atom("__ssc_b");
+        let k_c = intern_atom("__ssc_c");
+        let k_missing = intern_atom("__ssc_missing");
+
+        let s1 = register_shape(&[k_a, k_b]);
+        let s2 = register_shape(&[k_b, k_c, k_a]);
+
+        // Repeat lookups to exercise both cache miss (populate) and cache hit paths
+        for _ in 0..4 {
+            assert_eq!(shape_slot(s1, k_a), Some(0));
+            assert_eq!(shape_slot(s1, k_b), Some(1));
+            assert_eq!(shape_slot(s1, k_c), None);
+            assert_eq!(shape_slot(s1, k_missing), None);
+
+            assert_eq!(shape_slot(s2, k_b), Some(0));
+            assert_eq!(shape_slot(s2, k_c), Some(1));
+            assert_eq!(shape_slot(s2, k_a), Some(2));
+            assert_eq!(shape_slot(s2, k_missing), None);
+        }
+
+        let m = Value::shape_map(s2, vec![Value::int(10), Value::int(20), Value::int(30)]);
+        assert_eq!(m.map_get(&Value::atom(k_a)).as_int(), Some(30));
+        assert_eq!(m.map_get(&Value::atom(k_b)).as_int(), Some(10));
+        assert_eq!(m.map_get(&Value::atom(k_c)).as_int(), Some(20));
+        assert!(m.map_get(&Value::atom(k_missing)).is_nil());
     }
 }
