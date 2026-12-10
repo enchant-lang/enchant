@@ -37,22 +37,26 @@
      :npu-mac-share (:npu-mac-share r)
      :verified-cells (:verified-cells r) :mismatched-cells (:mismatched-cells r)}))
 
+(defn decide
+  "Pure placement decision from two probe results at width `k` (`npu-p` may be nil).
+   The NPU is admitted only if it verified at least one cell with zero mismatches;
+   it is chosen only if it is also faster at this width."
+  [k cpu-p npu-p]
+  (let [exact?  (boolean (and npu-p (> (:verified-cells npu-p) 0) (= 0 (:mismatched-cells npu-p))))
+        faster? (boolean (and npu-p (> (:tok-s npu-p) (:tok-s cpu-p))))]
+    {:k k :choice (if (and exact? faster?) :npu :cpu) :cpu cpu-p :npu npu-p
+     :npu-admitted? exact?
+     :reason (cond (nil? npu-p)   :npu-unavailable
+                   (not exact?)  :npu-not-proved-exact
+                   (not faster?) :cpu-faster-at-this-width
+                   :else         :npu-exact-and-faster)}))
+
 (defn calibrate!
-  "Measure both tiers at width `k` and decide. The NPU is admitted only if its verified
-   cells show zero mismatches; it is chosen only if it is also faster here."
+  "Measure both tiers at width `k` and record the `decide` result as :placement."
   [placed k prompt]
   (let [cpu-p (probe (:cpu placed) k prompt)
-        npu-p (when (:npu placed) (probe (:npu placed) k prompt))
-        exact? (and npu-p (> (:verified-cells npu-p) 0) (= 0 (:mismatched-cells npu-p)))
-        faster? (and npu-p (> (:tok-s npu-p) (:tok-s cpu-p)))
-        choice (if (and exact? faster?) :npu :cpu)]
-    (assoc placed :placement
-           {:k k :choice choice :cpu cpu-p :npu npu-p
-            :npu-admitted? (if exact? true false)
-            :reason (cond (nil? npu-p) :npu-unavailable
-                          (not exact?)  :npu-not-proved-exact
-                          (not faster?) :cpu-faster-at-this-width
-                          :else         :npu-exact-and-faster)})))
+        npu-p (when (:npu placed) (probe (:npu placed) k prompt))]
+    (assoc placed :placement (decide k cpu-p npu-p))))
 
 (defn force [placed tier]
   (assoc placed :placement {:choice tier :reason :forced}))
