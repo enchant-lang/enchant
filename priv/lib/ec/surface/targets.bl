@@ -418,6 +418,87 @@
                            :palette (:palette m)
                            :truecolor? truecolor?} 0)))
 
+;; ── 3c. Zero-Copy Iolist TUI Emitter (`render-tui-iolist` / `print-tui!`) ──
+;; Emits a nested iolist (vectors of strings) without intermediate `str/join`
+;; allocations on every tree node, flushing in one `ec.sys/write-iolist` call.
+
+(defn- interpose-iolist [sep items]
+  (if (empty? items)
+    []
+    (loop [i 1
+           acc (transient [(nth items 0)])]
+      (if (>= i (count items))
+        (persistent! acc)
+        (recur (inc i) (-> acc (conj! sep) (conj! (nth items i))))))))
+
+(defn- render-tui-iolist-node [node opts depth]
+  (cond
+    (nil? node) []
+    (string? node) node
+    (number? node) (str node)
+    (keyword? node) (name node)
+
+    (and (vector? node) (keyword? (first node)))
+    (let [tag (first node)
+          has-attrs? (map? (second node))
+          attrs (if has-attrs? (second node) {})
+          raw-children (if has-attrs? (subvec node 2) (subvec node 1))
+          children (flatten-hiccup-children raw-children)
+          look0 (:look attrs)
+          ir0 (if look0 (normalize-ir look0 {:depth depth}) {})
+          ir (if-let [dt (:data-tui-tone attrs)] (assoc ir0 :tone dt) ir0)
+          box (:box (emit-tui ir))
+          border (tui-box-border ir)
+          [py px] (:pad box)]
+      ;; Bordered cards, padded blocks, fixed-width cells, or uppercase labels
+      ;; delegate to the layout-exact string node; pure containers stay zero-copy iolists!
+      (if (or (not= border :none)
+              (:width attrs)
+              (:uppercase? box)
+              (pos? py)
+              (pos? px))
+        (render-tui-node node opts depth)
+        (let [rendered (mapv #(render-tui-iolist-node % opts depth) children)
+              row? (or (= :row (:layout ir)) (= tag :row) (= tag :span))
+              sep (if row?
+                    (apply str (repeat (tui-row-gap ir tag) " "))
+                    (tui-stack-sep ir))
+              non-empty (if row?
+                          (filterv #(not (or (= % "") (= % []))) rendered)
+                          rendered)
+              body (if (empty? sep)
+                     non-empty
+                     (interpose-iolist sep non-empty))
+              with-key (if-let [k (:data-tui-key attrs)]
+                         [(str "[" k "] ") body]
+                         body)
+              prefix (tui-sgr box ir opts)]
+          (if (empty? prefix)
+            with-key
+            [prefix with-key ansi-reset]))))
+
+    (sequential? node)
+    (interpose-iolist "\n" (mapv #(render-tui-iolist-node % opts depth)
+                                  (flatten-hiccup-children node)))
+
+    :else (str node)))
+
+(defn render-tui-iolist
+  "Render a Loom Hiccup tree into a nested iolist (zero intermediate joins for containers)."
+  [tree & [opts]]
+  (let [m (if (map? opts) opts {})
+        color? (if (contains? m :color?) (:color? m) (tui-color?))
+        truecolor? (if (contains? m :truecolor?) (:truecolor? m) (tui-truecolor?))]
+    (render-tui-iolist-node tree {:color? color?
+                                  :palette (:palette m)
+                                  :truecolor? truecolor?} 0)))
+
+(defn print-tui!
+  "Render a Loom Hiccup tree and flush directly to stdout in one `ec.sys/write-iolist` call."
+  [tree & [opts]]
+  (let [io (render-tui-iolist tree opts)]
+    (ec.sys/write-iolist [io "\n"])))
+
 ;; ── 4. QML Target ───────────────────────────────────────────────────────────
 
 (def ^:private qml-space-px
