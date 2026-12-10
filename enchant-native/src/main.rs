@@ -1603,7 +1603,7 @@ fn main() {
         } else {
             1
         };
-        if cmd == "check" && any_json && code == 1 {
+        if matches!(cmd, "check" | "test") && any_json && code == 1 {
             std::process::exit(1);
         }
         emit_cli_error(&e, any_json, code);
