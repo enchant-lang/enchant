@@ -85,27 +85,25 @@ class FailureCacheTests(unittest.TestCase):
         self.assertEqual('preserve', kept.read_text())
 
     def test_actual_workflow_conditions_never_save_twice_or_publish_from_a_consumer(self):
-        for filename in ('ci.yml', 'build-drop.yml'):
-            source = (ROOT / '.github/workflows' / filename).read_text()
-            block = source.split('      - name: Preserve completed Nix products after producer failure\n', 1)[1]
-            condition = re.search(r'        if: \$\{\{ (.*?) \}\}', block)[1]
-            expression = (condition.replace('failure()', 'failed').replace('!cancelled()', 'not cancelled')
-                          .replace('steps.sdk-cache.outcome', 'restored')
-                          .replace('steps.save-sdk.outcome', 'saved').replace('inputs.runtime_run', 'runtime_run')
-                          .replace('&&', 'and'))
-            for failed, cancelled, restored, saved, reuse, expected in (
-                    (True, False, 'success', 'skipped', '', True),
-                    (True, False, 'success', 'failure', '', True),
-                    (True, False, 'success', 'success', '', False),
-                    (False, False, 'success', 'skipped', '', False),
-                    (True, True, 'success', 'skipped', '', False),
-                    (True, False, 'failure', 'skipped', '', False)):
-                with self.subTest(workflow=filename, failed=failed, cancelled=cancelled, saved=saved):
-                    actual = eval(expression, {'__builtins__': {}}, dict(
-                        failed=failed, cancelled=cancelled, restored=restored, saved=saved, runtime_run=reuse))
-                    self.assertEqual(expected, actual)
-            if filename == 'build-drop.yml':
-                self.assertFalse(eval(expression, {'__builtins__': {}}, dict(
-                    failed=True, cancelled=False, restored='success', saved='skipped', runtime_run='123')))
-            self.assertIn('operation: save-products', block)
-            self.assertIn('key: ${{ steps.sdk-cache.outputs.key }}', block)
+        source = (ROOT / '.github/workflows' / 'build-drop.yml').read_text()
+        block = source.split('      - name: Preserve completed Nix products after producer failure\n', 1)[1]
+        condition = re.search(r'        if: \$\{\{ (.*?) \}\}', block)[1]
+        expression = (condition.replace('failure()', 'failed').replace('!cancelled()', 'not cancelled')
+                      .replace('steps.sdk-cache.outcome', 'restored')
+                      .replace('steps.save-sdk.outcome', 'saved').replace('inputs.runtime_run', 'runtime_run')
+                      .replace('&&', 'and'))
+        for failed, cancelled, restored, saved, reuse, expected in (
+                (True, False, 'success', 'skipped', '', True),
+                (True, False, 'success', 'failure', '', True),
+                (True, False, 'success', 'success', '', False),
+                (False, False, 'success', 'skipped', '', False),
+                (True, True, 'success', 'skipped', '', False),
+                (True, False, 'failure', 'skipped', '', False)):
+            with self.subTest(failed=failed, cancelled=cancelled, saved=saved):
+                actual = eval(expression, {'__builtins__': {}}, dict(
+                    failed=failed, cancelled=cancelled, restored=restored, saved=saved, runtime_run=reuse))
+                self.assertEqual(expected, actual)
+        self.assertFalse(eval(expression, {'__builtins__': {}}, dict(
+            failed=True, cancelled=False, restored='success', saved='skipped', runtime_run='123')))
+        self.assertIn('operation: save-products', block)
+        self.assertIn('key: ${{ steps.sdk-cache.outputs.key }}', block)

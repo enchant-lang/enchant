@@ -67,7 +67,7 @@ async function exercise(ws, scenario, url) {
 
 async function main(scenario, url) {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'ec-cutover-'));
-  const chrome = spawn('chromium', ['--headless=new', '--no-sandbox', '--disable-gpu',
+  const chrome = spawn(process.env.CHROME_BIN || 'chromium', ['--headless=new', '--no-sandbox', '--disable-gpu',
     '--user-data-dir=' + profile, '--remote-debugging-port=0', 'about:blank'], {stdio: 'ignore'});
   const exited = once(chrome, 'exit');
   let socket;
