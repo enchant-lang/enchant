@@ -791,6 +791,9 @@
           qs (if qidx (subs full-path (inc qidx)) "")
           [st2 resp]
           (cond
+            (contains? #{"/ecwm/loom.css" "/ecwm/ledger.css" "/ecwm/reactor.css"} path)
+            [st (http-resp "200 OK" "text/css" (ui/shell-stylesheet path))]
+
             (= path "/api/telemetry.json")
             [st (http-resp "200 OK" "application/json" (ui/to-json (telemetry-payload st)))]
 

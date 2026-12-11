@@ -747,6 +747,21 @@
   (assert! "both compositor renderers expose the same positioned window and panel actions"
            (and (= hits (:hits gl) (:hits flat)) (some #(= [:focus 7] (:action %)) hits)
                 (some #(= [:toggle-shader :glass?] (:action %)) hits)))
+  (let [frame (ecwm.shell/web-frame st)
+        terms (mapv :action hits)
+        frozen (assoc-in st [:windows 7 :frozen?] true)
+        overlay (first (:layers (ecwm.shell/web-frame frozen)))]
+    (assert! "browser shell controls carry the current framebuffer and GL actions"
+             (and (= ["bar" "control" "copilot"] (mapv :id (:layers frame)))
+                  (every? (fn [term]
+                            (and (= term (ecwm.shell/web-action st (pr-str term)))
+                                 (some #(str/includes? (:html %) (ec.html/render (pr-str term))) (:layers frame)))) terms)))
+    (assert! "the browser rejects hidden or unknown shell actions"
+             (and (nil? (ecwm.shell/web-action (assoc st :control? false) "[:mode :tile]"))
+                  (nil? (ecwm.shell/web-action st "[:unknown]"))))
+    (assert! "all compositor outputs share the frozen window's Thaw control"
+             (and (= "frozen-7" (:id overlay)) (str/includes? (:html overlay) "Thaw")
+                  (some #(= [:freeze 7] (:action %)) (:hits (first (ecwm.shell/scenes frozen)))))))
   (assert! "the Glass control switches the shared scene's optical material"
            (and (some :glass (:ops gl)) (not-any? :glass (:ops flat)))))
 

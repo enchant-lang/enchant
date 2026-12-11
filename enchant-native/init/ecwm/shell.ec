@@ -1,7 +1,7 @@
 ;; ecwm owns window-manager commands. Loom owns the controls and their geometry.
 (ns ecwm.shell
   (:require [loom.motif :as motif] [loom.look :as look] [loom.gl :as gl]
-            [ec.ui.scene :as scene] [ecwm.wm :as wm]))
+            [ec.ui.scene :as scene] [ec.ui.web :as web] [ecwm.wm :as wm]))
 
 (def find-hit gl/find-hit)
 
@@ -61,17 +61,27 @@
 (defn- project [id tree rect system optics]
   (let [signature [tree rect system optics (look/revision)] previous (get @last-scenes id)]
     (if (= signature (:signature previous)) (:scene previous)
-      (let [frame (scene/project tree rect system optics)]
+      (let [frame (assoc (scene/project tree rect system optics) :id id
+                         :html (delay (ec.html/render (:tree (web/compile-tree tree)))))]
         (swap! last-scenes assoc id {:signature signature :scene frame}) frame))))
+
+(defn- frozen-overlays [st system optics]
+  (for [{:keys [wid x y w]} (wm/compute-layout st)
+        :when (get-in st [:windows wid :frozen?])]
+    (project (str "frozen-" wid)
+             (motif/action-strip [(label "Cgroup frozen") (command "Thaw" [:freeze wid])])
+             [(+ x 14) (+ y 14) (min 240 w) nil] system optics)))
 
 (defn scenes [st]
   (let [vw (:width st) w (max 1 (- vw 16)) system (system-id st)
         optics (select-keys (:shader-cfg st) [:glass? :blur])
         bar (project :bar (bar-tree st) [8 8 w nil] system optics)
-        top (+ 16 (nth (:bounds bar) 3)) panel-width (min w 384) repl-width (min w 680)]
-    (cond-> [bar]
-      (:control? st) (conj (project :control (control-tree st) [(- vw panel-width 8) top panel-width nil] system optics))
-      (:copilot? st) (conj (project :copilot (copilot-tree st) [(quot (- vw repl-width) 2) top repl-width nil] system optics)))))
+        top (+ 16 (nth (:bounds bar) 3)) panel-width (min w 384) repl-width (min w 680)
+        frames (cond-> (conj (vec (frozen-overlays st system optics)) bar)
+                 (:control? st) (conj (project :control (control-tree st) [(- vw panel-width 8) top panel-width nil] system optics))
+                 (:copilot? st) (conj (project :copilot (copilot-tree st) [(quot (- vw repl-width) 2) top repl-width nil] system optics)))]
+    (swap! last-scenes select-keys (mapv :id frames))
+    frames))
 
 (defn render! [fb st]
   (let [frames (scenes st)]
@@ -79,3 +89,13 @@
       (scene/paint-quads! fb frame)
       (scene/paint-text! fb frame))
     (vec (mapcat :hits frames))))
+
+(defn web-frame [st]
+  {:type "shell" :skin (name (system-id st)) :effects (:shader-cfg st)
+   :layers (mapv (fn [{:keys [id bounds html]}]
+                   {:id (if (keyword? id) (name id) id) :bounds bounds :html (force html)})
+                 (scenes st))})
+
+(defn web-action [st term]
+  (some (fn [hit] (when (= term (pr-str (:action hit))) (:action hit)))
+        (mapcat :hits (scenes st))))
