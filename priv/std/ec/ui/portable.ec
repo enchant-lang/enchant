@@ -23,7 +23,9 @@
 ;; ── Portable Hiccup -> Web HTML/CSS Compiler ────────────────────────────────
 
 (defn- web-projection [session]
-  (let [revision @(:rev session) compiled (web/compile-tree (live/render-hiccup session :web))]
+  (let [revision @(:rev session)
+        _ (reset! web/theme-id @(:theme session))
+        compiled (web/compile-tree (live/render-hiccup session :web))]
     {:tree (assoc-in (:tree compiled) [1 :data-shortcuts]
                      (ec.json/encode (web/shortcuts)))
      :css (str (theme/theme->web-css @(:theme session)) "\n" (:css compiled))
@@ -86,6 +88,24 @@
     "    const el = e.target.closest('[data-ev-input]');\n"
     "    if (el) send('input', el.getAttribute('data-ev-input'), el.value);\n"
     "  });\n"
+    "  const keyNames = {ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Escape:'esc',Enter:'enter',Backspace:'backspace',Tab:'tab',PageUp:'pgup',PageDown:'pgdn',Home:'home',End:'end',Delete:'delete'};\n"
+    "  document.addEventListener('keydown', function(e){\n"
+    "    const owner = root.querySelector('[data-ev-key]');\n"
+    "    if (!owner || e.isComposing || /^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) return;\n"
+    "    if (['Shift','Control','Alt','Meta','CapsLock'].includes(e.key)) return;\n"
+    "    const special = keyNames[e.key];\n"
+    "    const ev = special ? {key: (e.shiftKey && special==='tab') ? 'shift-tab' : special} : {key:'char', ch: e.key};\n"
+    "    if (e.ctrlKey || e.metaKey) ev.ctrl = true; if (e.altKey) ev.alt = true;\n"
+    "    e.preventDefault(); e.stopImmediatePropagation();\n"
+    "    send('key', owner.getAttribute('data-ev-key'), JSON.stringify(ev));\n"
+    "  }, true);\n"
+    "  root.addEventListener('click', function(e){\n"
+    "    const pre = e.target.closest('[data-ev-cell]'); const rowEl = e.target.closest('[data-row]');\n"
+    "    if (!pre || !rowEl) return;\n"
+    "    const cw = parseFloat(getComputedStyle(pre).fontSize) * 0.6;\n"
+    "    const col = Math.floor((e.clientX - rowEl.getBoundingClientRect().left) / cw) - Number(pre.dataset.gutter || 0);\n"
+    "    send('cell', pre.getAttribute('data-ev-cell'), JSON.stringify({row: Number(rowEl.dataset.row), col: col}));\n"
+    "  });\n"
     "  root.addEventListener('keydown', function(e){\n"
     "    if (e.defaultPrevented || e.isComposing) return;\n"
     "    const raw = root.firstElementChild?.dataset.shortcuts;\n"
@@ -124,6 +144,17 @@
   (let [kind (or (get msg "kind") (:kind msg))
         tstr (or (get msg "term") (:term msg))
         val  (or (get msg "value") (:value msg) "")]
+    (cond
+      (= kind "key")
+      (when-let [term (try (read-string tstr) (catch _ nil))]
+        (let [m (try (ec.json/decode val) (catch _ {}))]
+          (live/dispatch! session (conj term {:key (keyword (get m "key" "char")) :ch (get m "ch")
+                                              :ctrl? (boolean (get m "ctrl")) :alt? (boolean (get m "alt"))}))))
+      (= kind "cell")
+      (when-let [term (try (read-string tstr) (catch _ nil))]
+        (let [m (try (ec.json/decode val) (catch _ {}))]
+          (live/dispatch! session (conj term {:row (get m "row" 0) :col (get m "col" 0)}))))
+      :else
     (if (= kind "region")
       (let [term (if (vector? tstr) tstr [tstr]) tag (first term)]
         (when (string? tag)
@@ -132,7 +163,7 @@
         (when-let [term (try (read-string tstr) (catch _ nil))]
           (live/dispatch! session (if (= kind "input")
                                     (if (vector? term) (conj term val) [term val])
-                                    term)))))))
+                                    term))))))))
 
 (defonce ^:private web-topic-seq (atom 0))
 
