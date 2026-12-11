@@ -5350,17 +5350,14 @@ pub fn dispatch_ec_native(
             Value::bytes(&out)
         }
         "ec.bytes/part" => {
-            let raw = value_bytes(&args[0]);
             let start = args.get(1).and_then(|v| v.as_int()).unwrap_or(0);
             let len = args.get(2).and_then(|v| v.as_int()).unwrap_or(0);
-            let (s_idx, e_idx) = if len >= 0 {
-                (start.max(0) as usize, (start + len).max(0) as usize)
-            } else {
-                ((start + len).max(0) as usize, start.max(0) as usize)
-            };
-            let s_clamped = s_idx.min(raw.len());
-            let e_clamped = e_idx.min(raw.len()).max(s_clamped);
-            Value::bytes(&raw[s_clamped..e_clamped])
+            let end = start.saturating_add(len);
+            with_value_bytes(&args[0], |raw| {
+                let begin = (start.min(end).max(0) as usize).min(raw.len());
+                let limit = (start.max(end).max(0) as usize).min(raw.len());
+                Value::bytes(&raw[begin..limit])
+            })
         }
         "ec.bytes/encode-unsigned" => {
             let n = args[0].as_int().unwrap_or(0).max(0) as u64;
