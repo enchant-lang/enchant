@@ -33,6 +33,7 @@
                ensure! (fn [r] (when (= false (:ok r)) (throw (str "desk setup refused " r))))]
            (ensure! (service/publish! svc :desk :open nil a {:initial-state {:total 0} :schema 1 :protocol 1}))
            (ensure! (service/acquire! svc :desk :counter))
+           (ensure! (service/acquire! svc :desk :retained-price :price))
            (ensure! (service/enqueue! svc :desk :invoice :price [1500]))
            (ensure! (service/request! svc :desk "first" 900 :counter))
            (ensure! (service/publish! svc :desk :upgrade (:id a) b {:schema 2 :protocol 2 :migration {:backward :restore :samples [{:total 0}]}}))
@@ -50,7 +51,8 @@
     (fn [im]
       (if (= (:id candidate) (get-in (img/world-at im (img/latest-tx im) 12) [:pricing :rule]))
         [nil :known]
-        [[[:add :pricing :rule (:id candidate)] [:add [:revision (:id candidate)] :value candidate]]
+        [[[:add :pricing :rule (:id candidate)] [:add [:revision (:id candidate)] :value
+                   (or (get-in (img/current-world im) [[:revision (:id candidate)] :value]) candidate)]]
          :corrected [10 20]]))))
 
 (defn- repair [svc state]
@@ -65,14 +67,16 @@
     (when-not (:ok witness) (throw "receipt ancestry incomplete"))
     (rev/prepare (:files candidate) (conj (:examples candidate) (:canary witness)))))
 
-(defn- seek [state value]
-  (assoc state :basis (if (int? value) value (first (ec.str/parse-int (str value))))))
+(defn- seek [svc state value]
+  (let [basis (if (int? value) value (first (ec.str/parse-int (str value))))]
+    (when-not (and (int? basis) (<= 0 basis (img/latest-tx (service/image svc)))) (throw "Unknown transaction"))
+    (assoc state :basis basis)))
 
 (defn event [svc state [op arg value]]
   (try
     (case op
       :desk/select (assoc state :order arg :draft nil :trial nil :message "")
-      :desk/seek (seek state (or value arg))
+      :desk/seek (seek svc state (or value arg))
       :desk/history (update state :history-open not)
       :desk/code (update state :code-open not)
       :desk/now (assoc state :basis nil)
@@ -97,6 +101,13 @@
       :desk/order (let [id (ec.crypto/hex-encode (ec.crypto/rand-bytes 8))
                         res (service/request! svc :desk id {:cents 1500})]
                     (assoc state :message (str "Order " id " returned " (:reply res))))
+      :desk/retire
+      (let [old (:revision (:receipt (service/inspect-receipt (service/image svc) :desk "first")))
+            _ (service/release! svc :desk :retained-price)
+            _ (service/release! svc :desk :counter)
+            result (service/retire! svc :desk old)]
+        (assoc state :message (if (:ok result) "Old live code retired. Receipts remain replayable."
+                                (str "Retirement waiting for " (pr-str (:pins result))))))
       :desk/drain (let [res (service/drain! svc :desk :invoice)]
                     (assoc state :message (str "Original invoice returned " (:result res))))
       state)
@@ -119,7 +130,8 @@
     (p/element :workspace {:key :desk}
       (p/element :bar
         (p/heading-text 1 "Continuity order desk")
-        (p/element :cluster (action :desk/order "Take order") (action :desk/drain "Finish queued invoice")))
+        (p/element :cluster (action :desk/order "Take order") (action :desk/drain "Finish queued invoice")
+                    (action :desk/retire "Retire old revision")))
       (p/element :workspace-pane
         (apply p/element :cluster
           (mapv (fn [r] (p/toolbar-action {:key (str "receipt-" (:id r)) :on-click [:desk/select (:id r)]
@@ -128,7 +140,7 @@
         (p/heading-text 2 (str "Order " (:order state)))
         (p/element :prose (if observed (str "Charged " (cents (:reply observed)) " cents")
                              "Order had not been recorded"))
-        (when observed (p/element :prose (str "Serving revision " (subs (:revision observed) 0 12) " · input " (pr-str (:input observed)))))
+        (when observed (p/element :prose (str "Transaction " (:tx observed) " · serving revision " (subs (:revision observed) 0 12) " · input " (pr-str (:input observed)))))
         (p/element :prose (if rule (str "Effective pricing revision " (subs rule 0 12)) "No pricing rule recorded"))
         (when observed
           (p/element :cluster (action :desk/fork "Fork receipt")

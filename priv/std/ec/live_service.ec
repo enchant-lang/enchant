@@ -81,6 +81,7 @@
                       open-clients (filter (fn [[k e]]
                                              (and (vector? k) (= [:client name] (vec (take 2 k)))
                                                   (= :open (:status (:value e)))
+                                                  (nil? (:entry (:value e)))
                                                   (not= (:protocol opts) (:protocol (:value e)))))
                                            (img/current-world im))]
                   (when (and (seq open-clients) (not (and (contains? exports 'decode) (contains? exports 'encode))))
@@ -119,7 +120,7 @@
            :else
            (let [client (when lease (at im [:client name lease]))
                  protocol (if lease (:protocol client) (:protocol service))
-                 _ (when (and lease (not= :open (:status client))) (throw "client lease closed"))
+                 _ (when (and lease (or (:entry client) (not= :open (:status client)))) (throw "client lease closed"))
                  revision (:revision service)
                  f (binding! svc (at im [:revision revision]))
                  result (compute f service protocol request)
@@ -128,14 +129,27 @@
                           :protocol protocol :cause cause :reply (:reply result)}]
              [[(put [:service name] (assoc service :state (:state result))) (put key receipt)] receipt])))))))
 
-(defn acquire! [svc name token]
+(defn acquire!
+  "Pin the current client protocol, or one callable entry from its serving revision."
+  ([svc name token] (acquire! svc name token nil))
+  ([svc name token entry]
   (run-change! svc
     (fn [im]
       (let [s (at im [:service name]) key [:client name token] old (at im key)]
         (when-not s (throw "unknown service"))
-        (if old [nil old]
-          (let [lease {:status :open :revision (:revision s) :protocol (:protocol s)}]
-            [[(put key lease)] lease]))))))
+        (if old
+          (if (= entry (:entry old)) [nil old] (throw "lease token reused for a different entry"))
+          (let [lease {:status :open :revision (:revision s) :protocol (:protocol s) :entry entry}]
+            [[(put key lease)] lease])))))))
+
+(defn invoke-retained! [svc name token args]
+  (run-change! svc
+    (fn [im]
+      (let [lease (at im [:client name token])]
+        (when-not (and (= :open (:status lease)) (:entry lease)) (throw "callable lease closed or absent"))
+        (let [f (binding! svc (at im [:revision (:revision lease)]))]
+          [nil (f (:entry lease) args)])))))
+
 
 (defn release! [svc name token]
   (run-change! svc
