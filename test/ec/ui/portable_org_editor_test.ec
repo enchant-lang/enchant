@@ -765,6 +765,36 @@
   (assert! "the Glass control switches the shared scene's optical material"
            (and (some :glass (:ops gl)) (not-any? :glass (:ops flat)))))
 
+(let [original (km/list-bindings)
+      src "one\ntwo" session (live/create-session (assoc (org-studio/app-spec) :id :rebound
+                                                  :state-atom (atom (assoc @org-studio/STATE :src src :mode :edit))))
+      nodes (:nodes (tui/render-headless session 100 32))
+      selection (fn [] (get-in @(:ui session) [:selections :org-editor]))
+      send-key (fn [ch] (tui/handle-input-event! session nodes {:type :key :key :char :ctrl? true :ch ch :source :gui}))]
+  (try
+    (live/focus! session :org-editor)
+    (km/bind! :editor "ctrl-j" :editor/select-all)
+    (km/unbind! :editor "ctrl-a")
+    (send-key "a")
+    (assert! "unbinding a chord removes its editor behavior" (not= [0 (count src)] (ed/sel-range (selection))))
+    (send-key "j")
+    (assert! "a rebound editor command acts on the live selection" (= [0 (count src)] (ed/sel-range (selection))))
+    (let [item (first (filter #(= :sel-all (:id %)) (gpu-gui/build-context-menu-items :textarea)))]
+      (km/bind! :editor "ctrl-j" :editor/delete-line)
+      (swap! (:ui session) assoc-in [:selections :org-editor] (ed/collapse-sel 1))
+      (tui/handle-input-event! session nodes {:type :command :action (:action item)})
+      (assert! "menu displays the bound chord and still selects all after that chord is reassigned"
+               (and (= "Ctrl-J" (:keys item)) (= [0 (count src)] (ed/sel-range (selection)))
+                    (= src (:src @(:state session))))))
+    (finally (reset! km/KEYMAP original))))
+
+(let [ledger (theme/get-theme :ledger) reactor (theme/get-theme :reactor)
+      edge (first (get-in ledger [:shadows 3]))]
+  (assert! "framebuffer roles retain Loom's light scrim, offset shadow, and Reactor dashed focus outline"
+           (and (= (theme/rgb->argb [40 44 60] 82) (theme/rgba->argb (:scrim ledger)))
+                (= [7 7 0] (mapv int ((juxt :x :y :blur) edge)))
+                (get-in reactor [:ring :dashed?]) (== 3 (get-in reactor [:ring :offset])))))
+
 (let [leaf (ec.ui.diff/wire-ops [[:replace [0] "<literal>"]] ec.html/render)]
   (assert! "serialized subtree patches escape plain document text"
            (= [[:replace [0] "&lt;literal&gt;"]] leaf)))

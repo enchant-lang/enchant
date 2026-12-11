@@ -49,11 +49,8 @@
 
 (def gui-metrics gui-modern-metrics)
 
-(defn- scale-px [v sc]
-  (if (zero? v) 0 (max 1 (int (+ 0.5 (* (double v) sc))))))
-
 (defn- scale-map [m sc]
-  (reduce (fn [acc [k v]] (assoc acc k (scale-px v sc))) {} (vec m)))
+  (reduce (fn [acc [k v]] (assoc acc k (theme/scale-px v sc))) {} (vec m)))
 
 (defn scale-metrics
   "Scale a pixel `metrics` map cleanly by HiDPI factor `scale` (e.g. 1.0, 1.5, 2.0)
@@ -65,16 +62,16 @@
       (assoc metrics :scale 1.0)
       (let [fs (when-let [fmap (:font-spec metrics)]
                  (reduce (fn [acc [k [fk px lh]]]
-                           (assoc acc k [fk (scale-px px sc) (scale-px lh sc)]))
+                           (assoc acc k [fk (theme/scale-px px sc) (theme/scale-px lh sc)]))
                          {}
                          (vec fmap)))]
         (cond-> (assoc metrics
                        :scale sc
-                       :char-w (scale-px (:char-w metrics) sc)
-                       :line-h (scale-px (:line-h metrics) sc)
+                       :char-w (theme/scale-px (:char-w metrics) sc)
+                       :line-h (theme/scale-px (:line-h metrics) sc)
                        :space (scale-map (:space metrics) sc)
                        :pad   (scale-map (:pad metrics) sc)
-                       :border-size (scale-px (:border-size metrics) sc))
+                       :border-size (theme/scale-px (:border-size metrics) sc))
           fs (assoc :font-spec fs))))))
 
 (defn gui-metrics-for
@@ -132,7 +129,7 @@
     :header     {:layout :row :align :center}
     :footer     {:layout :row :align :center}
     :scroll     {:layout :stack :scroll? true}
-    :dialog     {:layout :stack :floating? true :surface :overlay :border :normal
+    :dialog     {:layout :stack :floating? true :scrim true :surface :overlay :border :normal
                  :radius :editorial :pad :group :gap :related}
     :h1         {:type :display :inline false}
     :h2         {:type :title :inline false}
@@ -173,7 +170,7 @@
           focus (when (or hover (= (:surface style) :field)) (resolve (conj facts :focus)))
           flow (:flow style)
           pad (:pad style)]
-      (cond-> (select-keys style [:material :align :justify :grow :ink :radius :surface :depth :cursor :type])
+      (cond-> (select-keys style [:material :scrim :align :justify :grow :ink :radius :surface :depth :cursor :type])
         focus (assoc :focus-ring? (:ring focus))
         (:surface hover) (assoc :hover-surface (:surface hover))
         (vector? (:paint style)) (assoc :paint (:paint style))
@@ -442,7 +439,7 @@
         (let [sc (double (or (:scale metrics) 1.0))]
           {:kind :hr :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
            :pad [0 0 0 0] :bw 0 :gap 0 :children [] :pref-w 0
-           :pref-h (if (= (:unit metrics) :cell) 1 (scale-px 2 sc)) :grow 0})
+           :pref-h (if (= (:unit metrics) :cell) 1 (theme/scale-px 2 sc)) :grow 0})
 
         is-ta?
         (let [val-s (str (or (:value attrs) (collect-inline-text raw-kids) ""))
@@ -475,14 +472,14 @@
               exp-h  (:height ir)
               sc     (double (or (:scale metrics) 1.0))
               px?    (not= (:unit metrics) :cell)
-              pw     (cond (number? exp-w) (if px? (scale-px exp-w sc) (int exp-w))
+              pw     (cond (number? exp-w) (if px? (theme/scale-px exp-w sc) (int exp-w))
                            :else (+ pl pr (* 2 bw) max-w))
-              ph     (cond (number? exp-h) (if px? (scale-px exp-h sc) (int exp-h))
+              ph     (cond (number? exp-h) (if px? (theme/scale-px exp-h sc) (int exp-h))
                            :else (+ pt pb (* 2 bw) (* n-ln lh)))]
           {:kind :leaf :path path :key (or (:key attrs) (:id attrs))
            :tag tag :attrs attrs :ir ir :text txt
            :pad pad :bw bw :gap 0 :children []
-           :pref-w (max pw (scale-px (or (:min-width ir) 0) sc)) :pref-h ph :grow grow-v})
+           :pref-w (max pw (theme/scale-px (or (:min-width ir) 0) sc)) :pref-h ph :grow grow-v})
 
         :else
         (let [kids (loop [i 0 acc []]
@@ -505,12 +502,12 @@
               exp-h (:height ir)
               sc    (double (or (:scale metrics) 1.0))
               px?   (not= (:unit metrics) :cell)
-              pw    (if (number? exp-w) (if px? (scale-px exp-w sc) (int exp-w)) (+ pl pr (* 2 bw) inner-w))
-              ph    (if (number? exp-h) (if px? (scale-px exp-h sc) (int exp-h)) (+ pt pb (* 2 bw) inner-h))]
+              pw    (if (number? exp-w) (if px? (theme/scale-px exp-w sc) (int exp-w)) (+ pl pr (* 2 bw) inner-w))
+              ph    (if (number? exp-h) (if px? (theme/scale-px exp-h sc) (int exp-h)) (+ pt pb (* 2 bw) inner-h))]
           {:kind :container :path path :key (or (:key attrs) (:id attrs))
            :tag tag :attrs attrs :ir ir :dir dir
            :pad pad :bw bw :gap gap :children kids
-           :pref-w (max pw (scale-px (or (:min-width ir) 0) sc)) :pref-h ph :grow grow-v})))
+           :pref-w (max pw (theme/scale-px (or (:min-width ir) 0) sc)) :pref-h ph :grow grow-v})))
 
     :else
     {:kind :text :path path :tag :text :attrs {} :ir {} :text "" :children []
@@ -728,8 +725,8 @@
               sc (double (or (:scale metrics) 1.0))]
           (doseq [fl floats]
             (let [raw-mw (or (:max-w (:ir fl)) (if (= (:unit metrics) :cell) 68 560))
-                  eff-mw (if (= (:unit metrics) :cell) raw-mw (scale-px raw-mw sc))
-                  margin (if (= (:unit metrics) :cell) 4 (scale-px 64 sc))
+                  eff-mw (if (= (:unit metrics) :cell) raw-mw (theme/scale-px raw-mw sc))
+                  margin (if (= (:unit metrics) :cell) 4 (theme/scale-px 64 sc))
                   mw     (min (max 24 (- rw margin)) eff-mw)
                   mh     (min (max 10 (- rh margin))
                               (measure-wrapped-h fl mw metrics))

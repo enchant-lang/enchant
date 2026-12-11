@@ -1964,8 +1964,8 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         }
 
         "ec.gfx/drop-shadow" => {
-            if args.len() != 12 {
-                return Err("ec.gfx/drop-shadow expects (fb x y w h radius blur alpha cx cy cw ch)".into());
+            if !(12..=13).contains(&args.len()) {
+                return Err("ec.gfx/drop-shadow expects (fb x y w h radius blur alpha cx cy cw ch [tint])".into());
             }
             let fid = as_i64(&args[0], "ec.gfx/drop-shadow")?;
             let x = as_i64(&args[1], "ec.gfx/drop-shadow")? as i32;
@@ -1979,9 +1979,13 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let cy = as_i64(&args[9], "ec.gfx/drop-shadow")? as i32;
             let cw = as_i64(&args[10], "ec.gfx/drop-shadow")? as i32;
             let ch = as_i64(&args[11], "ec.gfx/drop-shadow")? as i32;
+            let tint = match args.get(12) {
+                Some(value) => as_i64(value, "ec.gfx/drop-shadow")? as u32,
+                None => 0,
+            };
             if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
                 crate::ft_font::draw_drop_shadow(
-                    &mut fb.pixels, fb.w, fb.h, x, y, w, h, radius, blur, alpha, cx, cy, cw, ch,
+                    &mut fb.pixels, fb.w, fb.h, x, y, w, h, radius, blur, alpha, tint, cx, cy, cw, ch,
                 );
             }
             Ok(Some(Value::bool(true)))

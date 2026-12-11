@@ -11,6 +11,28 @@
     (mapv (fn [channel] (int (+ 0.5 (* channel 255))))
           (take 3 (paint/hex->rgba-f32 hex)))))
 
+(defn scale-px [v sc]
+  (if (zero? v) 0 (* (if (neg? v) -1 1) (max 1 (int (+ 0.5 (* (abs v) sc)))))))
+
+(defn- numbers [s]
+  (mapv ec.str/parse-float (re-seq #"-?[0-9]*[.]?[0-9]+" s)))
+
+(defn- color-token [css vars]
+  (if-let [[_ var-name] (re-find #"var[(]([^)]*)[)]" css)]
+    [(rgb (get vars var-name))
+     (if-let [[_ pct] (re-find #"([0-9.]+)%" css)] (/ (ec.str/parse-float pct) 100) 1)]
+    (when-let [[_ space args] (re-find #"(rgb|oklch)[(]([^)]*)[)]" css)]
+      (let [[a b c opacity] (numbers args)]
+        [(if (= space "rgb") [a b c] (rgb (paint/hex [a b c]))) (or opacity 1)]))))
+
+(defn- shadow-layers [css vars]
+  (vec (keep (fn [layer]
+               (when-let [[_ lengths color] (re-find #"^(.+?) +((?:rgb|oklch|var)[(].*)" (str/trim (str/replace layer "inset" "")))]
+                 (let [[x y blur spread] (numbers lengths)]
+                   {:x x :y y :blur (or blur 0) :spread (or spread 0) :color (color-token color vars)
+                    :inset? (str/includes? layer "inset")})))
+             (str/split css ","))))
+
 (defn font-specs [id]
   (let [sys (systems/by-id id)
         roles (into {} (for [[role [weight size line-height _ _ face]] (:type sys)]
@@ -41,7 +63,11 @@
                   (into {} (for [t paint/tones] [t (get-in paints [t :plain :fg])])))
      :lines (assoc lines :focus (:accent lines))
      :radius (assoc radii :editorial (:surface radii) :round (:pill radii))
-     :paints paints}))
+     :paints paints
+     :scrim (color-token (get vars "--scrim") vars)
+     :ring {:dashed? (str/includes? (str (:ring sys)) "dashed") :width (first (numbers (str (:ring sys)))) :offset (or (first (numbers (str (:ring-off sys)))) 0)
+            :color (color-token (str (:ring sys)) vars)}
+     :shadows (mapv #(shadow-layers % vars) (get-in sys [:depth mode]))}))
 
 ;; A palette is independent of a frame. Reloading this namespace clears it.
 (def palettes (atom {}))
@@ -66,6 +92,9 @@
           (* (int r) 65536)
           (* (int g) 256)
           (int b))))))
+
+(defn rgba->argb [[rgb opacity]]
+  (rgb->argb rgb (int (+ 0.5 (* 255 (or opacity 1))))))
 
 (def ^:private hex-digits "0123456789abcdef")
 

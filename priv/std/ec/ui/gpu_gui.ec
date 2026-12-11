@@ -5,6 +5,7 @@
             [loom.look :as look]
             [clojure.string       :as str]
             [ec.ui.editor         :as ed]
+            [ec.ui.keymap :as km]
             [ec.ui.scene :as scene]
             [ec.ui.gpu-shader     :as gpu-sh]
             [ec.ui.layout         :as layout]
@@ -20,12 +21,9 @@
 
 ;; ── Retro Scene Packing (Vulkan SPIR-V Quad Buffer + 8x8 Text List) ─────────
 
-(defn- sc-px [v sc]
-  (if (zero? v) 0 (max 1 (int (+ 0.5 (* (double v) sc))))))
-
 (def build-scene scene/build-scene)
 
-;; ── Modern (shadcn) Antialiased TrueType + Vector SDF Painter ───────────────
+;; ── Antialiased TrueType and vector framebuffer painter ───────────────
 
 (def classify-org-lines ed/classify-org-lines)
 
@@ -35,14 +33,19 @@
       (ec.gfx/draw-text-aa fb-id x y (str text) argb fk px cx cy cw ch))))
 
 (defn- textarea-gutter-px [sc]
-  (let [gpx-sm (sc-px 12 sc)
+  (let [gpx-sm (theme/scale-px 12 sc)
         mcw    (max 6 (:w (try (ec.gfx/measure-text "0" "mono" gpx-sm)
-                               (catch _ {:w (sc-px 7 sc)}))))]
-    (+ (* 3 mcw) (sc-px 14 sc))))
+                               (catch _ {:w (theme/scale-px 7 sc)}))))]
+    (+ (* 3 mcw) (theme/scale-px 14 sc))))
 
-;; ── Floating shadcn Context Menu (Right-Click Popover) ──────────────────────
+;; ── Command menu ──────────────────────
 
-(def build-context-menu-items motif/editor-menu-items)
+(defn build-context-menu-items [kind]
+  (let [contexts (case kind :textarea [:editor :global] :input [:input :global] [:global])]
+    (mapv (fn [item]
+            (if-let [action (:action item)]
+              (assoc item :keys (km/hint-for contexts action)) item))
+          (motif/editor-menu-items kind))))
 (defonce MENU-CACHE (atom nil))
 
 (defn context-menu-layout [menu w h sc]
@@ -72,30 +75,27 @@
   (reset! LAYOUT-CACHE nil)
   (reset! FRAME-CACHE nil))
 
-(defn- run-context-menu-action! [session nodes act]
-  (case act
-    :ctx/cut         (tui/handle-input-event! session nodes {:type :key :key :char :ch "x" :ctrl? true})
-    :ctx/copy        (tui/handle-input-event! session nodes {:type :key :key :char :ch "c" :ctrl? true})
-    :ctx/paste       (tui/handle-input-event! session nodes {:type :key :key :char :ch "v" :ctrl? true})
-    :ctx/select-all  (tui/handle-input-event! session nodes {:type :key :key :char :ch "a" :ctrl? true})
-    :ctx/select-line (tui/handle-input-event! session nodes {:type :key :key :char :ch "l" :ctrl? true})
-    :ctx/duplicate   (tui/handle-input-event! session nodes {:type :key :key :char :ch "d" :ctrl? true})
-    :ctx/comment     (tui/handle-input-event! session nodes {:type :key :key :char :ch "/" :ctrl? true})
-    :ctx/undo        (tui/handle-input-event! session nodes {:type :key :key :char :ch "z" :ctrl? true})
-    :ctx/redo        (tui/handle-input-event! session nodes {:type :key :key :char :ch "y" :ctrl? true})
-    :ctx/palette     (do (live/dispatch! session [:palette/toggle])
-                         (live/focus! session :palette-input))
-    :ctx/save        (live/dispatch! session [:file/save])
-    :ctx/theme       (live/dispatch! session [:theme/cycle])
-    :ctx/mode        (live/dispatch! session [:mode/cycle])
-    nil))
+(defn- draw-ring! [fb [x y w h] radius ring scale clip]
+  (let [stroke (theme/scale-px (:width ring) scale)
+        outset (+ stroke (theme/scale-px (:offset ring) scale))
+        x (- x outset) y (- y outset) w (+ w (* 2 outset)) h (+ h (* 2 outset))
+        radius (+ radius outset) color (theme/rgba->argb (:color ring))
+        draw (fn [rect]
+               (let [[cx cy cw ch] (layout/intersect-rect clip rect)]
+                 (when (and (pos? cw) (pos? ch))
+                   (ec.gfx/rounded-rect fb x y w h radius 0 color stroke cx cy cw ch))))]
+    (if (:dashed? ring)
+      (let [dash (* 3 stroke) side (max stroke (min radius (quot (min w h) 2)))]
+        (doseq [dx (range 0 w (* 2 dash))]
+          (draw [(+ x dx) y dash side])
+          (draw [(+ x dx) (+ y h (- side)) dash side]))
+        (doseq [dy (range side (- h side) (* 2 dash))]
+          (draw [x (+ y dy) side dash])
+          (draw [(+ x w (- side)) (+ y dy) side dash])))
+      (draw [x y w h]))))
 
 (defn paint-modern-to-fb!
-  "Render laid-out nodes in the default shadcn/ui-inspired `:modern` style:
-   crisp 1px borders, translucent focus rings, FreeType 2 TrueType fonts,
-   soft drop shadows, floating modal scrims, GPUI `ShapedLine`/`DocLayout`
-   soft-wrapped mixed-pitch Org editing + selection highlights, scaled cleanly
-   to native HiDPI `scale`."
+  "Paint measured Loom parts, shaped text, and editor selections at the physical display scale."
   ([fb-id w h nodes th ui-state gpu-ctx]
    (paint-modern-to-fb! fb-id w h nodes th ui-state gpu-ctx 1.0 nil))
   ([fb-id w h nodes th ui-state gpu-ctx scale]
@@ -110,7 +110,6 @@
          selections (or (:selections ui-state) {})
          follow-m   (or (:follow-caret? ui-state) {})
          caret-on?  (if (:live-blink? ui-state) (not= false (:caret-on? ui-state true)) true)
-         light?     (= (:mode th) :light)
          sel-argb   (theme/rgb->argb (get-in th [:editor :selection]))
          brk-fill   (theme/rgb->argb (get-in th [:editor :match-fill]))
          brk-bdr    (theme/rgb->argb (get-in th [:editor :match-line]))
@@ -138,36 +137,44 @@
              [icx icy icw ich] iclip
              fill-u32   (if (:bg c) (theme/rgb->argb (:bg c)) 0)
              border-u32 (if (:border c) (theme/rgb->argb (:border c)) 0)
-             bw         (if (or (pos? (:bw nd)) focused?) (sc-px (max 1 (:border-w c)) sc) 0)
-             rad        (sc-px (:radius c) sc)
+             bw         (if (or (pos? (:bw nd)) focused?) (theme/scale-px (max 1 (:border-w c)) sc) 0)
+             rad        (theme/scale-px (:radius c) sc)
              fg-u32     (theme/rgb->argb (:fg c))
              lh         (:line-h nd)]
 
-         ;; Composite the modal scrim behind the elevated surface.
-         (when (:floating? ir)
-           (ec.gfx/fill-rect fb-id 0 0 w h (if light? 0x44000000 0x99000000))
-           (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 8 sc)) rw rh (max (sc-px 10 sc) rad)
-                               (sc-px 28 sc) (if light? 48 150) 0 0 w h))
+         (when (:scrim ir)
+           (ec.gfx/fill-rect fb-id 0 0 w h (theme/rgba->argb (:scrim th))))
 
-         (when (and light? (pos? (or (:depth ir) 0)))
-           (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 1 sc)) rw rh rad (sc-px 6 sc) 16 cx cy cw ch))
+         ;; Draw the outer layers from back to front, as in the Loom stylesheet.
+         (doseq [layer (reverse (get (:shadows th) (or (:depth ir) 0) []))
+                 :when (not (:inset? layer))]
+           (let [spread (theme/scale-px (:spread layer) sc)
+                 sx (+ rx (theme/scale-px (:x layer) sc) (- spread))
+                 sy (+ ry (theme/scale-px (:y layer) sc) (- spread))
+                 sw (+ rw (* 2 spread)) sh (+ rh (* 2 spread)) radius (max 0 (+ rad spread))
+                 blur (theme/scale-px (:blur layer) sc) tint (theme/rgba->argb (:color layer))]
+             (if (pos? blur)
+               (ec.gfx/drop-shadow fb-id sx sy sw sh radius blur (bit-and 255 (bit-shift-right tint 24)) cx cy cw ch tint)
+               (ec.gfx/rounded-rect fb-id sx sy sw sh radius tint 0 0 cx cy cw ch))))
 
-         ;; The part declares its focus ring.
-         (when (and focused? (get ir :focus-ring? (:clickable? ir)))
-           (let [rg-w   (sc-px 2 sc)
-                 rg-col (theme/rgb->argb (get-in th [:lines :focus]) (if light? 44 58))]
-             (ec.gfx/rounded-rect fb-id (- rx rg-w) (- ry rg-w)
-                                  (+ rw (* 2 rg-w)) (+ rh (* 2 rg-w))
-                                  (+ rad rg-w) 0 rg-col rg-w 0 0 w h)))
+         (when (and focused? (pos? (or (get-in th [:ring :width]) 0)) (get ir :focus-ring? (:clickable? ir)))
+           (draw-ring! fb-id rect rad (:ring th) sc clip))
 
          ;; Fill and stroke the clipped surface.
          (when (or (pos? fill-u32) (and (pos? bw) (pos? border-u32)))
            (ec.gfx/rounded-rect fb-id rx ry rw rh rad fill-u32 border-u32 bw cx cy cw ch))
 
+         (doseq [layer (reverse (get (:shadows th) (or (:depth ir) 0) []))
+                 :when (:inset? layer)]
+           (let [edge (theme/scale-px (:y layer) sc)
+                 [x y width height] (layout/intersect-rect clip [rx ry rw edge])]
+             (when (pos? height)
+               (ec.gfx/rounded-rect fb-id rx ry rw rh rad 0 (theme/rgba->argb (:color layer)) edge x y width height))))
+
          (cond
            (= kind :hr)
            (let [lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))]
-             (ec.gfx/fill-rect fb-id rx ry rw (sc-px 1 sc) lcol))
+             (ec.gfx/fill-rect fb-id rx ry rw (theme/scale-px 1 sc) lcol))
 
            (or (= kind :text) (= kind :leaf))
            (let [lines (or (:lines nd) [])
@@ -196,8 +203,8 @@
                  sh       (ed/shape-line (if (and empty-v? (not focused?)) shown val-s) fk px)
                  sel      (ed/normalize-sel val-s (or (get selections k) (get cursors k) (count val-s)))
                  head-x   (ed/x-for-index sh (:head sel))
-                 hpx      (if (and focused? (> head-x (- iw (sc-px 12 sc))))
-                            (- head-x (- iw (sc-px 20 sc)))
+                 hpx      (if (and focused? (> head-x (- iw (theme/scale-px 12 sc))))
+                            (- head-x (- iw (theme/scale-px 20 sc)))
                             0)
                  y-off    (quot (max 0 (- ih (:height sh))) 2)]
              (when editor-cache-a
@@ -206,25 +213,25 @@
                (let [[sa sb] (ed/sel-range sel)
                      x0 (- (+ ix (ed/x-for-index sh sa)) hpx)
                      x1 (- (+ ix (ed/x-for-index sh sb)) hpx)]
-                 (ec.gfx/rounded-rect fb-id x0 (+ iy (sc-px 1 sc)) (max 2 (- x1 x0))
-                                      (max (sc-px 14 sc) (- ih (sc-px 2 sc))) (sc-px 3 sc)
+                 (ec.gfx/rounded-rect fb-id x0 (+ iy (theme/scale-px 1 sc)) (max 2 (- x1 x0))
+                                      (max (theme/scale-px 14 sc) (- ih (theme/scale-px 2 sc))) (theme/scale-px 3 sc)
                                       sel-argb 0 0 icx icy icw ich)))
              (when (not (empty? shown))
                (ec.gfx/draw-text-aa fb-id (- ix hpx) (+ iy y-off) shown t-argb fk px icx icy icw ich)
                (swap! texts-log conj {:text shown}))
              (when (and focused? caret-on?)
                (let [cx-px (- (+ ix head-x) hpx)
-                     cw-c  (max 2 (sc-px 2 sc))
+                     cw-c  (max 2 (theme/scale-px 2 sc))
                      caret (theme/rgb->argb (get-in th [:editor :caret]))]
-                 (ec.gfx/rounded-rect fb-id cx-px (+ iy (sc-px 1 sc)) cw-c
-                                      (max (sc-px 14 sc) (- ih (sc-px 2 sc))) 1 caret 0 0 icx icy icw ich))))
+                 (ec.gfx/rounded-rect fb-id cx-px (+ iy (theme/scale-px 1 sc)) cw-c
+                                      (max (theme/scale-px 14 sc) (- ih (theme/scale-px 2 sc))) 1 caret 0 0 icx icy icw ich))))
 
            ;; ── GPUI `DocLayout` Soft-Wrapped Org-Modern Mixed-Pitch Editor ─
            (= kind :textarea)
            (let [val-s     (str (or (:value nd) ""))
                  gutter-px (if (:region-mode attrs) 0 (textarea-gutter-px sc))
                  text-x    (+ ix gutter-px)
-                 text-w    (max (sc-px 40 sc) (- iw gutter-px))
+                 text-w    (max (theme/scale-px 40 sc) (- iw gutter-px))
                  dlay      (ed/build-doc-layout val-s {:text-w text-w
                                                        :scale sc
                                                        :theme-id (:id th)
@@ -239,10 +246,10 @@
                  scroll-px (if follow?
                              (ed/ensure-caret-visible base-sy (:y pt) (:h pt) ih (:total-h dlay))
                              (max 0 (min (max 0 (- (:total-h dlay) ih)) base-sy)))
-                 vis-rows  (max 3 (quot ih (max 1 (sc-px 21 sc))))
+                 vis-rows  (max 3 (quot ih (max 1 (theme/scale-px 21 sc))))
                  tclip     (layout/intersect-rect iclip [text-x iy text-w ih])
                  [tcx tcy tcw tch] tclip
-                 gpx-sm    (sc-px 12 sc)
+                 gpx-sm    (theme/scale-px 12 sc)
                  g-fm      (ed/font-metrics "mono" gpx-sm)
                  ln-fg     (theme/rgb->argb (get-in th [:editor :gutter]))
                  act-fg    (theme/rgb->argb (get-in th [:editor :active-gutter]))
@@ -259,7 +266,7 @@
                                               :scroll-px scroll-px
                                               :vis-rows vis-rows}))
              ;; Subtle vertical gutter hairline
-             (when (pos? gutter-px) (ec.gfx/fill-rect fb-id (+ ix gutter-px (- (sc-px 7 sc))) iy (sc-px 1 sc) ih sep-col))
+             (when (pos? gutter-px) (ec.gfx/fill-rect fb-id (+ ix gutter-px (- (theme/scale-px 7 sc))) iy (theme/scale-px 1 sc) ih sep-col))
              ;; 1. Paint per-row backgrounds, code-block tints, quote bars, active line highlight & gutter
              (doseq [vr vrows]
                (let [ry (+ iy (- (:y vr) scroll-px))
@@ -268,12 +275,12 @@
                    (let [li   (:line vr)
                          act? (and focused? (= li cur-ln))]
                      (when (and (:code-bg? vr) (not act?))
-                       (ec.gfx/fill-rect fb-id (- text-x (sc-px 4 sc)) ry (+ text-w (sc-px 4 sc)) rh (theme/rgb->argb (get-in th [:surfaces (:surface vr)]))))
+                       (ec.gfx/fill-rect fb-id (- text-x (theme/scale-px 4 sc)) ry (+ text-w (theme/scale-px 4 sc)) rh (theme/rgb->argb (get-in th [:surfaces (:surface vr)]))))
                      (when act?
-                       (ec.gfx/rounded-rect fb-id ix ry iw rh (sc-px 4 sc) hl-bg 0 0 icx icy icw ich))
+                       (ec.gfx/rounded-rect fb-id ix ry iw rh (theme/scale-px 4 sc) hl-bg 0 0 icx icy icw ich))
                      (when (:qbar? vr)
-                       (ec.gfx/fill-rect fb-id (- text-x (sc-px 2 sc)) (+ ry (sc-px 2 sc))
-                                         (sc-px 2 sc) (max 2 (- rh (sc-px 4 sc))) (theme/rgb->argb (get-in th [:lines (:line-l vr)]))))
+                       (ec.gfx/fill-rect fb-id (- text-x (theme/scale-px 2 sc)) (+ ry (theme/scale-px 2 sc))
+                                         (theme/scale-px 2 sc) (max 2 (- rh (theme/scale-px 4 sc))) (theme/rgb->argb (get-in th [:lines (:line-l vr)]))))
                      (when (and (pos? gutter-px) (:first-v? vr))
                        (let [lnum  (str (inc li))
                              pad-l (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum)
@@ -286,8 +293,8 @@
                  (let [sy (+ iy (- (:y sr) scroll-px))
                        sh (:h sr)]
                    (when (and (> (+ sy sh) iy) (< sy (+ iy ih)))
-                     (ec.gfx/rounded-rect fb-id (+ text-x (:x sr)) (+ sy (sc-px 1 sc))
-                                          (:w sr) (max 2 (- sh (sc-px 2 sc))) (sc-px 3 sc)
+                     (ec.gfx/rounded-rect fb-id (+ text-x (:x sr)) (+ sy (theme/scale-px 1 sc))
+                                          (:w sr) (max 2 (- sh (theme/scale-px 2 sc))) (theme/scale-px 3 sc)
                                           sel-argb 0 0 tcx tcy tcw tch)))))
              ;; 2b. GPUI/Zed matching bracket highlight boxes around adjacent () [] {}
              (when focused?
@@ -300,10 +307,10 @@
                      (when (and bvr (> (+ by bh) iy) (< by (+ iy ih)))
                        (let [bx0 (+ text-x (:x bpt))
                              bx1 (+ text-x (:x-pad bvr) (ed/x-for-index (:shaped bvr) (inc (:local-col bpt))))
-                             bw-b (max (sc-px 6 sc) (- bx1 bx0))]
-                         (ec.gfx/rounded-rect fb-id bx0 (+ by (sc-px 1 sc)) bw-b
-                                              (max 2 (- bh (sc-px 2 sc))) (sc-px 3 sc)
-                                              brk-fill brk-bdr (sc-px 1 sc) tcx tcy tcw tch)))))))
+                             bw-b (max (theme/scale-px 6 sc) (- bx1 bx0))]
+                         (ec.gfx/rounded-rect fb-id bx0 (+ by (theme/scale-px 1 sc)) bw-b
+                                              (max 2 (- bh (theme/scale-px 2 sc))) (theme/scale-px 3 sc)
+                                              brk-fill brk-bdr (theme/scale-px 1 sc) tcx tcy tcw tch)))))))
              ;; 3. Paint mixed-pitch antialiased text for visible visual rows
              (doseq [vr vrows]
                (let [ry (+ iy (- (:y vr) scroll-px))
@@ -320,19 +327,19 @@
              ;; 4. Paint crisp blinking pixel-exact caret at GPUI `point-for-offset`
              (when (and focused? caret-on?)
                (let [cx-px (+ text-x (:x pt))
-                     cy-px (+ iy (- (:y pt) scroll-px) (sc-px 2 sc))
-                     ch-px (max (sc-px 14 sc) (- (:h pt) (sc-px 4 sc)))
-                     cw-c  (max 2 (sc-px 2 sc))
+                     cy-px (+ iy (- (:y pt) scroll-px) (theme/scale-px 2 sc))
+                     ch-px (max (theme/scale-px 14 sc) (- (:h pt) (theme/scale-px 4 sc)))
+                     cw-c  (max 2 (theme/scale-px 2 sc))
                      caret (theme/rgb->argb (get-in th [:editor :caret]))]
                  (when (and (> (+ cy-px ch-px) iy) (< cy-px (+ iy ih)))
                    (ec.gfx/rounded-rect fb-id cx-px cy-px cw-c ch-px 1 caret 0 0 tcx tcy tcw tch))))
              ;; 5. Slim shadcn/GPUI vertical scrollbar thumb when content overflows
              (let [tot-h (:total-h dlay)]
                (when (> tot-h ih)
-                 (let [sb-w  (sc-px 4 sc)
+                 (let [sb-w  (theme/scale-px 4 sc)
                        sb-r  (max 2 (quot sb-w 2))
-                       sb-x  (- (+ rx rw) sb-w (sc-px 3 sc))
-                       th-h  (max (sc-px 22 sc) (quot (* ih ih) (max 1 tot-h)))
+                       sb-x  (- (+ rx rw) sb-w (theme/scale-px 3 sc))
+                       th-h  (max (theme/scale-px 22 sc) (quot (* ih ih) (max 1 tot-h)))
                        max-s (max 1 (- tot-h ih))
                        th-y  (+ iy (quot (* scroll-px (max 0 (- ih th-h))) max-s))]
                    (ec.gfx/rounded-rect fb-id sb-x th-y sb-w th-h sb-r thumb-argb 0 0 cx cy cw ch)))))
@@ -427,7 +434,7 @@
       (let [[ix iy iw ih] (:inner nd)
             gpx    (if (get-in nd [:attrs :region-mode]) 0 (textarea-gutter-px sc))
             text-x (+ ix gpx)
-            text-w (max (sc-px 40 sc) (- iw gpx))
+            text-w (max (theme/scale-px 40 sc) (- iw gpx))
             dlay   (ed/build-doc-layout val-s {:text-w text-w :scale sc
                                                :theme-id @(:theme session) :syntax (:syntax (:attrs nd)) :wrap? true})]
         {:kind :textarea :layout dlay :text-x text-x :iy iy :ih ih :scroll-px 0}))))
@@ -573,7 +580,7 @@
                                  rows)]
               (close-context-menu! ui-atom wlc)
               (when hit-item
-                (run-context-menu-action! session nodes (:action hit-item))))
+                (tui/handle-input-event! session nodes {:type :command :action (:action hit-item)})))
             (when-let [nd (layout/hit-test nodes mx my)]
             (let [k (:key nd)
                   kind (:kind nd)
@@ -638,7 +645,7 @@
             (when-let [sn (layout/hit-scroll nodes mx my)]
               (let [k (:key sn)]
                 (if (= (:kind sn) :textarea)
-                  (let [step (sc-px (if (= act :wheel-up) -48 48) sc)]
+                  (let [step (theme/scale-px (if (= act :wheel-up) -48 48) sc)]
                     (when-let [ca (:editor-cache sf)]
                       (swap! ca update-in [k :scroll-px]
                              (fn [v]

@@ -177,7 +177,7 @@
 
 (look/deflook :command-dialog :is :dialog :tag :dialog
   {:flow :stack :gap :tight :pad :related :max-w 135
-   :css "position:fixed;inset:0 0 auto;z-index:50;box-shadow:0 0 0 100vmax var(--scrim)"})
+   :scrim true :css "position:fixed;inset:0 0 auto;z-index:50"})
 
 (defn command-palette [opts]
   (require 'loom.motif.command)
@@ -232,27 +232,27 @@
         ed? (or ml? (= target-kind :input))]
     (if ed?
       (vec (remove nil?
-                   [{:id :cut      :label "Cut"              :kbd "Ctrl-X" :action :ctx/cut}
-                    {:id :copy     :label "Copy"             :kbd "Ctrl-C" :action :ctx/copy}
-                    {:id :paste    :label "Paste"            :kbd "Ctrl-V" :action :ctx/paste}
+                   [{:id :cut      :label "Cut" :action :editor/cut}
+                    {:id :copy     :label "Copy" :action :editor/copy}
+                    {:id :paste    :label "Paste" :action :editor/paste}
                     {:sep? true}
-                    {:id :sel-all  :label "Select All"       :kbd "Ctrl-A" :action :ctx/select-all}
-                    (when ml? {:id :sel-line :label "Select Line"    :kbd "Ctrl-L" :action :ctx/select-line})
-                    (when ml? {:id :dup      :label "Duplicate Line" :kbd "Ctrl-D" :action :ctx/duplicate})
-                    (when ml? {:id :comment  :label "Toggle Comment" :kbd "Ctrl-/" :action :ctx/comment})
+                    {:id :sel-all  :label "Select All" :action :editor/select-all}
+                    (when ml? {:id :sel-line :label "Select Line" :action :editor/select-line})
+                    (when ml? {:id :dup      :label "Duplicate Line" :action :editor/duplicate})
+                    (when ml? {:id :comment  :label "Toggle Comment" :action :editor/toggle-comment})
                     {:sep? true}
-                    {:id :undo     :label "Undo"             :kbd "Ctrl-Z" :action :ctx/undo}
-                    {:id :redo     :label "Redo"             :kbd "Ctrl-Y" :action :ctx/redo}
+                    {:id :undo     :label "Undo" :action (if ml? :editor/undo :history/undo)}
+                    {:id :redo     :label "Redo" :action (if ml? :editor/redo :history/redo)}
                     {:sep? true}
-                    {:id :cmd      :label "Command Palette…" :kbd "Ctrl-K" :action :ctx/palette}]))
-      [{:id :cmd   :label "Command Palette…" :kbd "Ctrl-K" :action :ctx/palette}
-       {:id :save  :label "Save Document"    :kbd "Ctrl-S" :action :ctx/save}
+                    {:id :cmd      :label "Command Palette…" :action :palette/toggle}]))
+      [{:id :cmd   :label "Command Palette…" :action :palette/toggle}
+       {:id :save  :label "Save Document" :action :file/save}
        {:sep? true}
-       {:id :theme :label "Cycle Theme"      :kbd "Ctrl-T" :action :ctx/theme}
-       {:id :mode  :label "Cycle Layout"     :kbd "Ctrl-P" :action :ctx/mode}
+       {:id :theme :label "Cycle Theme" :action :theme/cycle}
+       {:id :mode  :label "Cycle Layout" :action :mode/cycle}
        {:sep? true}
-       {:id :undo  :label "Undo"             :kbd "Ctrl-Z" :action :ctx/undo}
-       {:id :redo  :label "Redo"             :kbd "Ctrl-Y" :action :ctx/redo}])))
+       {:id :undo  :label "Undo" :action :history/undo}
+       {:id :redo  :label "Redo" :action :history/redo}])))
 
 (defn action-strip
   "A wrapping strip of labels and commands. Each command carries its dispatch term."

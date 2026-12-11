@@ -1,6 +1,6 @@
-;; Enchant Portable UI — GPUI-Inspired KeyContext & Action Keymap (`ec.ui.keymap`).
+;; Portable key contexts and command bindings.
 ;;
-;; Models GPUI's declarative keymap & action dispatch system in pure Enchant:
+;; The running keymap is shared by input dispatch and command hints.
 ;;   - Components declare a layered context stack (most-specific first), e.g.:
 ;;       [:palette :input :global]
 ;;       [:org-editor :editor :global]
@@ -57,7 +57,7 @@
                           (str (str/upper-case (subs p 0 1)) (subs p 1))))
                       parts)))))
 
-;; ── Default GPUI-Inspired Layered Keymap ────────────────────────────────────
+;; ── Default Key Bindings ────────────────────────────────────
 
 (def default-bindings
   {:global
@@ -142,11 +142,12 @@
             contexts))))
 
 (defn hint-for
-  "Find the first display-formatted shortcut hint (e.g. `\"Ctrl-S\"`) bound to `action`."
-  [action]
-  (let [km @KEYMAP]
-    (some (fn [[_ctx m]]
-            (some (fn [[ch act]]
-                    (when (= act action) (format-chord ch)))
-                  (vec m)))
-          (vec km))))
+  "Return the shortest active chord for a command in the supplied contexts."
+  ([action]
+   (or (some #(hint-for [%] action) (keys @KEYMAP))
+       (when (vector? action) (hint-for (first action)))))
+  ([contexts action]
+   (let [maps (mapv #(get @KEYMAP %) contexts)
+         chords (distinct (mapcat keys maps))
+         bound (filter (fn [ch] (= action (some #(get % ch) maps))) chords)]
+     (when-let [ch (first (sort-by count (sort bound)))] (format-chord ch)))))

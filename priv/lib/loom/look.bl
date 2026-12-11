@@ -139,6 +139,7 @@
    :line-l    (fn [v] (line "left" v))
    :line-r    (fn [v] (line "right" v))
    :radius    (fn [v] (str "border-radius:var(--r-" (name v) ")"))
+   :scrim     (fn [v] (when v "box-shadow:0 0 0 100vmax var(--scrim)"))
    :depth     (fn [v] (str "box-shadow:var(--d-" v ")"))
    :type      (fn [v] (str "font:var(--t-" (name v) ");letter-spacing:var(--tr-" (name v) ");text-transform:var(--tc-" (name v) ")"))
    :pad       (fn [v] (str "padding:" (us v)))

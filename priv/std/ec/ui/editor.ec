@@ -15,6 +15,7 @@
 (ns ec.ui.editor
   (:require [clojure.string :as str]
             [ec.ui.org :as org]
+            [ec.ui.keymap :as km]
             [live.edit.model :as model]
             [ec.ui.theme :as theme]
             [loom.look :as look]
@@ -334,16 +335,13 @@
 
 ;; ── Org-Modern Mixed-Pitch Line Classifier ──────────────────────────────────
 
-(defn- sc-px [v sc]
-  (if (zero? v) 0 (max 1 (int (+ 0.5 (* (double v) sc))))))
-
 (defn classify-org-lines [lines]
   (mapv (fn [r] {:role (:role r) :level (or (:level r) 0)}) (org/rows lines)))
 
 (defn- line-style [kind scale system fonts]
   (let [look (look/resolved kind #{} (:skin system))
         [font px lh] (get fonts (:type look) (:body fonts))]
-    {:font font :px (sc-px px scale) :lh (sc-px lh scale)
+    {:font font :px (theme/scale-px px scale) :lh (theme/scale-px lh scale)
      :ink (:ink look) :surface (:surface look) :line-l (:line-l look)
      :code-bg? (some? (:surface look)) :qbar? (some? (:line-l look))}))
 
@@ -394,8 +392,8 @@
         org?     (= syntax :org)
         wrap-on? (not= wrap? false)
         classes  (when org? (classify-org-lines lines))
-        tw       (max (sc-px 40 sc) (int (or text-w 400)))
-        qpad     (sc-px 6 sc)
+        tw       (max (theme/scale-px 40 sc) (int (or text-w 400)))
+        qpad     (theme/scale-px 6 sc)
         system (systems/by-id theme-id)
         fonts (theme/font-specs theme-id)
         kinds (if org? (mapv parts/source-line-kind classes) [])
@@ -418,7 +416,7 @@
               px     (:px st)
               lh     (:lh st)
               xpad   (if (:qbar? st) qpad 0)
-              avail  (max (sc-px 24 sc) (- tw xpad))
+              avail  (max (theme/scale-px 24 sc) (- tw xpad))
               ranges (if (and wrap-on? (not (:code-bg? st)))
                        (wrap-line-ranges ln fk px avail)
                        [[0 (count ln)]])
@@ -909,7 +907,9 @@
          [ra rb] (sel-range sel)
          has-s? (has-selection? sel)
          head   (:head sel)
-         k      (:key ev)
+         action (if (contains? ev :action) (:action ev)
+                  (km/resolve-action [(if multiline? :editor :input)] (assoc ev :type :key)))
+         k      (when-not action (:key ev))
          ch     (:ch ev)
          ctl?   (boolean (:ctrl? ev))
          shf?   (boolean (:shift? ev))
@@ -954,14 +954,14 @@
              (assoc (indent-lines s sel 1) :tx-kind :edit)
              (assoc (replace-range s ra rb "  ") :tx-kind :edit))
 
-           (and (= k :shift-tab) multiline?)
+           (and (= action :editor/outdent) multiline?)
            (assoc (indent-lines s sel -1) :tx-kind :edit)
 
            ;; ── Backspace / Ctrl-Backspace / Ctrl-W (with pair backspace) ──
-           (or (= k :backspace) (and ctl? (= k :char) (= ch "w")))
+           (or (= k :backspace) (= action :editor/delete-word-backward))
            (cond
              has-s? (assoc (replace-range s ra rb "") :tx-kind :delete)
-             (or ctl? alt? (and ctl? (= ch "w")))
+             (or ctl? alt? (= action :editor/delete-word-backward))
              (let [st (prev-word-offset s head)]
                (assoc (replace-range s st head "") :tx-kind :delete))
              ;; Pair-backspace: `(|)` -> delete both `(` and `)`
@@ -985,26 +985,26 @@
              :else {:text s :sel sel :changed? false})
 
            ;; ── GPUI / Zed Shortcuts (Ctrl-A/C/X/V/D/L/Shift-K/Slash) ─────
-           (and ctl? (= k :char) (= ch "a"))
+           (= action :editor/select-all)
            {:text s :sel {:anchor 0 :head n :goal-x nil :selecting? false} :changed? false}
 
-           (and ctl? (= k :char) (= ch "l") multiline?)
+           (and multiline? (= action :editor/select-line))
            (select-current-line s sel)
 
-           (and ctl? shf? (= k :char) (= ch "k") multiline?)
+           (and multiline? (= action :editor/delete-line))
            (assoc (delete-current-line s sel) :tx-kind :delete)
 
-           (and ctl? (= k :char) (= ch "/") multiline?)
+           (and multiline? (= action :editor/toggle-comment))
            (assoc (toggle-comment-lines s sel syntax) :tx-kind :edit)
 
-           (and ctl? (= k :char) (= ch "c"))
+           (= action :editor/copy)
            (do (if has-s?
                  (clipboard-copy! (subs s ra rb))
                  (let [[ls le] (line-range-at s head)]
                    (clipboard-copy! (subs s ls le))))
                {:text s :sel sel :changed? false})
 
-           (and ctl? (= k :char) (= ch "x"))
+           (= action :editor/cut)
            (if has-s?
              (do (clipboard-copy! (subs s ra rb))
                  (assoc (replace-range s ra rb "") :tx-kind :delete))
@@ -1012,14 +1012,14 @@
                (clipboard-copy! (subs s ls le))
                (assoc (replace-range s ls le "") :tx-kind :delete)))
 
-           (and ctl? (= k :char) (= ch "v"))
+           (= action :editor/paste)
            (let [clip (clipboard-paste)]
              (if (empty? clip)
                {:text s :sel sel :changed? false}
                (let [ins (if multiline? clip (str/replace clip "\n" " "))]
                  (assoc (replace-range s ra rb ins) :tx-kind :paste))))
 
-           (and ctl? (= k :char) (= ch "d"))
+           (= action :editor/duplicate)
            (if has-s?
              (let [seg (subs s ra rb)]
                (assoc (replace-range s rb rb seg) :tx-kind :edit))
@@ -1047,10 +1047,10 @@
              {:text s :sel (move-head sel nh shf? nil) :changed? false})
 
            ;; ── Alt-Up / Alt-Down: Move Current Line ───────────────────────
-           (and alt? multiline? (= k :up))
+           (and multiline? (= action :editor/move-line-up))
            (assoc (move-line-vertically s sel -1) :tx-kind :edit)
 
-           (and alt? multiline? (= k :down))
+           (and multiline? (= action :editor/move-line-down))
            (assoc (move-line-vertically s sel 1) :tx-kind :edit)
 
            ;; ── Vertical Motion (Visual-Row Up / Down + PageUp / PageDown) ─

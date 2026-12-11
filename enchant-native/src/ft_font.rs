@@ -478,6 +478,7 @@ pub fn draw_drop_shadow(
     radius: f32,
     blur: f32,
     max_alpha: u8,
+    tint: u32,
     cx0: i32,
     cy0: i32,
     cw: i32,
@@ -515,7 +516,7 @@ pub fn draw_drop_shadow(
             let a = (t * t * ma) as u8;
             if a > 0 {
                 let idx = row + (px as usize);
-                pixels[idx] = blend_aa(pixels[idx], 0xff00_0000, a);
+                pixels[idx] = blend_aa(pixels[idx], tint, a);
             }
         }
     }

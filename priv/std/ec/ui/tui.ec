@@ -483,7 +483,7 @@
           :else nil)
         :ok)
 
-      (= (:type ev) :key)
+      (contains? #{:key :command} (:type ev))
       (let [k      (:key ev)
             ch     (:ch ev)
             ctl?   (:ctrl? ev)
@@ -499,7 +499,7 @@
                      in-ed?                [:input :global]
                      :else                 [:global])
             history (or (:editor-history session) ed/TX-HISTORY)
-            action (km/resolve-action ctxs ev)
+            action (if (= (:type ev) :command) (:action ev) (km/resolve-action ctxs ev))
             apply-editor-tx!
             (fn [res val-s sel0 record?]
               (let [attrs (:attrs fnd)]
@@ -593,7 +593,7 @@
                     dlay   (when (and ml? ecache (= (:text (:layout ecache)) val-s))
                              (:layout ecache))
                     vrows  (or (:vis-rows ecache) 14)
-                    res    (ed/apply-edit val-s sel0 ev ml? dlay vrows)]
+                    res    (ed/apply-edit val-s sel0 (assoc ev :action action) ml? dlay vrows)]
                 (apply-editor-tx! res val-s sel0 true))))
 
           ;; Focused button activated by Enter or Space

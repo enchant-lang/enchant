@@ -440,7 +440,7 @@
         :query    (:palette/query state)
         :cursor   (:palette/cursor state)
         :commands (commands-list)
-        :hint-for  (fn [term] (or (km/hint-for term) (km/hint-for (first term))))
+        :hint-for  km/hint-for
         :on-query [:palette/query]
         :on-close [:palette/close]})
 
