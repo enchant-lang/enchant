@@ -149,7 +149,8 @@
         [:input {:type "range" :min "0" :max (str n) :step "1" :value (str k) :data-scrub ""
                  :aria-label "Change" :aria-valuetext (:label here)
                  :on-input (:on-input opts)}])
-      (motif/hints [["←" "→" "one change"] ["[" "]" "step"] ["Esc" "now"]]))))
+      (when (get opts :show-hints? true)
+        (motif/hints [["←" "→" "one change"] ["[" "]" "step"] ["Esc" "now"]])))))
 
 ;; ── toast ───────────────────────────────────────────────────────────
 
