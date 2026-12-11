@@ -1,4 +1,4 @@
-(ns ec.image-build)
+(ns ^:native ec.image-build)
 
 ;; ============================================================================
 ;; ec.image-build — Self-Hosted Content-Addressed `.ecimg` Module Cache &

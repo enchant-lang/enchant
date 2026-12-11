@@ -1,4 +1,4 @@
-(ns ec.repl.debugger
+(ns ^:native ec.repl.debugger
   (:require [ec.repl.core :as repl]
             [ec.repl.inspector :as insp]
             [ec.workbench :as wb]))

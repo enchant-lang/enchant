@@ -1,4 +1,4 @@
-(ns ec.ui.oracle)
+(ns ^:native ec.ui.oracle)
 
 ;; ============================================================================
 ;; ec.ui.oracle — Structural Hiccup AST, Perceptual `loom.paint` OKLCH/WCAG,

@@ -52,6 +52,13 @@ async function boot(page, opts) {
   );
 }
 
+async function mountLinks(page, html) {
+  await page.evaluate(markup => {
+    window.Live.ws.onmessage({ data: JSON.stringify(["mount", markup]) });
+  }, html);
+  await expect(page.locator("html")).toHaveAttribute("data-mounted", "1");
+}
+
 const pingsOf = (page) =>
   page.evaluate(() => window.__sockets.map((s) => s.sent.filter((d) => d === '["ping"]').length));
 
@@ -131,13 +138,15 @@ test("reconnect: {reconnect:false} opts out", async ({ page }) => {
 // URL never moves — a dead in-app link on a socket that reports itself live.
 // Silent, and only after a drop, which is what makes it look intermittent.
 test("reconnect: an in-app link still navigates on the socket that came back", async ({ page }) => {
+  await page.route('http://live.test/start', route => route.fulfill({ contentType: 'text/html', body: '' }));
+  await page.goto('http://live.test/start');
   await boot(page);
-  await page.waitForFunction(() => window.__sockets.length === 1 && window.__sockets[0].readyState === 1);
-  await page.evaluate(() => {
-    document.getElementById("live-root").innerHTML = '<a href="/lib/dossier-mci">dossier-mci</a>';
-  });
+  await page.waitForFunction(() => window.Live.ws.readyState === 1);
+  const link = '<a href="/lib/dossier-mci">dossier-mci</a>';
+  await mountLinks(page, link);
   await page.evaluate(() => window.Live.ws.close());
-  await page.waitForFunction(() => window.__sockets.length === 2 && window.__sockets[1].readyState === 1);
+  await page.waitForFunction(() => window.__sockets.length === 2 && window.Live.ws.readyState === 1);
+  await mountLinks(page, link);
 
   await page.click("a[href='/lib/dossier-mci']");
 
@@ -147,36 +156,20 @@ test("reconnect: an in-app link still navigates on the socket that came back", a
     .toEqual(['["event",["navigate","/lib/dossier-mci"],{}]']);
 });
 
-// A navigation moves the URL bar synchronously (pushState) but the page only
-// changes when the server receives the navigate event and re-projects. If the
-// socket is not OPEN at click time the frame used to be DROPPED (sendFrame's
-// CLOSED branch), so the URL moved and the page did not — and because a
-// reconnect RESUMES the same server session at its now-stale route, the
-// divergence survived the reconnect: only a full reload recovered. Navigation
-// now CONVERGES: the route is buffered while the socket is down and flushed on
-// reopen, so the page always catches up to the address bar.
-test("reconnect: a link clicked while the socket is DOWN still navigates on reopen", async ({ page }) => {
-  await boot(page);                                 // reconnect is ON by default
-  await page.waitForFunction(() => window.__sockets.length === 1 && window.__sockets[0].readyState === 1);
+test("a link follows its document URL while the live socket is down", async ({ page }) => {
+  await page.route("http://live.test/**", route => route.fulfill({
+    contentType: "text/html", body: '<main>Dossier</main>',
+  }));
+  await page.goto("http://live.test/start");
+  await boot(page);
+  await page.waitForFunction(() => window.Live.ws.readyState === 1);
+  await mountLinks(page, '<a href="/lib/dossier-mci">dossier-mci</a>');
   await page.evaluate(() => {
-    document.getElementById("live-root").innerHTML = '<a href="/lib/dossier-mci">dossier-mci</a>';
+    window.Live.ws.close();
+    document.querySelector("#live-root a").click();
   });
-  // close the socket and click WHILE IT IS CLOSED — before the 500ms backoff
-  // reopens it. The same connect() closure will reconnect on its own timer, so
-  // its buffered route (pendingNav) survives to the reopen.
-  await page.evaluate(() => window.Live.ws.close());
-  await page.click("a[href='/lib/dossier-mci']");
-  // the frame was NOT dropped and NOT yet on any wire: socket #1 is closed,
-  // socket #2 has not opened, so nothing was sent — the route is buffered.
-  // (pushState's URL move is not asserted here: this harness runs on
-  // about:blank, where a same-origin pushState to /lib/… is blocked; the
-  // headless-Chrome repro against the real app confirms the URL moves.)
-  expect(await page.evaluate(() => window.__sockets[0].sent.filter(function (d) { return d.indexOf("navigate") >= 0; }))).toEqual([]);
-  // the same-closure reconnect brings socket #2; onopen flushes the buffered route
-  await page.waitForFunction(() => window.__sockets.length === 2 && window.__sockets[1].readyState === 1);
-  await page.waitForFunction(
-    () => window.__sockets[1].sent.some(function (d) { return d === '["event",["navigate","/lib/dossier-mci"],{}]'; }),
-    null, { timeout: 2000 });
+  await expect(page).toHaveURL("http://live.test/lib/dossier-mci");
+  await expect(page.getByRole("main")).toHaveText("Dossier");
 });
 
 // ── the session id ───────────────────────────────────────────────────
@@ -287,11 +280,8 @@ test("fragment setting links use native navigation and land on the exact field",
   await page.goto("http://live.test/start");
   await boot(page, { heartbeatMs: 0, reconnect: false });
   await page.waitForFunction(() => window.__sockets[0].readyState === 1);
-  await page.evaluate(() => {
-    document.getElementById("live-root").innerHTML =
-      '<a id="plain" href="/resource/other?tab=settings">Settings</a>' +
-      '<a id="source" href="/resource/cutter?tab=settings#machine-setting-clamp">16 mm source</a>';
-  });
+  await mountLinks(page, '<a id="plain" href="/resource/other?tab=settings">Settings</a>' +
+    '<a id="source" href="/resource/cutter?tab=settings#machine-setting-clamp">16 mm source</a>');
   await page.click("#plain");
   expect(await page.evaluate(() => window.__sockets[0].sent)).toEqual([
     '["event",["navigate","/resource/other?tab=settings"],{}]'

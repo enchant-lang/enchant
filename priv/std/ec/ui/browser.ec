@@ -1,8 +1,9 @@
-(ns ec.ui.browser
+(ns ^:native ec.ui.browser
   (:require [ec.dbsp      :as dbsp]
             [ec.image     :as img]
             [ec.lens      :as lens]
             [ec.ui.diff   :as diff]
+            [ec.ui.projection :as projection]
             [ec.ui.dom    :as dom]
             [ec.ui.router :as router]))
 
@@ -23,78 +24,7 @@
 
 (def STATE (atom nil))
 
-(defn- strip-colon [x]
-  (let [s (str x)]
-    (if (and (> (count s) 0) (= (ec.str/subs s 0 1) ":"))
-      (ec.str/subs s 1 (count s))
-      s)))
-
-(defn- entity-matches-prefix? [e prefix]
-  (cond
-    (nil? prefix) false
-    (= prefix :*) true
-    :else (ec.str/starts-with? (strip-colon e) (strip-colon prefix))))
-
-(defn- distinct-vec [xs]
-  (first
-    (reduce (fn [[acc seen] x]
-              (if (contains? seen x)
-                [acc seen]
-                [(conj acc x) (assoc seen x true)]))
-            [[] {}]
-            xs)))
-
-(defn step-dbsp-datoms
-  "Step a compiled `ec.dbsp` view incrementally for `datoms` against `prev-world`.
-   Supports both attribute-level row datoms (`:dbsp-attr`, default `:row`) and
-   general entity-attribute schemas (`:dbsp-entity-prefix`, e.g. `\"order/\"` or `:*`)."
-  [view prev-world datoms dbsp-attr dbsp-entity-prefix]
-  (if (nil? dbsp-entity-prefix)
-    (let [target-attr (or dbsp-attr :row)]
-      (reduce (fn [v d]
-                (let [op   (first d)
-                      attr (nth d 2)
-                      val  (if (> (count d) 3) (nth d 3) nil)]
-                  (if (= attr target-attr)
-                    (first (dbsp/step-pipeline v val (if (= op :add) 1 -1)))
-                    v)))
-              view
-              datoms))
-    (let [touched (distinct-vec
-                    (reduce (fn [acc d]
-                              (let [e (nth d 1)]
-                                (if (entity-matches-prefix? e dbsp-entity-prefix)
-                                  (conj acc e)
-                                  acc)))
-                            []
-                            datoms))]
-      (if (empty? touched)
-        view
-        (let [next-world (img/apply-datoms prev-world datoms)]
-          (reduce (fn [v e]
-                    (let [old-ent (get prev-world e)
-                          new-ent (get next-world e)
-                          v1      (if (some? old-ent)
-                                    (first (dbsp/step-pipeline v (assoc old-ent :db/id e) -1))
-                                    v)]
-                      (if (some? new-ent)
-                        (first (dbsp/step-pipeline v1 (assoc new-ent :db/id e) 1))
-                        v1)))
-                  view
-                  touched))))))
-
-(defn- rebuild-view-as-of [plan image max-tx dbsp-attr dbsp-entity-prefix]
-  (let [v0 (dbsp/compile-view plan)]
-    (first
-      (reduce (fn [[v w] entry]
-                (if (<= (:tx entry) max-tx)
-                  (let [ds (:datoms entry)
-                        v2 (step-dbsp-datoms v w ds dbsp-attr dbsp-entity-prefix)
-                        w2 (img/apply-datoms w ds)]
-                    [v2 w2])
-                  [v w]))
-              [v0 {}]
-              (:tx-log image)))))
+(def step-dbsp-datoms projection/step-dbsp-datoms)
 
 (defn- rebase-image [server-img in-flight pending]
   (let [img1 (if (empty? in-flight) server-img (:image (img/transact-memory server-img in-flight)))
@@ -138,7 +68,7 @@
             eff-tx   (if (and (some? as-of-tx) (< as-of-tx max-tx)) as-of-tx max-tx)
             world    (img/as-of image eff-tx)
             view     (if (and (some? as-of-tx) (< as-of-tx max-tx))
-                       (rebuild-view-as-of (:dbsp-plan st) image eff-tx (:dbsp-attr st) (:dbsp-entity-prefix st))
+                       (projection/view-as-of (:dbsp-plan st) image eff-tx (:dbsp-attr st) (:dbsp-entity-prefix st))
                        (:view st))
             rm       (resolve-route-view st)
             vfn      (:view rm)
@@ -164,7 +94,7 @@
             (dom/dispatch-event! "live:mount" (str eff-tx)))
           (let [ops (diff/diff old-tree next-tree)]
             (when (not (empty? ops))
-              (dom/apply-patches! ops)
+              (dom/apply-patches! (diff/wire-ops ops ec.html/render))
               (dom/dispatch-event! "live:patch" (str (count ops))))
             (swap! STATE assoc :tree next-tree :last-ops (count ops))))))))
 
@@ -219,7 +149,7 @@
         live-img (rebase-image srv-img [] pend0)
         view0    (if (= mode :server-diff)
                    (dbsp/compile-view [])
-                   (rebuild-view-as-of plan live-img (img/latest-tx live-img) dattr depfx))]
+                   (projection/view-as-of plan live-img (img/latest-tx live-img) dattr depfx))]
     (when (:style spec)
       (dom/set-style! (:style spec)))
     (reset! STATE
@@ -437,7 +367,7 @@
                      cap   (or (:max-pending st) 1024)
                      p2    (if (> (count p0) cap) (subvec p0 (- (count p0) cap)) p0)
                      live2 (rebase-image srv2 inf2 p2)
-                     view2 (rebuild-view-as-of (:dbsp-plan st) live2 (img/latest-tx live2)
+                     view2 (projection/view-as-of (:dbsp-plan st) live2 (img/latest-tx live2)
                                                (:dbsp-attr st) (:dbsp-entity-prefix st))
                      ntx   (max (:synced-tx st) server-tx)]
                  (assoc st
@@ -462,7 +392,7 @@
                  cap   (or (:max-pending st) 1024)
                  p2    (if (> (count p0) cap) (subvec p0 (- (count p0) cap)) p0)
                  live2 (rebase-image (:server-image st) [] p2)
-                 view2 (rebuild-view-as-of (:dbsp-plan st) live2 (img/latest-tx live2)
+                 view2 (projection/view-as-of (:dbsp-plan st) live2 (img/latest-tx live2)
                                            (:dbsp-attr st) (:dbsp-entity-prefix st))]
              (assoc st
                     :image     live2
@@ -522,7 +452,7 @@
           lt       (img/latest-tx (:image st))
           eff-tx   (if (and (some? as-of-tx) (< as-of-tx lt)) as-of-tx lt)
           eff-view (if (and (some? as-of-tx) (< as-of-tx lt))
-                     (rebuild-view-as-of (:dbsp-plan st) (:image st) eff-tx
+                     (projection/view-as-of (:dbsp-plan st) (:image st) eff-tx
                                          (:dbsp-attr st) (:dbsp-entity-prefix st))
                      (:view st))]
       {:mode       (:mode st)

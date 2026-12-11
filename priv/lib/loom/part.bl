@@ -33,6 +33,8 @@
 
 ;; ── data → the attribute text the page host reads ───────────────────
 
+(defn text-of [v] (if (keyword? v) (name v) (str v)))
+
 (defn json
   "Closed data as JSON text: keywords as their names, integers, strings,
    booleans, nil, vectors and maps. What a fold spec is made of."

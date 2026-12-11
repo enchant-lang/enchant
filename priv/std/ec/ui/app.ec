@@ -1,6 +1,6 @@
-(ns ec.ui.app
+(ns ^:native ec.ui.app
   (:require [ec.actor     :as actor]
-            [ec.dbsp      :as dbsp]
+            [ec.ui.projection :as projection]
             [ec.image     :as img]
             [ec.lens      :as lens]
             [ec.ui.oracle :as oracle]
@@ -24,12 +24,12 @@
 ;;   - Extensible HTTP frame hooks (`:assets`, `:http`, `:around`, `:shell`, `:oracle?`)
 ;; ============================================================================
 
-(defn- resolve-priv-asset [rel-path]
+(defn resolve-priv-asset [rel-path]
   (let [strip-priv (if (ec.str/starts-with? rel-path "priv/")
                      (ec.str/subs rel-path 5 (count rel-path))
                      rel-path)
         env-priv   (ec.sys/env "ENCHANT_PRIV_DIR")
-        core-p     (ec.sys/env "ENCHANT_CORE")
+        core-p     (or (ec.sys/env "ENCHANT_CORE_BL") (ec.sys/env "ENCHANT_CORE"))
         compat-p   (ec.sys/env "ENCHANT_COMPAT_EC")
         lp-cands   (reduce
                      (fn [acc lp]
@@ -54,86 +54,16 @@
         cands      (reduce conj c3 lp-cands)]
     (some (fn [cand] (when (and (string? cand) (ec.fs/exists? cand)) cand)) cands)))
 
-(defn- read-asset-safe [path]
-  (when-let [resolved (resolve-priv-asset path)]
-    (ec.fs/read resolved)))
-
-(defn- read-text-safe [path]
+(defn read-text-safe [path]
   (if-let [resolved (resolve-priv-asset path)]
     (ec.fs/read resolved)
     ""))
-
-(defn- strip-colon [x]
-  (let [s (str x)]
-    (if (and (> (count s) 0) (= (ec.str/subs s 0 1) ":"))
-      (ec.str/subs s 1 (count s))
-      s)))
 
 (defn- norm-tenant-key [t]
   (cond
     (nil? t)      "default"
     (= t :default) "default"
-    :else         (strip-colon t)))
-
-(defn- entity-matches-prefix? [e prefix]
-  (cond
-    (nil? prefix) false
-    (= prefix :*) true
-    :else (ec.str/starts-with? (strip-colon e) (strip-colon prefix))))
-
-(defn- distinct-vec [xs]
-  (first
-    (reduce (fn [[acc seen] x]
-              (if (contains? seen x)
-                [acc seen]
-                [(conj acc x) (assoc seen x true)]))
-            [[] {}]
-            xs)))
-
-(defn- step-dbsp-datoms [view prev-world datoms dbsp-attr dbsp-entity-prefix]
-  (if (nil? dbsp-entity-prefix)
-    (let [target-attr (or dbsp-attr :row)]
-      (reduce (fn [v d]
-                (let [op   (first d)
-                      attr (nth d 2)
-                      val  (if (> (count d) 3) (nth d 3) nil)]
-                  (if (= attr target-attr)
-                    (first (dbsp/step-pipeline v val (if (= op :add) 1 -1)))
-                    v)))
-              view
-              datoms))
-    (let [touched (distinct-vec
-                    (reduce (fn [acc d]
-                              (let [e (nth d 1)]
-                                (if (entity-matches-prefix? e dbsp-entity-prefix)
-                                  (conj acc e)
-                                  acc)))
-                            []
-                            datoms))]
-      (if (empty? touched)
-        view
-        (let [next-world (img/apply-datoms prev-world datoms)]
-          (reduce (fn [v e]
-                    (let [old-ent (get prev-world e)
-                          new-ent (get next-world e)
-                          v1      (if (some? old-ent)
-                                    (first (dbsp/step-pipeline v (assoc old-ent :db/id e) -1))
-                                    v)]
-                      (if (some? new-ent)
-                        (first (dbsp/step-pipeline v1 (assoc new-ent :db/id e) 1))
-                        v1)))
-                  view
-                  touched))))))
-
-(defn- rebuild-dbsp [plan image dbsp-attr dbsp-entity-prefix]
-  (first
-    (reduce (fn [[v w] ent]
-              (let [ds (:datoms ent)
-                    v2 (step-dbsp-datoms v w ds dbsp-attr dbsp-entity-prefix)
-                    w2 (img/apply-datoms w ds)]
-                [v2 w2]))
-            [(dbsp/compile-view plan) {}]
-            (:tx-log image))))
+    :else         (projection/term-name t)))
 
 ;; ── Single-Source Live-Var Client Code Serializer (Zero `:client-src` Duplication!) ─
 
@@ -193,10 +123,10 @@
         decl-line (if (empty? cvar-list)
                     ""
                     (str "(declare "
-                         (join-space (mapv (fn [pair] (strip-colon (first pair))) cvar-list))
+                         (join-space (mapv (fn [pair] (projection/term-name (first pair))) cvar-list))
                          ")\n"))
         defs-src  (reduce (fn [acc pair]
-                            (str acc "(def " (strip-colon (first pair)) " "
+                            (str acc "(def " (projection/term-name (first pair)) " "
                                  (serialize-expr (second pair)) ")\n"))
                           ""
                           cvar-list)
@@ -234,7 +164,11 @@
        (read-text-safe "priv/std/ec/lens.ec") "\n\n"
        (read-text-safe "priv/std/ec/dbsp.ec") "\n\n"
        (read-text-safe "priv/std/ec/image.ec") "\n\n"
+       (read-text-safe "priv/std/ec/ui/projection.ec") "\n\n"
        (read-text-safe "priv/std/ec/ui/router.ec") "\n\n"
+       "(ns interop)\n(defn ->json [value] (ec.json/encode value))\n"
+       (read-text-safe "priv/lib/live/hiccup.bl") "\n\n"
+       (read-text-safe "priv/lib/live/diff.bl") "\n\n"
        (read-text-safe "priv/std/ec/ui/diff.ec") "\n\n"
        (read-text-safe "priv/std/ec/ui/dom.ec") "\n\n"
        (read-text-safe "priv/std/ec/ui/browser.ec") "\n\n"
@@ -293,12 +227,12 @@
 
 (defn- index-intents-by-str [intents]
   (reduce (fn [m pair]
-            (assoc m (strip-colon (first pair)) (second pair)))
+            (assoc m (projection/term-name (first pair)) (second pair)))
           {}
           (vec (or intents {}))))
 
 (defn- lookup-intent [intents-by-str raw-name]
-  (get intents-by-str (strip-colon raw-name)))
+  (get intents-by-str (projection/term-name raw-name)))
 
 (defn- make-tenant-state [spec base-topic tenant-key]
   (let [tk      (norm-tenant-key tenant-key)
@@ -314,7 +248,7 @@
         img1    (if (and (= (img/latest-tx img0) 0) (not (empty? seeds)))
                   (:image (img/transact img0 seeds))
                   img0)
-        v1      (rebuild-dbsp plan img1 dattr depfx)
+        v1      (projection/view-as-of plan img1 nil dattr depfx)
         ttopic  (if (= tk "default")
                   base-topic
                   (str base-topic ":" tk))]
@@ -386,7 +320,7 @@
                          (:client-src spec)
                          (build-auto-client-src spec))
         bundle         (build-browser-bundle client-src)
-        wasm-bytes     (or (read-asset-safe "priv/assets/enchant-browser.wasm") "")
+        wasm-bytes     (read-text-safe "priv/assets/enchant-browser.wasm")
         abi-js         (read-text-safe "priv/std/ec/ui/wasm_abi.js")
         def-ts         (make-tenant-state spec base-topic "default")
         app-ref        (atom nil)
@@ -411,7 +345,7 @@
                          (if (not (:ok chk))
                            [{:ok false :why (:why chk)} st1]
                            (let [txr (img/transact (:image t) datoms)
-                                 v2  (step-dbsp-datoms (:view t) prev-w datoms dattr depfx)
+                                 v2  (projection/step-dbsp-datoms (:view t) prev-w datoms dattr depfx)
                                  bin (ec.bytes/term-encode {:op :sync-delta
                                                             :tx (:tx-id txr)
                                                             :datoms datoms})]
@@ -433,7 +367,7 @@
                                  t2      (if (empty? datoms)
                                            t
                                            (let [txr (img/transact (:image t) datoms)
-                                                 v2  (step-dbsp-datoms (:view t) prev-w datoms dattr depfx)
+                                                 v2  (projection/step-dbsp-datoms (:view t) prev-w datoms dattr depfx)
                                                  bct (ec.bytes/term-encode {:op :sync-delta
                                                                             :tx (:tx-id txr)
                                                                             :datoms datoms})]
@@ -478,7 +412,7 @@
                                    (let [t2     (if (empty? datoms)
                                                   t
                                                   (let [txr (img/transact (:image t) datoms)
-                                                        v2  (step-dbsp-datoms (:view t) prev-w datoms dattr depfx)
+                                                        v2  (projection/step-dbsp-datoms (:view t) prev-w datoms dattr depfx)
                                                         bct (ec.bytes/term-encode {:op :sync-delta
                                                                                    :tx (:tx-id txr)
                                                                                    :datoms datoms})]

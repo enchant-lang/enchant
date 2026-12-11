@@ -1,4 +1,4 @@
-(ns ec.actor)
+(ns ^:native ec.actor)
 
 ;; ============================================================================
 ;; ec.actor — Self-Hosted OTP Behaviors (`start-server`, `call`, `cast`,

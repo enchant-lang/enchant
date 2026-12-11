@@ -144,10 +144,15 @@
       (testing "the missing first root is one line however many names it failed to serve"
         (is (= 1 (count (filter (fn [l] (= l (str "D\t" (listing root) "\t" root))) ls))))
         (is (not (some (fn [l] (String/starts_with? l "A\t")) ls))))
-      (testing "what was loaded is listed with its digest"
-        (is (some (fn [l] (= l (str "L\t" (digest "(ns test.bl.helper)\n(def x 1)\n")
-                                    "\t" root "/second/test/bl/helper.bl"))) ls)))
-      (is (<= (count ls) 4) (str "small: " ls)))
+      (testing "two loaded files and the directory that can shadow them with Enchant source"
+        (let [entries (vec (rest ls))
+              dir (str root "/second/test/bl")]
+          (is (= 4 (count entries)))
+          (is (= #{(str "D\t" (listing root) "\t" root)
+                   (str "D\t" (listing dir) "\t" dir)
+                   (str "L\t" (digest "(ns test.bl.helper)\n(def x 1)\n") "\t" dir "/helper.bl")
+                   (str "L\t" (digest "(ns test.bl.other)\n(def y 2)\n") "\t" dir "/other.bl")}
+                 (set entries))))))
     (File/rm_rf! root)))
 
 (deftest outside-a-declared-realm-nothing-is-written

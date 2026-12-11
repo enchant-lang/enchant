@@ -460,10 +460,13 @@
       if (e.target === dlg) {
         // a press on the backdrop, outside the surface, dismisses
         const r = dlg.getBoundingClientRect();
-        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dlg.close();
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+          if (dlg.hasAttribute("data-mounted-modal")) dlg.querySelector("[data-dismiss]")?.click();
+          else dlg.close();
+        }
         return;
       }
-      if (e.target.closest("[data-step],[data-back]")) return; // a step leads on, inside the dialog
+      if (dlg.hasAttribute("data-mounted-modal") || e.target.closest("[data-step],[data-back]")) return; // a step leads on, inside the dialog
       if (e.target.closest("[data-item],[data-closes]")) setTimeout(() => dlg.open && dlg.close(), 0);
     });
     doc.addEventListener("keydown", (e) => {
@@ -780,7 +783,27 @@
       doc.body.appendChild(stack);
     });
     bindMotifs(doc, say);
-    const scan = () => doc.querySelectorAll("[data-toast]:not([data-gone])").forEach(timeToast);
+    // A controlled dialog exists for as long as its owner keeps it mounted.
+    // Use the browser's modal focus trap and return to the original field on removal.
+    const openers = new Map();
+    const scan = () => {
+      doc.querySelectorAll("[data-toast]:not([data-gone])").forEach(timeToast);
+      for (const [dlg, opener] of openers) {
+        if (dlg.isConnected) continue;
+        openers.delete(dlg);
+        if (opener?.isConnected && doc.activeElement === doc.body) opener.focus({preventScroll:true});
+      }
+      for (const dlg of doc.querySelectorAll("dialog[data-mounted-modal]")) {
+        if (openers.has(dlg) || !dlg.showModal) continue;
+        openers.set(dlg, doc.activeElement);
+        dlg.removeAttribute("open");
+        openDialog(dlg);
+        dlg.addEventListener("cancel", e => {
+          e.preventDefault();
+          dlg.querySelector("[data-dismiss]")?.click();
+        });
+      }
+    };
     scan();
     if (globalThis.MutationObserver) new MutationObserver(scan).observe(doc.documentElement, { childList: true, subtree: true });
   }
@@ -973,6 +996,7 @@
     const initialsOf = (s) => String(s || "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
     const editableRegion = (el, model, live) => {
       let m = model || {};
+      let editSend = null;
       const box = el.querySelector("[data-edit-runs]");
       const menu = el.querySelector("[data-edit-menu]");
       const head = el.querySelector("[data-edit-menu-head]");
@@ -1158,10 +1182,11 @@
         waiting = v; showError(null); elsewhere = false;
         el.setAttribute("data-saving", "");
         setStatus([{ text: "Keeping…" }], true);
-        live.dispatch(m.send, { value: v });
+        live.dispatch(editSend || m.send, { value: v });
+        editSend = null;
         return true;
       };
-      const putBack = () => { closeMenu(); showError(null); elsewhere = false; draw(m.runs); };
+      const putBack = () => { editSend = null; closeMenu(); showError(null); elsewhere = false; draw(m.runs); };
 
       const onKey = (e) => {
         if (menu && !menu.hidden) {
@@ -1205,6 +1230,7 @@
         doc.execCommand("insertText", false, prose() ? text : text.replace(/\s*\n\s*/g, " "));
       };
       const onInput = () => {
+        if (editSend == null) editSend = m.send;
         // typing ends choosing an atom again: the words go on from the caret
         if (replacing) { replacing.removeAttribute("data-chosen"); replacing = null; }
         showError(null); settle(); look();

@@ -1,4 +1,4 @@
-(ns ec.npu.place)
+(ns ^:native ec.npu.place)
 
 ;; ============================================================================
 ;; ec.npu.place — the NPU as a placement tier for transformer rollouts.

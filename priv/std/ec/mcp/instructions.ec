@@ -1,4 +1,4 @@
-(ns ec.mcp.instructions)
+(ns ^:native ec.mcp.instructions)
 
 ;; ============================================================================
 ;; ec.mcp.instructions — Single Source of Truth for Agent REPL-First Workflow

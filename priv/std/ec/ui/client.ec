@@ -1,4 +1,4 @@
-(ns ec.ui.client
+(ns ^:native ec.ui.client
   (:require [ec.dbsp  :as dbsp]
             [ec.image :as img]))
 

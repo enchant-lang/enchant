@@ -1,4 +1,4 @@
-(ns ec.ui.dom)
+(ns ^:native ec.ui.dom)
 
 ;; ============================================================================
 ;; ec.ui.dom — Zero-JS Pure-Enchant Browser DOM Patch Driver
@@ -15,18 +15,10 @@
           ""
           path))
 
-(defn render-html
-  "Render a Hiccup tree to HTML, translating `:key` into `data-key` so keyed
-   DOM ops (`insert`/`move`/`remove`) locate elements cleanly."
-  [node]
-  (if (string? node)
-    node
-    (ec.html/render node)))
-
 (defn mount!
-  "Paint full initial Hiccup tree (or pre-rendered HTML string) into `#ec-live-root`."
+  "Paint full initial Hiccup tree into `#ec-live-root`."
   [tree]
-  (ec.dom/mount! (render-html tree)))
+  (ec.dom/mount! (ec.html/render tree)))
 
 (defn mount-html!
   "Paint pre-rendered HTML string directly into `#ec-live-root`."
@@ -54,7 +46,7 @@
   (ec.dom/op! 12 0 "" (str ev-name) (str (or detail ""))))
 
 (defn apply-op!
-  "Execute one `ec.ui.diff` patch op directly against the real browser DOM
+  "Execute one serialized `ec.ui.diff` patch op directly against the real browser DOM
    through `ec.dom/op!` (op codes: 1=text 2=set-attr 3=rem-attr 4=replace
    5=insert 6=remove 7=move)."
   [op]
@@ -71,10 +63,10 @@
       (ec.dom/op! 3 0 path (str (nth op 2)) "")
 
       (= kind :replace)
-      (ec.dom/op! 4 0 path (render-html (nth op 2)) "")
+      (ec.dom/op! 4 0 path (nth op 2) "")
 
       (= kind :insert)
-      (ec.dom/op! 5 (nth op 2) path (str (nth op 3)) (render-html (nth op 4)))
+      (ec.dom/op! 5 (nth op 2) path (str (nth op 3)) (nth op 4))
 
       (= kind :remove)
       (ec.dom/op! 6 0 path (str (nth op 2)) "")

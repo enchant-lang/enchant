@@ -49,6 +49,7 @@ mod pty_vt;
 mod tls_ec;
 mod host_ec;
 mod os_ec;
+mod ft_font;
 mod wl_ec;
 mod wl_font8x8;
 mod gl_ec;
@@ -58,6 +59,8 @@ mod workbench;
 mod macro_eval;
 mod mem;
 mod native_store;
+mod byte_buf;
+mod civil_time;
 mod numeric;
 mod reactor;
 mod reactive;
@@ -900,10 +903,7 @@ fn cmd_run_source(
     let core_p = discover_core_bl(core_override);
     let mut rt = macro_eval::EvalRuntime::new(false);
     if let Some(priv_dir) = core_p.parent().and_then(|p| p.parent()) {
-        rt.add_load_path(priv_dir.join("compat"));
-        rt.add_load_path(priv_dir.join("build"));
-        rt.add_load_path(priv_dir.join("lib"));
-        rt.add_load_path(priv_dir.join("std"));
+        rt.add_builtin_paths(priv_dir, true);
         rt.add_load_path(priv_dir.join("boot"));
     }
     rt.boot_standard_env(&core_p)?;
@@ -938,7 +938,7 @@ fn cmd_run_source(
         .map_err(|e| format!("{}: {}", script.display(), e.msg))?;
     let env = macro_eval::EnvFrame::default();
     for fid in &forms {
-        let v = rt.form_to_value_rt(&src, &ra, *fid, None)?;
+        let v = rt.form_to_value_rt(&src, &ra, *fid)?;
         let _ = rt.eval_val(&v, &env)?;
     }
     Ok(())
@@ -1211,6 +1211,7 @@ fn emit_cli_error(msg: &str, json_mode: bool, exit_code: i32) -> ! {
 }
 
 fn main() {
+    let _ = host_ec::MCP_SERVICE.set(daemon::dispatch_mcp_builtin);
     os_ec::early_block_signals();
     host_ec::init_allocator_tuning();
     #[cfg(unix)]
@@ -1880,11 +1881,10 @@ fn cmd_build_ecimg(args: &[String]) -> Result<(), String> {
     rt.boot_standard_env(&core_p)?;
     {
         let mut w = rt.world.write().unwrap();
-        // Auto-discover priv/{std,lib,compat} alongside core.bl so `ec image build`
+        // Auto-discover native library roots alongside core.bl so `ec image build`
         // resolves standard library, Loom, and Clojure compat namespaces without manual -I flags.
         if let Some(priv_dir) = core_p.parent().and_then(|p| p.parent()) {
-            for sub in ["std", "lib", "compat"] {
-                let d = priv_dir.join(sub);
+            for d in crate::macro_eval::builtin_paths(priv_dir, false) {
                 if d.is_dir() && !w.load_paths.contains(&d) {
                     w.load_paths.push(d);
                 }

@@ -257,6 +257,9 @@ pub fn pack_f32(v: &[f32]) -> Vec<u8> {
 }
 
 #[cfg(feature = "nif")]
+mod hnsw;
+
+#[cfg(feature = "nif")]
 mod nif_bridge {
     use super::*;
 fn bin<'a>(env: Env<'a>, bytes: &[u8]) -> NifResult<Binary<'a>> {
@@ -764,7 +767,6 @@ fn __nif_loaded__() -> bool {
 
 // The host module name must match what `BeamLisp.Native.host_module/1` derives
 // from the `datom.vector` namespace: `BeamLisp.Native.Datom.Vector`.
-mod hnsw;
 rustler::init!("Elixir.BeamLisp.Native.Datom.Vector", load = hnsw::load);
 
 

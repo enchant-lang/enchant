@@ -10,6 +10,10 @@
 //! `ec_now_ms`, `ec_log`) while 100% of bitemporal `ec.image`, `ec.dbsp`,
 //! `ec.lens`, `ec.ui.diff`, `ec.ui.dom`, and `ec.ui.sync` run in pure Enchant.
 
+#[path = "../../src/byte_buf.rs"]
+mod byte_buf;
+#[path = "../../src/civil_time.rs"]
+mod civil_time;
 #[path = "../../src/numeric.rs"]
 pub mod numeric;
 #[path = "../../src/phash2_ec.rs"]

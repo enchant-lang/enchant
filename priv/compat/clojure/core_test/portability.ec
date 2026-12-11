@@ -1,6 +1,6 @@
 ;; Enchant-native portability layer for jank-lang/clojure-test-suite.
 
-(ns clojure.core-test.portability
+(ns ^:native clojure.core-test.portability
   (:require [clojure.test :as t]))
 
 (defmacro when-var-exists [var-sym & body]

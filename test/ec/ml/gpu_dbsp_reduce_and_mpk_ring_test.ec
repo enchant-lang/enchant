@@ -67,7 +67,7 @@
 ;; 2. Frontier 18: Pin-Once, Seal-Forever Multi-Tenant MPK Zero-Copy GPU Rings
 ;; ----------------------------------------------------------------------------
 (let [info (ec.gpu/info)]
-  (when (:available info)
+  (when (:mpk-dma? info)
     (let [r1 (ec.gpu/alloc-mpk-ring 1024)
           r2 (ec.gpu/alloc-mpk-ring 1024)]
       (try

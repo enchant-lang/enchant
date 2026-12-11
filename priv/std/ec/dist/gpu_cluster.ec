@@ -1,4 +1,4 @@
-(ns ec.dist.gpu-cluster
+(ns ^:native ec.dist.gpu-cluster
   (:require [ec.cluster       :as cl]
             [ec.cluster-debug :as cdbg]
             [ec.gpu.diff      :as gdiff]
@@ -203,8 +203,8 @@
    over live TCP 2PC + HLC causal DAG!"
   [ast shard-datasets opts]
   (let [info  (ec.gpu/info)
-        gpu?  (:available info)
-        rings (if gpu?
+        mpk?  (:mpk-dma? info)
+        rings (if mpk?
                 (mapv (fn [sd]
                         (let [r   (ec.gpu/alloc-mpk-ring (max 64 (count (:xs sd))))
                               dma (ec.gpu/write-mpk-ring! (:id r) (:xs sd))]
@@ -215,7 +215,7 @@
                 [])]
     (try
       (let [fed (train-federated-gpu! ast shard-datasets opts)]
-        (assoc fed :mpk-rings rings :mpk-isolated? (and gpu? (every? :exact-match rings))))
+        (assoc fed :mpk-rings rings :mpk-isolated? (and (pos? (count rings)) (every? :hw-mpk rings) (every? :exact-match rings))))
       (finally
         (doseq [r rings]
           (ec.gpu/free-mpk-ring! (:id r)))))))

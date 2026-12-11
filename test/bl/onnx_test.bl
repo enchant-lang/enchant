@@ -4,146 +4,135 @@
 (ns onnx.test
   (:require [onnx]))
 
-(def ^:private passed (atom 0))
-(def ^:private failed (atom 0))
-
-(defn- check [label ok?]
-  (if ok?
-    (swap! passed inc)
-    (do (swap! failed inc)
-        (println (str "  FAIL: " label)))))
+(defmacro check [label predicate] `(is ~predicate ~label))
 
 (defn- approx= [a b eps]
   (<= (abs (- a b)) eps))
 
-;; 1. Sigmoid & softmax calibration
-(check "sigmoid(0) == 0.5" (approx= 0.5 (onnx/sigmoid 0.0) 1.0e-6))
-(check "sigmoid(100) saturates safely to 1.0" (= 1.0 (onnx/sigmoid 100.0)))
-(check "sigmoid(-100) saturates safely to 0.0" (= 0.0 (onnx/sigmoid -100.0)))
-(check "sigmoid monotonic" (< (onnx/sigmoid -2.0) (onnx/sigmoid 0.0) (onnx/sigmoid 2.0)))
-(check "softmax-positive equal logits == 0.5" (approx= 0.5 (onnx/softmax-positive 1.0 1.0) 1.0e-6))
-(check "softmax-positive prefers larger pos" (> (onnx/softmax-positive -1.0 2.0) 0.9))
+(deftest score-calibration
+  (check "sigmoid(0) == 0.5" (approx= 0.5 (onnx/sigmoid 0.0) 1.0e-6))
+  (check "sigmoid(100) saturates safely to 1.0" (= 1.0 (onnx/sigmoid 100.0)))
+  (check "sigmoid(-100) saturates safely to 0.0" (= 0.0 (onnx/sigmoid -100.0)))
+  (check "sigmoid monotonic" (< (onnx/sigmoid -2.0) (onnx/sigmoid 0.0) (onnx/sigmoid 2.0)))
+  (check "softmax-positive equal logits == 0.5" (approx= 0.5 (onnx/softmax-positive 1.0 1.0) 1.0e-6))
+  (check "softmax-positive prefers larger pos" (> (onnx/softmax-positive -1.0 2.0) 0.9)))
 
-;; 2. Linux /proc/meminfo & cgroup v2 parsing
-(let [sample "MemTotal:       8192000 kB\nMemFree:         512000 kB\nMemAvailable:   2048000 kB\nBuffers:         100000 kB\n"
-      mi (onnx/parse-meminfo sample)]
-  (check "parse-meminfo total bytes" (= (* 8192000 1024) (:total-bytes mi)))
-  (check "parse-meminfo available bytes" (= (* 2048000 1024) (:available-bytes mi))))
+(deftest linux-memory-sources
+  (let [sample "MemTotal:       8192000 kB\nMemFree:         512000 kB\nMemAvailable:   2048000 kB\nBuffers:         100000 kB\n"
+        mi (onnx/parse-meminfo sample)]
+    (check "parse-meminfo total bytes" (= (* 8192000 1024) (:total-bytes mi)))
+    (check "parse-meminfo available bytes" (= (* 2048000 1024) (:available-bytes mi))))
 
-(let [cg-limited (onnx/parse-cgroup-memory "4294967296\n" "3221225472\n")
-      cg-unlimited (onnx/parse-cgroup-memory "max\n" "1073741824\n")]
-  (check "cgroup finite headroom == 1 GiB" (= 1073741824 (:headroom-bytes cg-limited)))
-  (check "cgroup max returns nil" (nil? cg-unlimited)))
+  (let [cg-limited (onnx/parse-cgroup-memory "4294967296\n" "3221225472\n")
+        cg-unlimited (onnx/parse-cgroup-memory "max\n" "1073741824\n")]
+    (check "cgroup finite headroom == 1 GiB" (= 1073741824 (:headroom-bytes cg-limited)))
+    (check "cgroup max returns nil" (nil? cg-unlimited))))
 
-;; 3. system-memory tightest constraint (min of host available and cgroup headroom)
-(let [mem (onnx/system-memory {:meminfo "MemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n"
-                               :cgroup-max "4294967296"
-                               :cgroup-current "3221225472"
-                               :beam-bytes 536870912})]
-  (check "effective available picks tighter cgroup headroom (1024 MiB)" (= 1024 (:effective-available-mb mem)))
-  (check "beam-mb reported accurately" (= 512 (:beam-mb mem))))
+(deftest system-memory
+  (let [mem (onnx/system-memory {:meminfo "MemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n"
+                                 :cgroup-max "4294967296"
+                                 :cgroup-current "3221225472"
+                                 :beam-bytes 536870912})]
+    (check "effective available picks tighter cgroup headroom (1024 MiB)" (= 1024 (:effective-available-mb mem)))
+    (check "beam-mb reported accurately" (= 512 (:beam-mb mem)))))
 
-;; 4. Footprint estimation & memory-check thresholds (:ok / :warn / :critical)
-(let [spec {:id "local/jina-reranker-v2-base-multilingual-int8"
-            :ram-mb 280 :min-headroom-mb 768 :batch-size 16 :max-tokens 512}
-      fp (onnx/estimate-footprint spec)
-      chk-ok (onnx/memory-check spec {:memory {:effective-available-mb 3000 :available-mb 3000}})
-      chk-warn (onnx/memory-check spec {:memory {:effective-available-mb 950 :available-mb 950}})
-      chk-crit (onnx/memory-check spec {:memory {:effective-available-mb 550 :available-mb 550}})]
-  (check "footprint sums weights + overhead + activations" (> (:required-mb fp) 380))
-  (check "healthy memory -> :ok, no alert, allows load"
-         (and (= :ok (:status chk-ok)) (not (:alert? chk-ok)) (:allow-load? chk-ok)))
-  (check "tight memory -> :warn, alert=true, allows load, clamps batch <= 8"
-         (and (= :warn (:status chk-warn)) (:alert? chk-warn) (:allow-load? chk-warn)
-              (<= (:recommended-batch chk-warn) 8)))
-  (check "critical memory -> :critical, alert=true, refuses load (OOM protection)"
-         (and (= :critical (:status chk-crit)) (:alert? chk-crit) (not (:allow-load? chk-crit))
-              (= 0 (:recommended-batch chk-crit)) (seq (:recommendations chk-crit)))))
+(deftest footprint-and-memory-thresholds
+  (let [spec {:id "local/jina-reranker-v2-base-multilingual-int8"
+              :ram-mb 280 :min-headroom-mb 768 :batch-size 16 :max-tokens 512}
+        fp (onnx/estimate-footprint spec)
+        chk-ok (onnx/memory-check spec {:memory {:effective-available-mb 3000 :available-mb 3000}})
+        chk-warn (onnx/memory-check spec {:memory {:effective-available-mb 950 :available-mb 950}})
+        chk-crit (onnx/memory-check spec {:memory {:effective-available-mb 550 :available-mb 550}})]
+    (check "footprint sums weights + overhead + activations" (> (:required-mb fp) 380))
+    (check "healthy memory -> :ok, no alert, allows load"
+           (and (= :ok (:status chk-ok)) (not (:alert? chk-ok)) (:allow-load? chk-ok)))
+    (check "tight memory -> :warn, alert=true, allows load, clamps batch <= 8"
+           (and (= :warn (:status chk-warn)) (:alert? chk-warn) (:allow-load? chk-warn)
+                (<= (:recommended-batch chk-warn) 8)))
+    (check "critical memory -> :critical, alert=true, refuses load (OOM protection)"
+           (and (= :critical (:status chk-crit)) (:alert? chk-crit) (not (:allow-load? chk-crit))
+                (= 0 (:recommended-batch chk-crit)) (seq (:recommendations chk-crit))))))
 
-;; 5. Packed f32 little-endian decoding (0.0, 1.0, -2.5)
-(let [bin (erlang/list_to_binary (to-list [0 0 0 0  0 0 128 63  0 0 32 192]))
-      vals (onnx/decode-f32-le bin)]
-  (check "decode-f32-le count == 3" (= 3 (count vals)))
-  (check "decode-f32-le 0.0" (approx= 0.0 (nth vals 0) 1.0e-6))
-  (check "decode-f32-le 1.0" (approx= 1.0 (nth vals 1) 1.0e-6))
-  (check "decode-f32-le -2.5" (approx= -2.5 (nth vals 2) 1.0e-6)))
+(deftest float-decoding
+  (let [bin (erlang/list_to_binary (to-list [0 0 0 0  0 0 128 63  0 0 32 192]))
+        vals (onnx/decode-f32-le bin)]
+    (check "decode-f32-le count == 3" (= 3 (count vals)))
+    (check "decode-f32-le 0.0" (approx= 0.0 (nth vals 0) 1.0e-6))
+    (check "decode-f32-le 1.0" (approx= 1.0 (nth vals 1) 1.0e-6))
+    (check "decode-f32-le -2.5" (approx= -2.5 (nth vals 2) 1.0e-6))))
 
-;; 6. Session lifecycle & cross-encoder scoring via injectable runner + OOM refusal
-(let [batches-seen (atom [])
-      runner (fn [req]
-               (case (:op req)
-                 :open {:mock-handle true}
-                 :close :ok
-                 :score (do (swap! batches-seen conj (count (:texts req)))
-                            (mapv (fn [t] (if (String/contains? t "article 618-3") 3.0 -1.5))
-                                  (:texts req)))))]
-  (onnx/with-runner runner
-    (fn []
-      (check "runner backend reports available" (and (onnx/available?) (= :runner (onnx/backend))))
-      ;; OOM refusal on critical memory
-      (let [refused? (try
-                       (onnx/open-session {:id "heavy" :ram-mb 600 :memory {:effective-available-mb 700}})
-                       false
-                       (catch e (= :onnx-memory-critical (:kind (ex-data e)))))]
-        (check "open-session refuses when memory is critical" refused?))
-      ;; Successful session + batched scoring + sigmoid calibration
-      (let [sess (onnx/open-session {:id "light" :ram-mb 200 :batch-size 2
-                                     :memory {:effective-available-mb 2500}})
-            scores (onnx/score-pairs sess "loi 41-25 article 618-3"
-                                     ["irrelevant text" "loi 41-25 article 618-3 nouvelle rédaction" "other"])]
-        (check "score-pairs batches of size 2 -> [2 1]" (= [2 1] @batches-seen))
-        (check "score-pairs returns 3 calibrated scores" (= 3 (count scores)))
-        (check "matching passage scores > 0.9" (> (nth scores 1) 0.9))
-        (check "non-matching passages score < 0.25" (and (< (nth scores 0) 0.25) (< (nth scores 2) 0.25)))
-        (check "close-session returns :ok" (= :ok (onnx/close-session sess)))))))
+(deftest session-lifecycle-and-scoring
+  (let [batches-seen (atom [])
+        runner (fn [req]
+                 (case (:op req)
+                   :open {:mock-handle true}
+                   :close :ok
+                   :score (do (swap! batches-seen conj (count (:texts req)))
+                              (mapv (fn [t] (if (String/contains? t "article 618-3") 3.0 -1.5))
+                                    (:texts req)))))]
+    (onnx/with-runner runner
+      (fn []
+        (check "runner backend reports available" (and (onnx/available?) (= :runner (onnx/backend))))
+        ;; OOM refusal on critical memory
+        (let [refused? (try
+                         (onnx/open-session {:id "heavy" :ram-mb 600 :memory {:effective-available-mb 700}})
+                         false
+                         (catch e (= :onnx-memory-critical (:kind (ex-data e)))))]
+          (check "open-session refuses when memory is critical" refused?))
+        ;; Successful session + batched scoring + sigmoid calibration
+        (let [sess (onnx/open-session {:id "light" :ram-mb 200 :batch-size 2
+                                       :memory {:effective-available-mb 2500}})
+              scores (onnx/score-pairs sess "loi 41-25 article 618-3"
+                                       ["irrelevant text" "loi 41-25 article 618-3 nouvelle rédaction" "other"])]
+          (check "score-pairs batches of size 2 -> [2 1]" (= [2 1] @batches-seen))
+          (check "score-pairs returns 3 calibrated scores" (= 3 (count scores)))
+          (check "matching passage scores > 0.9" (> (nth scores 1) 0.9))
+          (check "non-matching passages score < 0.25" (and (< (nth scores 0) 0.25) (< (nth scores 2) 0.25)))
+          (check "close-session returns :ok" (= :ok (onnx/close-session sess))))))))
 
-;; 7. Real host system-memory call succeeds on Linux
-(let [m (onnx/system-memory)]
-  (check "real system-memory reads positive total & available MB"
-         (and (number? (:total-mb m)) (> (:total-mb m) 0)
-              (number? (:effective-available-mb m)) (> (:effective-available-mb m) 0))))
+(deftest host-memory
+  (let [m (onnx/system-memory)]
+    (check "real system-memory reads positive total & available MB"
+           (and (number? (:total-mb m)) (> (:total-mb m) 0)
+                (number? (:effective-available-mb m)) (> (:effective-available-mb m) 0)))))
 
+(deftest tensor-codecs
+  (let [fvals [0.0 1.0 -2.5 42.25 -0.125]
+        fround (onnx/decode-f32-le (onnx/encode-f32-le fvals))
+        i64vals [0 1 -1 10000000000 -9876543210]
+        i64round (onnx/decode-i64-le (onnx/encode-i64-le i64vals))
+        i32vals [0 1 -1 123456 -654321]
+        i32round (onnx/decode-i32-le (onnx/encode-i32-le i32vals))]
+    (check "encode/decode-f32-le round-trip"
+           (and (= (count fvals) (count fround))
+                (every? (fn [i] (approx= (nth fvals i) (nth fround i) 1.0e-5)) (range (count fvals)))))
+    (check "encode/decode-i64-le round-trip" (= i64vals i64round))
+    (check "encode/decode-i32-le round-trip" (= i32vals i32round))))
 
-;; 8. Packed f32 / i64 / i32 encode-decode round-trips
-(let [fvals [0.0 1.0 -2.5 42.25 -0.125]
-      fround (onnx/decode-f32-le (onnx/encode-f32-le fvals))
-      i64vals [0 1 -1 10000000000 -9876543210]
-      i64round (onnx/decode-i64-le (onnx/encode-i64-le i64vals))
-      i32vals [0 1 -1 123456 -654321]
-      i32round (onnx/decode-i32-le (onnx/encode-i32-le i32vals))]
-  (check "encode/decode-f32-le round-trip"
-         (and (= (count fvals) (count fround))
-              (every? (fn [i] (approx= (nth fvals i) (nth fround i) 1.0e-5)) (range (count fvals)))))
-  (check "encode/decode-i64-le round-trip" (= i64vals i64round))
-  (check "encode/decode-i32-le round-trip" (= i32vals i32round)))
-
-;; 9. Generic tensor graph lifecycle (OCR / vision / layout) + OOM protection
-(let [closed (atom false)
-      runner (fn [req]
-               (case (:op req)
-                 :open-graph {:graph-handle 1}
-                 :graph-info {:open (not @closed) :inputs ["pixel_values"] :outputs ["logits"]}
-                 :run-graph  [{:name "logits" :dtype :f32 :shape [1 2]
-                               :data (onnx/encode-f32-le [0.25 0.75])}]
-                 :close-graph (do (reset! closed true) :ok)))]
-  (onnx/with-runner runner
-    (fn []
-      (let [refused? (try
-                       (onnx/open-graph {:id "indra-ocr" :ram-mb 450 :memory {:effective-available-mb 500}})
-                       false
-                       (catch e (= :onnx-memory-critical (:kind (ex-data e)))))]
-        (check "open-graph refuses when memory is critical" refused?))
-      (let [g (onnx/open-graph {:id "indra-ocr" :ram-mb 120 :memory {:effective-available-mb 2500}})
-            info (onnx/graph-info g)
-            outs (onnx/run-graph g [{:name "pixel_values" :dtype :f32 :shape [1 1 2 2]
-                                     :data (onnx/encode-f32-le [0.0 0.5 0.5 1.0])}])
-            vals (onnx/decode-f32-le (:data (first outs)))]
-        (check "open-graph exposes inputs/outputs via graph-info"
-               (and (:open info) (= ["pixel_values"] (:inputs info))))
-        (check "run-graph returns typed tensor output"
-               (and (= 1 (count outs)) (= :f32 (:dtype (first outs)))
-                    (approx= 0.75 (nth vals 1) 1.0e-5)))
-        (check "close-graph releases handle" (and (= :ok (onnx/close-graph g)) @closed))))))
-
-(println (str "onnx.test: " @passed " passed, " @failed " failed"))
-(when (> @failed 0) (throw (ex-info "onnx.test failed" {:failed @failed})))
+(deftest graph-lifecycle
+  (let [closed (atom false)
+        runner (fn [req]
+                 (case (:op req)
+                   :open-graph {:graph-handle 1}
+                   :graph-info {:open (not @closed) :inputs ["pixel_values"] :outputs ["logits"]}
+                   :run-graph  [{:name "logits" :dtype :f32 :shape [1 2]
+                                 :data (onnx/encode-f32-le [0.25 0.75])}]
+                   :close-graph (do (reset! closed true) :ok)))]
+    (onnx/with-runner runner
+      (fn []
+        (let [refused? (try
+                         (onnx/open-graph {:id "indra-ocr" :ram-mb 450 :memory {:effective-available-mb 500}})
+                         false
+                         (catch e (= :onnx-memory-critical (:kind (ex-data e)))))]
+          (check "open-graph refuses when memory is critical" refused?))
+        (let [g (onnx/open-graph {:id "indra-ocr" :ram-mb 120 :memory {:effective-available-mb 2500}})
+              info (onnx/graph-info g)
+              outs (onnx/run-graph g [{:name "pixel_values" :dtype :f32 :shape [1 1 2 2]
+                                       :data (onnx/encode-f32-le [0.0 0.5 0.5 1.0])}])
+              vals (onnx/decode-f32-le (:data (first outs)))]
+          (check "open-graph exposes inputs/outputs via graph-info"
+                 (and (:open info) (= ["pixel_values"] (:inputs info))))
+          (check "run-graph returns typed tensor output"
+                 (and (= 1 (count outs)) (= :f32 (:dtype (first outs)))
+                      (approx= 0.75 (nth vals 1) 1.0e-5)))
+          (check "close-graph releases handle" (and (= :ok (onnx/close-graph g)) @closed)))))))

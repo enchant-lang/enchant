@@ -1,6 +1,7 @@
 (ns test.bl.world-substrate-test
   (:require [datom]
             [datom.domain :as dom]
+            [datom.schedule :as sched]
             [auth]
             [harness]
             [loom.motif.beat :as beat]))
@@ -78,7 +79,7 @@
                      {:ok "Here is coffee!\n#+begin_src beam-lisp\n(throw \"MUST NEVER EVAL\")\n#+end_src"
                       :proposals [{:op :propose-scene :place "Lucas's kitchen"}]})})]
     (try
-      (let [res (harness/start-turn {:session "lucas" :text "Hey Lucas!"})]
+      (let [res (harness/start-turn {:session "lucas" :code "Hey Lucas!"})]
         (is (= :running (:status res)))
         (harness/await-turn "lucas" 5000)
         (is (= [["lucas" [{:op :propose-scene :place "Lucas's kitchen"}]]] @got))
@@ -97,7 +98,6 @@
     (is (fn? (:item th)))))
 
 (deftest datom-schedule-valid-time-window-transitions
-  (require '[datom.schedule :as sched])
   (let [conn (datom/connect [{:db/ident :ev/id :db/valueType :db.type/string :db/unique :db.unique/identity}
                              {:db/ident :ev/from :db/valueType :db.type/long}
                              {:db/ident :ev/to :db/valueType :db.type/long}])

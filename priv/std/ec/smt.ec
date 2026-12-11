@@ -1,4 +1,4 @@
-(ns ec.smt)
+(ns ^:native ec.smt)
 
 ;; ============================================================================
 ;; ec.smt — Self-Hosted Homoiconic SMT-LIB2 Emitter, SHA-256 Proof Cache &

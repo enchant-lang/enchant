@@ -1,4 +1,4 @@
-(ns ec.gpu-daemon
+(ns ^:native ec.gpu-daemon
   (:require [ec.dist.gpu-cluster :as gcl]
             [ec.gpu.sidecar      :as sc]))
 

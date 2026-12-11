@@ -77,37 +77,7 @@
       (wb/assert-eq! ":around middleware ran on requests" (> @around-n 0) true)
 
       ;; Real Headless Chromium CDP test against classic `live.app/serve`!
-      (let [cdp-js
-            (str
-              "const {spawn}=require('child_process');"
-              "const chrome=spawn('chromium',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=19226','about:blank'],{stdio:'ignore'});"
-              "(async()=>{"
-              "let wsUrl; for(let i=0;i<40;i++){try{const r=await fetch('http://127.0.0.1:19226/json/list');const a=await r.json();const t=a.find(x=>x.type==='page');if(t){wsUrl=t.webSocketDebuggerUrl;break;}}catch(_){} await new Promise(r=>setTimeout(r,100));}"
-              "const ws=new WebSocket(wsUrl); await new Promise(r=>ws.onopen=r);"
-              "let id=1; const send=(m,p={})=>new Promise((res,rej)=>{const my=id++; const h=(e)=>{const d=JSON.parse(e.data);if(d.id===my){ws.removeEventListener('message',h);if(d.error)rej(d.error);else res(d.result);}}; ws.addEventListener('message',h); ws.send(JSON.stringify({id:my,method:m,params:p}));});"
-              "const errs=[]; ws.addEventListener('message',e=>{const d=JSON.parse(e.data);if(d.method==='Runtime.exceptionThrown')errs.push(d.params.exceptionDetails.text);});"
-              "await send('Page.enable'); await send('Runtime.enable');"
-              "await send('Page.navigate',{url:" (ec.json/encode base) "});"
-              "const ev=async(expr)=>{const r=await send('Runtime.evaluate',{expression:expr,returnByValue:true});return r.result.value;};"
-              "for(let i=0;i<60;i++){if(await ev('!!(window.__EC_WASM__ && document.documentElement.getAttribute(\"data-live\")===\"1\")')===true)break; await new Promise(r=>setTimeout(r,50));}"
-              "const initTab=await ev('document.getElementById(\"active-tab\").textContent');"
-              "const initOrd=await ev('document.getElementById(\"ord-o1\").textContent');"
-              ""
-              "await ev('document.getElementById(\"btn-risk\").click()');"
-              "for(let i=0;i<40;i++){if(await ev('document.getElementById(\"active-tab\").textContent')==='tab=risk')break; await new Promise(r=>setTimeout(r,30));}"
-              "const afterTab=await ev('document.getElementById(\"active-tab\").textContent');"
-              "const patchOps1=await ev('window.__EC_WASM__.evalEc(\"(:last-ops (ec.ui.browser/inspect-state))\")');"
-              ""
-              "await ev('document.getElementById(\"btn-approve\").click()');"
-              "for(let i=0;i<40;i++){if(await ev('document.getElementById(\"ord-o1\").textContent')==='Alpha:APPROVED')break; await new Promise(r=>setTimeout(r,30));}"
-              "const afterOrd=await ev('document.getElementById(\"ord-o1\").textContent');"
-              ""
-              "await ev('document.getElementById(\"go-item\").click()');"
-              "for(let i=0;i<40;i++){if(await ev('document.getElementById(\"item-id\")?.textContent')==='item=99')break; await new Promise(r=>setTimeout(r,30));}"
-              "const afterItem=await ev('({txt:document.getElementById(\"item-id\")?.textContent, path:location.pathname})');"
-              "chrome.kill(); console.log(JSON.stringify({initTab,initOrd,afterTab,patchOps1,afterOrd,afterItem,errs})); process.exit(0);"
-              "})().catch(e=>{chrome.kill();console.log(String(e));process.exit(1);});")
-            res (ec.sys/cmd "node" ["-e" cdp-js])
+      (let [res (ec.sys/cmd "node" ["test/browser/wasm-cutover.cjs" "classic" base])
             out (ec.str/trim (first res))
             ec  (second res)]
         (when (not= ec 0) (println "CDP STDERR:" out))
@@ -140,25 +110,7 @@
                         "</body></html>"))}
         {:port 0 :ip (tuple 127 0 0 1)})]
   (try
-    (let [cdp-js
-          (str
-            "const {spawn}=require('child_process');"
-            "const chrome=spawn('chromium',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=19227','about:blank'],{stdio:'ignore'});"
-            "(async()=>{"
-            "let wsUrl; for(let i=0;i<40;i++){try{const r=await fetch('http://127.0.0.1:19227/json/list');const a=await r.json();const t=a.find(x=>x.type==='page');if(t){wsUrl=t.webSocketDebuggerUrl;break;}}catch(_){} await new Promise(r=>setTimeout(r,100));}"
-            "const ws=new WebSocket(wsUrl); await new Promise(r=>ws.onopen=r);"
-            "let id=1; const send=(m,p={})=>new Promise((res,rej)=>{const my=id++; const h=(e)=>{const d=JSON.parse(e.data);if(d.id===my){ws.removeEventListener('message',h);if(d.error)rej(d.error);else res(d.result);}}; ws.addEventListener('message',h); ws.send(JSON.stringify({id:my,method:m,params:p}));});"
-            "const errs=[]; ws.addEventListener('message',e=>{const d=JSON.parse(e.data);if(d.method==='Runtime.exceptionThrown')errs.push(d.params.exceptionDetails.text);});"
-            "await send('Page.enable'); await send('Runtime.enable');"
-            "await send('Page.navigate',{url:" (ec.json/encode (:url loom-srv)) "});"
-            "const ev=async(expr)=>{const r=await send('Runtime.evaluate',{expression:expr,returnByValue:true});return r.result.value;};"
-            "for(let i=0;i<60;i++){if(await ev('!!(window.__EC_WASM__ && document.documentElement.getAttribute(\"data-live\")===\"1\")')===true)break; await new Promise(r=>setTimeout(r,50));}"
-            "await ev('document.getElementById(\"loom-inc\").click()');"
-            "for(let i=0;i<40;i++){if(await ev('document.getElementById(\"loom-cnt\").textContent')==='n=7')break; await new Promise(r=>setTimeout(r,30));}"
-            "const cnt=await ev('document.getElementById(\"loom-cnt\").textContent');"
-            "chrome.kill(); console.log(JSON.stringify({cnt,errs})); process.exit(0);"
-            "})().catch(e=>{chrome.kill();console.log(String(e));process.exit(1);});")
-          res (ec.sys/cmd "node" ["-e" cdp-js])
+    (let [res (ec.sys/cmd "node" ["test/browser/wasm-cutover.cjs" "loom" (:url loom-srv)])
           out (ec.str/trim (first res))
           ec  (second res)]
       (when (not= ec 0) (println "LOOM CDP ERR:" out))

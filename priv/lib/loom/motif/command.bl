@@ -26,9 +26,26 @@
   (:require [loom.look :as look]
             [loom.part :as part]
             [loom.kit :as kit]
-            [loom.motif :as motif]))
+            [loom.parts :as p]
+            [clojure.string :as str]))
 
-(def ^:private motif-kinds motif/keyed)
+(require 'loom.parts)
+
+(defn filter-commands
+  "Subsequence/substring filter for command palette items."
+  [commands query]
+  (let [q (str/lower-case (str/trim (str (or query ""))))]
+    (if (empty? q)
+      (vec commands)
+      (vec (filter (fn [c]
+                     (or (str/includes? (str/lower-case (str (:label c))) q)
+                         (str/includes? (str/lower-case (str (or (:hint c) ""))) q)
+                         (str/includes? (str/lower-case (str (or (:group c) ""))) q)))
+                   commands)))))
+
+(look/deflook :command-dialog :is :dialog :tag :dialog
+  {:flow :stack :gap :tight :pad :related :max-w 135
+   :scrim true :css "position:fixed;inset:0 0 auto;z-index:50"})
 
 ;; ── a palette, a menu ───────────────────────────────────────────────
 
@@ -40,11 +57,12 @@
 (look/deflook :palette-list :role "listbox"
   {:flow :stack :gap :tight :pad 2 :css "overflow:auto;min-height:0;flex:1;scroll-padding:calc(var(--u)*2)"})
 (look/deflook :palette-group {:flow :stack :gap 0.5 [:sub " > [data-part=caption]"] {:pad [1.5 3 0.5 3]}})
-(look/deflook :command "One thing a person can do from here." :is :pressable :role "option"
+(look/deflook :command "One thing a person can do from here." :is :pressable :tag :button :role "option"
   {:flow :row :gap :related :align :center :pad [2 3] :radius :control :type :body :ink :text-2
    :css "width:100%;text-align:left;background:none;border:0;font:inherit;scroll-margin:calc(var(--u)*2)"
    [:sub " [data-label]"] {:css "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"}
    [:on :cursor] {:surface :selected :ink :text}
+   [:on :hover] {:surface :hover}
    [:sub "[data-danger]"] {:css "color:var(--p-danger-plain-fg)"}})
 (look/deflook :palette-foot {:flow :row :gap :related :align :center :justify :between :pad [2 4] :line-t :subtle :type :small :ink :text-3
                              :css "flex-wrap:wrap"})
@@ -58,7 +76,6 @@
 (look/deflook :menu-rule :tag :hr {:css "border:0;border-top:var(--bw) solid var(--l-subtle);margin:calc(var(--u)*1) 0"})
 
 
-(defn- text-of [v] (if (keyword? v) (name v) (str v)))
 
 (look/deflook :command-crumbs "What has been chosen so far." :tag :span
   {:flow :inline :gap 1 :align :center :css "flex:none;max-width:60%;overflow:hidden"})
@@ -68,14 +85,28 @@
    [:sub "::after"] {:css "content:'›';color:var(--i-text-3);margin-left:calc(var(--u)*0.5)"}})
 
 (defn- item [c]
-  (part/part :command (merge {:data-item (text-of (:key c)) :type "button" :tabindex "-1"}
+  (part/part :command (merge (:attrs c) {:data-item (part/text-of (:key c)) :type "button" :tabindex "-1"}
                              (if (:step c) {:data-step ""} {})
                              (if (:danger c) {:data-danger ""} {})
                              (if (some? (:term c)) {:on-click (:term c)} {}))
-    (motif/glyph (get c :icon (if (:step c) :next :run)))
+    (p/glyph (get c :icon (if (:step c) :next :run)))
     [:span {:data-label ""} (:label c)]
     (if (some? (:hint c)) (part/part :hint {:as :span} (:hint c)) nil)
     (if (some? (:keys c)) (part/part :kbd {:aria-hidden "true"} (:keys c)) nil)))
+
+(defn- live-step [opts]
+  (let [items (filter-commands (:commands opts) (:query opts))
+        cursor (max 0 (min (dec (count items)) (get opts :cursor 0)))
+        start (max 0 (- cursor 7))]
+    {:groups (if (empty? items) []
+               [["Commands" (map-indexed
+                 (fn [i cmd]
+                   (let [term (:term cmd)]
+                     (assoc cmd :keys (or (:keys cmd) (when-let [hint (:hint-for opts)] (hint term)))
+                            :term (if-let [run (:on-run opts)] (run cmd) term)
+                            :attrs {:key (keyword (str "cmd-" (name (:key cmd))))
+                                    :facts {:cursor (= cursor (+ i start))}})))
+                 (take 8 (drop start items)))]])}))
 
 (part/defpart palette
   "Every command, one keystroke away (⌘K), and its arguments one step at a time. Type to narrow by letters in order; each step narrows the next and says where it is; Backspace goes back; only the last choice acts. Given :groups instead of a :step, it is one flat list."
@@ -105,46 +136,73 @@
               (palette {:id "cmd-try" :label "Commands" :step (assoc step :reset [:assign :try/cmd ""])})
               (part/part :hint (str "Last run: " (get locals :try/ran "nothing yet") ". Open it, choose Assign, then a person, then a task; Backspace goes back.")))))}
   [opts]
-  (let [id (get opts :id "palette")
-        list-id (str id "-list")
-        ;; a flat palette is a palette of one step
-        step (get opts :step {:groups (get opts :groups []) :placeholder (:placeholder opts)})
-        crumbs (get step :crumbs [])
-        in-step (seq crumbs)]
-    (part/part :inline
-      (kit/button {:weight :soft :data-opens id :aria-haspopup "dialog"}
-        (motif/glyph :search) [:span (get opts :label "Commands")]
-        (if (some? (:shortcut opts)) (part/part :kbd (str "⌘" (String/upcase (:shortcut opts)))) nil))
-      (part/part :dialog (merge {:id id :aria-label (get opts :label "Commands")}
-                                (if (some? (:shortcut opts)) {:data-shortcut (str "mod+" (:shortcut opts))} {}))
-        (part/part :palette-body {:fold [[:cursor] [:filter]] :style "display:flex;flex-direction:column"
-                                  :id (str id "-body") :data-step-at (get step :at "")
-                                  :data-step-says (get step :says "")}
-          (part/part :palette-search
-            (motif/glyph :search)
-            (part/part :command-crumbs {:aria-label "Chosen so far"}
-              (map-indexed (fn [i c] (part/part :command-crumb {:key (str i)} c)) crumbs))
-            [:input {:type "text" :data-filter "" :role "combobox" :aria-expanded "true" :aria-controls list-id
-                     :aria-autocomplete "list" :aria-label (if in-step (get step :says "") (get opts :label "Commands"))
-                     :autocomplete "off" :spellcheck "false"
-                     :placeholder (or (:placeholder step) (if in-step "Type to narrow" "Type a command or a name"))}]
-            (part/part :kbd "esc"))
-          (part/part :palette-list {:id list-id :aria-label (get opts :label "Commands")}
-            (map (fn [g]
-                   (part/part :palette-group {:key (nth g 0) :data-group "" :role "group" :aria-label (nth g 0)}
-                     (part/part :caption (nth g 0))
-                     (map item (nth g 1))))
-                 (get step :groups []))
-            (part/part :palette-none {:data-none "" :hidden true} "Nothing matches. Try fewer letters."))
-          (part/part :palette-foot
-            (motif/hints (concat [["↑" "↓" "move"] ["↵" (if in-step "choose" "run")]]
-                                 (if in-step [["⌫" "back"]] [])))
-            [:span {:data-count "" :aria-live "polite"} ""])
-          ;; what the page host presses: a step back, and forgetting the steps on close
-          (if in-step [:button {:type "button" :hidden true :data-back "" :tabindex "-1" :on-click (:back step)} "Back"] nil)
-          [:button {:type "button" :hidden true :data-reset "" :tabindex "-1" :on-click (get step :reset [:assign :cmd ""])} "Reset"])))))
+  (let [controlled? (contains? opts :open?) id (get opts :id "palette") list-id (str id "-list")
+        step (if controlled? (live-step opts)
+               (get opts :step {:groups (get opts :groups []) :placeholder (:placeholder opts)}))
+        crumbs (get step :crumbs []) in-step (seq crumbs)
+        label (get opts :label "Commands")
+        dialog (when (or (not controlled?) (:open? opts))
+                 (part/part (if controlled? :command-dialog :dialog)
+                   (cond-> {:id id :aria-label label}
+                     controlled? (assoc :key :palette-dialog :open true :data-mounted-modal "" :data-key-context "palette")
+                     (:shortcut opts) (assoc :data-shortcut (str "mod+" (:shortcut opts))))
+                   (part/part :palette-body
+                     (cond-> {:id (str id "-body") :data-step-at (get step :at "") :data-step-says (get step :says "")}
+                       (not controlled?) (assoc :fold [[:cursor] [:filter]]))
+                     (when controlled? (part/part :heading label))
+                     (part/part :palette-search
+                       (p/glyph :search)
+                       (part/part :command-crumbs {:aria-label "Chosen so far"}
+                         (map-indexed (fn [i c] (part/part :command-crumb {:key (str i)} c)) crumbs))
+                       (part/part :text-entry
+                         (cond-> {:type "text" :role "combobox" :aria-expanded "true" :aria-controls list-id
+                                  :aria-autocomplete "list" :aria-label (if in-step (:says step) label)
+                                  :autocomplete "off" :spellcheck "false"
+                                  :placeholder (or (:placeholder step) "Type to narrow")}
+                           controlled? (assoc :key :palette-input :id "palette-input" :autofocus true :value (:query opts)
+                                              :on-input (:on-query opts))
+                           (not controlled?) (assoc :data-filter "")))
+                       (if controlled? (kit/button {:key :palette-close :data-dismiss "" :on-click (:on-close opts)} "Close")
+                         (part/part :kbd "esc")))
+                     (part/part :palette-list {:id list-id :aria-label label}
+                       (map (fn [g]
+                              (part/part :palette-group {:key (first g) :data-group "" :role "group" :aria-label (first g)}
+                                (part/part :caption (first g))
+                                (map item (second g)))) (:groups step))
+                       (when (or (not controlled?) (empty? (:groups step)))
+                         (part/part :palette-none (if controlled? {} {:data-none "" :hidden true}) "Nothing matches. Try fewer letters.")))
+                     (part/part :palette-foot
+                       (p/hints
+                         (if (and controlled? (:hint-for opts))
+                           (keep (fn [[action label]]
+                                   (when-let [chord ((:hint-for opts) action)] [chord label]))
+                                 [[[:palette/move -1] "previous"] [[:palette/move 1] "next"]
+                                  [:palette/run-selected "run"] [:palette/close "close"]])
+                           (concat [["↑" "↓" "move"] ["↵" (if in-step "choose" "run")]]
+                                   (if in-step [["⌫" "back"]] []))))
+                       [:span {:data-count "" :aria-live "polite"} ""])
+                     (when in-step [:button {:type "button" :hidden true :data-back "" :tabindex "-1" :on-click (:back step)} "Back"])
+                     (when-not controlled?
+                       [:button {:type "button" :hidden true :data-reset "" :tabindex "-1" :on-click (get step :reset [:assign :cmd ""])} "Reset"]))))]
+    (if controlled? dialog
+      (part/part :inline
+        (kit/button {:weight :soft :data-opens id :aria-haspopup "dialog"}
+          (p/glyph :search) [:span label]
+          (when (:shortcut opts) (part/part :kbd (str "⌘" (String/upcase (:shortcut opts))))))
+        dialog))))
 
 ;; ── menu ────────────────────────────────────────────────────────────
+
+(defn menu-items [items]
+  (map-indexed
+    (fn [i it]
+      (if (or (= it :rule) (:sep? it)) (part/part :menu-rule {:role "separator" :data-menu-index i})
+        (let [k (or (:key it) (:id it)) term (or (:term it) (:action it))]
+          (part/part :menu-item (cond-> {:key k :data-menu-index i :data-item (part/text-of k) :type "button" :tabindex "-1"}
+                                  (:danger it) (assoc :data-danger "") term (assoc :on-click term))
+            [:span {:data-label ""} (:label it)]
+            (when-let [keys (or (:keys it) (:kbd it))] (part/part :kbd {:aria-hidden "true"} keys))))))
+    items))
 
 (part/defpart menu
   "Actions that open from a press. Arrows move, a letter jumps, Enter acts, Escape closes. A rule separates kinds; a destructive action says so in its colour."
@@ -164,16 +222,9 @@
   [opts]
   (part/part :menu (merge {:fold [[:layer] [:cursor] [:typeahead]]} (if (some? (:id opts)) {:id (:id opts)} {}))
     (kit/button {:weight :plain :data-trigger "" :aria-haspopup "menu" :aria-label (get opts :label "Actions")}
-      (if (some? (:text opts)) [:span (:text opts)] (motif/glyph :more)))
+      (if (some? (:text opts)) [:span (:text opts)] (p/glyph :more)))
     (part/part :menu-list {:aria-label (get opts :label "Actions")}
-      (map (fn [it]
-             (if (= it :rule) (part/part :menu-rule {:role "separator"})
-               (part/part :menu-item (merge {:data-item (motif/text-of (:key it)) :type "button" :tabindex "-1"}
-                                            (if (:danger it) {:data-danger ""} {})
-                                            (if (some? (:term it)) {:on-click (:term it)} {}))
-                 [:span {:data-label ""} (:label it)]
-                 (if (some? (:keys it)) (part/part :kbd {:aria-hidden "true"} (:keys it)) nil))))
-           (get opts :items [])))))
+      (menu-items (:items opts)))))
 
 ;; ── confirmation ────────────────────────────────────────────────────
 

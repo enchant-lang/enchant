@@ -1,4 +1,4 @@
-(ns ec.mcp.server
+(ns ^:native ec.mcp.server
   (:require [ec.edit :as edit]
             [ec.mcp.instructions :as instr]
             [ec.realm.host :as realm-host]))

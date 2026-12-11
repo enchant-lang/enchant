@@ -7,8 +7,9 @@
              (str "sdk-sealed-initialization-" (erlang/unique_integer (list :positive))))]
   (try
    (let [[output status] (System/cmd "python3"
-                          (list (Path/join root "test/scripts/check_sdk_sealed_initialization.py")
-                                "--root" root "--sdk" sdk "--out" out)
+                          (Enum/concat (list (Path/join root "test/scripts/check_sdk_sealed_initialization.py")
+                                        "--root" root "--sdk" sdk "--out" out "--source-extensions")
+                                  (BeamLisp.Tiers/source_extensions))
                           (list (tuple :stderr_to_stdout true)))]
     (doseq [line (String/split output "\n")]
      (when (or (String/starts_with? line ":sealed-sdk-loading-context-observation")

@@ -1,4 +1,4 @@
-(ns ec.gpu.sidecar
+(ns ^:native ec.gpu.sidecar
   (:require [ec.actor      :as actor]
             [ec.gpu.mirror :as gm]
             [ec.mesh       :as mesh]))
@@ -99,7 +99,7 @@
    `tenant-specs` (vector of `{:name str :realm int :cap int}`)."
   [tenant-specs]
   (let [info    (ec.gpu/info)
-        gpu?    (:available info)
+        gpu?    (:mpk-dma? info)
         tenants (reduce (fn [acc spec]
                           (let [tname (:name spec)
                                 cap   (or (:cap spec) 1024)

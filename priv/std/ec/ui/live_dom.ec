@@ -1,4 +1,4 @@
-(ns ec.ui.live-dom
+(ns ^:native ec.ui.live-dom
   (:require [ec.live-dom :as ldom]))
 
 ;; ============================================================================

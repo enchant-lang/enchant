@@ -262,7 +262,7 @@ fn dir_is_in_path(dir: &Path) -> bool {
 
 /// Atomically write a file into `dest` via a sibling temporary file + `rename`
 /// so replacing a currently running executable never hits `ETXTBSY`.
-fn write_atomic(dest: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
+pub(crate) fn write_atomic(dest: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -591,10 +591,9 @@ fn install_app(cfg: &InstallArgs, target_str: &str) -> Result<(), String> {
     rt.boot_standard_env(&core_p)?;
     {
         let mut w = rt.world.write().unwrap();
-        // Auto-discover priv/{std,lib,compat} alongside core.bl (works in repo and prefix installs).
+        // Auto-discover native library roots alongside core.bl (works in repo and prefix installs).
         if let Some(priv_dir) = core_p.parent().and_then(|p| p.parent()) {
-            for sub in ["std", "lib", "compat"] {
-                let d = priv_dir.join(sub);
+            for d in crate::macro_eval::builtin_paths(priv_dir, false) {
                 if d.is_dir() && !w.load_paths.contains(&d) {
                     w.load_paths.push(d);
                 }

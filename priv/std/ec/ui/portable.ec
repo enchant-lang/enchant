@@ -1,0 +1,373 @@
+;; Enchant Portable UI — Unified Multi-Target Runner (`ec.ui.portable`).
+;;
+;; Write ONE Hiccup + `:look` + Loom Parts/Motifs app and run or move it freely
+;; across:
+;;   - `:web`  -> Native HTTP + WebSocket live push + SSR + Loom CSS (`ec.surface`)
+;;   - `:tui`  -> Interactive truecolor TUI (`ec.ui.tui`) over shared Flexbox layout
+;;   - `:gui`  -> GPU-accelerated Vulkan SPIR-V + pure-Enchant Wayland window (`ec.ui.gpu-gui`)
+;;
+;; Every target shares the exact same `ec.ui.live` session, so ANY REPL eval
+;; (in-process, TCP/Unix REPL socket, HTTP `POST /repl`, or in-app REPL bar)
+;; updates ALL attached UIs immediately with zero hot-reload or restart!
+(ns ^:native ec.ui.portable
+  (:require [clojure.string :as str]
+            [ec.ui.web :as web]
+            [ec.ui.gpu-gui :as gpu-gui]
+            [ec.ui.android :as android]
+            [ec.ui.app :as app]
+            [ec.ui.diff :as diff]
+            [ec.ui.live    :as live]
+            [ec.ui.theme   :as theme]
+            [ec.ui.tui     :as tui]))
+
+;; ── Portable Hiccup -> Web HTML/CSS Compiler ────────────────────────────────
+
+(defn- web-projection [session]
+  (let [revision @(:rev session) compiled (web/compile-tree (live/render-hiccup session :web))]
+    {:tree (assoc-in (:tree compiled) [1 :data-shortcuts]
+                     (ec.json/encode (web/shortcuts)))
+     :css (str (theme/theme->web-css @(:theme session)) "\n" (:css compiled))
+     :theme @(:theme session) :rev revision}))
+
+(defn render-web-frame [session]
+  (let [f (web-projection session)]
+    (assoc (dissoc f :tree) :html (ec.html/render (:tree f)))))
+
+(defn- patch-client [session st rev]
+  (let [old (:frame st) next (web-projection session)
+        packet (cond
+                 (= old next) nil
+                 old (cond-> {:rev (:rev next)
+                              :ops (diff/wire-ops (diff/diff (:tree old) (:tree next)) ec.html/render)}
+                       (not= (:css old) (:css next)) (assoc :css (:css next)))
+                 (= rev (:rev next)) {:rev rev}
+                 :else {:rev (:rev next) :html (ec.html/render (:tree next)) :css (:css next)})
+        st (assoc st :frame next)]
+    (if packet [:push :text (ec.json/encode packet) st] [:ok st])))
+
+(def ^:private web-client-js
+  (str
+    "(function(){\n"
+    "  const root = document.getElementById('ec-live-root');\n"
+    "  const styleEl = document.getElementById('ec-live-style');\n"
+    "  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';\n"
+    "  let ws = null;\n"
+    "  function connect(){\n"
+    "    ws = new WebSocket(proto + location.host + '/__ec/portable-ws');\n"
+    "    window.Live.ws = ws;\n"
+    "    ws.onopen = () => ws.send(JSON.stringify({kind:'sync',rev:Number(root.dataset.rev)}));\n"
+    "    ws.onmessage = function(ev){\n"
+    "      try {\n"
+    "        const msg = JSON.parse(ev.data);\n"
+    "        if (msg.css != null) styleEl.textContent = msg.css;\n"
+    "        if (msg.html != null) root.innerHTML = msg.html;\n"
+    "        const codes = {text:1,'set-attr':2,'remove-attr':3,replace:4,insert:5,remove:6,move:7};\n"
+    "        for (const [op,path,x,y,z] of msg.ops || []) {\n"
+    "          const insert = op === 'insert', move = op === 'move';\n"
+    "          if (!window.EnchantDOMPatch(root,codes[op],insert ? x : move ? y : 0,path.join('.'),insert ? y : x,insert ? z : y)) throw Error('DOM path missing');\n"
+    "        }\n"
+    "        window.Live.syncRegions(root);\n"
+    "        root.dataset.rev = msg.rev;\n"
+    "      } catch(e) { console.error(e); ws.send(JSON.stringify({kind:'sync',rev:-1})); }\n"
+    "    };\n"
+    "    ws.onclose = function(){ setTimeout(connect, 500); };\n"
+    "  }\n"
+    "  function send(kind, term, val){\n"
+    "    if (ws && ws.readyState === 1) ws.send(JSON.stringify({kind: kind, term: term, value: val == null ? '' : String(val)}));\n"
+    "  }\n"
+    "  root.addEventListener('click', function(e){\n"
+    "    const el = e.target.closest('[data-ev-click]');\n"
+    "    if (el) { e.preventDefault(); send('click', el.getAttribute('data-ev-click'), ''); }\n"
+    "  });\n"
+    "  root.addEventListener('input', function(e){\n"
+    "    const el = e.target.closest('[data-ev-input]');\n"
+    "    if (el) send('input', el.getAttribute('data-ev-input'), el.value);\n"
+    "  });\n"
+    "  root.addEventListener('keydown', function(e){\n"
+    "    if (e.defaultPrevented || e.isComposing) return;\n"
+    "    const raw = root.firstElementChild?.dataset.shortcuts;\n"
+    "    if (raw && ws?.readyState === WebSocket.OPEN) {\n"
+    "      const keys = JSON.parse(raw), mod = e.ctrlKey || e.metaKey;\n"
+    "      const name = ({Escape:'esc',' ':'space'})[e.key] || e.key.replace(/^Arrow/,'').toLowerCase();\n"
+    "      const chord = (mod?'ctrl-':'')+(e.altKey?'alt-':'')+(e.shiftKey && (mod || e.altKey || e.key.length !== 1)?'shift-':'')+name;\n"
+    "      const ctx = e.target.closest('[data-key-context]')?.dataset.keyContext;\n"
+    "      const term = keys[ctx]?.[chord] || keys.global[chord];\n"
+    "      if (term) { e.preventDefault(); send('click',term,''); return; }\n"
+    "    }\n"
+    "    if (e.key === 'Enter') {\n"
+    "      const el = e.target.closest('[data-ev-enter]');\n"
+    "      if (el) { e.preventDefault(); send('enter', el.getAttribute('data-ev-enter'), el.value); }\n"
+    "    }\n"
+    "  });\n"
+    "  connect();\n"
+    "})();\n"))
+
+(defn render-web-document
+  "Full SSR HTML document for `session`."
+  [session]
+  (let [frame (render-web-frame session)
+        title (or (:title session) "Enchant Portable App")]
+    (str "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+         "<title>" title "</title>"
+         "<style id=\"ec-live-style\">" (:css frame) "</style>"
+         "</head><body>"
+         "<div id=\"ec-live-root\" data-rev=\"" (:rev frame) "\">" (:html frame) "</div>"
+         "<script data-patches-only src=\"/__ec/wasm_abi.js\"></script><script src=\"/__ec/loom-fold.js\"></script><script>" web-client-js "</script>"
+         "</body></html>")))
+
+(defn- handle-web-event! [session msg]
+  (let [kind (or (get msg "kind") (:kind msg))
+        tstr (or (get msg "term") (:term msg))
+        val  (or (get msg "value") (:value msg) "")]
+    (if (= kind "region")
+      (let [term (if (vector? tstr) tstr [tstr]) tag (first term)]
+        (when (string? tag)
+          (live/dispatch! session (conj (assoc term 0 (keyword tag)) val))))
+      (when (and (string? tstr) (not (str/blank? tstr)))
+        (when-let [term (try (read-string tstr) (catch _ nil))]
+          (live/dispatch! session (if (= kind "input")
+                                    (if (vector? term) (conj term val) [term val])
+                                    term)))))))
+
+(defonce ^:private web-topic-seq (atom 0))
+
+(defn start-web!
+  "Mount `session` as a live Web server (`ec.http/serve!` + `ec.ws/upgrade` +
+   instant `ec.pubsub` push on every REPL eval!). Non-blocking: returns server map
+   and registers `:web` in `(:surfaces session)` so it can run simultaneously
+   alongside GUI and TUI on one shared REPL port."
+  [session opts]
+  (when (empty? (live/active-surfaces session))
+    (swap! (:ui session) assoc :target :web))
+  (let [host  (or (:host opts) "127.0.0.1")
+        port  (or (:port opts) 4040)
+        topic (str "ec.ui.portable/" (name (:id session)) "/" (swap! web-topic-seq inc))
+        fold-js (app/read-text-safe "priv/lib/loom/fold.js")
+        abi (app/read-text-safe "priv/std/ec/ui/wasm_abi.js")
+        push! (fn [rev] (ec.pubsub/broadcast topic [:ec.ui/frame rev]))
+        _     (live/subscribe! session :web-ws push!)
+        handler
+        (fn [conn]
+          (let [p (:path conn)
+                m (or (:method conn) "GET")]
+            (cond
+              (= p "/__ec/loom-fold.js")
+              {:status 200 :headers {"content-type" "text/javascript"} :resp-body fold-js}
+              (= p "/__ec/wasm_abi.js")
+              {:status 200 :headers {"content-type" "text/javascript"} :resp-body abi}
+
+              (= p "/__ec/portable-ws")
+              (ec.ws/upgrade
+                conn
+                {:init
+                 (fn [_]
+                   (let [pid (ec.proc/self)]
+                     (ec.pubsub/subscribe topic pid)
+                     {:pid pid :topic topic}))
+                 :handle-in
+                 (fn [[payload kind] ws-st]
+                   (let [msg (when (= kind :text) (try (ec.json/decode payload) (catch _ nil)))]
+                     (if (= "sync" (get msg "kind"))
+                       (patch-client session (dissoc ws-st :frame) (get msg "rev"))
+                       (let [before @(:rev session)]
+                         (when (map? msg) (handle-web-event! session msg))
+                         (if (= before @(:rev session)) [:ok ws-st]
+                           (patch-client session ws-st @(:rev session)))))))
+                 :handle-info
+                 (fn [msg ws-st]
+                   (if (and (:frame ws-st) (vector? msg) (= (first msg) :ec.ui/frame)
+                            (> (second msg) (get-in ws-st [:frame :rev])))
+                     (patch-client session ws-st (second msg))
+                     [:ok ws-st]))
+                 :terminate
+                 (fn [_ ws-st]
+                   (ec.pubsub/unsubscribe (:topic ws-st) (:pid ws-st))
+                   :ok)})
+
+              (and (= m "POST") (= p "/repl"))
+              (let [body (str (or (:body conn) ""))
+                    res  (live/eval-code! session body)]
+                {:status  (if (:ok res) 200 400)
+                 :headers {"content-type" "application/json; charset=utf-8"}
+                 :resp-body (ec.json/encode {:ok (:ok res) :text (:text res)})})
+
+              :else
+              {:status  200
+               :headers {"content-type" "text/html; charset=utf-8"}
+               :resp-body (render-web-document session)})))
+        srv (ec.http/serve! host port handler)
+        url (str "http://" host ":" (:port srv))
+        handle {:server srv
+                :session session
+                :topic topic
+                :port (:port srv)
+                :url url}]
+    (live/register-surface! session :web
+                            {:kind :web
+                             :url url
+                             :port (:port srv)
+                             :handle handle
+                             :repaint! (fn [_force?] (push! @(:rev session)))})
+    handle))
+
+(defn stop-web! [web-handle]
+  (when web-handle
+    (live/stop-repl-server! (:repl-server web-handle))
+    (live/unsubscribe! (:session web-handle) :web-ws)
+    (live/unregister-surface! (:session web-handle) :web)
+    (ec.http/stop! (:id (:server web-handle)))
+    :stopped))
+
+;; ── CLI Arg Parser & Unified Multi-Target Entry Point ───────────────────────
+
+(defn normalize-targets
+  "Normalize target specification (`:tui`, `:gui`, `:web`, `:all`, `:gui,tui,web`,
+   `\"gui,web\"`, or `[:gui :tui :web]`) into a deduplicated ordered vector of
+   valid target keywords from `#{:gui :tui :web}`."
+  [spec]
+  (let [raw-items (cond
+                    (vector? spec) spec
+                    (seq? spec)    (vec spec)
+                    (nil? spec)    [:tui]
+                    :else          [spec])
+        expanded  (reduce (fn [acc item]
+                            (let [s (str/lower-case (if (keyword? item) (name item) (str item)))]
+                              (reduce (fn [a part]
+                                        (let [p (str/trim part)]
+                                          (cond
+                                            (empty? p) a
+                                            (= p "all") (into a [:gui :tui :web])
+                                            :else (conj a (keyword p)))))
+                                      acc
+                                      (str/split s ","))))
+                          []
+                          raw-items)
+        deduped   (reduce (fn [acc t]
+                            (if (some #(= % t) acc) acc (conj acc t)))
+                          []
+                          expanded)]
+    (if (empty? deduped) [:tui] deduped)))
+
+(defn parse-cli-args
+  "Parse `--target gui|tui|web|all|gui,tui,web --port N --repl-port N --width W --height H --screenshot path --headless`."
+  [args]
+  (loop [xs (vec (or args [])) acc {:target :tui :targets nil :port 4040 :width 1080 :height 720}]
+    (if (empty? xs)
+      (let [ts (normalize-targets (or (:targets acc) (:target acc)))]
+        (assoc acc :targets ts :target (first ts)))
+      (let [a (first xs)
+            r (subvec xs 1)]
+        (cond
+          (and (= a "--target") (seq r))
+          (let [more (normalize-targets (first r))
+                prev (or (:targets acc) [])
+                ts   (normalize-targets (into prev more))]
+            (recur (subvec r 1) (assoc acc :targets ts :target (first ts))))
+
+          (and (= a "--port") (seq r))
+          (recur (subvec r 1) (assoc acc :port (int (read-string (first r)))))
+
+          (and (= a "--repl-port") (seq r))
+          (recur (subvec r 1) (assoc acc :repl-port (int (read-string (first r)))))
+
+          (and (= a "--repl-socket") (seq r))
+          (recur (subvec r 1) (assoc acc :repl-socket (first r)))
+
+          (and (= a "--width") (seq r))
+          (recur (subvec r 1) (assoc acc :width (int (read-string (first r)))))
+
+          (and (= a "--height") (seq r))
+          (recur (subvec r 1) (assoc acc :height (int (read-string (first r)))))
+
+          (and (= a "--screenshot") (seq r))
+          (recur (subvec r 1) (assoc acc :screenshot (first r)))
+
+          (= a "--headless")
+          (recur r (assoc acc :headless true))
+
+          (and (= a "--theme") (seq r))
+          (recur (subvec r 1) (assoc acc :theme (keyword (first r))))
+
+          (and (= a "--file") (seq r))
+          (recur (subvec r 1) (assoc acc :file (first r)))
+
+          (and (= a "--scale") (seq r))
+          (recur (subvec r 1) (assoc acc :scale (double (read-string (first r)))))
+
+          :else
+          (recur r acc))))))
+
+(defn run!
+  "Run any portable Hiccup `app-spec` on one OR MULTIPLE targets simultaneously
+   (`:tui`, `:gui`, `:web`, `:all`, or `[:gui :tui :web]`) sharing ONE live
+   `ec.ui.live` session and ONE `--repl-port N` socket REPL!"
+  [app-spec opts]
+  (let [targets (normalize-targets (or (:targets opts) (:target opts) :tui))
+        valid?  (every? #(contains? #{:android :gui :tui :web} %) targets)]
+    (when-not valid?
+      (throw (str "ec.ui.portable/run!: unknown target(s) " (pr-str targets))))
+    (let [gui?    (boolean (some #(= % :gui) targets))
+          tui?    (boolean (some #(= % :tui) targets))
+          web?    (boolean (some #(= % :web) targets))
+          primary (first targets)
+          spec    (cond-> (assoc app-spec :target primary)
+                    (:theme opts) (assoc :theme (:theme opts)))
+          session (live/create-session spec)]
+      (when (some #(= % :android) targets) (android/attach! session))
+      (cond
+        (= targets [:android])
+        (do (when-let [port (:repl-port opts)]
+              (android/start-repl! session port))
+            session)
+
+        ;; Headless single-frame GUI screenshot shortcut
+        (and gui? (not tui?) (not web?) (:screenshot opts) (:headless opts))
+        (gpu-gui/run! session opts)
+
+        ;; Non-blocking web server mode (used by tests & REPL embedding)
+        (and web? (not gui?) (not tui?) (:non-blocking opts))
+        (let [w        (start-web! session opts)
+              repl-srv (live/start-background-repl! {:port (:repl-port opts)
+                                                     :socket (:repl-socket opts)} session)]
+          (println (str "[ec.ui.portable] Web server live at " (:url w)
+                        " (POST " (:url w) "/repl for live eval"
+                        (when (:repl-port opts) (str " | REPL tcp://127.0.0.1:" (:repl-port opts))) ")"))
+          (assoc w :repl-server repl-srv))
+
+        ;; Unified multiplexed event loop (1, 2, or ALL 3 surfaces on ONE REPL port!)
+        :else
+        (let [repl-srv (live/start-background-repl! {:port (:repl-port opts)
+                                                     :socket (:repl-socket opts)} session)
+              web-h    (when web? (start-web! session opts))
+              gui-h    (when gui? (gpu-gui/attach! session (assoc opts :quiet? tui?)))
+              _        (when (and (not tui?) (or web-h (> (count targets) 1)))
+                         (println (str "[ec.ui.portable] live targets=" (pr-str targets)
+                                       (when web-h (str " | Web " (:url web-h)))
+                                       (when (:repl-port opts) (str " | REPL tcp://127.0.0.1:" (:repl-port opts))))))
+              tui-h    (when tui? (tui/attach! session opts))]
+          (try
+            (loop []
+              (let [now-ms   (ec.time/monotonic)
+                    rep-wait (when gui-h ((:poll-wait-ms gui-h) now-ms))
+                    base-ms  (if gui-h 16 (if tui-h 25 50))
+                    poll-ms  (if rep-wait (min base-ms (max 1 rep-wait)) base-ms)
+                    pfds     (cond-> (vec (live/repl-poll-fds repl-srv))
+                               gui-h (into ((:poll-fds gui-h)))
+                               tui-h (into ((:poll-fds tui-h))))
+                    ev       (ec.pty/poll [] pfds poll-ms)
+                    _        (live/poll-repl-server! repl-srv session)
+                    gui-res  (if gui-h ((:step! gui-h) ev) :ok)
+                    tui-res  (if (and tui-h (not= gui-res :quit)) ((:step! tui-h) ev) :ok)]
+                ;; Sync secondary surface immediately if primary mutated state on this tick
+                (when (and gui-h (not= gui-res :quit) (not= tui-res :quit))
+                  ((:repaint! gui-h) false))
+                (if (or (= gui-res :quit) (= tui-res :quit))
+                  :ok
+                  (recur))))
+            (finally
+              ;; Restore terminal FIRST so cleanup/errors print normally!
+              (when tui-h ((:close! tui-h)))
+              (when gui-h ((:close! gui-h)))
+              (when web-h (stop-web! web-h))
+              (live/stop-repl-server! repl-srv))))))))

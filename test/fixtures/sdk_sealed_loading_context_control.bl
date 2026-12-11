@@ -31,7 +31,7 @@
        _ (assert (= 2 (count (String/split body anchor))))
        changed (if mutated? (String/replace body anchor historical) body)
        forwards
-       "(defn assert_initialization_allowed! [x] (BeamLisp.Loader/assert_initialization_allowed! x))\n(defn source_path [x] (BeamLisp.Loader/source_path x))\n(defn extra_dirs [] (BeamLisp.Loader/extra_dirs))\n(defn realm_facts [] (BeamLisp.Loader/realm_facts))\n(defn optional_timing [] (BeamLisp.Loader/optional_timing))\n(defn with_declaration_snapshot [f] (BeamLisp.Loader/with_declaration_snapshot f))\n(defn ensure_loaded_locked [x] (BeamLisp.Loader/ensure_loaded_locked x))\n(defn restore-pdict [k v] (BeamLisp.Loader/restore-pdict k v))\n"
+       "(defn assert_initialization_allowed! [x] (BeamLisp.Loader/assert_initialization_allowed! x))\n(defn source_path [x] (BeamLisp.Loader/source_path x))\n(defn realm_loader_env [] (BeamLisp.Loader/realm_loader_env))\n(defn with_loader_target [key f] (BeamLisp.Loader/with_loader_target key f))\n(defn extra_dirs [] (BeamLisp.Loader/extra_dirs))\n(defn realm_facts [] (BeamLisp.Loader/realm_facts))\n(defn optional_timing [] (BeamLisp.Loader/optional_timing))\n(defn with_declaration_snapshot [f] (BeamLisp.Loader/with_declaration_snapshot f))\n(defn ensure_loaded_locked [x] (BeamLisp.Loader/ensure_loaded_locked x))\n(defn restore-pdict [k v] (BeamLisp.Loader/restore-pdict k v))\n"
        scratch (Path/join (System/tmp_dir!) (str "sdk-sealed-loader-control-" (erlang/unique_integer (list :positive))))]
   (File/mkdir_p! scratch)
   (try

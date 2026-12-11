@@ -75,13 +75,11 @@ struct IoVec {
 struct MsgHdr {
     msg_name: *mut c_void,
     msg_namelen: u32,
-    _pad0: u32,
     msg_iov: *mut IoVec,
     msg_iovlen: usize,
     msg_control: *mut c_void,
     msg_controllen: usize,
     msg_flags: c_int,
-    _pad1: u32,
 }
 
 #[repr(C)]
@@ -253,7 +251,7 @@ fn tty_raw_enter() -> Result<bool, String> {
         }
         let mut raw = orig;
         cfmakeraw(&mut raw);
-        raw.c_cc[6] = 0; // VMIN = 0
+        raw.c_cc[6] = 1; // VMIN = 1 (with O_NONBLOCK: EAGAIN when idle, 0 only on true EOF)
         raw.c_cc[5] = 0; // VTIME = 0
         if tcsetattr(0, TCSANOW, &raw) != 0 {
             return Err(format!("tcsetattr raw failed: errno={}", errno()));
@@ -1435,8 +1433,8 @@ fn val_to_items(v: &Value) -> Vec<Value> {
 
 fn make_sockaddr_un(path: &str) -> Result<(SockAddrUn, u32), String> {
     let bytes = std::ffi::OsStr::new(path).as_bytes();
-    if bytes.is_empty() || bytes.len() >= 107 {
-        return Err(format!("invalid unix socket path length: {}", path));
+    if bytes.is_empty() || bytes.len() >= 108 || bytes.contains(&0) {
+        return Err(format!("invalid unix socket path: {}", path));
     }
     let mut sa = SockAddrUn {
         sun_family: AF_UNIX as u16,
@@ -1447,6 +1445,60 @@ fn make_sockaddr_un(path: &str) -> Result<(SockAddrUn, u32), String> {
     Ok((sa, len))
 }
 
+
+pub(crate) fn unix_listen(path: &str, mode: c_uint) -> Result<c_int, String> {
+    ignore_sigpipe();
+    let (sa, sa_len) = make_sockaddr_un(path)?;
+    let cpath = CString::new(path).map_err(|_| "invalid path")?;
+    unsafe {
+        let _ = unlink(cpath.as_ptr());
+        let fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if fd < 0 {
+            return Err(format!("unix socket failed: errno={}", errno()));
+        }
+        if bind(fd, &sa as *const SockAddrUn as *const c_void, sa_len) != 0 {
+            let e = errno();
+            close(fd);
+            return Err(format!("unix bind({}) failed: errno={}", path, e));
+        }
+        let _ = chmod(cpath.as_ptr(), mode);
+        if listen(fd, 64) != 0 {
+            let e = errno();
+            close(fd);
+            return Err(format!("unix listen({}) failed: errno={}", path, e));
+        }
+        Ok(fd)
+    }
+}
+
+pub(crate) fn unix_connect_nonblocking(path: &str) -> Result<c_int, String> {
+    ignore_sigpipe();
+    connect_unix_addr(path, make_sockaddr_un(path)?, true)
+}
+
+fn connect_unix_addr(
+    path: &str,
+    (addr, len): (SockAddrUn, u32),
+    nonblocking: bool,
+) -> Result<c_int, String> {
+    let flags = SOCK_STREAM | SOCK_CLOEXEC | if nonblocking { SOCK_NONBLOCK } else { 0 };
+    let fd = unsafe { socket(AF_UNIX, flags, 0) };
+    if fd < 0 {
+        return Err(format!("unix socket failed: errno={}", errno()));
+    }
+    if unsafe { connect(fd, &addr, len) } != 0 {
+        let e = errno();
+        const EINPROGRESS: c_int = 115;
+        if !(nonblocking && (e == EINPROGRESS || e == EAGAIN)) {
+            unsafe { close(fd) };
+            return Err(format!("unix connect({path}) failed: errno={e}"));
+        }
+    }
+    if !nonblocking {
+        set_nonblock(fd, true);
+    }
+    Ok(fd)
+}
 
 fn cmsg_align(len: usize) -> usize {
     (len + std::mem::size_of::<usize>() - 1) & !(std::mem::size_of::<usize>() - 1)
@@ -1467,93 +1519,151 @@ fn parse_ipv4(host: &str) -> u32 {
     }
 }
 
-fn scm_send_fds(sock_fd: c_int, fds: &[c_int], meta: &[u8]) -> Result<(), String> {
-    let fds_bytes = fds.len() * std::mem::size_of::<c_int>();
-    let hdr_len = cmsg_align(std::mem::size_of::<CMsgHdr>());
-    let total_ctrl = if fds.is_empty() { 0 } else { cmsg_align(hdr_len + fds_bytes) };
-    let mut ctrl = vec![0u8; total_ctrl];
-    if !fds.is_empty() {
-        unsafe {
-            let cmsg = ctrl.as_mut_ptr() as *mut CMsgHdr;
-            (*cmsg).cmsg_len = hdr_len + fds_bytes;
-            (*cmsg).cmsg_level = SOL_SOCKET;
-            (*cmsg).cmsg_type = SCM_RIGHTS;
-            let data_ptr = ctrl.as_mut_ptr().add(hdr_len) as *mut c_int;
-            ptr::copy_nonoverlapping(fds.as_ptr(), data_ptr, fds.len());
-        }
+// Linux limits a single SCM_RIGHTS message to 253 descriptors. Keep the
+// ancillary buffer word-aligned for cmsghdr on both supported Android ABIs.
+const MAX_RIGHTS: usize = 253;
+const RIGHTS_WORDS: usize = (std::mem::size_of::<CMsgHdr>()
+    + MAX_RIGHTS * std::mem::size_of::<c_int>())
+.div_ceil(std::mem::size_of::<usize>());
+const MSG_CMSG_CLOEXEC: c_int = 0x40000000;
+
+pub(crate) fn send_rights(
+    fd: c_int,
+    bytes: &[u8],
+    fds: &[c_int],
+    flags: c_int,
+) -> Result<(), c_int> {
+    const EINVAL: c_int = 22;
+    if fds.len() > MAX_RIGHTS {
+        return Err(EINVAL);
     }
-    // Send 4-byte length prefix + up to 4096 bytes inline, then remaining meta via write
-    let len_hdr = (meta.len() as u32).to_le_bytes();
+    let header = cmsg_align(std::mem::size_of::<CMsgHdr>());
+    let size = header + std::mem::size_of_val(fds);
+    let mut control = [0usize; RIGHTS_WORDS];
     let mut iov = IoVec {
-        iov_base: len_hdr.as_ptr() as *mut c_void,
-        iov_len: 4,
+        iov_base: bytes.as_ptr() as *mut c_void,
+        iov_len: bytes.len(),
     };
-    let msg = MsgHdr {
-        msg_name: ptr::null_mut(),
-        msg_namelen: 0,
-        _pad0: 0,
-        msg_iov: &mut iov,
-        msg_iovlen: 1,
-        msg_control: if total_ctrl > 0 { ctrl.as_mut_ptr() as *mut c_void } else { ptr::null_mut() },
-        msg_controllen: total_ctrl,
-        msg_flags: 0,
-        _pad1: 0,
-    };
-    let n = unsafe { sendmsg(sock_fd, &msg as *const MsgHdr as *const c_void, 0) };
+    let mut msg: MsgHdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    if !fds.is_empty() {
+        let ptr = control.as_mut_ptr().cast::<u8>();
+        unsafe {
+            ptr.cast::<CMsgHdr>().write(CMsgHdr {
+                cmsg_len: size,
+                cmsg_level: SOL_SOCKET,
+                cmsg_type: SCM_RIGHTS,
+            });
+            ptr::copy_nonoverlapping(fds.as_ptr(), ptr.add(header).cast::<c_int>(), fds.len());
+        }
+        msg.msg_control = ptr.cast();
+        msg.msg_controllen = cmsg_align(size);
+    }
+    let n = unsafe { sendmsg(fd, &msg as *const MsgHdr as *const c_void, flags) };
     if n < 0 {
-        return Err(format!("sendmsg SCM_RIGHTS failed: errno={}", errno()));
+        return Err(errno());
     }
-    if !meta.is_empty() {
-        write_all_fd(sock_fd, meta).map_err(|e| format!("handoff meta write failed: errno={}", e))?;
+    // Descriptors accompany the first byte. Continue a short write without
+    // attaching them again.
+    if n == 0 && !bytes.is_empty() {
+        return Err(EIO);
     }
+    write_all_fd(fd, &bytes[n as usize..]).map(|_| ())
+}
+
+pub(crate) fn recv_rights(
+    fd: c_int,
+    bytes: &mut [u8],
+    fds: &mut Vec<c_int>,
+    flags: c_int,
+) -> Result<usize, c_int> {
+    let mut control = [0usize; RIGHTS_WORDS];
+    let mut iov = IoVec {
+        iov_base: bytes.as_mut_ptr().cast(),
+        iov_len: bytes.len(),
+    };
+    let mut msg: MsgHdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = std::mem::size_of_val(&control);
+    let n = unsafe {
+        recvmsg(
+            fd,
+            &mut msg as *mut MsgHdr as *mut c_void,
+            flags | MSG_CMSG_CLOEXEC,
+        )
+    };
+    if n < 0 {
+        return Err(errno());
+    }
+    let header = cmsg_align(std::mem::size_of::<CMsgHdr>());
+    let mut offset = 0;
+    while offset + header <= msg.msg_controllen {
+        let ptr = unsafe { control.as_ptr().cast::<u8>().add(offset) };
+        let cmsg = unsafe { &*ptr.cast::<CMsgHdr>() };
+        if cmsg.cmsg_len < header || cmsg.cmsg_len > msg.msg_controllen - offset {
+            break;
+        }
+        if cmsg.cmsg_level == SOL_SOCKET && cmsg.cmsg_type == SCM_RIGHTS {
+            let count = (cmsg.cmsg_len - header) / std::mem::size_of::<c_int>();
+            fds.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(ptr.add(header).cast(), count)
+            });
+        }
+        offset += cmsg_align(cmsg.cmsg_len);
+    }
+    Ok(n as usize)
+}
+
+fn scm_send_fds(sock_fd: c_int, fds: &[c_int], meta: &[u8]) -> Result<(), String> {
+    let header = (meta.len() as u32).to_le_bytes();
+    send_rights(sock_fd, &header, fds, 0)
+        .map_err(|e| format!("sendmsg SCM_RIGHTS failed: errno={e}"))?;
+    write_all_fd(sock_fd, meta).map_err(|e| format!("handoff meta write failed: errno={e}"))?;
     Ok(())
 }
 
 fn scm_recv_fds(sock_fd: c_int) -> Result<(Vec<c_int>, Vec<u8>), String> {
     set_nonblock(sock_fd, false);
     let mut len_hdr = [0u8; 4];
-    let mut iov = IoVec {
-        iov_base: len_hdr.as_mut_ptr() as *mut c_void,
-        iov_len: 4,
-    };
-    let hdr_len = cmsg_align(std::mem::size_of::<CMsgHdr>());
-    let mut ctrl = vec![0u8; cmsg_align(hdr_len + 256 * std::mem::size_of::<c_int>())];
-    let mut msg = MsgHdr {
-        msg_name: ptr::null_mut(),
-        msg_namelen: 0,
-        _pad0: 0,
-        msg_iov: &mut iov,
-        msg_iovlen: 1,
-        msg_control: ctrl.as_mut_ptr() as *mut c_void,
-        msg_controllen: ctrl.len(),
-        msg_flags: 0,
-        _pad1: 0,
-    };
-    let n = unsafe { recvmsg(sock_fd, &mut msg as *mut MsgHdr as *mut c_void, 0) };
-    if n <= 0 {
-        return Err(format!("recvmsg SCM_RIGHTS failed: errno={}", errno()));
-    }
     let mut out_fds = Vec::new();
-    if msg.msg_controllen >= hdr_len {
-        unsafe {
-            let cmsg = ctrl.as_ptr() as *const CMsgHdr;
-            if (*cmsg).cmsg_level == SOL_SOCKET && (*cmsg).cmsg_type == SCM_RIGHTS && (*cmsg).cmsg_len >= hdr_len {
-                let n_fds = ((*cmsg).cmsg_len - hdr_len) / std::mem::size_of::<c_int>();
-                let data_ptr = ctrl.as_ptr().add(hdr_len) as *const c_int;
-                for i in 0..n_fds {
-                    let fd = *data_ptr.add(i);
-                    set_nonblock(fd, true);
-                    let _ = fcntl(fd, F_SETFD, FD_CLOEXEC);
-                    out_fds.push(fd);
-                }
+    let mut received = recv_rights(sock_fd, &mut len_hdr, &mut out_fds, 0)
+        .map_err(|e| format!("recvmsg SCM_RIGHTS failed: errno={e}"))?;
+    while received > 0 && received < len_hdr.len() {
+        let rest = &mut len_hdr[received..];
+        let n = unsafe { read(sock_fd, rest.as_mut_ptr().cast(), rest.len()) };
+        if n < 0 && errno() == EINTR {
+            continue;
+        }
+        if n <= 0 {
+            break;
+        }
+        received += n as usize;
+    }
+    if received != len_hdr.len() {
+        for fd in out_fds {
+            unsafe {
+                close(fd);
             }
         }
+        return Err("incomplete descriptor handoff header".into());
+    }
+    for fd in &out_fds {
+        set_nonblock(*fd, true);
     }
     let meta_len = u32::from_le_bytes(len_hdr) as usize;
     let mut meta = vec![0u8; meta_len.min(16 * 1024 * 1024)];
     let mut got = 0usize;
     while got < meta.len() {
-        let r = unsafe { read(sock_fd, meta[got..].as_mut_ptr() as *mut c_void, meta.len() - got) };
+        let r = unsafe {
+            read(
+                sock_fd,
+                meta[got..].as_mut_ptr() as *mut c_void,
+                meta.len() - got,
+            )
+        };
         if r <= 0 {
             break;
         }
@@ -1802,7 +1912,20 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             if n > 0 {
                 Value::bytes(&buf[..n as usize])
             } else if n == 0 {
-                Value::keyword("eof")
+                // On a TTY with VMIN=0, read() returns 0 when idle rather than EAGAIN.
+                // Confirm genuine EOF via poll(POLLHUP) before reporting :eof.
+                let mut pfd = PollFd { fd: 0, events: POLLIN, revents: 0 };
+                let is_tty = unsafe { isatty(0) != 0 };
+                if is_tty {
+                    unsafe { let _ = poll(&mut pfd as *mut PollFd, 1, 0); }
+                    if (pfd.revents & (POLLHUP | POLLERR)) != 0 {
+                        Value::keyword("eof")
+                    } else {
+                        Value::nil()
+                    }
+                } else {
+                    Value::keyword("eof")
+                }
             } else {
                 let e = errno();
                 if e == EAGAIN || e == EINTR {
@@ -1823,29 +1946,8 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
 
         // ── ec.unix/* (non-blocking, pollable AF_UNIX sockets) ───────────
         "ec.unix/listen" => {
-            ignore_sigpipe();
             let path = value_to_string_loose(args.first().ok_or("ec.unix/listen expects path")?);
-            let (sa, sa_len) = make_sockaddr_un(&path)?;
-            let cpath = CString::new(path.as_str()).map_err(|_| "invalid path")?;
-            unsafe {
-                let _ = unlink(cpath.as_ptr());
-                let fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-                if fd < 0 {
-                    return Err(format!("unix socket failed: errno={}", errno()));
-                }
-                if bind(fd, &sa as *const SockAddrUn as *const c_void, sa_len) != 0 {
-                    let e = errno();
-                    close(fd);
-                    return Err(format!("unix bind({}) failed: errno={}", path, e));
-                }
-                let _ = chmod(cpath.as_ptr(), 0o600);
-                if listen(fd, 64) != 0 {
-                    let e = errno();
-                    close(fd);
-                    return Err(format!("unix listen({}) failed: errno={}", path, e));
-                }
-                Value::int(fd as i64)
-            }
+            Value::int(unix_listen(&path, 0o600)? as i64)
         }
         "ec.unix/accept" => {
             let lfd = args.first().and_then(|v| v.as_int()).ok_or("ec.unix/accept expects fd")? as c_int;
@@ -1859,21 +1961,11 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         "ec.unix/try-connect" | "ec.unix/connect" => {
             ignore_sigpipe();
             let path = value_to_string_loose(args.first().ok_or("ec.unix/connect expects path")?);
-            let (sa, sa_len) = make_sockaddr_un(&path)?;
-            unsafe {
-                let fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-                if fd < 0 {
-                    if name == "ec.unix/try-connect" { return Ok(Some(Value::nil())); }
-                    return Err(format!("unix socket failed: errno={}", errno()));
-                }
-                if connect(fd, &sa, sa_len) != 0 {
-                    let e = errno();
-                    close(fd);
-                    if name == "ec.unix/try-connect" { return Ok(Some(Value::nil())); }
-                    return Err(format!("unix connect({}) failed: errno={}", path, e));
-                }
-                set_nonblock(fd, true);
-                Value::int(fd as i64)
+            let addr = make_sockaddr_un(&path)?;
+            match connect_unix_addr(&path, addr, false) {
+                Ok(fd) => Value::int(fd as i64),
+                Err(_) if name == "ec.unix/try-connect" => Value::nil(),
+                Err(err) => return Err(err),
             }
         }
         "ec.unix/read" => {
@@ -2224,4 +2316,33 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         _ => return Ok(None),
     };
     Ok(Some(res))
+}
+
+#[cfg(test)]
+mod unix_transport_tests {
+    use super::{recv_rights, scm_recv_fds, scm_send_fds, send_rights};
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn wayland_bytes_and_framed_handoffs_use_the_same_descriptor_transport() {
+        let (tx, rx) = UnixStream::pair().unwrap();
+        let file = std::fs::File::open("/dev/zero").unwrap();
+        let mut data = [0; 16];
+        let mut fds = Vec::new();
+        send_rights(tx.as_raw_fd(), b"wire", &[file.as_raw_fd()], 0).unwrap();
+        let n = recv_rights(rx.as_raw_fd(), &mut data, &mut fds, 0).unwrap();
+        assert_eq!(&data[..n], b"wire");
+        assert_eq!(fds.len(), 1);
+        let passed = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        scm_send_fds(tx.as_raw_fd(), &[passed.as_raw_fd()], b"meta").unwrap();
+        let (fds, meta) = scm_recv_fds(rx.as_raw_fd()).unwrap();
+        assert_eq!(meta, b"meta");
+        assert_eq!(fds.len(), 1);
+        let mut again = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let mut byte = [1];
+        again.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [0]);
+    }
 }

@@ -418,10 +418,7 @@
         (ec.gfx/fill-rect fb sx by seg-w 3 (:accent pal))))
 
     ;; 3. Pure-Enchant Noctalia Bar, Control Center & Harness Copilot Overlay
-    (let [h1 (shell/render-bar! fb st)
-          h2 (shell/render-control-center! fb st)
-          h3 (shell/render-copilot! fb st)]
-      (swap! state-atom assoc :hits (vec (concat h1 h2 h3))))
+    (swap! state-atom assoc :hits (shell/render! fb st))
 
     ;; 4. First-Party Post-Process Night-Light Shader
     (sh/render-post-process! fb vw vh th cfg)
@@ -491,9 +488,22 @@
          ",\"copilot_out\":\"" (jesc (:copilot-out st)) "\""
          ",\"windows\":[" (str/join "," win-js) "]}")))
 
+(defn- publish-scenes! [state-atom]
+  (let [st @state-atom clients (:ws-clients st)]
+    (when (seq clients)
+      (let [scene (scene-json st) shell (shell/web-frame st)]
+        (when (not= scene (:last-scene-json st))
+          (swap! state-atom assoc :last-scene-json scene)
+          (doseq [[cid _] clients] (ec.ws/send-text cid scene)))
+        (when (not= shell (:last-shell-frame st))
+          (swap! state-atom assoc :last-shell-frame shell)
+          (let [packet (ec.json/encode shell)]
+            (doseq [[cid _] clients] (ec.ws/send-text cid packet))))))))
+
 (defn- send-full-textures! [state-atom cid]
   (let [st @state-atom]
     (ec.ws/send-text cid (scene-json st))
+    (ec.ws/send-text cid (ec.json/encode (shell/web-frame st)))
     (doseq [[wid w] (:windows st)]
       (let [c (get-in st [:clients (:fd w)])
             surf (get-in c [:surfaces (:surf-id w)])
@@ -524,7 +534,7 @@
 
 (defn- handle-ws-msg! [state-atom cid txt now-ms]
   ;; Minimal EDN/command protocol from browser viewer:
-  ;;  "PTR x y mask" | "KEY down ks kc" | "ACT :ws :apps" | "COPILOT (theme :dusk)" | "SYNC"
+  ;;  "PTR x y mask" | "KEY down ks kc" | "SHELL [:ws :apps]" | "ACT :ws :apps" | "COPILOT (theme :dusk)" | "SYNC"
   (let [toks (vec (remove str/blank? (str/split (str/trim (str txt)) " ")))
         op (first toks)]
     (cond
@@ -540,6 +550,10 @@
             kc (int (read-string (nth toks 3)))]
         (handle-key! state-atom {:down dn :keysym ks :keycode kc} now-ms))
 
+      (= op "SHELL")
+      (when-let [action (shell/web-action @state-atom (str/trim (subs (str/trim txt) (count op))))]
+        (exec-shell-action! state-atom action))
+
       (= op "ACT")
       (let [a1 (keyword (nth toks 1))
             a2 (when (> (count toks) 2)
@@ -554,12 +568,7 @@
 
       (= op "SYNC")
       (send-full-textures! state-atom cid))
-    ;; Broadcast fresh scene delta ONLY when scene state actually changed!
-    (let [sj (scene-json @state-atom)]
-      (when (not= sj (:last-scene-json @state-atom))
-        (swap! state-atom assoc :last-scene-json sj)
-        (doseq [[c _] (:ws-clients @state-atom)]
-          (ec.ws/send-text c sj))))))
+    (publish-scenes! state-atom)))
 
 (defn- handle-wm-rpc! [state-atom rpc-fd]
   (when-let [cfd (ec.unix/accept rpc-fd)]
@@ -747,12 +756,8 @@
           (when (and (:dirty? @state-atom) (empty? (:rfb-clients @state-atom)))
             (swap! state-atom assoc :dirty? false))
           ;; 8b. Broadcast ~300-byte JSON scene-graph delta to WebSocket viewers (zero pixels!)
-          (when (and (seq (:ws-clients @state-atom))
-                     (not= (:last-scene-json @state-atom) (scene-json @state-atom)))
-            (let [sj (scene-json @state-atom)]
-              (swap! state-atom assoc :last-scene-json sj)
-              (doseq [[cid _] (:ws-clients @state-atom)]
-                (ec.ws/send-text cid sj))))
+          (publish-scenes! state-atom)
+
           ;; 9. Always drain any remaining RFB & WebSocket TCP output buffers without stalling
           (let [pending? (or (some (fn [[cid _]] (ec.rfb/flush cid)) (:rfb-clients @state-atom))
                              (some (fn [[cid _]] (ec.ws/flush cid)) (:ws-clients @state-atom)))]

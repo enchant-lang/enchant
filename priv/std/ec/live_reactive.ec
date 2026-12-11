@@ -1,4 +1,4 @@
-(ns ec.live-reactive
+(ns ^:native ec.live-reactive
   (:require [ec.actor :as actor]
             [ec.dbsp-graph :as dg]
             [ec.image :as img]))

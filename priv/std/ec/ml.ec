@@ -1,4 +1,4 @@
-(ns ec.ml)
+(ns ^:native ec.ml)
 
 ;; ============================================================================
 ;; ec.ml — Practical Native ML Primitives in Enchant + AVX2 FMA Micro-Kernels

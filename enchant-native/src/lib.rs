@@ -24,6 +24,7 @@ pub mod npu_gemm;
 #[cfg(unix)]
 pub mod llm_gguf;
 pub mod os_ec;
+pub mod ft_font;
 pub mod wl_ec;
 pub mod wl_font8x8;
 pub mod gl_ec;
@@ -37,6 +38,8 @@ pub mod semantic;
 pub mod macro_eval;
 pub mod mem;
 pub mod native_store;
+mod byte_buf;
+mod civil_time;
 pub mod numeric;
 pub mod phash2_ec;
 pub mod pty_vt;

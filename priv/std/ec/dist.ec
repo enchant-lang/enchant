@@ -1,4 +1,4 @@
-(ns ec.dist
+(ns ^:native ec.dist
   (:require [ec.cluster          :as cl]
             [ec.cluster-debug    :as cdbg]
             [ec.dist.gpu-cluster :as gcl]

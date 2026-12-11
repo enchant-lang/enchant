@@ -1,0 +1,478 @@
+;; examples/org_studio.ec — Minimal Portable Org-Mode Editor with Live Preview.
+;;
+;; Written ONCE in pure Enchant Hiccup + Loom Parts & Motifs (`loom.parts` /
+;; `loom.motif`), freely movable across:
+;;   ./bin/ec run examples/org_studio.ec -- --target gui --repl-port 7888
+;;   ./bin/ec run examples/org_studio.ec -- --target tui --repl-port 7888
+;;   ./bin/ec run examples/org_studio.ec -- --target web --port 4040 --repl-port 7888
+;;   ./bin/ec run examples/org_studio.ec -- --target gui --file notes.org --repl-port 7888
+;;
+;; Build the same app for Android with the compiled native library for your ABI:
+;;   ORG_STUDIO_LIBRARY=1 scripts/build-enchant-android-minimal.sh x86_64 org-studio
+;;
+;; 100% REPL-driven (`gui/*` auto-aliased in the REPL):
+;;   (gui/screenshot "/tmp/shot.png")
+;;   (gui/click! :btn-cmd)
+;;   (gui/type! "* TODO Try this\n")
+;;   (gui/theme! :reactor)
+;;   (defn brand-title [] "Enchant Live!")
+(ns org-studio
+  (:require [clojure.string  :as str]
+            [ec.ui.org :as org]
+            [ec.ui.keymap    :as km]
+            [live.edit.model :as model]
+            [ec.ui.live      :as live]
+            [loom.motif    :as motifs]
+            [loom.parts     :as p]
+            [ec.ui.portable  :as portable]))
+
+;; ── Sample Org-Mode Documents ───────────────────────────────────────────────
+
+(def sample-welcome
+  (str "#+title: Enchant Org Studio\n"
+       "#+author: Portable Hiccup across GUI / TUI / Web\n\n"
+       "* DONE Boot Vulkan SPIR-V + Wayland client\n"
+       "One Hiccup tree rendered across GPU, interactive TUI, and Web.\n"
+       "- [X] Shared Flexbox layout engine\n"
+       "- [X] Loom perceptual themes (Loom / Ledger / Reactor)\n"
+       "- [ ] Click this checkbox in the preview!\n\n"
+       "* TODO Try live REPL mutation\n"
+       "Click Eval Live below or eval in the bottom REPL bar:\n\n"
+       "#+begin_src enchant\n"
+       "(swap! STATE assoc :theme :reactor)\n"
+       "#+end_src\n\n"
+       "** Notes\n"
+       "#+begin_quote\n"
+       "Eval in REPL -> immediate UI update. Zero restart, zero hot-reload.\n"
+       "#+end_quote\n"))
+
+(def sample-tasks
+  (str "#+title: Sprint Roadmap\n"
+       "#+author: Portable Loom + Enchant Native\n\n"
+       "* DONE Design Loom perceptual paint ladder\n"
+       "- [X] 4.5:1 contrast floor for every tone\n"
+       "- [X] Surface depth step-down\n\n"
+       "* TODO Build Org-mode folding & agenda\n"
+       "- [X] Click heading fold buttons (v / >)\n"
+       "- [X] Filter preview by All / TODO / DONE\n"
+       "- [ ] Add scheduled dates & agenda view\n\n"
+       "* TODO Add FreeType / HarfBuzz glyph atlas\n"
+       "#+begin_src enchant\n"
+       "(+ 100 20 8)\n"
+       "#+end_src\n"))
+
+;; ── Pure-Enchant Org-Mode Parser ────────────────────────────────────────────
+
+(defn parse-org [src]
+  (let [lines (model/lines src)
+        doc (org/preview lines) blocks (:blocks doc)
+        headings (filterv #(= :heading (:type %)) blocks)
+        checks (filter #(= :check (:type %)) blocks)]
+    (assoc doc :headings headings
+           :stats {:lines (count lines) :words (count (remove str/blank? (str/split (str src) " ")))
+                   :headings (count headings) :todos (count (filter #(= "TODO" (:todo %)) headings))
+                   :dones (count (filter #(= "DONE" (:todo %)) headings))
+                   :checks-done (count (filter :checked? checks)) :checks-total (count checks)})))
+
+(defn- toggle-row [src i kind expected]
+  (let [lines (model/lines src) row (get (org/rows lines) i)]
+    (if (and (= kind (:role row)) (or (nil? expected) (= expected (:source row))))
+      (str/join "\n" (assoc lines i (org/toggle row))) src)))
+
+(defn toggle-todo-line [src i] (toggle-row src i :heading nil))
+(defn toggle-check-line [src i] (toggle-row src i :check nil))
+
+(defn mark-all-todos-done [src]
+  (str/join "\n" (map (fn [r]
+                        (if (or (= "TODO" (:todo r)) (and (= :check (:role r)) (not (:checked? r))))
+                          (org/toggle r) (:source r)))
+                      (org/rows (model/lines src)))))
+
+;; ── Live REPL-Addressable State & Overridable View Helpers ──────────────────
+
+(def STATE
+  (or (when-let [s (live/current-session)]
+        (when (= (:id s) :org-studio) (:state s)))
+      (atom {:src sample-welcome
+             :saved-src sample-welcome
+             :file-path nil
+             :save-msg nil
+             :doc-id :welcome
+             :mode :split
+             :filter :all
+             :folded #{}
+             :theme :loom
+             :style :modern
+             :palette/open? false
+             :palette/query ""
+             :palette/cursor 0
+             :repl/expr "(gui/theme! :reactor)"
+             :repl/last nil
+             :block-results {}})))
+
+;; Redefine live in the REPL (`(defn brand-title [] "...")`) for instant update!
+(defn brand-title [] "Org Studio")
+
+(defn- cycle-theme [cur]
+  (case cur :loom :ledger :ledger :reactor :loom))
+
+(defn- cycle-mode [cur]
+  (case cur :split :edit :edit :preview :split))
+
+(defn commands-list []
+  [{:key :ins-h1     :group "Insert" :label "Insert Heading (*)"        :hint "Append heading"   :term [:editor/append "\n* New Section\n"]}
+   {:key :ins-todo   :group "Insert" :label "Insert TODO Item"          :hint "Append TODO"      :term [:editor/append "\n* TODO Ship portable UI\n- [ ] Verify GPU/TUI/Web\n"]}
+   {:key :ins-code   :group "Insert" :label "Insert Enchant Code Block" :hint "Executable src"   :term [:editor/append "\n#+begin_src enchant\n(+ 40 2)\n#+end_src\n"]}
+   {:key :file-save  :group "File"   :label "Save Org Document"         :term [:file/save]}
+   {:key :flt-all    :group "Filter" :label "Filter: Show All Blocks"   :hint "Reset filter"     :term [:filter/set :all]}
+   {:key :flt-todo   :group "Filter" :label "Filter: Open TODOs Only"   :hint "Focus open tasks" :term [:filter/set :todo]}
+   {:key :flt-done   :group "Filter" :label "Filter: Completed Only"    :hint "Review done"      :term [:filter/set :done]}
+   {:key :mode-split :group "View"   :label "Layout: Split View"        :hint "Editor + Preview" :term [:mode/set :split]}
+   {:key :mode-edit  :group "View"   :label "Layout: Editor Only"       :hint "Focus writing"    :term [:mode/set :edit]}
+   {:key :mode-prev  :group "View"   :label "Layout: Preview Only"      :hint "Reading mode"     :term [:mode/set :preview]}
+   {:key :th-loom    :group "Theme"  :label "Theme: Loom (Dark)"        :hint "Zinc dark"        :term [:theme/set :loom]}
+   {:key :th-ledger  :group "Theme"  :label "Theme: Ledger (Light)"     :hint "Zinc light"       :term [:theme/set :ledger]}
+   {:key :th-reactor :group "Theme"  :label "Theme: Reactor (Cyber)"    :hint "Neon phosphor"    :term [:theme/set :reactor]}
+   {:key :st-modern  :group "Style"  :label "Style: Modern"             :hint "Loom + TrueType" :term [:style/set :modern]}
+   {:key :st-retro   :group "Style"  :label "Style: Retro (8x8 Pixel)"  :hint "Bitmap + SPIR-V"  :term [:style/set :retro]}
+   {:key :done-all   :group "Org"    :label "Mark All TODOs Done"       :hint "Complete all"     :term [:org/done-all]}
+   {:key :unfold-all :group "Org"    :label "Expand All Folded Sections" :hint "Unfold headings" :term [:org/unfold-all]}
+   {:key :doc-tasks  :group "Sample" :label "Load Sprint Roadmap"       :hint "Sample doc"       :term [:doc/load :tasks]}
+   {:key :doc-welc   :group "Sample" :label "Load Welcome Guide"        :hint "Sample doc"       :term [:doc/load :welcome]}])
+
+;; ── Pure Event Reducer ──────────────────────────────────────────────────────
+
+(defn- reduce-event [state ev]
+  (let [tag (if (vector? ev) (first ev) ev)
+        arg (when (and (vector? ev) (> (count ev) 1)) (second ev))]
+    (case tag
+      :editor/set    (let [source (str (or arg ""))]
+                       (if (= source (:src state)) state (assoc state :src source :save-msg nil :edit-error nil)))
+      :editor/append (assoc state :src (str (:src state) arg) :save-msg nil :palette/open? false)
+      :editor/goto-line
+      (let [line-idx arg
+            folded   (or (:folded state) #{})]
+        (assoc state
+               :active-line line-idx
+               :folded (disj folded line-idx)))
+
+      :org/toggle-todo  (assoc state :src (toggle-row (:src state) arg :heading (get ev 2)) :save-msg nil)
+      :org/toggle-check (assoc state :src (toggle-row (:src state) arg :check (get ev 2)) :save-msg nil)
+      :org/toggle-fold
+      (let [f (or (:folded state) #{})]
+        (assoc state :folded (if (contains? f arg) (disj f arg) (conj f arg))))
+      :org/unfold-all (assoc state :folded #{} :palette/open? false)
+      :org/done-all   (assoc state :src (mark-all-todos-done (:src state)) :save-msg nil :palette/open? false)
+
+      :file/save
+      (let [path (or (:file-path state) "/tmp/enchant_org_studio.org")]
+        (try
+          (ec.fs/write path (str (or (:src state) "")))
+          (assoc state :file-path path :saved-src (:src state)
+                 :save-msg (str "Saved " path) :palette/open? false)
+          (catch e
+            (assoc state :save-msg (str "Save error: " e) :palette/open? false))))
+
+      :file/open
+      (let [path (str arg)]
+        (try
+          (let [content (ec.fs/read path)]
+            (assoc state :file-path path :src content :saved-src content
+                   :folded #{} :block-results {} :save-msg (str "Opened " path)
+                   :palette/open? false))
+          (catch e
+            (assoc state :save-msg (str "Open error: " e) :palette/open? false))))
+
+      :org/eval-block
+      (let [line-idx arg
+            code     (nth ev 2 "")
+            sess     (live/current-session)
+            res      (if sess
+                       (live/eval-code! sess code)
+                       (try {:ok true :text (pr-str (eval (read-string (str "(do " code "\n)"))))}
+                            (catch e {:ok false :text (str e)})))]
+        (let [latest (if sess @(:state sess) state)]
+          (assoc-in latest [:block-results line-idx] (assoc res :source-code code))))
+
+      :filter/set  (assoc state :filter (or arg :all) :palette/open? false)
+      :mode/set    (assoc state :mode arg :palette/open? false)
+      :mode/cycle  (assoc state :mode (cycle-mode (:mode state)))
+      :theme/set   (assoc state :theme arg :palette/open? false)
+      :theme/cycle (assoc state :theme (cycle-theme (:theme state)))
+      :style/set   (assoc state :style arg :palette/open? false)
+      :style/toggle (assoc state :style (if (= (:style state) :retro) :modern :retro))
+
+      :doc/load
+      (let [src (if (= arg :tasks) sample-tasks sample-welcome)]
+        (assoc state
+               :doc-id arg
+               :file-path nil
+               :src src
+               :saved-src src
+               :save-msg nil
+               :folded #{}
+               :block-results {}
+               :palette/open? false))
+
+      :palette/toggle (assoc state :palette/open? (not (:palette/open? state)) :palette/query "" :palette/cursor 0)
+      :palette/close  (assoc state :palette/open? false)
+      :palette/query  (assoc state :palette/query (str (or arg "")) :palette/cursor 0)
+      :palette/move
+      (let [filtered (motifs/filter-commands (commands-list) (:palette/query state))
+            n        (count filtered)]
+        (if (zero? n)
+          state
+          (assoc state :palette/cursor (mod (+ (or (:palette/cursor state) 0) (or arg 1) n) n))))
+      :palette/run-selected
+      (let [filtered (motifs/filter-commands (commands-list) (:palette/query state))
+            n        (count filtered)]
+        (if (zero? n)
+          (assoc state :palette/open? false)
+          (let [idx (max 0 (min (dec n) (or (:palette/cursor state) 0)))
+                cmd (nth filtered idx)]
+            (on-event (assoc state :palette/open? false) (:term cmd)))))
+
+      :repl/set-expr (assoc state :repl/expr (str (or arg "")))
+      :repl/eval
+      (let [sess (live/current-session)
+            expr (:repl/expr state)
+            res  (if sess
+                   (live/eval-code! sess expr)
+                   (try {:ok true :text (pr-str (eval (read-string (str "(do " expr "\n)"))))}
+                        (catch e {:ok false :text (str e)})))]
+        (let [latest (if sess @(:state sess) state)]
+          (assoc latest :repl/last res)))
+
+      state)))
+
+;; ── Portable Hiccup View (Loom Parts + Motifs -> GUI / TUI / Web) ───────────
+
+(defn- visible-blocks [blocks folded flt]
+  (let [fset (or folded #{})]
+    (vec (filter (fn [b]
+                   (let [folded-out? (and (not= (:type b) :heading)
+                                          (some? (:section b))
+                                          (contains? fset (:section b)))
+                         flt-ok? (case (or flt :all)
+                                   :todo (or (and (= (:type b) :heading) (= (:todo b) "TODO"))
+                                             (and (= (:type b) :check) (not (:checked? b))))
+                                   :done (or (and (= (:type b) :heading) (= (:todo b) "DONE"))
+                                             (and (= (:type b) :check) (:checked? b)))
+                                   true)]
+                     (and (not folded-out?) flt-ok?)))
+                 blocks))))
+
+(defn- editable-words [block basis]
+  (let [{:keys [line value]} (org/edit-span block)
+        heading? (= :heading (:role block))]
+    (p/editable {:id (str "org-words-" line)
+                 :error (:edit-error block) :as (if heading? :line :prose) :label (if heading? "Heading" "Paragraph")
+                 :value value :on-save [:org/replace-words line basis]})))
+
+(defn- render-org-block [b folded block-results basis]
+  (case (:type b)
+    :heading
+    (let [line (:line b)
+          todo (:todo b)
+          folded? (contains? folded line)]
+      (p/element :inline {:key (keyword (str "h-" line))}
+        (p/fold-toggle {:key (keyword (str "fold-" line)) :open? (not folded?)
+                        :on-click [:org/toggle-fold line {:basis basis}]})
+        (when todo
+          (p/task-action {:key (keyword (str "todo-" line)) :done? (= todo "DONE")
+                     :on-click [:org/toggle-todo line (:source b) {:basis basis}]} todo))
+        (p/heading-text (:level b)
+                   (editable-words b basis))))
+
+    :check
+    (p/check {:key (keyword (str "chk-" (:line b)))
+              :checked? (:checked? b)
+              :label (:text b)
+              :on-click [:org/toggle-check (:line b) (:source b) {:basis basis}]})
+
+    :bullet
+    (p/element :prose (str "• " (:text b)))
+
+    :src
+    (p/code-block {:lang (:lang b)
+                   :run-key (keyword (str "run-" (:line b)))
+                   :on-run (when (:executable? b)
+                             [:org/eval-block (:line b) (:code b) {:basis basis}])
+                   :result (let [result (get block-results (:line b))]
+                             (when (= (:source-code result) (:code b)) result))}
+                  (:code b))
+
+    :quote
+    (p/element :document-quote (:text b))
+
+    :hr
+    (p/divider)
+
+    :para
+    (if (= :body (:role b))
+      (p/element :document-paragraph (editable-words b basis))
+      (p/element :prose (:text b)))
+
+    nil))
+
+(defn on-event [state ev]
+  (let [edit? (and (vector? ev) (= :org/replace-words (first ev)))
+        basis (when (vector? ev) (if edit? (get ev 2) (:basis (last ev))))]
+    (if (and basis (not= basis (org/basis (:src state))))
+      (assoc state :save-msg "The document changed. Choose the action in the current preview."
+                   :edit-error (when edit? (second ev)))
+      (if edit?
+        (let [payload (get ev 3) value (or (:value payload) (get payload "value"))]
+          (if (string? value)
+            (assoc state :src (org/replace-words (:src state) (second ev) value)
+                         :save-msg nil :edit-error nil) state))
+        (reduce-event state ev)))))
+
+(defn view
+  "Pure portable Hiccup view of the Org-Mode Studio.
+   Redefine `(defn view [s] ...)` live in the REPL for instant UI updates!"
+  [state]
+  (let [parsed   (parse-org (:src state))
+        meta-doc (:meta parsed)
+        stats    (:stats parsed)
+        tot-work (+ (:todos stats) (:dones stats) (:checks-total stats))
+        done-wk  (+ (:dones stats) (:checks-done stats))
+        dirty?   (not= (:src state) (:saved-src state))
+        target-s (str/upper-case (name (or (:ui/target state) :tui)))
+        basis (org/basis (:src state))
+        vis-blks (visible-blocks (:blocks parsed) (:folded state) (:filter state))
+
+        ;; Left Pane: Interactive Org Editor
+        editor-pane
+        (p/element :workspace-pane {:key :editor-panel}
+          (p/element :spread
+            (p/element :cluster
+              (p/badge "ORG")
+              (p/element :heading
+               (or (:file-path state) "Source"))
+              (when dirty?
+                (p/unsaved-mark)))
+            (p/element :cluster
+              (p/toolbar-action {:key :btn-h1
+                         :on-click [:editor/append "\n* New Heading\n"]} "+*")
+              (p/toolbar-action {:key :btn-todo
+                         :on-click [:editor/append "\n* TODO Task\n- [ ] Step 1\n"]} "+TODO")
+              (p/toolbar-action {:key :btn-src
+                         :on-click [:editor/append "\n#+begin_src enchant\n(+ 1 2)\n#+end_src\n"]} "+Src")
+              (p/toolbar-action {:key :btn-save :primary? dirty?
+                         :on-click [:file/save]} "Save")))
+          (p/element :source-field {:key :org-editor
+                      :id "org-editor"
+                      :syntax :org
+                      :value (:src state)
+                      :rows 14
+                      :on-input [:editor/set]})
+          (p/element :spread
+            (p/element :caption
+             (or (:save-msg state)
+                 (str (:lines stats) "L | " (:words stats) "W | " (:headings stats) "H")))
+            (motifs/hints
+              (keep (fn [[action label]]
+                      (when-let [chord (km/hint-for [:global] action)] [chord label]))
+                    [[:palette/toggle "Commands"] [:file/save "Save"] [:history/undo "Undo"]]))))
+
+        ;; Right Pane: Live Rendered Org Preview (folding, filter, clickable TODOs/checks & Eval Live!)
+        preview-pane
+        (p/element :workspace-pane {:key :preview-panel}
+          (p/element :spread
+            (p/element :cluster
+              (p/badge "PREVIEW")
+              (p/element :heading
+               (or (:title meta-doc) "Untitled")))
+            (p/element :cluster
+              (p/segmented {:key :flt
+                            :value (or (:filter state) :all)
+                            :options [[:all "All"] [:todo "TODO"] [:done "DONE"]]
+                            :on-pick (fn [v] [:filter/set v])})
+              (when (pos? tot-work)
+                (p/meter {:value done-wk :max tot-work
+                             :caption (str done-wk "/" tot-work)}))))
+          (when (:author meta-doc)
+            (p/element :meta (:author meta-doc)))
+          (p/divider)
+          (into (p/element :scroll-pane {:key :preview-scroll})
+                (if (empty? vis-blks)
+                  [(p/element :hint
+                    "No items match the current filter.")]
+                  (mapv (fn [b] (render-org-block (cond-> b (= (:line b) (:edit-error state)) (assoc :edit-error "The source changed. Review this edit before keeping it."))
+                                                   (:folded state) (:block-results state) basis))
+                        vis-blks))))]
+
+    ;; Root Application Shell
+    (p/element :workspace {:key :app-root}
+     ;; 1. Top Loom Bar
+     (p/element :bar
+       (p/element :cluster
+         (p/badge target-s)
+         (p/element :heading (brand-title))
+         (p/segmented {:key :doc
+                       :value (:doc-id state)
+                       :options [[:welcome "Welcome"] [:tasks "Tasks"]]
+                       :on-pick (fn [v] [:doc/load v])}))
+       (p/element :cluster
+         (p/segmented {:key :mode
+                       :value (:mode state)
+                       :options [[:split "Split"] [:edit "Edit"] [:preview "Preview"]]
+                       :on-pick (fn [v] [:mode/set v])})
+         (p/segmented {:key :theme
+                       :value (:theme state)
+                       :options [[:loom "Loom"] [:ledger "Ledger"] [:reactor "Reactor"]]
+                       :on-pick (fn [v] [:theme/set v])})
+         (p/segmented {:key :style
+                       :value (or (:style state) :modern)
+                       :options [[:modern "Modern"] [:retro "Retro"]]
+                       :on-pick (fn [v] [:style/set v])})
+         (motifs/history-bar {:cursor (:history/cursor state) :count (:history/count state)})
+         (p/toolbar-action {:key :btn-cmd :on-click [:palette/toggle]}
+                   "Commands")))
+
+     ;; 2. Heading Outline Strip (Loom Browse Motif)
+     (motifs/outline-strip {} (:headings parsed))
+
+     ;; 3. Command Palette Overlay (Loom Command Motif, Ctrl-K)
+     (motifs/command-palette
+       {:label "Command Palette" :open? (:palette/open? state)
+        :query    (:palette/query state)
+        :cursor   (:palette/cursor state)
+        :commands (commands-list)
+        :hint-for  km/hint-for
+        :on-query [:palette/query]
+        :on-close [:palette/close]})
+
+     ;; 4. Split-Pane Editor + Live Preview (Loom Peek Motif)
+     (motifs/split-peek {:mode (:mode state)} editor-pane preview-pane)
+
+     ;; 5. Live In-App Enchant REPL Strip (immediate eval -> instant UI update!)
+     (motifs/repl-bar {:expr (:repl/expr state) :last-result (:repl/last state)}))))
+
+;; ── App Specification & CLI Entry Point ─────────────────────────────────────
+
+(defn app-spec []
+  {:id :org-studio
+   :ns 'org-studio
+   :title (brand-title)
+   :state-atom STATE
+   :initial-focus :org-editor
+   :view (fn [s] (view s))
+   :atomic-events #{:org/replace-words :org/toggle-todo :org/toggle-check :editor/set :editor/append}
+   :on-event (fn [s ev] (on-event s ev))})
+
+(defn start!
+  "REPL helper: `(org-studio/start! {:target :web :port 4040 :non-blocking true})`."
+  [opts]
+  (when-let [fp (:file opts)]
+    (when (ec.fs/exists? fp)
+      (let [txt (ec.fs/read fp)]
+        (swap! STATE assoc :file-path fp :src txt :saved-src txt :save-msg (str "Opened " fp)))))
+  (portable/run! (app-spec) opts))
+
+(when-not (or (= "1" (ec.sys/env "ORG_STUDIO_LIBRARY"))
+              (some? (live/current-session)))
+  (let [cli-args (or (ec.sys/argv) [])
+        opts     (portable/parse-cli-args cli-args)]
+    (start! opts)))

@@ -541,7 +541,32 @@ impl<'a> BcCompiler<'a> {
         None
     }
 
+    fn is_dynamic_var(&self, sym: AtomId) -> bool {
+        let name = atom_name(sym);
+        let short = name.rsplit_once('/').map(|(_, s)| s).unwrap_or(&name);
+        if short.len() >= 2 && short.starts_with('*') && short.ends_with('*') {
+            return true;
+        }
+        if !self.rt.dynamic_bindings.is_empty() && self.rt.lookup_dynamic(&self.def_ns, sym).is_some() {
+            return true;
+        }
+        let w = self.rt.world.read().unwrap();
+        let qsym = if short == name {
+            intern_atom(&format!("{}/{}", self.def_ns, name))
+        } else {
+            sym
+        };
+        w.var_meta
+            .get(&qsym)
+            .or_else(|| w.var_meta.get(&sym))
+            .map(|m| m.map_get(&Value::keyword("dynamic")).is_truthy())
+            .unwrap_or(false)
+    }
+
     fn resolve_var_in_def_ns(&mut self, sym: AtomId) -> Option<Value> {
+        if self.is_dynamic_var(sym) {
+            return None;
+        }
         let saved_ns = self.rt.current_ns.clone();
         let saved_id = self.rt.current_ns_id;
         self.rt.current_ns = self.def_ns.clone();
@@ -2340,8 +2365,6 @@ fn try_auto_tier_call_inner(
     None
 }
 
-#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
-
 /// Eagerly Tier-1 JIT-compile eligible shaken arities immediately after `.ecimg` load
 /// so standalone binaries execute at native x86-64 speed on call #1 (zero 60-call warmup).
 #[derive(Debug, Clone, Copy, Default)]
@@ -2421,6 +2444,7 @@ pub fn pre_jit_loaded_world(rt: &mut EvalRuntime) -> PreJitStats {
     }
 }
 
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
 fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> Option<Value> {
     try_auto_tier_call_inner(rt, ch, Some(args), (0, 0))
 }
@@ -2659,10 +2683,9 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::IsVec(dst, src) => {
-                let b = matches!(
-                    rt.vm_regs[bp + src as usize].payload_ref(),
-                    Some(HeapPayload::Vec(_))
-                );
+                let v = &rt.vm_regs[bp + src as usize];
+                let b = matches!(v.payload_ref(), Some(HeapPayload::Vec(_)))
+                    && !v.raw_meta().map_get(&Value::keyword("__ec_queue")).is_truthy();
                 rt.vm_regs[bp + dst as usize] = Value::bool(b);
                 pc += 1;
             }
@@ -3237,7 +3260,7 @@ fn exec_bc_loop(
             }
             Op::Subvec(dst, vr, sr) => {
                 let start = rt.vm_regs[bp + sr as usize].as_int().unwrap_or(0).max(0) as usize;
-                let out = if let Some(HeapPayload::Vec(xs)) = rt.vm_regs[bp + vr as usize].as_heap().map(|h| &h.payload) {
+                let out = if let Some(HeapPayload::Vec(xs)) = rt.vm_regs[bp + vr as usize].payload_ref() {
                     if start >= xs.len() {
                         Value::vec(Vec::new())
                     } else {
@@ -3252,7 +3275,7 @@ fn exec_bc_loop(
             Op::SubvecEnd(dst, vr, sr, er) => {
                 let start = rt.vm_regs[bp + sr as usize].as_int().unwrap_or(0).max(0) as usize;
                 let end = rt.vm_regs[bp + er as usize].as_int().unwrap_or(0).max(0) as usize;
-                let out = if let Some(HeapPayload::Vec(xs)) = rt.vm_regs[bp + vr as usize].as_heap().map(|h| &h.payload) {
+                let out = if let Some(HeapPayload::Vec(xs)) = rt.vm_regs[bp + vr as usize].payload_ref() {
                     let e = end.min(xs.len());
                     if start >= e {
                         Value::vec(Vec::new())
@@ -3455,14 +3478,20 @@ fn exec_bc_loop(
                     Some(HeapPayload::ChampMap(_))
                     | Some(HeapPayload::ShapeMap { .. })
                     | Some(HeapPayload::SortedMap { .. }) => {
-                        let entries = cv.map_entries();
-                        Value::vec(entries.into_iter().map(|(k, v)| Value::vec(vec![k, v])).collect())
+                        if EvalRuntime::is_eduction_val(&cv) {
+                            Value::vec(rt.seq_to_vec_forced(&cv)?)
+                        } else {
+                            let entries = cv.map_entries();
+                            Value::vec(entries.into_iter().map(|(k, v)| Value::vec(vec![k, v])).collect())
+                        }
                     }
                     Some(HeapPayload::Set(_)) | Some(HeapPayload::SortedSet { .. }) => {
                         Value::vec(cv.set_elems())
                     }
                     Some(HeapPayload::Tuple(xs)) => Value::vec(xs.to_vec()),
-                    Some(HeapPayload::Cons(_, _)) => Value::vec(list_to_vec(&cv).unwrap_or_default()),
+                    Some(HeapPayload::Cons(_, _)) | Some(HeapPayload::LazySeq(_)) => {
+                        Value::vec(rt.seq_to_vec_forced(&cv)?)
+                    }
                     None => Value::vec(vec![]),
                     Some(_) => {
                         let mut out = Vec::new();
@@ -3841,7 +3870,7 @@ fn exec_bc_loop(
                     .as_int()
                     .unwrap_or(64)
                     .clamp(0, 64 * 1024 * 1024) as usize;
-                rt.vm_regs[bp + dst as usize] = Value::int(crate::host_ec::tl_buf_new(cap));
+                rt.vm_regs[bp + dst as usize] = Value::int(crate::byte_buf::tl_buf_new(cap));
                 pc += 1;
             }
             Op::BufPush(dst, buf_r, val_r) => {
@@ -3852,7 +3881,7 @@ fn exec_bc_loop(
                     Ok(i) => i,
                     Err(e) => break Err(e),
                 };
-                if let Err(e) = crate::host_ec::tl_buf_push(id, &rt.vm_regs[bp + val_r as usize]) {
+                if let Err(e) = crate::byte_buf::tl_buf_push(id, &rt.vm_regs[bp + val_r as usize]) {
                     break Err(e);
                 }
                 rt.vm_regs[bp + dst as usize] = Value::int(id);
@@ -3867,7 +3896,7 @@ fn exec_bc_loop(
                     Some(n) => (n & 0xff) as u8,
                     None => break Err("ec.buf/push-u8!: invalid byte".to_string()),
                 };
-                if let Err(e) = crate::host_ec::tl_buf_push_u8(id, b) {
+                if let Err(e) = crate::byte_buf::tl_buf_push_u8(id, b) {
                     break Err(e);
                 }
                 rt.vm_regs[bp + dst as usize] = Value::int(id);
@@ -3878,7 +3907,7 @@ fn exec_bc_loop(
                     Some(i) => i,
                     None => break Err("ec.buf/freeze: invalid buf id".to_string()),
                 };
-                let raw = match crate::host_ec::tl_buf_take(id) {
+                let raw = match crate::byte_buf::tl_buf_take(id) {
                     Ok(r) => r,
                     Err(e) => break Err(e),
                 };
@@ -3971,9 +4000,12 @@ pub(crate) fn push_value_str_bytes(v: &Value, out: &mut Vec<u8>) {
         return;
     }
     if let Some(h) = v.as_heap() {
-        if let HeapPayload::Str { buf, start, len } = &h.payload {
-            out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
-            return;
+        match &h.payload {
+            HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
+                out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+                return;
+            }
+            _ => {}
         }
     }
     let _ = write!(out, "{}", v);
@@ -4014,6 +4046,12 @@ pub(crate) fn value_to_str_single(v: &Value) -> Value {
     }
     if let Some(sym) = v.as_symbol() {
         return Value::string(&atom_name(sym));
+    }
+    if let Some(h) = v.as_heap() {
+        if let HeapPayload::Bytes { buf, start, len } = &h.payload {
+            let slice = &buf[*start as usize..(*start + *len) as usize];
+            return Value::string(&String::from_utf8_lossy(slice));
+        }
     }
     let mut out = String::with_capacity(24);
     let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{}", v));
@@ -4527,6 +4565,22 @@ mod call_builtin_tests {
                  a z sel exc all-m
                  (req! {:k n} :k)
                  (merge-deep {:x {:a 1}} {:x {:b n}})]))
+            (defprotocol PWave2 :extend-via-metadata true
+              (pw2-val [x]))
+            (defn f-compat-wave2 [n]
+              (let [a (atom n)
+                    sv (swap-vals! a + 3)
+                    rv (reset-vals! a (* n 2))
+                    q (pop (into clojure.lang.PersistentQueue/EMPTY [n (+ n 1) (+ n 2)]))
+                    t (persistent! (conj! (transient [1 2]) n))
+                    p (with-precision 5 :rounding HALF_UP (+ 3.555555M n))
+                    ps (binding [*print-length* 2] (print-str (range 5)))
+                    c (case n (1 7 9) :group 2 :two :other)
+                    cp (condp = n 7 :seven :nope)
+                    ep ((every-pred number? pos?) n 10)
+                    sf ((some-fn even? pos?) n)
+                    mv (pw2-val (with-meta {} {(quote diff.oracle/pw2-val) (fn [_] (+ n 100))}))]
+                [sv rv (vec q) t p ps c cp ep sf mv]))
         "#;
         rt.eval_source(src).expect("define oracle fns");
         let cases = [
@@ -4542,6 +4596,7 @@ mod call_builtin_tests {
             "(diff.oracle/f-lazy-transducers 7)",
             "(diff.oracle/f-protocols-multi-binding 6)",
             "(diff.oracle/f-destructure-113 7)",
+            "(diff.oracle/f-compat-wave2 7)",
         ];
         for expr in cases {
             let v_ast = rt.eval_source(expr.as_bytes()).expect("tier-ast");

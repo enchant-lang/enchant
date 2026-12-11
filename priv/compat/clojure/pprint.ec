@@ -1,7 +1,7 @@
 ;; Pure-Enchant `clojure.pprint` implementation.
 ;; Provides pretty printing, tabular printing, and basic `cl-format`.
 
-(ns clojure.pprint
+(ns ^:native clojure.pprint
   (:require [clojure.string :as s]))
 
 (def ^:dynamic *print-pretty* true)

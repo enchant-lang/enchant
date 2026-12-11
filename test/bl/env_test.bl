@@ -59,6 +59,14 @@
     (is (= :inherit (:cookie (:release p)))
         "a self-build inherits the cookie: a fresh one per generation breaks the fixpoint")))
 
+(deftest loom-workspace-link-survives-project-normalization
+  (let [link {:workspace-url "https://example.org/places/notes" :workspace-label "Notes"}
+        ok (env/normalize {:dev-pin link} root nil)
+        bad (env/normalize {:dev-pin {:workspace-label 17}} root nil)]
+    (is (empty? (:errors ok)))
+    (is (= link (select-keys (:dev-pin ok) (keys link))))
+    (is (some #(= ":dev-pin :workspace-label must be a string" %) (:errors bad)))))
+
 (deftest a-full-declaration-normalizes
   (write! (str "{:name \"demo\""
                " :app {:name \"demo\" :vsn \"1.2.3\" :applications [:kernel :elixir]"

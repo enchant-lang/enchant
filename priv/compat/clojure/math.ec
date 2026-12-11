@@ -1,6 +1,6 @@
 ;; Pure-Enchant `clojure.math` implementation over IEEE-754 bit ops (`ec.float/*`)
 ;; and thin elementary transcendental intrinsics (`ec.math/*`).
-(ns clojure.math)
+(ns ^:native clojure.math)
 
 (def E 2.718281828459045)
 (def PI 3.141592653589793)

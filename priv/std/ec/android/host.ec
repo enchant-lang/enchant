@@ -8,7 +8,7 @@
 ;; Also provides `android.debug` (a tiny loopback TCP eval/reload server for
 ;; `adb forward`, replacing EPMD / Erlang Distribution in debug builds).
 
-(ns ec.android.host)
+(ns ^:native ec.android.host)
 
 ;; ── Tree-to-Compose-JSON serializer with callback handle registry ───────────
 
@@ -93,30 +93,54 @@
 
 (def ^:private gl-touch-state (atom {:down-y nil :last-y nil :vel-y 0.0 :scroll-y 0.0 :dragged? false}))
 
-(defn- gl-render-if-loaded! [tree scroll-y]
-  (try
-    (when (erlang/function_exported :loom.gl :render! 4)
-      (let [m (try (ec.gl/metrics) (catch _ {:width 360.0 :height 780.0}))
-            vw (double (or (:width m) 360.0))
-            vh (double (or (:height m) 780.0))]
-        (erlang/apply :loom.gl :render! (list tree vw vh (double (or scroll-y 0.0))))))
-    (catch _ nil)))
+(defn gl-frame!
+  "Submit either an android.ui tree or a semantic Loom view to the same native surface."
+  ([tree width height scroll-y] (gl-frame! tree width height scroll-y {}))
+  ([tree width height scroll-y drafts]
+   (if (vector? tree)
+     (do (require 'ec.ui.scene 'ec.ui.region)
+         (let [{theme :loom/theme nodes :loom/nodes} (meta tree)
+               ui {:document-scroll (int scroll-y) :inspect? (some? nodes)}
+               frame (ec.ui.scene/gl-frame (ec.ui.region/project tree drafts)
+                                            (int width) (int height) (or theme :loom) ui)]
+           (when nodes (reset! nodes (:nodes frame)))
+           (loom.gl/submit! (dissoc frame :nodes))))
+     (loom.gl/render! tree width height scroll-y))))
+
+(defn- gl-render-if-loaded! [tree scroll-y drafts]
+  (when (or (vector? tree) (erlang/function_exported :loom.gl :render! 4))
+    (let [m (ec.gl/metrics)]
+      (gl-frame! tree (or (:width m) 360) (or (:height m) 780) (or scroll-y 0) drafts))))
+
+(defn- semantic-handles [hits]
+  (let [reg (atom {:next 1 :map {}})]
+    (doseq [hit hits term [(:on-change hit) (:on-submit hit)]]
+      (when term (register-handle! reg [(ec.proc/self) term])))
+    (:map @reg)))
+
+(defn- callback-id [handles handler semantic?]
+  (let [entry (cond (nil? handler) nil
+                    semantic? [(ec.proc/self) handler]
+                    (tuple? handler) (vec (erlang/tuple_to_list handler))
+                    :else handler)]
+    (first (keep (fn [[id stored]] (when (= stored entry) id)) (seq handles)))))
+
+(def ^:private gpu-root-json
+  (ec.json/encode (:json-map (serialize-tree {:type :gpu_view :props {:fill_width true :fill_height true :system_insets true}}))))
 
 (defn- render-and-push! [entry transition]
   (let [ns-str (:ns entry)
         assigns (or (:assigns (:socket entry)) {})
         tree (or (call-screen ns-str :render (list assigns))
-                 {:type :column :props {} :children (list)})
-        {:keys [json-map handles]} (serialize-tree tree)
-        json (ec.json/encode json-map)
-        sy (:scroll-y @gl-touch-state)
-        gl-res (gl-render-if-loaded! tree sy)]
-    (ec.android/set-root! json (or transition "none"))
-    (assoc entry
-           :handles handles
-           :gl-hits (or (:hits gl-res) [])
-           :last-tree tree
-           :last-json json)))
+                 {:type :column :props {} :children []})
+        gl-res (gl-render-if-loaded! tree (:scroll-y @gl-touch-state) (:drafts entry))
+        semantic? (vector? tree)
+        native (when-not semantic? (serialize-tree tree))
+        json (if semantic? gpu-root-json (ec.json/encode (:json-map native)))]
+    (when (or (not= json (:last-json entry)) (not= transition "none"))
+      (ec.android/set-root! json (or transition "none")))
+    (assoc entry :handles (if semantic? (semantic-handles (:hits gl-res)) (:handles native))
+           :gl-hits (or (:hits gl-res) []) :last-tree tree :last-json json)))
 
 (defn- mount-entry! [ns-str params]
   (let [me (ec.proc/self)
@@ -152,13 +176,28 @@
     stack
     (try
       (let [top (last stack)
-            res (call-screen (:ns top) :handle_info (list msg (:socket top)))
-            new-sock (if (and (tuple? res) (>= (erlang/tuple_size res) 2))
-                       (elem res 1)
-                       (:socket top))
-            updated-top (assoc top :socket new-sock)
+            tag (when (and (tuple? msg) (> (erlang/tuple_size msg) 1)) (elem msg 1))
+            op (when (vector? tag) (first tag))
+            change? (and (= op :region/input) (= (elem msg 0) :change))
+            commit? (and (= op :region/commit) (= (elem msg 0) :submit))
+            id (when (or change? commit?) (second tag))
+            draft (get-in top [:drafts id])
+            term (when commit? (ec.ui.region/commit-term draft))
+            updated (cond change? (update-in top [:drafts id] ec.ui.region/input-draft (conj tag (elem msg 2)))
+                          (and commit? (ec.ui.region/valid-draft? draft)) (update top :drafts dissoc id)
+                          :else top)
+            event (cond term (tuple :tap term) (or change? commit?) nil :else msg)
+            res (when event (call-screen (:ns top) :handle_info (list event (:socket top))))
+            updated-top (if (and (tuple? res) (>= (erlang/tuple_size res) 2))
+                          (assoc updated :socket (elem res 1)) updated)
             [next-stack tr] (apply-nav-ops stack updated-top)
-            rendered-top (render-and-push! (last next-stack) tr)
+            next-top (last next-stack)
+            rendered-top (cond
+                           (or (not= tr "none") (not (vector? (:last-tree next-top))))
+                           (render-and-push! next-top tr)
+                           (:needs-paint? next-top) next-top
+                           :else (do (ec.proc/send (ec.proc/self) :host-redraw)
+                                     (assoc next-top :needs-paint? true)))
             final-stack (conj (vec (butlast next-stack)) rendered-top)]
         (swap! host-state assoc :stack final-stack)
         final-stack)
@@ -166,27 +205,42 @@
         (println "[android.host] screen error:" (str e))
         stack))))
 
-(defn- dispatch-handle [stack handle mk-msg]
-  (if (empty? stack)
-    stack
-    (let [top (last stack)
-          entry (get (:handles top) handle)]
-      (if-let [[pid tag] entry]
-        (let [msg (mk-msg tag)]
-          (if (or (nil? pid) (= pid (ec.proc/self)))
-            (handle-screen-msg stack msg)
-            (do (ec.proc/send pid msg) stack)))
-        stack))))
+(defn- dispatch-handle [stack handle kind & args]
+  (let [top (last stack)
+        bindings (if (contains? #{:change :submit} kind)
+                   (merge (:handles top) (:keyboard-handles top)) (:handles top))]
+    (if-let [[pid tag] (get bindings handle)]
+      (let [msg (apply tuple kind tag args)]
+        (if (or (nil? pid) (= pid (ec.proc/self)))
+          (handle-screen-msg stack msg)
+          (do (ec.proc/send pid msg) stack)))
+      stack)))
 
 (defn- ui-loop [stack]
   (let [next-stack
         (receive
           [:host-start-root ns-str params from tag]
-          (let [e (render-and-push! (mount-entry! ns-str params) "none")
-                st [e]]
-            (swap! host-state assoc :stack st)
-            (ec.proc/send from (tuple :host-reply tag :ok))
-            st)
+          (try
+            (let [root (mount-entry! ns-str params)
+                  st [(assoc root :needs-paint? true)]]
+              (swap! host-state assoc :stack st)
+              ;; The screen is mounted. Queue its first paint before exposing
+              ;; the root to callers, just as on subsequent state changes.
+              (ec.proc/send (ec.proc/self) :host-redraw)
+              (ec.proc/send from (tuple :host-reply tag :ok))
+              st)
+            (catch error
+              (ec.proc/send from (tuple :host-reply tag {:error (str error)}))
+              stack))
+
+          :host-redraw
+          (let [top (last stack)]
+            (if (:needs-paint? top)
+              (let [updated (render-and-push! (dissoc top :needs-paint?) "none")
+                    st (conj (vec (butlast stack)) updated)]
+                (swap! host-state assoc :stack st)
+                st)
+              stack))
 
           [:gl_fling dv]
           (if (empty? stack)
@@ -194,7 +248,7 @@
             (let [top (last stack)
                   nsy (max 0.0 (+ (double (or (:scroll-y @gl-touch-state) 0.0)) (double dv)))
                   _ (swap! gl-touch-state assoc :scroll-y nsy)
-                  gl-res (gl-render-if-loaded! (:last-tree top) nsy)
+                  gl-res (gl-render-if-loaded! (:last-tree top) nsy (:drafts top))
                   top' (assoc top :gl-hits (or (:hits gl-res) (:gl-hits top)))
                   st' (conj (vec (butlast stack)) top')]
               (swap! host-state assoc :stack st')
@@ -217,7 +271,7 @@
                   (if (> (abs dy) 10.0)
                     (let [nsy (max 0.0 (+ (double (or (:start-scroll ts) 0.0)) dy))
                           _ (swap! gl-touch-state assoc :scroll-y nsy :dragged? true)
-                          gl-res (gl-render-if-loaded! (:last-tree top) nsy)
+                          gl-res (gl-render-if-loaded! (:last-tree top) nsy (:drafts top))
                           top' (assoc top :gl-hits (or (:hits gl-res) (:gl-hits top)))
                           st' (conj (vec (butlast stack)) top')]
                       (swap! host-state assoc :stack st')
@@ -236,7 +290,7 @@
                             (fn []
                               (loop [v (* v0 0.92) steps 0]
                                 (when (and (< steps 32) (> (abs v) 0.8))
-                                  (timer/sleep 16)
+                                  (ec.proc/sleep 16)
                                   (ec.proc/send me (tuple :gl_fling v))
                                   (recur (* v 0.88) (+ steps 1))))))))
                       stack)
@@ -248,19 +302,24 @@
                         (nil? hit) stack
 
                         (:input? hit)
-                        (let [ch-h (first (keep (fn [[id [p tg]]] (when (= tg :query-change) id)) (seq (:handles top))))
-                              sb-h (first (keep (fn [[id [p tg]]] (when (= tg :submit-query) id)) (seq (:handles top))))]
+                        (let [ch-h (callback-id (:handles top) (:on-change hit) (vector? (:last-tree top)))
+                              sb-h (callback-id (:handles top) (:on-submit hit) (vector? (:last-tree top)))]
                           (try
                             (ec.android/ui-call "show_keyboard"
                               (ec.json/encode {"change_handle" (or ch-h 0)
                                                "submit_handle" (or sb-h 0)
-                                               "text" ""}))
+                                               "text" (or (:value hit) "")
+                                               "multiline" (boolean (:multiline? hit))}))
                             (catch _ nil))
-                          stack)
+                          (let [updated (assoc top :keyboard-handles (select-keys (:handles top) [ch-h sb-h]))
+                                st (conj (vec (butlast stack)) updated)]
+                            (swap! host-state assoc :stack st)
+                            st))
 
                         (some? (:on-tap hit))
                         (let [ot (:on-tap hit)
                               tag (cond
+                                    (:action hit) (:action hit)
                                     (and (tuple? ot) (>= (erlang/tuple_size ot) 2)) (elem ot 1)
                                     (and (vector? ot) (>= (count ot) 2)) (nth ot 1)
                                     :else ot)]
@@ -272,28 +331,28 @@
                 :else stack)))
 
           [:ui_tap handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :tap tag)))
+          (dispatch-handle stack handle :tap)
 
           [:ui_long_press handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :long_press tag)))
+          (dispatch-handle stack handle :long_press)
 
           [:ui_double_tap handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :double_tap tag)))
+          (dispatch-handle stack handle :double_tap)
 
           [:ui_dismiss handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :dismiss tag)))
+          (dispatch-handle stack handle :dismiss)
 
           [:ui_change handle val]
-          (dispatch-handle stack handle (fn [tag] (tuple :change tag val)))
+          (dispatch-handle stack handle :change val)
 
           [:ui_submit handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :submit tag)))
+          (dispatch-handle stack handle :submit)
 
           [:ui_focus handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :focus tag)))
+          (dispatch-handle stack handle :focus)
 
           [:ui_blur handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :blur tag)))
+          (dispatch-handle stack handle :blur)
 
           :ui_back
           (if (> (count stack) 1)
@@ -392,7 +451,8 @@
    Forward with `adb forward tcp:PORT tcp:PORT` for sub-5ms `ec android eval`
    and live namespace hot-reload without EPMD or Erlang Distribution."
   ([] (start! 0))
-  ([port]
+  ([port] (start! port ec.sys/eval-string))
+  ([port evaluate]
    (let [lr (ec.net/listen-tcp "127.0.0.1" port :line)]
      (if (not= :ok (elem lr 0))
        lr
@@ -414,7 +474,7 @@
                                  (let [expr (ec.str/trim (str (elem rr 1)))]
                                    (when (not= expr "")
                                      (let [ans (try
-                                                 (pr-str {:ok (ec.sys/eval-string expr)})
+                                                 (pr-str {:ok (evaluate expr)})
                                                  (catch e (pr-str {:error (ex-message e)})))]
                                        (ec.net/send csock (str ans "\n")))))
                                  (recur))))

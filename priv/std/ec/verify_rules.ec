@@ -1,4 +1,4 @@
-(ns ec.verify-rules)
+(ns ^:native ec.verify-rules)
 
 ;; ============================================================================
 ;; ec.verify-rules — User-Extensible Domain Rules & Kernel-Certified Pipelines

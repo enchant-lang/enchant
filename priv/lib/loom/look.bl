@@ -45,7 +45,8 @@
 
 (ns loom.look
   (:require [loom.fact :as fact]
-            [loom.paint :as paint]))
+            [loom.paint :as paint]
+            [loom.material :as material]))
 
 ;; ── the registry: kind → parent, look, how it renders ───────────────
 
@@ -117,7 +118,8 @@
 
 (defn- line [side v]
   (let [prop (if (nil? side) "border" (str "border-" side))]
-    (if (= v :none) (str prop ":0") (str prop ":var(--bw) solid var(--l-" (name v) ")"))))
+    (if (= v :none) (str prop ":0")
+      (str prop ":var(--bw) solid " (if (= v :paint) "var(--ln,transparent)" (str "var(--l-" (name v) ")"))))))
 
 (defn- one-of! [k v table]
   (let [css (get table v)]
@@ -130,7 +132,7 @@
    is the escape hatch and is emitted last, so it wins within its rule."
   {:paint     (fn [v] (if (= v :own) own-paint (str (paint-vars (nth v 0) (nth v 1)) ";" own-paint)))
    :tone      (fn [v] (paint-vars (nth v 0) (nth v 1)))
-   :surface   (fn [v] (str "background:" (if (= v :none) "transparent" (str "var(--s-" (name v) ")"))))
+   :surface   (fn [v] (str "background:" (paint/surface-css v)))
    :ink       (fn [v] (str "--ink-now:var(--i-" (name v) ");color:var(--i-" (name v) ")"))
    :line      (fn [v] (line nil v))
    :line-b    (fn [v] (line "bottom" v))
@@ -138,6 +140,7 @@
    :line-l    (fn [v] (line "left" v))
    :line-r    (fn [v] (line "right" v))
    :radius    (fn [v] (str "border-radius:var(--r-" (name v) ")"))
+   :scrim     (fn [v] (when v "box-shadow:0 0 0 100vmax var(--scrim)"))
    :depth     (fn [v] (str "box-shadow:var(--d-" v ")"))
    :type      (fn [v] (str "font:var(--t-" (name v) ");letter-spacing:var(--tr-" (name v) ");text-transform:var(--tc-" (name v) ")"))
    :pad       (fn [v] (str "padding:" (us v)))
@@ -153,10 +156,15 @@
    :min-w     (fn [v] (str "min-width:" (extent v)))
    :max-w     (fn [v] (str "max-width:" (extent v)))
    :grow      (fn [v] (str "flex:" v " 1 0;min-width:0"))
-   :ring      (fn [v] "--ring-now:var(--ring);outline:var(--ring);outline-offset:var(--ring-off)")
+   :ring      (fn [v] (if v "--ring-now:var(--ring);outline:var(--ring);outline-offset:var(--ring-off)" "outline:none"))
    :fade      (fn [v] "opacity:.45;pointer-events:none")
    :container (fn [v] "container-type:inline-size")
    :motion    (fn [v] (str "transition:" (join "," (map (fn [p] (str p " var(--m-fast) var(--m-ease)")) v))))
+   :material  (fn [v] (let [mat (material/resolve-material v)]
+                         (when-not mat (throw (str "Unknown Loom material " v)))
+                         (str "backdrop-filter:blur(var(--loom-material-blur," (:blur mat) "px))")))
+   :white-space (fn [v] (str "white-space:" (name v)))
+   :overflow-wrap (fn [v] (str "overflow-wrap:" (name v)))
    :cursor    (fn [v] (str "cursor:" (name v)))
    :css       (fn [v] v)})
 
@@ -435,34 +443,54 @@
          ":root{" (decls (paint/vars d (get d :mode :dark))) "}\n"
          (join "\n" (map system-css systems)))))
 
+(defn- rule-steps [kinds looks kind facts viewport-width]
+  (let [steps (apply concat
+               (map (fn [k]
+                      (let [look (get looks k {})
+                            d (depth kinds k)
+                            base (vec (sort-by name (filter keyword? (keys look))))
+                            held (filter (fn [kv]
+                                           (and (vector? (first kv))
+                                                (let [c (parse (first kv))]
+                                                  (and (empty? (:in c)) (nil? (:at c)) (or (nil? (:screen c)) (and viewport-width (>= viewport-width (:screen c)))) (= "" (:sub c))
+                                                       (not (:touch c))
+                                                       (every? (fn [s] (contains? facts s)) (:on c))))))
+                                         (seq look))]
+                        (concat
+                          (if (empty? base) [] [[(order-key d none) {:kind k :when [] :sets base}]])
+                          (map (fn [kv] [(order-key d (parse (first kv)))
+                                         {:kind k :when (first kv) :sets (vec (sort-by name (keys (second kv))))}])
+                               held))))
+                    (lineage kinds kind)))]
+    ;; The stylesheet and the inspector sort by the same precedence key.
+    (vec (map second (sort-by first steps)))))
+
 (defn explain
-  "Which rules of a kind's look (and its ancestors') hold for these facts, in
-   the order they apply: [{:kind :when :sets}]. `facts` is a set."
+  "Which rules hold for these facts, in stylesheet cascade order."
   ([kind facts] (explain kind facts {}))
   ([kind facts skin]
-   (let [r (reg)
-         looks (merge-looks (:looks r) skin)]
-     (let [kinds (:kinds r)
-           steps (apply concat
-                   (map (fn [k]
-                          (let [look (get looks k {})
-                                d (depth kinds k)
-                                base (vec (sort-by name (filter keyword? (keys look))))
-                                held (filter (fn [kv]
-                                               (and (vector? (first kv))
-                                                    (let [c (parse (first kv))]
-                                                      (and (empty? (:in c)) (nil? (:at c)) (nil? (:screen c)) (= "" (:sub c))
-                                                           (not (:touch c))
-                                                           (every? (fn [s] (contains? facts s)) (:on c))))))
-                                             (seq look))]
-                            (concat
-                              (if (empty? base) [] [[(order-key d none) {:kind k :when [] :sets base}]])
-                              (map (fn [kv] [(order-key d (parse (first kv)))
-                                             {:kind k :when (first kv) :sets (vec (sort-by name (keys (second kv))))}])
-                                   held))))
-                        (lineage kinds kind)))]
-       ;; the same key the stylesheet is sorted by, so this IS the page's order
-       (vec (map second (sort-by first steps)))))))
+   (let [r (reg)]
+     (rule-steps (:kinds r) (merge-looks (:looks r) skin) kind facts nil))))
+
+(defn revision "Changes when a kind is declared or redefined." []
+  (persistent_term/get generation 0))
+
+(defn inspect
+  "The ordered rules and resulting aspects from one snapshot of the registry."
+  ([kind facts skin] (inspect kind facts skin nil))
+  ([kind facts skin viewport-width]
+  (let [r (reg)
+        looks (merge-looks (:looks r) skin)
+        rules (rule-steps (:kinds r) looks kind facts viewport-width)]
+    {:rules rules
+     :aspects (reduce (fn [style step]
+                        (let [decl (get looks (:kind step))
+                              rule (if (empty? (:when step)) decl (get decl (:when step)))]
+                          (merge style (select-keys rule (:sets step)))))
+                      {} rules)})))
+
+(defn resolved [kind facts skin]
+  (:aspects (inspect kind facts skin)))
 
 (declare value)
 
@@ -477,20 +505,16 @@
    sets it wins, exactly as in the page. nil when nothing sets it.
 
    Remembered in the asking process's dictionary until a kind is declared
-   (the key carries the registry's generation): the layout check asks it
+   (the entry records the registry's generation): the layout check asks it
    several times for every node of every render, and a viewer's renders all
    happen in its own process."
   ([kind facts aspect] (value kind facts aspect {}))
   ([kind facts aspect skin]
-   (let [k [::value (persistent_term/get generation 0) kind facts aspect skin]
+   (let [k [::resolved kind facts skin]
+         rev (revision)
          hit (erlang/get k)]
-     (if (not (= hit :undefined)) (nth hit 0)
-       (let [looks (merge-looks (:looks (reg)) skin)
-             v (reduce (fn [acc step]
-                         (if (some (fn [a] (= a aspect)) (:sets step))
-                           (let [look (get looks (:kind step))]
-                             (if (= [] (:when step)) (get look aspect) (get (get look (:when step)) aspect)))
-                           acc))
-                       nil (explain kind facts skin))]
-         (erlang/put k [v])
-         v)))))
+     (if (and (vector? hit) (= rev (first hit)))
+       (get (second hit) aspect)
+       (let [style (resolved kind facts skin)]
+         (erlang/put k [rev style])
+         (get style aspect))))))

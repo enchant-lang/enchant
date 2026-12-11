@@ -939,9 +939,11 @@ shape, whatever the file said.
   (try [(loading/validate value) []]
        (catch e [nil [(ex-message e)]])))
 
-(def dev-pin-keys [:enabled? :source-map? :user :harness :topic-prefix
-                   :messages-socket :loom-socket :allow-direct-launch?
-                   :auto-launch? :tailnet-users :tailnet-reporters :tailnet-aliases :project-root])
+(def dev-pin-string-keys [:user :harness :topic-prefix :messages-socket :loom-socket
+                          :project-root :workspace-url :workspace-label])
+
+(def dev-pin-keys (into [:enabled? :source-map? :allow-direct-launch? :auto-launch?
+                         :tailnet-users :tailnet-reporters :tailnet-aliases] dev-pin-string-keys))
 
 (defn- norm-dev-pin
   "User- or project-level dev visual pin / inbox / Loom workspace settings.
@@ -953,7 +955,10 @@ shape, whatever the file said.
     (= true v) [{:enabled? true :source-map? true} []]
     (= false v) [{:enabled? false :source-map? false} []]
     (map? v)
-    (let [errs (vec (unknown-errs v dev-pin-keys ":dev-pin"))
+    (let [strings (into {} (for [k dev-pin-string-keys :when (string? (get v k))] [k (get v k)]))
+          errs (into (vec (unknown-errs v dev-pin-keys ":dev-pin"))
+                     (for [k dev-pin-string-keys :when (and (some? (get v k)) (not (string? (get v k))))]
+                       (str ":dev-pin " (pr-str k) " must be a string")))
           bool-opt (fn [k default]
                      (if (contains? v k) (get v k) default))
           enabled? (bool-opt :enabled? true)
@@ -965,12 +970,6 @@ shape, whatever the file said.
                  (not (or (= true smap?) (= false smap?))) (conj ":dev-pin :source-map? must be a boolean")
                  (not (or (= true launch?) (= false launch?))) (conj ":dev-pin :allow-direct-launch? must be a boolean")
                  (not (or (= true auto?) (= false auto?))) (conj ":dev-pin :auto-launch? must be a boolean")
-                 (and (some? (:user v)) (not (string? (:user v)))) (conj ":dev-pin :user must be a string")
-                 (and (some? (:harness v)) (not (string? (:harness v)))) (conj ":dev-pin :harness must be a string")
-                 (and (some? (:topic-prefix v)) (not (string? (:topic-prefix v)))) (conj ":dev-pin :topic-prefix must be a string")
-                 (and (some? (:messages-socket v)) (not (string? (:messages-socket v)))) (conj ":dev-pin :messages-socket must be a string")
-                 (and (some? (:loom-socket v)) (not (string? (:loom-socket v)))) (conj ":dev-pin :loom-socket must be a string")
-                 (and (some? (:project-root v)) (not (string? (:project-root v)))) (conj ":dev-pin :project-root must be a string")
                  (and (some? (:tailnet-users v))
                       (not (and (vector? (:tailnet-users v)) (every? string? (:tailnet-users v)))))
                  (conj ":dev-pin :tailnet-users must be a vector of strings")
@@ -981,16 +980,8 @@ shape, whatever the file said.
                       (not (and (map? (:tailnet-aliases v))
                                 (every? (fn [[k val]] (and (string? k) (string? val))) (:tailnet-aliases v)))))
                  (conj ":dev-pin :tailnet-aliases must be a map of strings to strings"))]
-      [(cond-> {:enabled? (= true enabled?)
-                :source-map? (= true smap?)
-                :allow-direct-launch? (= true launch?)
-                :auto-launch? (= true auto?)}
-         (string? (:user v)) (assoc :user (:user v))
-         (string? (:harness v)) (assoc :harness (:harness v))
-         (string? (:topic-prefix v)) (assoc :topic-prefix (:topic-prefix v))
-         (string? (:messages-socket v)) (assoc :messages-socket (:messages-socket v))
-         (string? (:loom-socket v)) (assoc :loom-socket (:loom-socket v))
-         (string? (:project-root v)) (assoc :project-root (:project-root v))
+      [(cond-> (assoc strings :enabled? (= true enabled?) :source-map? (= true smap?)
+                       :allow-direct-launch? (= true launch?) :auto-launch? (= true auto?))
          (and (vector? (:tailnet-users v)) (every? string? (:tailnet-users v)))
          (assoc :tailnet-users (:tailnet-users v))
          (and (vector? (:tailnet-reporters v)) (every? string? (:tailnet-reporters v)))

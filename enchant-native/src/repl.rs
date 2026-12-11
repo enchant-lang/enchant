@@ -7,7 +7,7 @@
 use crate::ecimg;
 use crate::literate;
 use crate::macro_eval::{pr_str_val, EnvFrame, EvalRuntime};
-use crate::reader::{Reader, ReaderArena};
+use crate::reader::{check_form_balance, FormBalance, Reader, ReaderArena};
 use crate::value::{intern_atom, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -24,84 +24,6 @@ use std::thread;
 // ============================================================================
 // Shared REPL Session & Form Balance
 // ============================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FormBalance {
-    Empty,
-    Incomplete,
-    Complete,
-    Unbalanced(char),
-}
-
-/// Inspect whether `src` contains a complete, incomplete, or unbalanced Lisp form,
-/// properly ignoring string literals (with `\"` escapes) and `;` line comments.
-pub fn check_form_balance(src: &str) -> FormBalance {
-    let bytes = src.as_bytes();
-    let mut i = 0usize;
-    let mut stack: Vec<u8> = Vec::new();
-    let mut saw_token = false;
-    let mut in_string = false;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        match b {
-            b';' => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'"' => {
-                saw_token = true;
-                in_string = true;
-                i += 1;
-            }
-            b'(' | b'[' | b'{' => {
-                saw_token = true;
-                stack.push(b);
-                i += 1;
-            }
-            b')' | b']' | b'}' => {
-                saw_token = true;
-                let expected = match b {
-                    b')' => b'(',
-                    b']' => b'[',
-                    _ => b'{',
-                };
-                match stack.pop() {
-                    Some(open) if open == expected => {}
-                    _ => return FormBalance::Unbalanced(b as char),
-                }
-                i += 1;
-            }
-            b' ' | b'\t' | b'\r' | b'\n' | b',' => {
-                i += 1;
-            }
-            _ => {
-                saw_token = true;
-                i += 1;
-            }
-        }
-    }
-
-    if in_string || !stack.is_empty() {
-        FormBalance::Incomplete
-    } else if !saw_token {
-        FormBalance::Empty
-    } else {
-        FormBalance::Complete
-    }
-}
 
 pub struct ReplConfig {
     pub extra_paths: Vec<PathBuf>,
@@ -130,10 +52,7 @@ impl ReplState {
             let mut rt = EvalRuntime::new(capture_output);
             if let Some(priv_dir) = cfg.core_path.parent().and_then(|p| p.parent()) {
                 if priv_dir.is_dir() {
-                    rt.add_load_path(priv_dir.join("compat"));
-                    rt.add_load_path(priv_dir.join("build"));
-                    rt.add_load_path(priv_dir.join("lib"));
-                    rt.add_load_path(priv_dir.join("std"));
+                    rt.add_builtin_paths(priv_dir, true);
                     rt.add_load_path(priv_dir.join("boot"));
                 }
             }
@@ -502,8 +421,8 @@ pub fn cmd_repl(
             FormBalance::Incomplete => {
                 continue;
             }
-            FormBalance::Unbalanced(ch) => {
-                eprintln!("syntax error: unmatched '{}'", ch);
+            FormBalance::Invalid(error) => {
+                eprintln!("syntax error: {}", error);
                 buf.clear();
             }
             FormBalance::Complete => {
@@ -585,8 +504,8 @@ fn serve_socket_repl_stream<R: Read, W: Write>(
                 buf.clear();
             }
             FormBalance::Incomplete => continue,
-            FormBalance::Unbalanced(ch) => {
-                let _ = writeln!(writer, "syntax error: unmatched '{}'", ch);
+            FormBalance::Invalid(error) => {
+                let _ = writeln!(writer, "syntax error: {}", error);
                 let _ = writer.flush();
                 buf.clear();
             }
@@ -1380,7 +1299,7 @@ mod tests {
             check_form_balance("(+ 1 2 ; ) in comment\n)"),
             FormBalance::Complete
         );
-        assert_eq!(check_form_balance("(+ 1 2))"), FormBalance::Unbalanced(')'));
+        assert_eq!(check_form_balance("(+ 1 2))"), FormBalance::Invalid("unexpected closer ')'".into()));
     }
 
     #[test]

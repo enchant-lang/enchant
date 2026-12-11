@@ -1,7 +1,7 @@
 ;; Enchant-native `clojure.test` compatibility layer.
 ;; Pure Enchant implementation backed by atoms (no external runtime dependencies).
 
-(ns clojure.test)
+(ns ^:native clojure.test)
 
 (def ^:private registry (atom {}))
 (def ^:private fixtures (atom {}))
@@ -33,14 +33,16 @@
 (defn function? [x]
   (fn? x))
 
-(defn use-fixtures [kind & fns]
-  (let [ns-s (ec.env/current-ns)]
+(defn use-fixtures* [ns-s kind & fns]
+  (let [ns-str (str ns-s)]
     (swap! fixtures
            (fn [m]
-             (let [cur (or (get m ns-s) {:once [] :each []})
-                   prev (or (get cur kind) [])]
-               (assoc m ns-s (assoc cur kind (vec (concat prev fns)))))))
+             (let [cur (or (get m ns-str) {:once [] :each []})]
+               (assoc m ns-str (assoc cur kind (vec fns))))))
     nil))
+
+(defmacro use-fixtures [kind & fns]
+  `(clojure.test/use-fixtures* (ec.env/current-ns) ~kind ~@fns))
 
 (defn testing-contexts-str []
   (let [ctxs (:contexts @run-state)]
@@ -102,38 +104,38 @@
   (try
     (let [v (thunk)]
       (if v
-        (record-pass!)
-        (record-fail! form msg form v)))
+        (report {:type :pass :message msg :expected form :actual v})
+        (report {:type :fail :form form :message msg :expected form :actual v})))
     (catch e
-      (record-error! form msg e))))
+      (report {:type :error :form form :message msg :expected form :actual e}))))
 
 (defn is-eq-eval [form msg fa fb]
   (try
     (let [a (fa)
           b (fb)]
       (if (= a b)
-        (record-pass!)
-        (record-fail! form msg a b)))
+        (report {:type :pass :message msg :expected a :actual b})
+        (report {:type :fail :form form :message msg :expected a :actual b})))
     (catch e
-      (record-error! form msg e))))
+      (report {:type :error :form form :message msg :expected form :actual e}))))
 
 (defn is-thrown-eval [form msg thunk]
   (try
     (let [v (thunk)]
-      (record-fail! form msg :exception v))
+      (report {:type :fail :form form :message msg :expected :exception :actual v}))
     (catch _e
-      (record-pass!))))
+      (report {:type :pass :message msg :expected form :actual _e}))))
 
 (defn is-thrown-with-msg-eval [form msg re thunk]
   (try
     (let [v (thunk)]
-      (record-fail! form msg [:exception re] v))
+      (report {:type :fail :form form :message msg :expected [:exception re] :actual v}))
     (catch e
       (let [s (or (ex-message e) (str e))
             pat (if (string? re) (re-pattern re) re)]
         (if (re-find pat (str s))
-          (record-pass!)
-          (record-fail! form msg pat s))))))
+          (report {:type :pass :message msg :expected pat :actual s})
+          (report {:type :fail :form form :message msg :expected pat :actual s}))))))
 
 (defn- subst-form [env form]
   (cond
@@ -147,13 +149,16 @@
 (defmacro deftest [name & body]
   (let [actual-body (if (and (> (count body) 1) (string? (first body)))
                       (rest body)
-                      body)]
+                      body)
+        fn-form `(fn [] ~@actual-body)
+        name-meta (with-meta name (assoc (or (meta name) {}) :test fn-form))]
     `(do
+       (def ~name-meta ~fn-form)
        (clojure.test/register-test!
          (ec.env/current-ns)
          ~(str name)
-         (fn [] ~@actual-body))
-       nil)))
+         ~name)
+       (var ~name))))
 
 (defmacro testing [desc & body]
   `(clojure.test/with-context ~desc (fn [] ~@body)))
@@ -205,6 +210,24 @@
   (reduce (fn [f g] (fn [inner] (f (fn [] (g inner)))))
           (fn [inner] (inner))
           fs))
+
+(defn test-var [v]
+  (when-let [t (:test (meta v))]
+    (report {:type :begin-test-var :var v})
+    (try
+      (t)
+      (catch e
+        (report {:type :error :message "Uncaught exception, not in assertion." :expected nil :actual e})))
+    (report {:type :end-test-var :var v})))
+
+(defn test-vars [vars]
+  (doseq [[ns-s ns-vars] (group-by (fn [v] (or (namespace v) (ec.env/current-ns))) vars)]
+    (let [with-test (filter (fn [v] (:test (meta v))) ns-vars)]
+      (when (seq with-test)
+        (let [ns-fix (or (get @fixtures ns-s) {:once [] :each []})
+              each-wrap (compose-fixtures (:each ns-fix))]
+          (doseq [v with-test]
+            (each-wrap (fn [] (test-var v)))))))))
 
 (defn run-ns-report
   "Run all registered tests for `ns-name`.

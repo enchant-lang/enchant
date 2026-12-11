@@ -15,10 +15,10 @@ language **Enchant** in new code, crates, documentation, and tooling rather than
 
 ## Interactive Development: Living Project Realm REPL (REPL-First)
 
-When working on an Enchant project (`.ec` / `.ec.org`), **always develop
-interactively inside the project's living realm REPL** via `ec mcp`
-(`enchant_repl_*` tools) or `ec repl` / `ec realm serve` rather than running
-blind edit-file → batch-test loops:
+When working on **any** Enchant project (`.ec` / `.ec.org`)—libraries, scripts,
+servers, CLI tools, or UI apps—**always develop interactively inside the living
+realm REPL** via `ec mcp` (the project realm tools) or `ec repl` / `ec realm
+serve` rather than running blind edit-file → batch-test → restart loops:
 
 1. **Develop inside the live Enchant project realm REPL:** Start by exploring
    and testing via `enchant_repl_eval` and `enchant_repl_discover` (or `ec repl`
@@ -46,6 +46,29 @@ blind edit-file → batch-test loops:
    realm via `enchant_repl_fork`, then finish with `ec verify --deep` / `ec test`
    / `ec gate`.
 
+## Live REPL-First Enchant UI Development (Zero Restart)
+
+When working on any Enchant UI application (`ec.ui.*`, GUI / TUI / Web) while a
+window is running with `--repl-port <port>` (typically `7888`), **apply `.ec`
+edits live through the running REPL rather than asking the user to restart**:
+
+- **Push live changes:** eval `(gui/reload!)` (all core `ec.ui.*` modules) or
+  `(gui/reload! "path/to/file.ec")` via `ec mcp --legacy`'s `repl` tool (`port: 7888` or
+  `(ec/remote 7888 '(gui/reload!))`) — preserves live state, selection, undo
+  history, keymap, and Wayland connection, then repaints all attached surfaces
+  (GUI / TUI / Web) immediately.
+- **Inspect & verify live:** use `(gui/stats)`, `(gui/surfaces)`,
+  `(gui/web-start! 4040)`, `(gui/screenshot "/tmp/x.png")`, `(gui/nodes)`,
+  `(gui/click! :key)`, `(gui/type! "...")`, `(gui/key! ...)`, `(gui/theme! ...)`,
+  `(gui/style! :modern|:retro)`, `(gui/scale! N)`, and
+  `(gui/bind-key! ctx chord action)`.
+- **Only Rust (`enchant-native`) rebuilds require a process restart.** For new
+  Wayland protocol globals added mid-session, call
+  `(ec.ui.wayland-client/rebind-globals! (:wlc @(:surface (ec.ui.live/current-session))))`.
+- Keep UI app files reload-safe: reuse `(:state (ec.ui.live/current-session))`
+  for top-level state atoms, guard CLI auto-start with
+  `(when-not (some? (ec.ui.live/current-session)) ...)`, and wrap `:view` /
+  `:on-event` in closures `(fn [s] (view s))`.
 ## Worktrees required for all changes
 
 Every change (feature, bug fix, refactor, docs update, or PR) **must** be

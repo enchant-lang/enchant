@@ -125,7 +125,7 @@
                           ea [:ea e a]
                           prev-ea (get acc ea)
                           acc (if (and (some? prev-ea) (>= prev-ea tx)) acc (assoc acc ea tx))
-                          k [e a v]
+                          k [e a (datom.index/value-key v)]
                           known (get acc k)]
                       (if (and (some? known) (>= known tx)) acc (assoc acc k tx)))
                     acc)))
@@ -136,7 +136,7 @@
             max-r (get idx [:ea e a])]
         (if (or (nil? max-r) (< max-r tx))
           true
-          (let [r (get idx [e a (get d 2)])]
+          (let [r (get idx [e a (datom.index/value-key (get d 2))])]
             (or (nil? r) (< r tx))))))))
 
 (defn- no-retraction?

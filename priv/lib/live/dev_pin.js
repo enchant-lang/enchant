@@ -121,6 +121,7 @@
     return {
       src: src || undefined,
       tag: (el.localName || '').toLowerCase(),
+      key: el.closest('[data-key]')?.getAttribute('data-key') || undefined,
       id: el.id || undefined,
       part: el.getAttribute('data-part') || undefined,
       component: el.getAttribute('data-ui-component') || undefined,

@@ -7,7 +7,7 @@ on:
   push:
     tags: ["v*"]
   workflow_run:
-    workflows: [ci]
+    workflows: ["Enchant Native CI"]
     branches: [main]
     types: [completed]
   workflow_dispatch:
@@ -49,13 +49,10 @@ jobs:
           ref: ${{ env.RELEASE_REVISION }}
       - name: Resolve fully successful main CI for this exact commit
         id: qualified
+        if: github.event_name != 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_RUN: ${{ github.event_name == 'workflow_run' && format('{0}', github.event.workflow_run.id) || '' }}
-        run: |
-          args=(--revision "$RELEASE_REVISION" --github-output "$GITHUB_OUTPUT")
-          if [ -n "$EVENT_RUN" ]; then args+=(--run-id "$EVENT_RUN"); fi
-          python3 scripts/resolve-ci-runtime.py "${args[@]}"
+        run: python3 scripts/resolve-ci-runtime.py --revision "$RELEASE_REVISION" --github-output "$GITHUB_OUTPUT"
 
   # One stable production SDK and one portable candidate for all consumers.
   linux:
@@ -150,7 +147,7 @@ jobs:
 
   publish-latest:
     name: publish latest (rolling)
-    if: always() && github.event_name == 'workflow_run' && needs.resolve-runtime.result == 'success' && needs.resolve-runtime.outputs.runtime_run != '' && needs.linux.result == 'success' && needs.linux-inventory.result == 'skipped' && needs.linux-native-inventory.result == 'skipped'
+    if: always() && github.event_name == 'workflow_run' && needs.resolve-runtime.result == 'success' && needs.linux.result == 'success' && needs.linux-inventory.result == 'success' && needs.linux-native-inventory.result == 'success'
     needs: [resolve-runtime, linux, linux-inventory, linux-native-inventory]
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     # One `latest` at a time: a newer push supersedes an older one mid-upload.

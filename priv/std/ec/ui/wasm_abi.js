@@ -1,10 +1,63 @@
+// Shared DOM operations for the Enchant WASM and portable transports.
+window.EnchantDOMPatch = function(root, op, idx, path, a, b) {
+  const walkPath = (path) => {
+    let n = root.firstChild || root;
+    if (!path) return n;
+    for (const seg of path.split(".")) {
+      if (!n || seg === "") break;
+      n = n.childNodes[Number(seg)];
+    }
+    return n;
+  };
+  const parseFrag = (html, parent) => {
+    const range = document.createRange();
+    range.selectNodeContents(parent);
+    return range.createContextualFragment(html);
+  };
+  const findKeyed = (parent, key) => {
+    for (let i = 0; i < parent.childNodes.length; i++) {
+      const c = parent.childNodes[i];
+      if (c.nodeType === 1 && c.getAttribute("data-key") === key) return c;
+    }
+    return null;
+  };
+
+  const el = walkPath(path);
+  if (!el) return false;
+  // A local keystroke may be newer than the server echo. Retain it until
+  // acknowledged, while applying external changes to an otherwise clean field.
+  const updateValue = (field, oldValue, value) => {
+    if (field.value === value || (document.activeElement === field && field.value !== oldValue)) return;
+    const start = field.selectionStart, end = field.selectionEnd, top = field.scrollTop;
+    field.value = value;
+    if (start != null) field.setSelectionRange(start, end);
+    field.scrollTop = top;
+  };
+  if (op === 1) {
+    const textarea = el.tagName === "TEXTAREA" ? el : el.parentElement?.tagName === "TEXTAREA" ? el.parentElement : null;
+    if (textarea) updateValue(textarea, textarea.defaultValue, a);
+    if (el.textContent !== a) el.textContent = a;
+  }
+  else if (op === 2 && el.setAttribute) {
+    if (a === "value" && "value" in el) updateValue(el, el.getAttribute(a) || "", b);
+    el.setAttribute(a, b);
+  }
+  else if (op === 3 && el.removeAttribute) el.removeAttribute(a);
+  else if (op === 4 && el.parentNode) { const f = parseFrag(a, el.parentNode); if (f) el.parentNode.replaceChild(f, el); }
+  else if (op === 5) { const f = parseFrag(b, el); if (f) el.insertBefore(f, el.childNodes[idx] || null); }
+  else if (op === 6) { const c = findKeyed(el, a); if (!c) return false; el.removeChild(c); }
+  else if (op === 7) { const c = findKeyed(el, a); if (!c) return false; { const before = Array.from(el.childNodes).filter(n => n !== c)[idx] || null; if (el.moveBefore && c.isConnected) el.moveBefore(c, before); else el.insertBefore(c, before); } }
+  else if (op === 11 && el.focus) el.focus();
+  return true;
+};
+
 // Enchant Browser WASM Syscall ABI (Fixed Host Trampoline — Zero App Logic)
 // Exposes 6 raw syscalls to `enchant-browser.wasm` (`ec_dom_op`, `ec_ws_send_bin`,
 // `ec_storage_put`, `ec_storage_get`, `ec_now_ms`, `ec_log`) and forwards DOM
 // events + binary WebSocket ETF frames directly into pure Enchant in WASM.
 (async function () {
   "use strict";
-  const SVG_NS = "http://www.w3.org/2000/svg";
+  const portable = document.currentScript?.hasAttribute("data-patches-only");
   const dec = new TextDecoder(), enc = new TextEncoder();
   let mem, ex, ws = null, manualOffline = false, wasmReady = false;
   let reconnectMs = 500, reconnectTimer = null;
@@ -67,6 +120,10 @@
     }
   };
   const dispatchEvent = (kind, term, val) => {
+    if (portable) {
+      if (Live.ws?.readyState === WebSocket.OPEN) Live.ws.send(JSON.stringify({kind: "region", term, value: val}));
+      return;
+    }
     const t = typeof term === "string" ? term : JSON.stringify(term);
     const v = val == null ? "" : (typeof val === "string" ? val : JSON.stringify(val));
     if (wasmReady && ex) {
@@ -102,7 +159,7 @@
         inst.driver = factory(el, spec.model, {
           dispatch(term, data) { dispatchEvent("event", term, data); },
           settle() {
-            if (ws && ws.readyState === 1) return Promise.resolve();
+            if (Live.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
             return Promise.reject(Error("Reconnect with current Live tools before sharing."));
           },
           render: renderHiccup,
@@ -154,6 +211,7 @@
     return Live;
   };
   window.Live = Live;
+  if (portable) { syncRegions(root); return; }
 
   const str = (p, l) => dec.decode(new Uint8Array(mem.buffer, p, l));
   const bytes = (p, l) => new Uint8Array(mem.buffer, p, l).slice();
@@ -162,34 +220,6 @@
     new Uint8Array(mem.buffer, p, u8.length).set(u8);
     try { return fn(p, u8.length); } finally { ex.ec_free(p, u8.length); }
   };
-  const walkPath = (path) => {
-    let n = root.firstChild || root;
-    if (!path) return n;
-    for (const seg of path.split(".")) {
-      if (!n || seg === "") break;
-      n = n.childNodes[Number(seg)];
-    }
-    return n;
-  };
-  const parseFrag = (html, parent) => {
-    const trimmed = html.trimStart();
-    const inSvg = parent && parent.namespaceURI === SVG_NS && !trimmed.startsWith("<svg");
-    const t = document.createElement("template");
-    if (inSvg) {
-      t.innerHTML = `<svg xmlns="${SVG_NS}">${html}</svg>`;
-      return t.content.firstChild ? t.content.firstChild.firstChild : null;
-    }
-    t.innerHTML = html;
-    return t.content.firstChild;
-  };
-  const findKeyed = (parent, key) => {
-    for (let i = 0; i < parent.childNodes.length; i++) {
-      const c = parent.childNodes[i];
-      if (c.nodeType === 1 && c.getAttribute("data-key") === key) return c;
-    }
-    return null;
-  };
-
   const imports = {
     env: {
       ec_dom_op(op, idx, pp, pl, ap, al, bp, bl) {
@@ -229,16 +259,7 @@
           document.dispatchEvent(new CustomEvent(a, { detail: b }));
           return;
         }
-        const el = walkPath(path);
-        if (!el) return;
-        if (op === 1) { el.textContent = a; if (el.tagName === "TEXTAREA" && document.activeElement !== el) el.value = a; }
-        else if (op === 2 && el.setAttribute) { el.setAttribute(a, b); if (a === "value" && "value" in el && document.activeElement !== el) el.value = b; }
-        else if (op === 3 && el.removeAttribute) el.removeAttribute(a);
-        else if (op === 4 && el.parentNode) { const f = parseFrag(a, el.parentNode); if (f) el.parentNode.replaceChild(f, el); }
-        else if (op === 5) { const f = parseFrag(b, el); if (f) el.insertBefore(f, el.childNodes[idx] || null); }
-        else if (op === 6) { const c = findKeyed(el, a); if (c) el.removeChild(c); }
-        else if (op === 7) { const c = findKeyed(el, a); if (c) el.insertBefore(c, el.childNodes[idx] || null); }
-        else if (op === 11 && el.focus) el.focus();
+        window.EnchantDOMPatch(root, op, idx, path, a, b);
       },
       ec_ws_send_bin(p, l) { if (ws && ws.readyState === 1) ws.send(bytes(p, l)); },
       ec_storage_put(kp, kl, vp, vl) {

@@ -1,4 +1,4 @@
-(ns ec.sync
+(ns ^:native ec.sync
   (:require [ec.dbsp-graph :as dg]
             [ec.image :as img]))
 

@@ -54,6 +54,7 @@
       ask  (cli/render-command-help "ec" "ask" {:color? false})
       bad  (cli/render-command-help "ec" "chekc" {:color? false})]
   (assert-true "root has QUICK START" (str/includes? root "QUICK START"))
+  (assert-true "root has REPL-FIRST WORKFLOW" (str/includes? root "REPL-FIRST WORKFLOW"))
   (assert-true "root indents lint" (str/includes? root "\n  lint "))
   (assert-true "ask help ok" (:ok ask))
   (assert-true "ask help has SUBCOMMANDS" (str/includes? (:text ask) "SUBCOMMANDS:"))
@@ -68,6 +69,7 @@
   (assert-true "root json ok" (:ok root-j))
   (assert-eq "schema version" 1 (get root-m "schema_version"))
   (assert-eq "command count in json" (count cli/commands) (count (get root-m "commands")))
+  (assert-true "root json includes repl_first_workflow" (> (count (get root-m "repl_first_workflow")) 0))
   (assert-true "ask json ok" (:ok ask-j))
   (assert-eq "ask name" "ask" (get-in ask-m ["command" "name"]))
   (assert-eq "ask supports_json" true (get-in ask-m ["command" "supports_json"])))
@@ -76,6 +78,7 @@
 (let [m (cli/render-man-page "ec" "0.1.0")]
   (assert-true "man starts with .TH" (str/starts-with? m ".TH \"EC\" \"1\""))
   (assert-true "man has QUICK START" (str/includes? m ".SH QUICK START"))
+  (assert-true "man has REPL-FIRST DEVELOPMENT" (str/includes? m ".SH REPL-FIRST DEVELOPMENT"))
   (assert-true "man has AGENT section" (str/includes? m ".SH AGENT AND AUTOMATION INTERFACE"))
   (assert-true "man has EXIT STATUS" (str/includes? m ".SH EXIT STATUS"))
   (doseq [c cli/commands]

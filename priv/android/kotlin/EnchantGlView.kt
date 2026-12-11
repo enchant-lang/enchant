@@ -34,6 +34,8 @@ class EnchantGlView(context: Context) : FrameLayout(context) {
     private var atlasUploaded = false
 
     init {
+        isFocusableInTouchMode = true
+        requestFocus()
         setBackgroundColor(Color.rgb(3, 6, 14))
         addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
@@ -56,7 +58,8 @@ class EnchantGlView(context: Context) : FrameLayout(context) {
             setOnEditorActionListener { _, actionId, event ->
                 val isSend = actionId == EditorInfo.IME_ACTION_SEND ||
                     actionId == EditorInfo.IME_ACTION_DONE ||
-                    (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+                    (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN &&
+                        (maxLines == 1 || event.isCtrlPressed))
                 if (isSend) {
                     val h = activeSubmitHandle
                     if (h > 0) EnchantHost.nativeSendSubmit(h)
@@ -101,11 +104,46 @@ class EnchantGlView(context: Context) : FrameLayout(context) {
         }
     }
 
-    fun showKeyboard(changeHandle: Int, submitHandle: Int, currentText: String) {
+    /** Connect native window geometry and IME requests to the active Enchant surface. */
+    fun bindHost() {
+        var useInsets = false
+        setOnApplyWindowInsetsListener { _, insets ->
+            @Suppress("DEPRECATION")
+            if (useInsets) setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            else setPadding(0, 0, 0, 0)
+            insets
+        }
+        EnchantHost.onRootJson = { json, _ ->
+            val requested = org.json.JSONObject(json).optJSONObject("props")?.optBoolean("system_insets") == true
+            post {
+                if (useInsets != requested) {
+                    useInsets = requested
+                    requestApplyInsets()
+                }
+            }
+        }
+        EnchantHost.onThemeJson = { _ -> }
+        EnchantHost.onUiCall = { op, payload ->
+            when (op) {
+                "show_keyboard" -> {
+                    val args = org.json.JSONObject(payload)
+                    showKeyboard(args.optInt("change_handle"), args.optInt("submit_handle"),
+                        args.optString("text"), args.optBoolean("multiline"))
+                }
+                "hide_keyboard" -> hideKeyboard()
+            }
+            """{"ok":true}"""
+        }
+    }
+
+    fun showKeyboard(changeHandle: Int, submitHandle: Int, currentText: String, multiline: Boolean = false) {
         post {
             activeChangeHandle = changeHandle
             activeSubmitHandle = submitHandle
             suppressWatch = true
+            hiddenInput.setSingleLine(!multiline)
+            hiddenInput.imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             hiddenInput.setText(currentText)
             hiddenInput.setSelection(currentText.length)
             suppressWatch = false

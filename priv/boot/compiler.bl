@@ -789,26 +789,6 @@
 ; Compiling collection literals
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(defn- hiccup-dev-src
-  "In dev mode, stamp hiccup vector literals `[:tag ...]` with their exact
-   compile-time source site (`file:line|ns/fn`) in vector `:meta` (invisible
-   to equality and zero-cost in release images)."
-  [items env]
-  (when (and (not (empty? items))
-             (erlang/=:= :keyword (rn/node-tag (rn/node-form (first items))))
-             (:file env) (:line env)
-             (not= "release" (erlang/apply :Elixir.System :get_env (list "BEAM_LISP_IMAGE")))
-             (not= "0" (erlang/apply :Elixir.System :get_env (list "BL_DEV_SOURCEMAP"))))
-    (let [file (:file env)
-          line (:line env)
-          ns-name (:ns env)
-          fn-name (:def-name env)
-          sym (cond
-                (and ns-name fn-name) (str ns-name "/" fn-name)
-                ns-name (str ns-name)
-                :else nil)]
-      (if sym (str file ":" line "|" sym) (str file ":" line)))))
-
 (defn- compile-vector
   "Turn a vector literal like [1 2 3] into the tree that builds a beam-lisp
    vector value.
@@ -817,12 +797,8 @@
    is the Elixir struct-construction syntax for `%BeamLisp.Vector{items: {..}}`
    with each element compiled in turn."
   [items env]
-  (let [src (hiccup-dev-src items env)
-        fields (if src
-                 (list [(a/lit :items) (a/tup (compile-each items env))]
-                       [(a/lit :meta) (a/lit {:bl/src src})])
-                 (list [(a/lit :items) (a/tup (compile-each items env))]))]
-    (a/structt (kernel-mod-vector-literal) fields)))
+  (a/structt (kernel-mod-vector-literal)
+             (list [(a/lit :items) (a/tup (compile-each items env))])))
 
 (defn- self-keyed-literal?
   "Whether a map-literal key form is a keyword, string, integer, boolean, nil
@@ -4730,10 +4706,9 @@
         ; put back (`Emit.fixed_variadic` over the same shapes).
         _ (when-not (:contextual-bindings env)
             (BeamLisp.Env/put_link (:ns env) name (prelink-info mod name clauses)))
-        def-env (assoc env :def-name name)
         entries (apply list
                   (map (fn [c]
-                         (compile-defn-clause name (:params c) (:guard c) (:body c) mod def-env))
+                         (compile-defn-clause name (:params c) (:guard c) (:body c) mod env))
                        clauses))
         meta (var-meta-map doc private? author)]
     (function-declaration name entries meta env))))))

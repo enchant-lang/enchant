@@ -1,4 +1,4 @@
-(ns ec.gpu.diff
+(ns ^:native ec.gpu.diff
   (:require [ec.spirv :as spirv]))
 
 ;; ============================================================================
@@ -401,8 +401,7 @@
 
 (defn train-linear4-subgroup-gpu!
   "Frontier 37: Train 4-parameter multivariate linear layer using Vulkan 1.1+
-   hardware warp-shuffle `OpGroupNonUniformFAdd` (0 Workgroup SRAM, 0 barriers,
-   1 hardware warp instruction per 32 threads!) inside ONE VkCommandBuffer."
+   subgroup reductions with `OpGroupNonUniformFAdd` in one command buffer."
   [packed-samples opts]
   (let [n      (quot (count packed-samples) 4)
         epochs (or (:epochs opts) 120)

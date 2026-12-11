@@ -1,4 +1,4 @@
-(ns ec.gpu-live-dom
+(ns ^:native ec.gpu-live-dom
   (:require [ec.actor    :as actor]
             [ec.image    :as img]
             [ec.lens     :as lens]

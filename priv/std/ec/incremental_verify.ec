@@ -3,7 +3,7 @@
 ;;   - Full pass: O(N) over all workspace files.
 ;;   - Delta pass (`apply-delta`): O(|Δ|) — only re-verifies files whose content changed,
 ;;     retracting old findings (-1) and inserting new findings (+1) in the Z-set!
-(ns ec.incremental-verify
+(ns ^:native ec.incremental-verify
   (:require [ec.verify :as verify]))
 
 (defn new-state

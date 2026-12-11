@@ -181,3 +181,11 @@
     (is (String/contains? s "valeur"))))
 
 (run-tests)
+
+(deftest the-public-parts-namespace-loads-its-parent-looks-and-editable
+  (let [node (parts/editable {:id "headline" :as :line :value "Heading" :on-save [:rename]})
+        region (get-in node [1 :live/region])]
+    (is (loom.look/kind? :workspace-pane))
+    (is (loom.look/kind? :panel))
+    (is (= "loom/editable" (:kind region)))
+    (is (= [:rename] (get-in region [:model :send])))))

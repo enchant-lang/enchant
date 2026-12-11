@@ -1,4 +1,4 @@
-(ns ec.verify
+(ns ^:native ec.verify
   (:require [ec.surface.targets :as tui]))
 
 ;; ============================================================================

@@ -183,9 +183,6 @@ pub fn procs() -> &'static ProcHub {
 }
 
 pub fn init_process_clock() {}
-pub fn hiccup_source_map_enabled(_pid: u64) -> bool {
-    false
-}
 
 pub fn value_bytes(v: &Value) -> Vec<u8> {
     if let Some(h) = v.as_heap() {
@@ -719,6 +716,11 @@ pub fn dispatch_ec_native(
     args: &[Value],
     rt: &mut EvalRuntime,
 ) -> Result<Option<Value>, String> {
+    if name.starts_with("ec.buf/") {
+        if let Some(value) = crate::byte_buf::dispatch(name, args)? {
+            return Ok(Some(value));
+        }
+    }
     let v = match name {
         // ── Browser Syscall Primitives (`ec.dom/*`, `ec.storage/*`, `ec.ws/send-bin!`) ─
         "ec.dom/op!" => {

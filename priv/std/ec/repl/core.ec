@@ -1,4 +1,4 @@
-(ns ec.repl.core
+(ns ^:native ec.repl.core
   (:require [ec.edit :as edit]
             [ec.repl.inspector :as insp]
             [ec.workbench :as wb]))

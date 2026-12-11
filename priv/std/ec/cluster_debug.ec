@@ -1,4 +1,4 @@
-(ns ec.cluster-debug
+(ns ^:native ec.cluster-debug
   (:require [ec.cluster :as cl]
             [ec.replay :as replay]))
 

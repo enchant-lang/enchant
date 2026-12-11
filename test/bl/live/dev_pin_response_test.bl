@@ -1,0 +1,62 @@
+(ns live.dev-pin-response-test (:require [live.dev-pin :as pin] [live.hiccup :as hiccup] [web]))
+
+(deftest plug-before-send-keeps-json-and-injects-html
+  (let [send (fn [content-type body]
+               (-> (Plug.Test/conn :get "/")
+                   (Plug.Conn/register_before_send pin/inject-response)
+                   (web/bytes content-type body)))
+        json (send "application/json" "{}")
+        html (send "text/html" "<body>Editor</body>")]
+    (is (= :sent (:state json)))
+    (is (= "{}" (:resp_body json)))
+    (is (String/contains? (:resp_body html) "/__loom-pin/pin.js"))))
+
+(deftest native-and-plug-use-the-same-response-transform
+  (let [response {:status 200 :headers {"content-type" "text/html"} :resp-body "<body>Editor</body>"}
+        mounted (pin/inject-response response)
+        missing (assoc response :status 404)]
+    (is (String/contains? (:resp-body mounted) "/__loom-pin/pin.js"))
+    (is (= mounted (pin/inject-response mounted)))
+    (is (= missing (pin/inject-response missing)))))
+
+(deftest source-inspection-leaves-values-and-event-payloads-alone
+  (let [build (fn [] [:button {:on-click [:order 1]} "Save"])
+        tree (hiccup/with-source-map true build)]
+    (is (nil? (meta tree)))
+    (is (nil? (meta (:on-click (second tree)))))
+    (is (= (erlang/term_to_binary (build))
+           (erlang/term_to_binary '[:button {:on-click [:order 1]} "Save"])))))
+
+(deftest rendering-an-explicit-source-preserves-keys-and-event-terms
+  (let [child (with-meta [:button {:on-click [:order 1]} "Save"]
+                         {:key "save" :bl/src "view.ec:3|studio/toolbar"})
+        view [:section child]
+        render (fn [] (hiccup/hiccup->html view))
+        traced (hiccup/with-source-map true render)]
+    (is (String/contains? traced "data-bl-src=\"view.ec:3|studio/toolbar\""))
+    (is (String/contains? traced "data-key=\"save\""))
+    (is (not (String/contains? (hiccup/with-source-map false render) "data-bl-src")))
+    (is (= [:order 1] (:on-click (second child))))))
+
+(deftest source-hints-resolve-against-the-project
+  (let [root (str "/tmp/loom-pin-source-" (erlang/unique_integer (list :positive)))
+        page (str root "/view.ec")]
+    (File/mkdir_p! root)
+    (try
+      (File/write! page "(ns studio)\n(defn toolbar []\n  [:button#save \"Save\"]\n  [:button {:key :cancel-order} \"Cancel\"])")
+      (File/write! (str root "/notes.ec.org") "* Page\n#+begin_src enchant\n(ns notes)\n(defn body [] (p/element :document-quote \"Quote\"))\n#+end_src")
+      (let [lookup (fn [hint] (select-keys (pin/resolve-source root hint)
+                                 [:file :line :symbol :confidence]))]
+        (is (= {:file "view.ec" :line 3 :symbol "studio/toolbar" :confidence "indexed"}
+               (lookup {"id" "save" "tag" "button"})))
+        (is (= {:file "view.ec" :line 4 :symbol "studio/toolbar" :confidence "indexed"}
+               (lookup {"key" "cancel-order" "tag" "button"})))
+        (is (= {:file "notes.ec.org" :line 4 :symbol "notes/body" :confidence "indexed"}
+               (lookup {"part" "document-quote"})))
+        (is (= {:file "view.ec" :line 4 :symbol "studio/toolbar" :confidence "exact"}
+               (lookup {"src" "view.ec:4|studio/toolbar"})))
+        (is (= false (:found (pin/resolve-source root {"tag" "button"}))))
+        (File/write! page (String/replace (File/read! page) "cancel-order" "change-order"))
+        (is (= {} (lookup {"key" "cancel-order"})))
+        (is (= 4 (:line (lookup {"key" "change-order"})))))
+      (finally (File/rm_rf! root)))))

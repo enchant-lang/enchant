@@ -234,10 +234,7 @@ pub fn cmd_eval(expr: &str, core_path: &Path, image_path: Option<&Path>) -> Resu
 
     let mut rt = EvalRuntime::new(false);
     if let Some(priv_dir) = core_path.parent().and_then(|p| p.parent()) {
-        rt.add_load_path(priv_dir.join("compat"));
-        rt.add_load_path(priv_dir.join("build"));
-        rt.add_load_path(priv_dir.join("lib"));
-        rt.add_load_path(priv_dir.join("std"));
+        rt.add_builtin_paths(priv_dir, true);
         if let Some(repo) = priv_dir.parent() {
             rt.add_load_path(repo.to_path_buf());
         }

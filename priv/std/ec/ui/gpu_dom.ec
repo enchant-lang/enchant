@@ -1,4 +1,4 @@
-(ns ec.ui.gpu-dom
+(ns ^:native ec.ui.gpu-dom
   (:require [ec.gpu-live-dom :as gld]))
 
 ;; ============================================================================

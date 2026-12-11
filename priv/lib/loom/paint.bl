@@ -220,6 +220,16 @@
 
 (defn- block [pairs] (join ";" (map (fn [p] (str (nth p 0) ":" (nth p 1))) pairs)))
 
+(def state-surfaces
+  "A control can use its own paint for a state, with a system surface when it has no paint."
+  {:paint-hover   {:state :hover   :variable "--bg-h" :fallback :hover}
+   :paint-pressed {:state :pressed :variable "--bg-p" :fallback :selected}})
+
+(defn surface-css [role]
+  (if-let [{:keys [variable fallback]} (get state-surfaces role)]
+    (str "var(" variable ",var(--s-" (name fallback) "))")
+    (if (= role :none) "transparent" (str "var(--s-" (name role) ")"))))
+
 (def paint-rules
   "A part that says data-paint=TONE-WEIGHT takes that paint as its own."
   (join "\n"

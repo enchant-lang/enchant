@@ -36,14 +36,16 @@
 (ns loom.motif
   (:require [loom.look :as look]
             [loom.part :as part]
-            [loom.kit :as kit]))
+            [loom.kit :as kit]
+            [loom.parts :as p]
+            [loom.motif.command :as command]))
 
 ;; the kinds below derive from the kit's, which must exist first
 (def ^:private kit-sheet kit/sheet)
 
 ;; ── what every family's parts use ───────────────────────────────────
 
-(defn text-of [v] (if (keyword? v) (name v) (str v)))
+(defn text-of [v] (part/text-of v))
 (defn commit-input
   "The hidden input a page-host behavior puts its result on."
   [term]
@@ -56,40 +58,9 @@
   (if (some? f) (apply f args) nil))
 (defn toggle [ks k] (if (some (fn [x] (= x k)) ks) (into [] (filter (fn [x] (not (= x k))) ks)) (conj (into [] ks) k)))
 
-;; ── kinds every family uses: a key, a sign, a surface over everything ──
-
-(look/deflook :kbd "A key to press." :tag :kbd
-  {:type :data :ink :text-3 :pad [0 1.5] :radius :control :line :subtle :surface :sunken
-   :css "font-size:11px;line-height:18px;min-width:18px;display:inline-grid;place-items:center;font-family:inherit"
-   ;; a key is no hint to a finger
-   [:touch] {:css "display:none"}})
-
-;; ── a modal surface ─────────────────────────────────────────────────
-
-(look/deflook :dialog "A surface over everything, on the platform's own dialog." :tag :dialog
-  {:surface :overlay :line :normal :radius :surface :depth 3 :pad 0 :ink :text
-   :css "max-width:min(calc(var(--u)*160),calc(100vw - var(--u)*8));width:100%;max-height:min(70vh,calc(var(--u)*130));overflow:hidden;color:inherit;margin:12vh auto auto"
-   [:sub "::backdrop"] {:css "background:rgb(0 0 0 / .5);backdrop-filter:blur(3px)"}
-   [:sub "[open]"] {:css "animation:loom-rise var(--m-fast) var(--m-ease)"}})
-
-(look/deflook :glyph "A small drawn sign." :tag :span
-  {:ink :text-3 :css "display:inline-grid;place-items:center;width:1.25em;height:1.25em;flex:none"})
-
-(def icons
-  {:search "⌕" :grip "⠿" :more "⋯" :plus "+" :check "✓" :x "×" :up "↑" :down "↓" :both "↕" :prev "‹" :next "›" :run "↵"})
-
-(def drawn
-  ;; drawn, so they do not depend on which glyphs a face has
-  {:search [:svg {:viewBox "0 0 16 16" :width "15" :height "15" :aria-hidden "true"}
-            [:circle {:cx "7" :cy "7" :r "4.5" :fill "none" :stroke "currentColor" :stroke-width "1.6"}]
-            [:path {:d "M10.4 10.4 14 14" :stroke "currentColor" :stroke-width "1.6" :stroke-linecap "round"}]]
-   :grip [:svg {:viewBox "0 0 16 16" :width "16" :height "16" :aria-hidden "true"}
-          [:g {:fill "currentColor"}
-           [:circle {:cx "6" :cy "4" :r "1.3"}] [:circle {:cx "10" :cy "4" :r "1.3"}]
-           [:circle {:cx "6" :cy "8" :r "1.3"}] [:circle {:cx "10" :cy "8" :r "1.3"}]
-           [:circle {:cx "6" :cy "12" :r "1.3"}] [:circle {:cx "10" :cy "12" :r "1.3"}]]]})
-
-(defn glyph "A small drawn sign: a key of `icons`, drawn where `drawn` has it." [k] (part/part :glyph {:aria-hidden "true"} (get drawn k (get icons k ""))))
+(def icons p/icons)
+(def drawn p/drawn)
+(defn glyph [k] (p/glyph k))
 
 (defn keyed
   "Attributes `attrs`, with the keys that press it (data-keys: never data-key,
@@ -145,18 +116,93 @@
     (when (el? tree) (walk tree "the page" (atom {})))
     @found))
 
-(defn hints
-  "A row of key hints: [[\"J\" \"K\" \"move\"] [\"Esc\" \"close\"]]."
-  [rows]
-  (part/part :motif-hints {:aria-hidden "true"}
-    (map (fn [r]
-           (part/part :motif-hint
-             (map (fn [k] (part/part :kbd k)) (butlast r))
-             [:span (last r)]))
-         rows)))
+(defn hints [rows] (p/hints rows))
 
-(look/deflook :motif-hints "Which keys do what, said quietly." :tag :span
-  {:flow :wrap :gap :tight :align :center :type :small :ink :text-3
-   [:touch] {:css "display:none"}})
-(look/deflook :motif-hint "One key, or a few, and what they do." :tag :span
-  {:flow :inline :gap 1 :align :center})
+(defn filter-commands [commands query] (command/filter-commands commands query))
+
+(defn command-palette [opts]
+  (command/palette opts))
+
+(defn split-peek [opts left right]
+  (part/part :split-panes {:key (get opts :key :split-panes)}
+    (when (not= :preview (:mode opts)) left)
+    (when (not= :edit (:mode opts)) right)))
+
+(defn outline-strip [opts headings]
+  (when (seq headings)
+    (into (part/part :cluster (part/part :caption "OUTLINE"))
+          (map (fn [h]
+                 (p/button {:key (keyword (str "out-" (:line h)))
+                            :tone (case (:todo h) "TODO" :warning "DONE" :success :neutral)
+                            :on-click (if-let [pick (:on-pick opts)] (pick h) [:editor/goto-line (:line h)])}
+                           (str (apply str (repeat (min 3 (:level h)) "*")) " " (:title h))))
+               (take 6 headings)))))
+
+(defn repl-bar [opts]
+  (part/part :inline (p/badge "REPL")
+    (part/part :expression-field {:key :repl-input :id "repl-input" :aria-label "REPL expression"
+                       :value (or (:expr opts) "") :placeholder "(gui/theme! :ledger)"
+                       :on-input [:repl/set-expr] :on-keydown.enter [:repl/eval]})
+    (p/button {:key :repl-run :tone :accent :weight :solid :on-click [:repl/eval]} "Eval")
+    (when-let [r (:last-result opts)]
+      (let [s (str (:text r))]
+        (p/badge {:tone (if (:ok r) :success :danger)}
+                 (str (if (:ok r) "=> " "ERR: ") (if (> (count s) 42) (str (subs s 0 39) "...") s)))))))
+
+(defn history-bar [opts]
+  (let [idx (or (:cursor opts) 0)]
+    (part/part :cluster
+      (p/button {:key :hist-undo :facts {:disabled (<= idx 0)} :on-click [:history/undo]} "Undo")
+      (p/button {:key :hist-redo :facts {:disabled (>= idx (dec (or (:count opts) 1)))} :on-click [:history/redo]} "Redo"))))
+
+(defn icon [opts]
+  (let [id (get opts :name :dot)
+        glyphs (merge icons {:chevron-down "▾" :chevron-right "▸" :close "×" :play "▶" :dot "•"})]
+    (part/part :glyph (assoc (dissoc opts :name :tone :size) :aria-hidden "true")
+               (get glyphs id "•"))))
+
+(look/deflook :context-menu :is :surface :role "menu"
+  {:surface :overlay :flow :stack :gap 0 :pad 1 :w 55 :depth 3 :radius :control})
+(defn context-menu [items]
+  (into (part/part :context-menu) (command/menu-items items)))
+
+(defn editor-menu-items [target-kind]
+  (let [ml? (= target-kind :textarea)
+        ed? (or ml? (= target-kind :input))]
+    (if ed?
+      (vec (remove nil?
+                   [{:id :cut      :label "Cut" :action :editor/cut}
+                    {:id :copy     :label "Copy" :action :editor/copy}
+                    {:id :paste    :label "Paste" :action :editor/paste}
+                    {:sep? true}
+                    {:id :sel-all  :label "Select All" :action :editor/select-all}
+                    (when ml? {:id :sel-line :label "Select Line" :action :editor/select-line})
+                    (when ml? {:id :dup      :label "Duplicate Line" :action :editor/duplicate})
+                    (when ml? {:id :comment  :label "Toggle Comment" :action :editor/toggle-comment})
+                    {:sep? true}
+                    {:id :undo     :label "Undo" :action (if ml? :editor/undo :history/undo)}
+                    {:id :redo     :label "Redo" :action (if ml? :editor/redo :history/redo)}
+                    {:sep? true}
+                    {:id :cmd      :label "Command Palette…" :action :palette/toggle}]))
+      [{:id :cmd   :label "Command Palette…" :action :palette/toggle}
+       {:id :save  :label "Save Document" :action :file/save}
+       {:sep? true}
+       {:id :theme :label "Cycle Theme" :action :theme/cycle}
+       {:id :mode  :label "Cycle Layout" :action :mode/cycle}
+       {:sep? true}
+       {:id :undo  :label "Undo" :action :history/undo}
+       {:id :redo  :label "Redo" :action :history/redo}])))
+
+(defn action-strip
+  "A wrapping strip of labels and commands. Each command carries its dispatch term."
+  [controls]
+  (into (p/element :shell-strip)
+        (map (fn [{:keys [label action selected?]}]
+               (if action
+                 (p/element :shell-action {:key (pr-str action) :on-click action
+                                           :aria-pressed (if selected? "true" "false") :facts {:active (boolean selected?)}} label)
+                 (p/element :caption label))) controls)))
+
+(defn control-panel [title groups]
+  (into (p/element :shell-panel (p/element :heading title))
+        (map action-strip groups)))

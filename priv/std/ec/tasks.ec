@@ -3,7 +3,7 @@
 ;; Pure-data `env.ec` / `env.bl` manifest inspection, `:aliases` composition,
 ;; topological `:depends` DAG planning with cycle detection, JSON emission via
 ;; `ec.json/encode`, and Loom TUI rendering via `ec.surface.targets/render-tui`.
-(ns ec.tasks
+(ns ^:native ec.tasks
   (:require [clojure.string :as str]
             [ec.surface.targets :as tui]))
 

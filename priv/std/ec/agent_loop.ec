@@ -1,4 +1,4 @@
-(ns ec.agent-loop
+(ns ^:native ec.agent-loop
   (:require [ec.edit :as edit]
             [ec.ml :as ml]
             [ec.smt :as smt]

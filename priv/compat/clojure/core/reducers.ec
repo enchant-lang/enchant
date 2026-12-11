@@ -2,7 +2,7 @@
 ;; Composes zero-allocation reducible transforms via Enchant's native `eduction`
 ;; reduce protocol, preserving `reduced` short-circuiting and lazy sources.
 
-(ns clojure.core.reducers
+(ns ^:native clojure.core.reducers
   (:refer-clojure :exclude [reduce map mapcat filter remove take take-while drop flatten cat]))
 
 (defn monoid
