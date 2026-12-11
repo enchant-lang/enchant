@@ -809,6 +809,8 @@ pub fn dispatch_ec_native(
         }
         "ec.bytes/valid-utf8?" => Value::bool(std::str::from_utf8(&value_bytes(&args[0])).is_ok()),
         "ec.bytes/len" => Value::int(value_bytes(&args[0]).len() as i64),
+        "ec.crypto/sha256" => Value::bytes(&crate::digest::Sha256::digest(&value_bytes(&args[0]))),
+        "ec.crypto/hex-encode" => Value::string(&crate::digest::hex_encode(&value_bytes(&args[0]), true)),
         "ec.crypto/b64-encode" => Value::string(&b64_encode(&value_bytes(&args[0]))),
         "ec.crypto/b64-decode" => Value::bytes(&b64_decode(&value_to_string_loose(&args[0]))?),
         // ── String Primitives (`ec.str/*`) ──────────────────────────────────

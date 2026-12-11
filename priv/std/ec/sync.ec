@@ -12,43 +12,39 @@
 ;; ============================================================================
 
 (defn make-replica
-  "Create a local-first replica holding a bitemporal `ec.image`, fused
-   `ec.dbsp-graph` view, bounded delta log, and last-synced server cursor."
-  ([plan-stages] (make-replica plan-stages 4096))
-  ([plan-stages log-cap]
-   {:state   (atom {:image     (img/new-image)
-                    :view      (dg/compile-view plan-stages)
-                    :log       []
-                    :synced-tx 0})
-    :log-cap log-cap}))
+  ([plan] (make-replica plan 4096))
+  ([plan log-cap]
+   (when-not (and (int? log-cap) (pos? log-cap)) (throw "invalid sync window"))
+   {:id (ec.crypto/hex-encode (ec.crypto/rand-bytes 16))
+    :log-cap log-cap
+    :state (atom {:image (img/new-image) :view (dg/compile-view plan)
+                  :confirmed (img/new-image) :confirmed-view (dg/compile-view plan)
+                  :pending [] :next-op 1 :accepted {} :synced-tx 0})}))
 
-(defn- apply-datoms-pure [st datoms log-cap]
-  (if (empty? datoms)
-    st
-    (let [txr (img/transact (:image st) datoms)
-          v2  (reduce (fn [v d]
-                        (let [op   (first d)
-                              attr (nth d 2)
-                              val  (nth d 3)]
-                          (if (= attr :row)
-                            (first (dg/step-delta v val (if (= op :add) 1 -1)))
-                            v)))
-                      (:view st)
-                      datoms)
-          lg  (:log st)
-          ent {:tx (:tx-id txr) :datoms datoms}
-          lg2 (if (< (count lg) log-cap)
-                (conj lg ent)
-                (conj (subvec lg 1) ent))]
-      (assoc st :image (:image txr) :view v2 :log lg2))))
+(defn- advance-view [view world datoms]
+  (first
+    (reduce (fn [[v w] d]
+              (let [[op e a row] d
+                    old (get-in w [e a])
+                    v1 (if (and (= a :row) old) (first (dg/step-delta v old -1)) v)
+                    v2 (if (and (= a :row) (= op :add)) (first (dg/step-delta v1 row 1)) v1)]
+                [v2 (img/apply-datoms w [d])]))
+            [view world] datoms)))
 
-(defn apply-local!
-  "Apply `datoms` locally at 0 ms latency in a single linearizable CAS `swap!`."
-  [rep datoms]
-  (let [cap (:log-cap rep)
-        st2 (swap! (:state rep) apply-datoms-pure datoms cap)]
-    {:tx     (- (:next-tx (:image st2)) 1)
-     :totals (:group-totals (:view st2))}))
+(defn- apply-batch [st datoms]
+  (if (empty? datoms) st
+    (assoc st :view (advance-view (:view st) (img/current-world (:image st)) datoms)
+              :image (:image (img/transact-memory (:image st) datoms)))))
+
+(defn apply-local! [rep datoms]
+  (let [st (swap! (:state rep)
+             (fn [s]
+               (if (empty? datoms) s
+                 (let [next-state (apply-batch s datoms)]
+                   (if (:serving s) next-state
+                     (-> next-state (update :next-op inc)
+                         (update :pending conj {:op [(:id rep) (:next-op s)] :datoms (vec datoms)})))))))]
+    {:tx (img/latest-tx (:image st)) :totals (:group-totals (:view st))}))
 
 (defn apply-putback-local!
   "Validate and apply a local editable lens putback at 0 ms offline latency."
@@ -68,70 +64,114 @@
      :totals    (:group-totals (:view st))
      :world     (img/as-of (:image st) (:next-tx (:image st)))}))
 
-(defn mount-sync-server!
-  "Mount an `io_uring`-backed HTTP `/sync` server over `server-rep` accepting
-   binary `term-encode` bitemporal datom deltas."
-  ([server-rep] (mount-sync-server! server-rep {}))
-  ([server-rep opts]
-   (let [host (or (:host opts) "127.0.0.1")
-         port (or (:port opts) 0)
-         cap  (:log-cap server-rep)
-         srv  (ec.http/serve!
-                host
-                port
-                (fn [conn]
-                  (if (and (= (:method conn) "POST") (= (:path conn) "/sync"))
-                    (let [req          (ec.bytes/term-decode (ec.crypto/b64-decode (:body conn)))
-                          client-since (:since-tx req)
-                          client-ops   (:datoms req)
-                          ;; Capture missing server datoms + merge client datoms in 1 atomic CAS swap!
-                          st-after     (swap! (:state server-rep)
-                                              (fn [st]
-                                                (let [missing (vec (mapcat :datoms
-                                                                           (filter (fn [e] (> (:tx e) client-since))
-                                                                                   (:log st))))
-                                                      st2     (apply-datoms-pure st client-ops cap)
-                                                      ntx     (- (:next-tx (:image st2)) 1)]
-                                                  (assoc st2 :last-reply {:server-tx ntx :missing missing}))))
-                          resp-bin     (ec.crypto/b64-encode (ec.bytes/term-encode (:last-reply st-after)))]
-                      {:status 200 :resp-body resp-bin})
-                    {:status 404 :resp-body "not found"})))]
-     {:server  srv
-      :port    (:port srv)
-      :reactor (:reactor srv)
-      :url     (str "http://" host ":" (:port srv))})))
+(defn- cells [entries]
+  (set (mapcat (fn [e] (mapv (fn [d] [(nth d 1) (nth d 2)]) (:datoms e))) entries)))
 
-(defn sync-now!
-  "Stream ONLY unsynced local datoms (`tx > :synced-tx`) from `edge-rep` to
-   `server-url/sync` over binary `term-encode`, merge server's missing datoms,
-   and advance `:synced-tx` atomically."
-  [edge-rep server-url]
-  (let [st        @(:state edge-rep)
-        since     (:synced-tx st)
-        pending   (vec (mapcat :datoms
-                               (filter (fn [e] (> (:tx e) since))
-                                       (:log st))))
-        wire-req  (ec.crypto/b64-encode
-                    (ec.bytes/term-encode {:since-tx since :datoms pending}))
-        resp      (ec.http/request {:method "POST"
-                                    :url    (str server-url "/sync")
-                                    :body   wire-req})
-        decoded   (ec.bytes/term-decode (ec.crypto/b64-decode (:body resp)))
-        missing   (:missing decoded)
-        srv-tx    (:server-tx decoded)
-        cap       (:log-cap edge-rep)]
-    (swap! (:state edge-rep)
-           (fn [cur]
-             (let [c2  (apply-datoms-pure cur missing cap)
-                   lg  (:log c2)
-                   lg2 (if (> (count lg) cap) (subvec lg 1) lg)]
-               (assoc c2 :log lg2 :synced-tx srv-tx))))
-    {:ok            (= (:status resp) 200)
-     :sent-datoms   (count pending)
-     :recv-datoms   (count missing)
-     :wire-bytes    (count wire-req)
-     :synced-tx     srv-tx}))
+(defn- accept [st req window]
+  (let [basis (:basis req)
+        proposals (:proposals req)
+        image (:image st)
+        head (img/latest-tx image)]
+    (when-not (and (= 2 (:version req)) (int? basis) (<= 0 basis) (<= basis head)
+                   (vector? proposals) (= (count proposals) (count (set (mapv :op proposals)))))
+      (throw "invalid sync request"))
+    (let [suffix (img/history-frame image basis)
+          fresh (filterv (fn [p] (not (contains? (:accepted st) (:op p)))) proposals)
+          acknowledged (set (keep (fn [p] (get (:accepted st) (:op p))) proposals))
+          changed (cells (filterv (fn [e] (not (contains? acknowledged (:tx e)))) (:entries suffix)))]
+      (doseq [p proposals]
+        (let [known (get (:accepted st) (:op p))]
+          (when-not (and (vector? (:op p)) (= 2 (count (:op p))) (vector? (:datoms p))
+                         (seq (:datoms p)) (or (nil? known) (= (:datoms p) (:datoms (nth (:tx-log image) (dec known))))))
+            (throw "invalid or reused proposal id"))))
+      (cond
+        (not= (:parent req) (:parent suffix)) (assoc st :reply {:ok false :error :diverged})
+        (and (> (- head basis) window) (seq fresh)) (assoc st :reply {:ok false :error :stale-proposal :head head})
+        (some #(contains? changed %) (cells fresh)) (assoc st :reply {:ok false :error :write-conflict :head head})
+        :else
+        (let [s2 (reduce (fn [s p]
+                           (let [n (apply-batch s (:datoms p))]
+                             (assoc-in n [:accepted (:op p)] (img/latest-tx (:image n)))))
+                         st fresh)]
+          (assoc s2 :reply {:ok true :frame (img/history-frame (:image s2) basis)
+                            :recv-datoms (count (mapcat :datoms (filterv #(not (contains? acknowledged (:tx %))) (:entries suffix))))}))))))
+
+(defn- accept-wire [st req window]
+  (if (contains? req :version) (accept st req window)
+    (let [basis (:since-tx req) datoms (:datoms req)]
+      (when-not (and (int? basis) (<= 0 basis (img/latest-tx (:image st))) (vector? datoms))
+        (throw "invalid legacy projection request"))
+      (let [missing (img/deltas-since (:image st) basis)
+            next (apply-batch st datoms)]
+        (assoc next :reply {:server-tx (img/latest-tx (:image next)) :missing missing})))))
+
+
+(defn mount-sync-server!
+  ([rep] (mount-sync-server! rep {}))
+  ([rep opts]
+   (let [host (or (:host opts) "127.0.0.1")
+         srv (ec.http/serve! host (or (:port opts) 0)
+               (fn [conn]
+                 (if (and (= "POST" (:method conn)) (= "/sync" (:path conn)))
+                   (try
+                     (let [req (ec.bytes/term-decode (ec.crypto/b64-decode (:body conn)))
+                           st (swap! (:state rep) accept-wire req (:log-cap rep))
+                           reply (:reply st)]
+                       {:status (if (= false (:ok reply)) 409 200)
+                        :resp-body (ec.crypto/b64-encode (ec.bytes/term-encode reply))})
+                     (catch _ {:status 400 :resp-body "invalid sync request"}))
+                   {:status 404 :resp-body "not found"})))]
+     (swap! (:state rep) assoc :serving true :pending [])
+     {:server srv :port (:port srv) :reactor (:reactor srv) :url (str "http://" host ":" (:port srv))})))
+
+(defn- install-reply [cur req frame]
+  (let [base (:confirmed cur)
+          next-image (:image (img/apply-history base frame))
+          fresh (filterv (fn [e] (> (:tx e) (img/latest-tx base))) (:entries frame))
+          view (advance-view (:confirmed-view cur) (img/current-world base) (mapcat :datoms fresh))
+          sent (set (mapv :op (:proposals req)))
+          pending (filterv #(not (contains? sent (:op %))) (:pending cur))
+          confirmed (assoc cur :confirmed next-image :confirmed-view view :view view :image next-image
+                               :synced-tx (img/latest-tx next-image) :pending pending)]
+      (reduce (fn [s p] (apply-batch s (:datoms p))) confirmed pending)))
+
+(defn sync-now! [rep url]
+  (let [snap @(:state rep)
+        base (:confirmed snap)
+        req {:version 2 :basis (img/latest-tx base) :parent (:id (peek (:tx-log base)))
+             :proposals (:pending snap)}
+        wire (ec.crypto/b64-encode (ec.bytes/term-encode req))
+        resp (ec.http/request {:method "POST" :url (str url "/sync") :body wire})]
+    (if (contains? #{200 409} (:status resp))
+      (let [reply (ec.bytes/term-decode (ec.crypto/b64-decode (:body resp)))]
+        (if (and (= 200 (:status resp)) (:ok reply))
+          (let [st (swap! (:state rep) install-reply req (:frame reply))]
+            {:ok true :synced-tx (:synced-tx st) :sent-datoms (count (mapcat :datoms (:proposals req)))
+             :recv-datoms (:recv-datoms reply) :wire-bytes (count wire)})
+          reply))
+      {:ok false :status (:status resp)})))
 
 (defn stop-sync-server! [sync-srv]
   (ec.http/stop! (:id (:server sync-srv)))
   :stopped)
+
+(defn serve-history
+  "Handle a read-only history POST for the stream selected by the application."
+  [im body]
+  (try
+    (let [coordinate (ec.bytes/term-decode (ec.crypto/b64-decode body))
+          frame (img/history-frame im (:basis coordinate))]
+      (if (= (:parent coordinate) (:parent frame))
+        {:status 200 :resp-body (ec.crypto/b64-encode (ec.bytes/term-encode frame))}
+        {:status 409 :resp-body "divergent image history"}))
+    (catch _ {:status 400 :resp-body "unknown history basis"})))
+
+(defn fetch-history
+  "Advance an immutable or durable replica from an application's history endpoint."
+  [im url]
+  (let [coordinate (select-keys (img/history-frame im (img/latest-tx im)) [:basis :parent])
+        resp (ec.http/request {:method "POST" :url url
+                               :body (ec.crypto/b64-encode (ec.bytes/term-encode coordinate))})]
+    (if (= 200 (:status resp))
+      (img/apply-encoded-deltas im (ec.crypto/b64-decode (:body resp)))
+      {:error :history-unavailable :status (:status resp) :image im})))

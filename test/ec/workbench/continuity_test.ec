@@ -1,0 +1,82 @@
+(ns test.ec.workbench.continuity-test
+  (:require [ec.live-service :as service] [ec.image :as img] [ec.image-owner :as owner]
+            [ec.revision :as revision]))
+(ec.sys/add-load-path "examples")
+(require '[continuity.native :as desk])
+
+(let [dir (str "/tmp/continuity-" (ec.sys/unique-id) "-" (ec.time/mono :nanosecond))
+      svc (desk/boot! dir)]
+  (try
+    (let [receipt (:receipt (service/inspect-receipt (service/image svc) :desk "disputed"))
+          old (:revision (:receipt (service/inspect-receipt (service/image svc) :desk "first")))
+          base (:revision receipt)
+          candidate (desk/release desk/correct-price true)
+          snapshot (service/image svc)
+          trial (service/replay snapshot :desk "disputed" candidate)
+          peer (:image (img/apply-history (img/new-image) (img/history-frame snapshot 0)))]
+      (assert (= {:charge 1501} (:reply (service/replay peer :desk "disputed"))))
+      (assert (= {:charge 1500} (:reply trial)))
+      (assert (= ["first" "disputed"]
+                 (mapv #(get-in % [:receipt :id]) (:events (service/ancestry peer :desk "disputed")))))
+      (let [refs [[:desk "noise"] [:desk "first"] [:desk "unrelated"] [:desk "disputed"]]
+            smaller (service/shrink-witness peer :desk "disputed" refs {:charge 1500})]
+        (assert (= [[:desk "first"] [:desk "disputed"]] (:schedule smaller))))
+      (assert (= (:tx-log snapshot) (:tx-log (service/image svc))))
+      (assert (= :stale-revision (:error (service/publish! svc :desk :repair old candidate {:protocol 2}))))
+      (let [parent (ec.proc/self)
+            options {:protocol 2 :schema 2}]
+        (doseq [worker [1 2 3]]
+          (ec.proc/spawn
+            (fn []
+              (let [rs (mapv (fn [n] (service/request! svc :desk [worker n] 17 :counter)) [1 2 3])]
+                (ec.proc/send parent [:orders (mapv :ok rs)])))))
+        (let [res (service/publish! svc :desk :repair base candidate options)]
+          (assert (:ok res))
+          (assert (<= 0 (:migration-ns res) 250000000))
+          (assert (= res (service/publish! svc :desk :repair base candidate options))))
+        (dotimes [_ 3]
+          (assert (= [true true true] (receive [:orders done] done (after 10000 :timeout))))))
+      (assert (= :pinned (:error (service/retire! svc :desk old))))
+      (assert (= :closed (service/release! svc :desk :counter)))
+      (assert (= 1500 (:result (service/drain! svc :desk :invoice))))
+      (assert (:ok (service/retire! svc :desk old)))
+      (assert (= 900 (:reply (service/replay (service/image svc) :desk "first"))))
+      (let [initial (:state (desk/app-spec svc))
+            draft (desk/event svc initial [:desk/fork])
+            edit (desk/event svc draft [:desk/edit desk/correct-price])
+            check (desk/event svc edit [:desk/try])
+            known (img/latest-tx (service/image svc))
+            corrected (desk/event svc check [:desk/correct])
+            im (service/image svc)]
+        (assert (= {:charge 1500} (get-in check [:trial :reply])))
+        (assert (= base (get-in (img/world-at im known 12) [:pricing :rule])))
+        (assert (= (:id candidate) (get-in (img/world-at im (img/latest-tx im) 12) [:pricing :rule])))
+        (assert (= base (get-in (img/world-at im (img/latest-tx im) 20) [:pricing :rule])))
+        (assert (= :div (first (desk/view svc corrected))))))
+    (finally (service/close! svc)))
+  (let [reopened (service/open! dir)]
+    (try
+      (assert (= {:charge 1501} (:reply (service/replay (service/image reopened) :desk "disputed"))))
+      (assert (= 11 (count (filter (fn [[k _]] (= :receipt (first k)))
+                                  (filter (fn [[k _]] (vector? k)) (img/current-world (service/image reopened)))))))
+      (finally (service/close! reopened) (ec.fs/rm-rf dir)))))
+
+;; A second service uses the same public protocol without any desk definitions.
+(let [r (revision/prepare [["valid.ec" "(defn valid [s] (int? s))"]
+                           ["step.ec" "(defn step [v] (+ v 2))"]
+                           ["handle.ec" "(defn handle [s msg] {:state (step s) :reply (step s)})"]]
+                          [[:handle [4 :tick] {:state 6 :reply 6}]])
+      svc (service/open!)]
+  (try
+    (assert (:ok (service/publish! svc :clock :boot nil r {:protocol 1 :initial-state 0})))
+    (assert (= 2 (:reply (service/request! svc :clock "tick" :tick))))
+    (assert (= 2 (:reply (service/request! svc :clock "tick" :tick))))
+    (assert (:matches (service/replay (service/image svc) :clock "tick")))
+    (let [bad (service/publish! svc :clock :too-slow (:id r) r {:migration-budget-ms 0 :protocol 2})]
+      (assert (= false (:ok bad))))
+    (assert (= :runtime-unavailable
+               (:error (service/replay (service/image svc) :clock "tick" (assoc r :runtime "missing-build")))))
+    (assert (= :refused
+               (try (revision/prepare [["bad.ec" "(defn bad [s] (ec.fs/read s))"]] [[:bad ["x"] 0]])
+                    :ok (catch _ :refused))))
+    (finally (service/close! svc))))

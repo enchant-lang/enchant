@@ -128,8 +128,19 @@
    :backups {}
    :status  :open})
 
-(defn stage-write [tx path content]
-  (assoc tx :staged (conj (:staged tx) {:path path :content content})))
+(defn- file-state [path]
+  (if (ec.fs/exists? path)
+    (let [[status info] (ec.fs/lstat path)]
+      (when-not (and (= :ok status) (= :regular (:type info)))
+        (throw (str "expected regular source file " path)))
+      {:existed true :content (ec.fs/read path) :mode (:mode info)})
+    {:existed false :content nil}))
+
+(defn stage-write
+  ([tx path content] (stage-write tx path content (file-state path)))
+  ([tx path content before]
+   (when (some #(= path (:path %)) (:staged tx)) (throw (str "duplicate staged path " path)))
+   (update tx :staged conj {:path path :content content :before before})))
 
 (defn verify-tx
   "Validate every staged file with a caller-supplied predicate `(fn [entry] true/false)`
@@ -142,38 +153,86 @@
         bad     (vec (filter (fn [r] (not (:ok r))) results))]
     {:ok (empty? bad) :checked (count results) :failed bad}))
 
-(defn commit-tx!
-  "Snapshot originals for every staged file, write all staged files, and return
-   a committed tx handle capable of one-call `rollback-tx!`."
-  [tx]
-  (let [backups (reduce (fn [acc entry]
-                          (let [p (:path entry)]
-                            (if (ec.fs/exists? p)
-                              (assoc acc p {:existed true :content (ec.fs/read p)})
-                              (assoc acc p {:existed false :content nil}))))
-                        {}
-                        (:staged tx))]
-    (loop [xs (:staged tx)]
-      (when (seq xs)
-        (let [entry (first xs)]
-          (ec.fs/write (:path entry) (:content entry)))
-        (recur (rest xs))))
-    (assoc tx :backups backups :status :committed)))
+(defn- install-file! [entry target]
+  (let [path (:path entry) tmp (:temp entry)]
+    (if (:existed target)
+      (do
+        (ec.fs/write tmp (:content target))
+        (when-let [mode (:mode target)] (ec.fs/chmod tmp mode))
+        (ec.fs/sync tmp)
+        (when-not (= :ok (ec.fs/rename tmp path)) (throw (str "cannot replace " path))))
+      (when (ec.fs/exists? path) (ec.fs/rm path)))
+    (ec.fs/sync (ec.path/dirname path))))
 
-(defn rollback-tx!
-  "Restore every file modified by a committed transaction to its exact pre-commit state."
+(defn- matches? [a b]
+  (= [(:existed a) (:content a)] [(:existed b) (:content b)]))
+
+(defn- restore! [entries]
+  (doseq [e (reverse entries)]
+    (let [actual (file-state (:path e))]
+      (cond
+        (matches? actual (:before e)) nil
+        (matches? actual (:after e)) (install-file! e (:before e))
+        :else (throw (str "source changed during recovery " (:path e)))))
+    (when (ec.fs/exists? (:temp e)) (ec.fs/rm (:temp e)))))
+
+(defn- open-journal []
+  (let [dir (ec.fs/expand-path ".enchant-cache/workbench" (ec.sys/cwd))]
+    (loop [remaining 200]
+      (let [r (try {:store (ec.store/open dir)} (catch e {:error (str e)}))]
+        (if (:store r) (:store r)
+          (if (and (pos? remaining) (ec.str/contains? (:error r) "writer lock"))
+            (do (ec.proc/sleep 5) (recur (dec remaining)))
+            (throw (:error r))))))))
+
+(defn- recover! [store]
+  (when-let [raw (ec.store/get store "pending" nil)]
+    (restore! (ec.bytes/term-decode raw))
+    (ec.store/commit! store [[:del "pending"]] true)))
+
+(defn recover-tx!
+  "Recover any interrupted source commit for this project, preserving external edits."
+  []
+  (let [store (open-journal)]
+    (try (recover! store) :ok (finally (ec.store/close store)))))
+
+(defn commit-tx!
+  "Compare every staged source with its basis, journal originals, install via
+   sibling renames, and acknowledge only after the entire batch is durable."
   [tx]
-  (let [entries (vec (:backups tx))]
-    (loop [xs entries]
-      (when (seq xs)
-        (let [pair (first xs)
-              p    (first pair)
-              info (second pair)]
-          (if (:existed info)
-            (ec.fs/write p (:content info))
-            (ec.fs/rm p)))
-        (recur (rest xs)))))
-  (assoc tx :status :rolled-back))
+  (let [store (open-journal)]
+    (try
+      (recover! store)
+      (let [entries
+            (mapv (fn [e]
+                    (let [p (ec.fs/expand-path (:path e) (ec.sys/cwd))
+                          before (file-state p)]
+                      (when-not (matches? before (:before e)) (throw (str "stale source basis " p)))
+                      {:path p :temp (str p ".enchant-" (ec.crypto/hex-encode (ec.crypto/rand-bytes 16)))
+                       :before before :after {:existed true :content (:content e) :mode (:mode before)}}))
+                  (:staged tx))]
+        (ec.store/commit! store [[:put "pending" (ec.bytes/term-encode entries)]] true)
+        (try
+          (doseq [e entries] (install-file! e (:after e)))
+          (ec.store/commit! store [[:del "pending"]] true)
+          (assoc tx :status :committed :entries entries
+                    :backups (into {} (map (fn [e] [(:path e) (:before e)]) entries)))
+          (catch e (recover! store) (throw e))))
+      (finally (ec.store/close store)))))
+
+(defn rollback-tx! [tx]
+  (let [store (open-journal)]
+    (try
+      (recover! store)
+      (let [entries (:entries tx)]
+        (doseq [e entries]
+          (when-not (matches? (file-state (:path e)) (:after e))
+            (throw (str "source changed after commit " (:path e)))))
+        ;; The pending record also makes an interrupted explicit rollback resumable.
+        (ec.store/commit! store [[:put "pending" (ec.bytes/term-encode entries)]] true)
+        (recover! store)
+        (assoc tx :status :rolled-back))
+      (finally (ec.store/close store)))))
 
 ;; ============================================================================
 ;; 4. Reactive DBSP `live.app` Minimal DOM Patch Frame Builder

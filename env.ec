@@ -12,7 +12,10 @@
   :aliases [:test]
   :socket  ".enchant/realm.sock"}
  :tasks
- {:test
+ {:continuity
+  {:doc "Open the native Continuity order desk"
+   :shell "./bin/ec run examples/continuity/run.ec -- --target web --port 4048"}
+  :test
   {:doc "Run Enchant-native Clojure compatibility and core suites"
    :shell "./bin/ec test compat core"}
   :hooks

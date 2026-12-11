@@ -163,6 +163,7 @@
        "(ns user)\n\n"
        (read-text-safe "priv/std/ec/lens.ec") "\n\n"
        (read-text-safe "priv/std/ec/dbsp.ec") "\n\n"
+       (read-text-safe "priv/std/ec/time.ec") "\n\n"
        (read-text-safe "priv/std/ec/image.ec") "\n\n"
        (read-text-safe "priv/std/ec/ui/projection.ec") "\n\n"
        (read-text-safe "priv/std/ec/ui/router.ec") "\n\n"

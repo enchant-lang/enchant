@@ -23,7 +23,7 @@
         ;; Reopen from disk WAL — full bitemporal history + O(1) current head restored!
         re  (img/open-store-image dir)
         etf (img/encode-deltas-since re 1)
-        m2  (img/apply-encoded-deltas (img/new-image) etf)]
+        m2  (img/apply-encoded-deltas (img/branch-from re 1) etf)]
     (try
       (wb/assert-eq! "reopened latest-tx == 2" (img/latest-tx re) 2)
       (wb/assert-eq! "O(1) current-world ord/1 amt == 450" (get-in (img/current-world re) [:ord/1 :amt]) 450)
@@ -69,3 +69,22 @@
   (wb/assert-eq! "Cambria checked 3 samples" (:passed chk) 3))
 
 (println "[unified_image_dbsp_lens_test] ALL PHASE 2 CHECKS PASSED!")
+
+;; A correction changes the effective view on both peers, while the old
+;; transaction still returns the original rule. Include an empty commit.
+(let [im0 (img/new-image)
+      im1 (:image (img/transact im0 [[:add :rule :v "A"]]))
+      im2 (:image (img/transact im1 []))
+      im3 (:image (img/transact im2 [[:add :rule :v "B"]] [10 20]))
+      frame (img/history-frame im3 0)
+      remote (:image (img/apply-encoded-deltas im0 (img/encode-deltas-since im3 0)))
+      divergent (:image (img/transact im0 [[:add :rule :v "C"]]))]
+  (assert (= (:tx-log im3) (:tx-log remote)))
+  (assert (= [1 2 3] (mapv :tx (:entries frame))))
+  (assert (= "A" (get-in (img/world-at remote 2 12) [:rule :v])))
+  (assert (= "B" (get-in (img/world-at remote 3 12) [:rule :v])))
+  (assert (= "A" (get-in (img/world-at remote 3 20) [:rule :v])))
+  (assert (= remote (:image (img/apply-history remote frame))))
+  (doseq [[base batch] [[im0 (img/history-frame im3 1)] [divergent (img/history-frame im3 1)]
+                        [im0 (assoc-in frame [:entries 2 :datoms] [])]]]
+    (assert (= :refused (try (img/apply-history base batch) :accepted (catch _ :refused))))))

@@ -43,6 +43,7 @@
                  (= rev (:rev next)) {:rev rev}
                  :else {:rev (:rev next) :html (ec.html/render (:tree next)) :css (:css next)})
         st (assoc st :frame next)]
+    (when-let [last-frame (:last-web-frame session)] (reset! last-frame next))
     (if packet [:push :text (ec.json/encode packet) st] [:ok st])))
 
 (def ^:private web-client-js
@@ -51,11 +52,13 @@
     "  const root = document.getElementById('ec-live-root');\n"
     "  const styleEl = document.getElementById('ec-live-style');\n"
     "  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';\n"
-    "  let ws = null;\n"
+    "  let viewer;\n"
+    "  if(root.dataset.privateView){ viewer=sessionStorage.getItem('ec.viewer.'+location.pathname) || Array.from(crypto.getRandomValues(new Uint8Array(16)), x=>x.toString(16).padStart(2,'0')).join(''); sessionStorage.setItem('ec.viewer.'+location.pathname,viewer); }\n"
+    "  let ws = null, synced = false;\n"
     "  function connect(){\n"
     "    ws = new WebSocket(proto + location.host + '/__ec/portable-ws');\n"
     "    window.Live.ws = ws;\n"
-    "    ws.onopen = () => ws.send(JSON.stringify({kind:'sync',rev:Number(root.dataset.rev)}));\n"
+    "    ws.onopen = () => ws.send(JSON.stringify({kind:'sync',viewer,resume:synced,rev:Number(root.dataset.rev)}));\n"
     "    ws.onmessage = function(ev){\n"
     "      try {\n"
     "        const msg = JSON.parse(ev.data);\n"
@@ -67,7 +70,7 @@
     "          if (!window.EnchantDOMPatch(root,codes[op],insert ? x : move ? y : 0,path.join('.'),insert ? y : x,insert ? z : y)) throw Error('DOM path missing');\n"
     "        }\n"
     "        window.Live.syncRegions(root);\n"
-    "        root.dataset.rev = msg.rev;\n"
+    "        root.dataset.rev = msg.rev; synced = true;\n"
     "      } catch(e) { console.error(e); ws.send(JSON.stringify({kind:'sync',rev:-1})); }\n"
     "    };\n"
     "    ws.onclose = function(){ setTimeout(connect, 500); };\n"
@@ -104,7 +107,8 @@
 
 (defn render-web-document
   "Full SSR HTML document for `session`."
-  [session]
+  ([session] (render-web-document session false))
+  ([session private?]
   (let [frame (render-web-frame session)
         title (or (:title session) "Enchant Portable App")]
     (str "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -112,9 +116,9 @@
          "<title>" title "</title>"
          "<style id=\"ec-live-style\">" (:css frame) "</style>"
          "</head><body>"
-         "<div id=\"ec-live-root\" data-rev=\"" (:rev frame) "\">" (:html frame) "</div>"
+         "<div id=\"ec-live-root\"" (when private? " data-private-view=\"true\"") " data-rev=\"" (:rev frame) "\">" (:html frame) "</div>"
          "<script data-patches-only src=\"/__ec/wasm_abi.js\"></script><script src=\"/__ec/loom-fold.js\"></script><script>" web-client-js "</script>"
-         "</body></html>")))
+         "</body></html>"))))
 
 (defn- handle-web-event! [session msg]
   (let [kind (or (get msg "kind") (:kind msg))
@@ -132,6 +136,18 @@
 
 (defonce ^:private web-topic-seq (atom 0))
 
+(defn- viewer-session [views key make-view]
+  (when-not (and (string? key) (re-matches #"[a-zA-Z0-9-]{32,64}" key)) (throw "invalid view id"))
+  (let [found (get @views key)
+        session (or (:session found) (assoc (live/create-session (assoc (make-view) :private-view true :target :web)) :last-web-frame (atom nil)))
+        now (ec.time/mono :millisecond)
+        state (swap! views
+                (fn [xs]
+                  (let [kept (if (and (not (contains? xs key)) (>= (count xs) 128))
+                               (dissoc xs (first (first (sort-by (fn [[_ v]] (:seen v)) xs)))) xs)]
+                    (assoc kept key {:session (or (get-in kept [key :session]) session) :seen now}))))]
+    (get-in state [key :session])))
+
 (defn start-web!
   "Mount `session` as a live Web server (`ec.http/serve!` + `ec.ws/upgrade` +
    instant `ec.pubsub` push on every REPL eval!). Non-blocking: returns server map
@@ -143,6 +159,7 @@
   (let [host  (or (:host opts) "127.0.0.1")
         port  (or (:port opts) 4040)
         topic (str "ec.ui.portable/" (name (:id session)) "/" (swap! web-topic-seq inc))
+        views (atom {})
         fold-js (app/read-text-safe "priv/lib/loom/fold.js")
         abi (app/read-text-safe "priv/std/ec/ui/wasm_abi.js")
         push! (fn [rev] (ec.pubsub/broadcast topic [:ec.ui/frame rev]))
@@ -169,16 +186,24 @@
                  (fn [[payload kind] ws-st]
                    (let [msg (when (= kind :text) (try (ec.json/decode payload) (catch _ nil)))]
                      (if (= "sync" (get msg "kind"))
-                       (patch-client session (dissoc ws-st :frame) (get msg "rev"))
-                       (let [before @(:rev session)]
-                         (when (map? msg) (handle-web-event! session msg))
-                         (if (= before @(:rev session)) [:ok ws-st]
-                           (patch-client session ws-st @(:rev session)))))))
+                       (let [client (if-let [make-view (:new-view opts)]
+                                      (viewer-session views (get msg "viewer") make-view) session)
+                             ;; A fresh page has SSR for the primary view. Resync the
+                             ;; tab against its own frame before accepting input.
+                             rev (if (and (:new-view opts) (not (get msg "resume"))) -1 (get msg "rev"))]
+                         (let [last-frame (when-let [frames (:last-web-frame client)] @frames)
+                               basis (when (and (get msg "resume") (= rev (:rev last-frame))) last-frame)]
+                           (patch-client client (assoc ws-st :client client :frame basis) rev)))
+                       (let [client (or (:client ws-st) session) before @(:rev client)]
+                         (when (and (map? msg) (or (:client ws-st) (not (:new-view opts))))
+                           (handle-web-event! client msg))
+                         (if (= before @(:rev client)) [:ok ws-st]
+                           (patch-client client ws-st @(:rev client)))))))
                  :handle-info
                  (fn [msg ws-st]
                    (if (and (:frame ws-st) (vector? msg) (= (first msg) :ec.ui/frame)
-                            (> (second msg) (get-in ws-st [:frame :rev])))
-                     (patch-client session ws-st (second msg))
+                            (or (:new-view opts) (> (second msg) (get-in ws-st [:frame :rev]))))
+                     (patch-client (or (:client ws-st) session) ws-st (second msg))
                      [:ok ws-st]))
                  :terminate
                  (fn [_ ws-st]
@@ -193,13 +218,18 @@
                  :resp-body (ec.json/encode {:ok (:ok res) :text (:text res)})})
 
               :else
-              {:status  200
-               :headers {"content-type" "text/html; charset=utf-8"}
-               :resp-body (render-web-document session)})))
+              (or (when-let [http (:http opts)] (http conn))
+                  {:status  200
+                   :headers {"content-type" "text/html; charset=utf-8"}
+                   :resp-body (render-web-document session (some? (:new-view opts)))}))))
         srv (ec.http/serve! host port handler)
+        _ (when-let [world (:observe opts)]
+            (add-watch world topic (fn [_ _ old next]
+                                     (when (not= (:next-tx old) (:next-tx next))
+                                       ((:notify! session))))))
         url (str "http://" host ":" (:port srv))
         handle {:server srv
-                :session session
+                :session session :observe (:observe opts)
                 :topic topic
                 :port (:port srv)
                 :url url}]
@@ -214,6 +244,7 @@
 (defn stop-web! [web-handle]
   (when web-handle
     (live/stop-repl-server! (:repl-server web-handle))
+    (when-let [world (:observe web-handle)] (remove-watch world (:topic web-handle)))
     (live/unsubscribe! (:session web-handle) :web-ws)
     (live/unregister-surface! (:session web-handle) :web)
     (ec.http/stop! (:id (:server web-handle)))

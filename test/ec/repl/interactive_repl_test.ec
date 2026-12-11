@@ -153,3 +153,48 @@
   (assert-eq! "parent realm unpolluted" (ec.ns/has-var? (ec.env/current-ns) "only-in-fork") false))
 
 (println "ALL SLICE 2 INTERACTIVE REPL, DISCOVERABILITY & DEBUGGER TESTS PASSED!")
+
+(let [path (str "/tmp/ec-guarded-definition-" (ec.sys/unique-id) ".ec")
+      original "(ns guarded)\n(defn charge [n] (+ n 1))\n"
+      safe "(defn charge [n] (+ n 2))"]
+  (try
+    (ec.fs/write path original)
+    (let [trial (repl/save-def! "guarded/charge" {:file path :code safe :dry-run true})
+          refused (repl/save-def! "guarded/charge" {:file path :code "(defn charge [n] (/ 15 n))"})]
+      (assert (:ok trial))
+      (assert (= :rejected (:error refused)))
+      (assert (= original (ec.fs/read path)))
+      (ec.fs/write path (str original "; concurrent edit\n"))
+      (assert (= :stale-source (:error (repl/save-def! "guarded/charge"
+                                          {:file path :code safe :basis (:basis trial)}))))
+      (assert (= (str original "; concurrent edit\n") (ec.fs/read path))))
+    (finally (ec.fs/rm path))))
+
+(require '[ec.repl.reload :as reload])
+(let [dir (str "/tmp/ec-reload-" (ec.time/mono :nanosecond))
+      a (str dir "/a.ec.org") b (str dir "/b.ec")
+      doc (fn [n] (str "* Résumé\n#+begin_src enchant\n(ns ^:native reload.a)\n"
+                       "(def cache (atom 14))\n(defn amount [x] (+ x " n "))\n#+end_src\n"))
+      src (fn [expr] (str "(ns reload.b)\n(defn total [x] " expr ")\n"))
+      call (fn [] (:value (ec.eval/eval-captured "reload.b" "(total 2)")))]
+  (try
+    (ec.fs/mkdir-p dir)
+    (ec.fs/write a (doc 1))
+    (ec.fs/write b (src "(reload.a/amount x)"))
+    (ec.sys/load-file a)
+    (ec.sys/load-file b)
+    (assert (= 3 (call)))
+    (ec.eval/eval-captured "reload.a" "(reset! cache 55)")
+    (assert (= 0 (:definitions (reload/reload-files! [a b]))))
+    (ec.fs/write a (doc 5))
+    (ec.fs/write b (src "(/ 15 x)"))
+    (assert (= :refused (try (reload/reload-files! [a b]) :accepted (catch _ :refused))))
+    (assert (= 3 (call)))
+    (ec.fs/write b (src "(inc (reload.a/amount x))"))
+    (assert (= 2 (:definitions (reload/reload-files! [a b]))))
+    (assert (= 8 (call)))
+    (assert (= 55 (:value (ec.eval/eval-captured "reload.a" "@cache"))))
+    (let [save (repl/save-def! "reload.a/amount" {:file a :code "(defn amount [x] (+ x 6))"})]
+      (assert (:ok save))
+      (assert (= (doc 6) (ec.fs/read a))))
+    (finally (ec.fs/rm-rf dir))))

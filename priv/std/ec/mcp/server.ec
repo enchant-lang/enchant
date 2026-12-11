@@ -82,6 +82,7 @@
                   :properties {"symbol"  {:type "string" :description "Qualified or local symbol name"}
                                "file"    {:type "string" :description "Optional file override"}
                                "code"    {:type "string" :description "Optional code override (defaults to live REPL source)"}
+                               "basis"   {:type "string" :description "Source digest from a previous preview"}
                                "dry_run" {:type "boolean" :description "Preview without writing disk"}
                                "session" {:type "string"}}
                   :required ["symbol"]}}

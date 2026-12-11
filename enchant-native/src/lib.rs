@@ -38,6 +38,7 @@ pub mod semantic;
 pub mod macro_eval;
 pub mod mem;
 pub mod native_store;
+mod digest;
 mod byte_buf;
 mod civil_time;
 pub mod numeric;

@@ -1,6 +1,7 @@
 (ns ^:native ec.living-workspace
   (:require [ec.image :as img]
-            [ec.smt :as smt]
+            [ec.image-owner :as owner]
+            [ec.revision :as revision]
             [ec.verify-rules :as rules]
             [ec.ui.app :as ui-app]
             [ec.workbench :as wb]))
@@ -32,9 +33,10 @@
          port     (or (:port opts) 0)
          r-allow  (or (:restart-allow opts)
                       {"clamp" :clamp "skip" :skip "reject" :reject})
-         image    (atom (img/new-image))
+         writer   (owner/start! (if (:dir opts) (img/open-store-image (:dir opts)) (img/new-image)))
+         image    (:image writer)
          pending  (atom {})
-         srv      (ec.http/serve!
+         srv      (try (ec.http/serve!
                     host
                     port
                     (fn [conn]
@@ -44,23 +46,25 @@
                           (and (= m "GET") (= p "/restarts"))
                           {:status    200
                            :resp-body (ec.json/encode {:pending (count @pending)
-                                                       :ids     (vec (keys @pending))})}
+                                                       :ids     (vec (keys @pending))
+                                                       :tickets (into {} (map (fn [[id w]] [id (:ticket w)]) @pending))})}
 
                           (and (= m "POST") (= p "/restart"))
                           (let [body   (ec.json/decode (:body conn))
                                 cid    (get body "id")
                                 choice (get r-allow (get body "choice"))
-                                waiter (get @pending cid)]
-                            (if (and waiter choice)
-                              (do
-                                (swap! pending dissoc cid)
-                                (ec.proc/send waiter [:ws/human-restart choice])
-                                {:status    200
-                                 :resp-body (ec.json/encode {:resumed true
-                                                             :id      cid
-                                                             :choice  (name choice)})})
-                              {:status    404
-                               :resp-body (ec.json/encode {:resumed false})}))
+                                ticket (get body "ticket")
+                                [before after] (swap-vals! pending
+                                                 (fn [cards]
+                                                   (let [card (get cards cid)]
+                                                     (if (and card (contains? (:choices card) choice)
+                                                              (or (nil? ticket) (= ticket (:ticket card))))
+                                                       (dissoc cards cid) cards))))
+                                card (get before cid)]
+                            (if (and card (not (contains? after cid)))
+                              (do (ec.proc/send (:pid card) [:ws/human-restart (:ticket card) choice])
+                                  {:status 200 :resp-body (ec.json/encode {:resumed true :id cid :choice (name choice)})})
+                              {:status 404 :resp-body (ec.json/encode {:resumed false})}))
 
                           (and (= m "GET") (ec.str/starts-with? p "/as-of/"))
                           (let [raw (ec.str/subs p 7 (count p))
@@ -71,8 +75,10 @@
                              :resp-body (ec.json/encode {:tx tx :entities (count w)})})
 
                           :else
-                          {:status 404 :resp-body "not found"}))))]
+                          {:status 404 :resp-body "not found"}))))
+                    (catch e (owner/close! writer) (throw e)))]
      {:image   image
+      :owner   writer
       :pending pending
       :server  srv
       :port    (:port srv)
@@ -81,10 +87,10 @@
 
 (defn transact!
   "Commit `datoms` (code or state) into the shared bitemporal workspace image."
-  [ws datoms]
-  (let [txr (img/transact @(:image ws) datoms)]
-    (reset! (:image ws) (:image txr))
-    {:tx-id (:tx-id txr)}))
+  ([ws datoms] (transact! ws nil datoms))
+  ([ws expected datoms]
+   (let [res (owner/change! (:owner ws) expected (fn [_] [datoms nil]))]
+     (if (:ok res) {:tx-id (:tx-id res)} res))))
 
 (defn as-of
   "Return the exact immutable workspace snapshot (code + state) at `tx-id`."
@@ -94,7 +100,7 @@
 (defn evaluate-speculative-branches!
   "Evaluate `candidates` (vector of `{:id kw :src str}`) inside hardware-MPK
    isolated realms (`:mpk? true :cmd false :net false`) against `verify-rules`
-   and kernel-checked `ec.smt`. Returns `{:results [...] :winners [...]}`."
+   and optional executable revision examples. Returns `{:results [...] :winners [...]}`."
   ([candidates] (evaluate-speculative-branches! candidates {}))
   ([candidates opts]
    (let [rule-list (or (:rules opts) [(rules/require-zero-witnesses)])
@@ -110,10 +116,12 @@
                                        (fn []
                                          (try
                                            (let [rchk (rules/check-source-with-rules src rule-list)
-                                                 smtr (smt/prove-linear-bound "branch" "r" 0 100 0 10 50 -10000 10000)]
-                                             {:ok       (and (:ok rchk) (:proved smtr))
-                                              :findings (count (:findings rchk))
-                                              :smt-mode (:mode smtr)})
+                                                 candidate (when (and (:ok rchk) (:examples cand))
+                                                             (revision/prepare (or (:files cand) [["candidate.ec" src]])
+                                                                               (:examples cand)))]
+                                             {:ok (:ok rchk) :findings (count (:findings rchk))
+                                              :kind (if candidate :executed :source-check)
+                                              :revision (:id candidate) :evidence (:evidence candidate)})
                                            (catch e
                                              {:ok false :syntax-error (str e)}))))]
                              (assoc cand
@@ -135,15 +143,20 @@
     (fn [cond-map _avail]
       (when (= (:type cond-map) cond-type)
         (let [cid (or (:id cond-map) "default")
-              me  (ec.proc/self)]
-          (swap! (:pending ws)
-                 (fn [m]
-                   (if (< (count m) 1024)
-                     (assoc m cid me)
-                     m)))
-          (let [reply (receive msg msg (after timeout-ms [:ws/human-restart default-restart]))]
-            (swap! (:pending ws) dissoc cid)
-            [:invoke (second reply) (:arg cond-map)]))))
+              ticket (str (ec.sys/unique-id))
+              card {:ticket ticket :choices (set (keys restarts)) :pid (ec.proc/self)}
+              [before cards] (swap-vals! (:pending ws)
+                               (fn [m]
+                                 (if (or (contains? m cid) (>= (count m) 1024)) m (assoc m cid card))))]
+          (when-not (and (not (contains? before cid)) (= card (get cards cid)))
+            (throw "restart id in use or workspace restart limit reached"))
+          (try
+            (let [reply (receive [:ws/human-restart t choice]
+                          (if (= ticket t) choice default-restart)
+                          (after timeout-ms default-restart))]
+              [:invoke reply (:arg cond-map)])
+            (finally
+              (swap! (:pending ws) (fn [m] (if (= card (get m cid)) (dissoc m cid) m))))))))
     (fn []
       (wb/with-restarts restarts thunk))))
 
@@ -151,6 +164,7 @@
   "Gracefully shut down the living workspace HTTP server."
   [ws]
   (ec.http/stop! (:id (:server ws)))
+  (owner/close! (:owner ws))
   (reset! (:pending ws) {})
   :stopped)
 
