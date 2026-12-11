@@ -40,7 +40,7 @@
 
 (defn- sandbox-source [] (Path/join (BeamLisp/cwd) "priv/host/sandbox.bl"))
 (defn- ex-unit-case-source [] (Path/join (BeamLisp/cwd) "priv/host/ex_unit_case.bl"))
-(defn- math-fixture [] (Path/join (BeamLisp/cwd) "test/fixtures/aot/math.bl"))
+(defn- math-fixture [] (Path/join (BeamLisp/cwd) "test/fixtures/aot/fixture/aot/math.bl"))
 
 (def ^:private live-sandbox :Elixir.BeamLisp.Sandbox)
 (def ^:private live-euc :Elixir.BeamLisp.ExUnitCase)
@@ -184,20 +184,20 @@
     (fn []
       (let [base (erlang/apply mod :warm! (list :sandbox_fork_math (list (math-fixture))))
             env (erlang/apply mod :checkout (list base))
-            seen (ok-value (BeamLisp.Env/fetch "math" "answer"))]
-        (BeamLisp.Env/intern "math" "answer" 43)
-        (let [shadow (ok-value (BeamLisp.Env/fetch "math" "answer"))]
+            seen (ok-value (BeamLisp.Env/fetch "fixture.aot.math" "answer"))]
+        (BeamLisp.Env/intern "fixture.aot.math" "answer" 43)
+        (let [shadow (ok-value (BeamLisp.Env/fetch "fixture.aot.math" "answer"))]
           (erlang/apply mod :checkin (list env))
           ; the base was never written through the fork, and warm! is idempotent
           (let [base2 (erlang/apply mod :warm! (list :sandbox_fork_math (list "ignored")))
                 env2 (erlang/apply mod :checkout (list base))
-                fresh (ok-value (BeamLisp.Env/fetch "math" "answer"))]
+                fresh (ok-value (BeamLisp.Env/fetch "fixture.aot.math" "answer"))]
             (erlang/apply mod :eval (list "(ns pinned.cold) (def x 7)"))
             (let [cold (ok-value (BeamLisp.Env/fetch "pinned.cold" "x"))]
               (erlang/apply mod :checkin (list env2))
               ; a COLD fork sees the prelude only
               (let [env3 (erlang/apply mod :checkout (list))
-                    cold-see (BeamLisp.Env/fetch "math" "answer")
+                    cold-see (BeamLisp.Env/fetch "fixture.aot.math" "answer")
                     _ (erlang/apply mod :checkin (list env3))]
                 (list seen shadow (erlang/== base base2) fresh cold cold-see)))))))))
 
@@ -384,12 +384,12 @@
     "  defmodule SandboxUseConsumer do\n"
     "    use BeamLisp.ExUnitCase, warm: {:sandbox_use_probe, [System.get_env(\"BL_FIXTURE\")]}, async: false\n"
     "    test \"a test forks the warmed base\" do\n"
-    "      assert {:ok, 42} = BeamLisp.Env.fetch(\"math\", \"answer\")\n"
-    "      BeamLisp.Env.intern(\"math\", \"answer\", 43)\n"
-    "      assert {:ok, 43} = BeamLisp.Env.fetch(\"math\", \"answer\")\n"
+    "      assert {:ok, 42} = BeamLisp.Env.fetch(\"fixture.aot.math\", \"answer\")\n"
+    "      BeamLisp.Env.intern(\"fixture.aot.math\", \"answer\", 43)\n"
+    "      assert {:ok, 43} = BeamLisp.Env.fetch(\"fixture.aot.math\", \"answer\")\n"
     "    end\n"
     "    test \"the next test sees the untouched base\" do\n"
-    "      assert {:ok, 42} = BeamLisp.Env.fetch(\"math\", \"answer\")\n"
+    "      assert {:ok, 42} = BeamLisp.Env.fetch(\"fixture.aot.math\", \"answer\")\n"
     "    end\n"
     "  end\n"
     "  case ExUnit.run() do\n"

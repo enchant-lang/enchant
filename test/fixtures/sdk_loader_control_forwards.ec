@@ -1,0 +1,11 @@
+;; Run the copied loader entry against the SDK receiver’s own host operations.
+(defn assert_initialization_allowed! [x] (BeamLisp.Loader/assert_initialization_allowed! x))
+(defn source_path [x] (BeamLisp.Loader/source_path x))
+(defn realm_loader_env [] (BeamLisp.Loader/realm_loader_env))
+(defn with_loader_target [key f] (BeamLisp.Loader/with_loader_target key f))
+(defn extra_dirs [] (BeamLisp.Loader/extra_dirs))
+(defn realm_facts [] (BeamLisp.Loader/realm_facts))
+(defn optional_timing [] (BeamLisp.Loader/optional_timing))
+(defn with_declaration_snapshot [f] (BeamLisp.Loader/with_declaration_snapshot f))
+(defn ensure_loaded_locked [x] (BeamLisp.Loader/ensure_loaded_locked x))
+(defn restore-pdict [k v] (BeamLisp.Loader/restore-pdict k v))
