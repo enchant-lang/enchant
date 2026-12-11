@@ -2590,6 +2590,7 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         multimethods,
         protocols,
         protocol_methods,
+        protocol_meta_ext: HashMap::new(),
         loaded_ns,
         load_paths: vec![PathBuf::from(".")],
         ns_paths: HashMap::new(),

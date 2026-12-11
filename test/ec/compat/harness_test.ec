@@ -450,11 +450,84 @@
   (is (= :ec.compat.harness-test/local-kw ::local-kw))
   (is (= {:ec.compat.harness-test/a 1} #::{:a 1})))
 
+(defprotocol Wave2MetaProto :extend-via-metadata true
+  (w2-meta-op [this] [this x]))
+
+(defrecord Wave2MultiRec [base]
+  Wave2MetaProto
+  (w2-meta-op [_] base)
+  (w2-meta-op [_ x] (+ base x)))
+
+(deftest wave2-atoms-control-printer-transients-queues-precision-protocols
+  ;; swap-vals! & reset-vals!
+  (let [a (atom 10)]
+    (is (= [10 15] (swap-vals! a + 5)))
+    (is (= [15 :done] (reset-vals! a :done)))
+    (is (= :done @a)))
+  ;; condp & multi-constant case & as->
+  (is (= :two (condp = 2 1 :one 2 :two :other)))
+  (is (= 6 (condp + 2 4 :>> identity)))
+  (is (thrown? IllegalArgumentException (condp = 99 1 :one)))
+  (is (= :group (case 2 (1 2 3) :group :other)))
+  (is (thrown? IllegalArgumentException (case 99 1 :one)))
+  (is (= 9 (as-> 2 x (+ x 1) (* x 3))))
+  ;; every-pred, some-fn, fnil 4-arg, max-key/min-key tie-breaks-last, update-vals/keys meta
+  (is (true? ((every-pred number? even?) 2 4 6)))
+  (is (false? ((every-pred number? odd?) 1 :a)))
+  (is (true? ((some-fn number? odd?) :a 1)))
+  (is (= [:a :b :c 4] ((fnil vector :a :b :c) nil nil nil 4)))
+  (is (= {:x 1 :second true} (max-key :x {:x 1} {:x 1 :second true})))
+  (is (= {:x 1 :second true} (min-key :x {:x 1} {:x 1 :second true})))
+  (is (= {:m 1} (meta (update-vals (with-meta {:a 1} {:m 1}) inc))))
+  (is (= {:m 1} (meta (update-keys (with-meta {:a 1} {:m 1}) name))))
+  ;; re-matcher / re-find 1-arg / re-groups / nth matcher
+  (let [m (re-matcher #"(\d+)-(\d+)" "12-34 56-78")]
+    (is (= ["12-34" "12" "34"] (re-find m)))
+    (is (= ["12-34" "12" "34"] (re-groups m)))
+    (is (= "34" (nth m 2)))
+    (is (= :nf (nth m 9 :nf)))
+    (is (= ["56-78" "56" "78"] (re-find m))))
+  ;; Throwable->map & ex-info 3-arg & nil data
+  (is (= {} (ex-data (ex-info "m" nil))))
+  (is (nil? (ex-data (RuntimeException. "plain"))))
+  (let [tm (Throwable->map (Exception. "outer" (ex-info "inner" {:k 1})))]
+    (is (= "inner" (:cause tm)))
+    (is (= {:k 1} (:data tm)))
+    (is (= ["outer" "inner"] (mapv :message (:via tm)))))
+  ;; Printer controls & with-out-str (surviving VM tier-up!)
+  (dotimes [_ 8]
+    (is (= "(0 1 ...)" (binding [*print-length* 2] (print-str (range 5)))))
+    (is (= "(0 (1 #))" (binding [*print-level* 2] (print-str '(0 (1 (2)))))))
+    (is (= "#:u{:a 1}" (binding [*print-namespace-maps* true] (pr-str {:u/a 1}))))
+    (is (= "hi\n" (with-out-str (println "hi")))))
+  ;; Real transients + post-persistent! guard + empty?
+  (let [t (conj! (transient [1 2]) 3)
+        _ (is (false? (empty? t)))
+        _ (is (true? (empty? (transient []))))
+        p (persistent! t)]
+    (is (= [1 2 3] p))
+    (is (thrown? Exception (conj! t 4))))
+  ;; PersistentQueue
+  (let [q (into clojure.lang.PersistentQueue/EMPTY [10 20 30])]
+    (is (not (vector? q)))
+    (is (= 10 (peek q)))
+    (is (= [20 30] (pop q)))
+    (is (= (hash [10 20 30]) (hash q))))
+  ;; with-precision rounding modes
+  (is (= 4.55556M (with-precision 6 :rounding HALF_UP (+ 3.5555555M 1))))
+  (is (= 4.55555M (with-precision 6 :rounding FLOOR (+ 3.5555555M 1))))
+  (is (= 4.5555M (with-precision 6 :rounding UNNECESSARY (+ 3.5555M 1))))
+  ;; Multi-arity defrecord + :extend-via-metadata true
+  (let [r (->Wave2MultiRec 10)
+        m (with-meta {} {`w2-meta-op (fn ([_] :m0) ([_ x] [:m1 x]))})]
+    (is (= [10 15] [(w2-meta-op r) (w2-meta-op r 5)]))
+    (is (= [:m0 [:m1 7]] [(w2-meta-op m) (w2-meta-op m 7)]))))
+
 (let [r (run-ns-report "ec.compat.harness-test")]
   (println (str "__EC_TEST_DETAIL__\t"
                 (count (:passed r)) " deftests, "
                 (:assertions r) " asserts"))
   (assert (= 0 (count (:failed r))))
-  (assert (= 18 (count (:passed r)))))
+  (assert (= 19 (count (:passed r)))))
 
 :ok

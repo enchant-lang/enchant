@@ -46,13 +46,38 @@
    (fn
      ([a b] (f (if (nil? a) d1 a) (if (nil? b) d2 b)))
      ([a b c] (f (if (nil? a) d1 a) (if (nil? b) d2 b) c))
-     ([a b c & more] (apply f (if (nil? a) d1 a) (if (nil? b) d2 b) c more)))))
+     ([a b c & more] (apply f (if (nil? a) d1 a) (if (nil? b) d2 b) c more))))
+  ([f d1 d2 d3]
+   (fn
+     ([a b c] (f (if (nil? a) d1 a) (if (nil? b) d2 b) (if (nil? c) d3 c)))
+     ([a b c & more] (apply f (if (nil? a) d1 a) (if (nil? b) d2 b) (if (nil? c) d3 c) more)))))
 
 (defn re-pattern [s] (ec.re/compile s))
-(defn re-find [re s]
-  (let [m (ec.re/find re s)]
-    (when m
-      (if (= 1 (count m)) (first m) m))))
+(defn re-matcher [re s]
+  (ec.val/with-raw-meta
+    (atom {:re re :s (str s) :matches (vec (ec.re/scan re (str s))) :idx -1 :last nil})
+    {:__ec_re_matcher true}))
+(defn re-groups [m]
+  (let [st (swap! m identity)
+        last (:last st)]
+    (if (nil? last)
+      (throw (ex-info "IllegalStateException: No match found" {}))
+      (if (= 1 (count last)) (first last) last))))
+(defn re-find
+  ([m]
+   (let [st (swap! m (fn [cur]
+                       (let [next-i (inc (:idx cur))
+                             ms (:matches cur)]
+                         (if (< next-i (count ms))
+                           (assoc cur :idx next-i :last (nth ms next-i))
+                           (assoc cur :idx next-i :last nil)))))
+         last (:last st)]
+     (when last
+       (if (= 1 (count last)) (first last) last))))
+  ([re s]
+   (let [m (ec.re/find re s)]
+     (when m
+       (if (= 1 (count m)) (first m) m)))))
 (defn re-matches [re s]
   (let [m (ec.re/find re s)]
     (when (and m (= (first m) s))
@@ -70,6 +95,7 @@
   (let [m (meta coll)
         base (cond
                (nil? coll) nil
+               (:__ec_queue (ec.val/raw-meta coll)) clojure.lang.PersistentQueue/EMPTY
                (ec.coll/sorted-map? coll) (ec.coll/sorted-map-raw [] (ec.coll/sorted-cmp coll))
                (ec.coll/sorted-set? coll) (ec.coll/sorted-set-raw [] (ec.coll/sorted-cmp coll))
                (list? coll) (list)
@@ -4842,12 +4868,27 @@
    (when-let [s (subseq sc start-test start-key end-test end-key)]
      (reverse s))))
 
+(defn transient? [x]
+  (boolean (:__ec_transient (ec.val/raw-meta x))))
+
+(defn- queue? [x]
+  (boolean (:__ec_queue (ec.val/raw-meta x))))
+
+(defn- transient-check [t]
+  (if (transient? t)
+    (let [st (swap! t identity)]
+      (if (:editable? st)
+        st
+        (throw (ex-info "IllegalAccessError: Transient used after persistent! call" {}))))
+    nil))
+
 (defn find [m k]
-  (cond
-    (nil? m) nil
-    (map? m) (when (contains? m k) [k (get m k)])
-    (vector? m) (when (and (int? k) (>= k 0) (< k (count m))) [k (nth m k)])
-    :else nil))
+  (let [m (if (transient? m) (:val (transient-check m)) m)]
+    (cond
+      (nil? m) nil
+      (map? m) (when (contains? m k) [k (get m k)])
+      (vector? m) (when (and (int? k) (>= k 0) (< k (count m))) [k (nth m k)])
+      :else nil)))
 
 (defn select-keys [m ks]
   (let [meta-m (meta m)
@@ -4883,6 +4924,7 @@
 (defn peek [coll]
   (cond
     (nil? coll) nil
+    (queue? coll) (first coll)
     (sorted? coll)
     (throw (ex-info "peek: not supported on sorted collections" {:coll coll}))
     (vector? coll) (when (pos? (count coll)) (nth coll (dec (count coll))))
@@ -4893,6 +4935,10 @@
 (defn pop [coll]
   (cond
     (nil? coll) nil
+    (queue? coll)
+    (if (empty? coll)
+      coll
+      (ec.val/with-raw-meta (subvec coll 1) (ec.val/raw-meta coll)))
     (sorted? coll)
     (throw (ex-info "pop: not supported on sorted collections" {:coll coll}))
     (not (or (vector? coll) (list? coll)))
@@ -4923,18 +4969,59 @@
            (recur sentinel m (next ks))))
        m))))
 
+(defn transient [coll]
+  (when-not (or (vector? coll) (map? coll) (set? coll))
+    (throw (ex-info "ClassCastException: collection cannot be made transient" {:coll coll})))
+  (ec.val/with-raw-meta (atom {:val coll :editable? true}) {:__ec_transient true}))
+
+(defn persistent! [t]
+  (if (transient? t)
+    (let [[old _] (swap-vals! t (fn [st]
+                                  (when-not (:editable? st)
+                                    (throw (ex-info "IllegalAccessError: Transient used after persistent! call" {})))
+                                  (assoc st :editable? false)))]
+      (:val old))
+    t))
+
+(defn- transient-mutate! [t f]
+  (if (transient? t)
+    (do
+      (swap! t (fn [st]
+                 (when-not (:editable? st)
+                   (throw (ex-info "IllegalAccessError: Transient used after persistent! call" {})))
+                 (let [cur (:val st)
+                       m (meta cur)
+                       nxt (f cur)
+                       nxt (if (and (some? m) (nil? (meta nxt))) (with-meta nxt m) nxt)]
+                   (assoc st :val nxt))))
+      t)
+    (f t)))
+
+(defn conj!
+  ([] (transient []))
+  ([coll] coll)
+  ([coll x] (transient-mutate! coll (fn [c] (conj c x))))
+  ([coll x & xs] (transient-mutate! coll (fn [c] (apply conj c x xs)))))
+
 (defn assoc!
-  ([coll k v] (assoc coll k v))
-  ([coll k v & kvs] (apply assoc coll k v kvs)))
+  ([coll k v] (transient-mutate! coll (fn [c] (assoc c k v))))
+  ([coll k v & kvs] (transient-mutate! coll (fn [c] (apply assoc c k v kvs)))))
+
 (defn dissoc!
   ([coll] coll)
-  ([coll k] (dissoc coll k))
-  ([coll k & ks] (apply dissoc coll k ks)))
+  ([coll k] (transient-mutate! coll (fn [c] (dissoc c k))))
+  ([coll k & ks] (transient-mutate! coll (fn [c] (apply dissoc c k ks)))))
+
 (defn disj!
   ([coll] coll)
-  ([coll k] (disj coll k))
-  ([coll k & ks] (apply disj coll k ks)))
-(defn pop! [coll] (pop coll))
+  ([coll k] (transient-mutate! coll (fn [c] (disj c k))))
+  ([coll k & ks] (transient-mutate! coll (fn [c] (apply disj c k ks)))))
+
+(defn pop! [coll]
+  (transient-mutate! coll (fn [c]
+                            (when (empty? c)
+                              (throw (ex-info "IllegalStateException: Can't pop empty vector" {})))
+                            (pop c))))
 
 (defn replace [smap coll]
   (if (vector? coll)
@@ -5731,7 +5818,7 @@
                  (let [fst (first s)
                        fv (f fst)
                        run (cons fst (take-while #(= fv (f %)) (next s)))]
-                   (cons run (go (drop (count run) s)))))))]
+                   (cons run (lazy-seq (go (drop (count run) s))))))))]
      (go coll))))
 
 (defn replace
@@ -5872,17 +5959,74 @@
   ([_t] [])
   ([_t & xs] (vec xs)))
 
+(defn- make-plain-ex [type-sym msg cause]
+  {:__ec_plain_ex true
+   :__ec_ex_type type-sym
+   :message msg
+   :cause cause
+   :trace []})
+
 (defn Exception.
-  ([] (ex-info "" {}))
-  ([msg] (ex-info (str msg) {})))
+  ([] (make-plain-ex 'java.lang.Exception nil nil))
+  ([msg] (make-plain-ex 'java.lang.Exception (when (some? msg) (str msg)) nil))
+  ([msg cause] (make-plain-ex 'java.lang.Exception (when (some? msg) (str msg)) cause)))
 
 (defn RuntimeException.
-  ([] (ex-info "" {}))
-  ([msg] (ex-info (str msg) {})))
+  ([] (make-plain-ex 'java.lang.RuntimeException nil nil))
+  ([msg] (make-plain-ex 'java.lang.RuntimeException (when (some? msg) (str msg)) nil))
+  ([msg cause] (make-plain-ex 'java.lang.RuntimeException (when (some? msg) (str msg)) cause)))
+
+(defn Throwable.
+  ([] (make-plain-ex 'java.lang.Throwable nil nil))
+  ([msg] (make-plain-ex 'java.lang.Throwable (when (some? msg) (str msg)) nil))
+  ([msg cause] (make-plain-ex 'java.lang.Throwable (when (some? msg) (str msg)) cause)))
+
+(defn Error.
+  ([] (make-plain-ex 'java.lang.Error nil nil))
+  ([msg] (make-plain-ex 'java.lang.Error (when (some? msg) (str msg)) nil))
+  ([msg cause] (make-plain-ex 'java.lang.Error (when (some? msg) (str msg)) cause)))
+
+(defn IllegalArgumentException.
+  ([] (make-plain-ex 'java.lang.IllegalArgumentException nil nil))
+  ([msg] (make-plain-ex 'java.lang.IllegalArgumentException (when (some? msg) (str msg)) nil))
+  ([msg cause] (make-plain-ex 'java.lang.IllegalArgumentException (when (some? msg) (str msg)) cause)))
 
 (defn IndexOutOfBoundsException.
-  ([] (ex-info "IndexOutOfBoundsException" {}))
-  ([msg] (ex-info (str msg) {})))
+  ([] (make-plain-ex 'java.lang.IndexOutOfBoundsException "IndexOutOfBoundsException" nil))
+  ([msg] (make-plain-ex 'java.lang.IndexOutOfBoundsException (when (some? msg) (str msg)) nil)))
+
+(defn .getMessage [e] (ex-message e))
+(defn .getData [e] (ex-data e))
+(defn .getCause [e] (ex-cause e))
+(defn .setStackTrace [_e _arr] nil)
+(def StackTraceElement :StackTraceElement)
+
+(defn Throwable->map [t]
+  (let [chain (loop [cur t acc []]
+                (if (nil? cur)
+                  acc
+                  (recur (ex-cause cur) (conj acc cur))))
+        via (mapv (fn [ex]
+                    (let [base {:type (or (:__ec_ex_type ex) 'java.lang.Throwable)
+                                :message (ex-message ex)}
+                          d (ex-data ex)]
+                      (if (some? d) (assoc base :data d) base)))
+                  chain)
+        root-ex (last chain)
+        cause-msg (when root-ex (ex-message root-ex))
+        top-data (some ex-data (reverse chain))
+        res {:via via
+             :trace (or (:trace t) [])}]
+    (cond-> res
+      (some? cause-msg) (assoc :cause cause-msg)
+      (some? top-data) (assoc :data top-data))))
+
+(defn java.util.Date.
+  ([] {:__type :inst :ms (ec.time/unix-now :millisecond)})
+  ([ms] {:__type :inst :ms (int ms)}))
+
+(defn Object. []
+  {:__type :object :id (gensym "obj_")})
 
 (defn Integer. [x]
   (if (string? x) (parse-long x) (int x)))
@@ -5905,6 +6049,9 @@
 (def TYPE :long)
 (ns Float)
 (def TYPE :float)
+(def POSITIVE_INFINITY ##Inf)
+(def NEGATIVE_INFINITY ##-Inf)
+(def NaN ##NaN)
 (ns Double)
 (def TYPE :double)
 (ns Byte)
@@ -6642,5 +6789,462 @@
       `(fn [~arg-sym]
          (let [~pat2 ~arg-sym]
            ~body)))))
+
+;; ---------------------------------------------------------------------------
+;; Wave 2A: Core Compatibility Extensions (Pure Enchant)
+;; ---------------------------------------------------------------------------
+(ns ec.core)
+
+(def ^:dynamic *out* nil)
+
+(defn ex-info
+  ([msg map] (ex-info msg map nil))
+  ([msg map cause]
+   {:__ec_ex_info true
+    :__ec_ex_type 'clojure.lang.ExceptionInfo
+    :message msg
+    :data (if (nil? map) {} map)
+    :cause cause}))
+
+(defn fnext [x] (first (next x)))
+(defn ffirst [x] (first (first x)))
+(defn nfirst [x] (next (first x)))
+(defn nnext [x] (next (next x)))
+
+(defn- condp-emit [pred expr clauses]
+  (let [c (seq clauses)]
+    (cond
+      (nil? c)
+      `(throw (IllegalArgumentException. (str "No matching clause: " ~expr)))
+
+      (nil? (next c))
+      (first c)
+
+      (= :>> (second c))
+      (let [a (first c)
+            f (nth c 2)
+            more (drop 3 c)]
+        `(if-let [p# (~pred ~a ~expr)]
+           (~f p#)
+           ~(condp-emit pred expr more)))
+
+      :else
+      (let [a (first c)
+            b (second c)
+            more (drop 2 c)]
+        `(if (~pred ~a ~expr)
+           ~b
+           ~(condp-emit pred expr more))))))
+
+(defmacro condp [pred expr & clauses]
+  (let [gpred (gensym "pred__")
+        gexpr (gensym "expr__")]
+    `(let [~gpred ~pred
+           ~gexpr ~expr]
+       ~(condp-emit gpred gexpr clauses))))
+
+(defmacro new [cls & args]
+  (list* (symbol (str cls ".")) args))
+
+(defn every-pred [& preds]
+  (fn [& args]
+    (if (empty? args)
+      true
+      (loop [ps preds]
+        (if (seq ps)
+          (let [p (first ps)]
+            (if (loop [xs args]
+                  (if (seq xs)
+                    (if (p (first xs))
+                      (recur (next xs))
+                      false)
+                    true))
+              (recur (next ps))
+              false))
+          true)))))
+
+(defn some-fn [& preds]
+  (fn [& args]
+    (if (empty? args)
+      nil
+      (loop [ps preds]
+        (when (seq ps)
+          (let [p (first ps)
+                hit (loop [xs args]
+                      (when (seq xs)
+                        (or (p (first xs))
+                            (recur (next xs)))))]
+            (or hit (recur (next ps)))))))))
+
+(defn max-key
+  ([k x] x)
+  ([k x y] (if (> (k x) (k y)) x y))
+  ([k x y & more]
+   (let [kx (k x)
+         ky (k y)]
+     (loop [best (if (> kx ky) x y)
+            best-k (if (> kx ky) kx ky)
+            xs more]
+       (if (seq xs)
+         (let [cur (first xs)
+               ck (k cur)]
+           (if (> best-k ck)
+             (recur best best-k (next xs))
+             (recur cur ck (next xs))))
+         best)))))
+
+(defn min-key
+  ([k x] x)
+  ([k x y] (if (< (k x) (k y)) x y))
+  ([k x y & more]
+   (let [kx (k x)
+         ky (k y)]
+     (loop [best (if (< kx ky) x y)
+            best-k (if (< kx ky) kx ky)
+            xs more]
+       (if (seq xs)
+         (let [cur (first xs)
+               ck (k cur)]
+           (if (< best-k ck)
+             (recur best best-k (next xs))
+             (recur cur ck (next xs))))
+         best)))))
+
+(defn update-vals [m f]
+  (with-meta
+    (reduce-kv (fn [acc k v] (assoc acc k (f v))) {} m)
+    (meta m)))
+
+(defn update-keys [m f]
+  (with-meta
+    (reduce-kv (fn [acc k v] (assoc acc (f k) v)) {} m)
+    (meta m)))
+
+(defn newline []
+  (ec.io/write-out "\n")
+  nil)
+
+(defn pr [& more]
+  (ec.io/write-out (apply pr-str more))
+  nil)
+
+(defn prn [& more]
+  (ec.io/write-out (str (apply pr-str more) "\n"))
+  nil)
+
+;; ---------------------------------------------------------------------------
+;; Wave 2B: Printer Controls, Queues, Math Context, Sequence & Macro Helpers
+;; ---------------------------------------------------------------------------
+
+(ns clojure.lang.PersistentQueue)
+(def EMPTY (ec.val/with-raw-meta [] {:__ec_queue true}))
+
+(ns ec.core)
+
+(defn Long. [x]
+  (if (string? x) (parse-long x) (int x)))
+
+(defn java.math.BigInteger. [s]
+  (ec.val/with-raw-meta (bigint s) {:__ec_java_bigint true}))
+
+(defn ident? [x] (or (keyword? x) (symbol? x)))
+(defn simple-ident? [x] (and (ident? x) (nil? (namespace x))))
+(defn qualified-ident? [x] (and (ident? x) (some? (namespace x))))
+(defn simple-keyword? [x] (and (keyword? x) (nil? (namespace x))))
+(defn qualified-keyword? [x] (and (keyword? x) (some? (namespace x))))
+(defn simple-symbol? [x] (and (symbol? x) (nil? (namespace x))))
+(defn qualified-symbol? [x] (and (symbol? x) (some? (namespace x))))
+
+(defn .toUpperCase [s]
+  (ec.str/upcase (str s)))
+
+(defn .toLowerCase [s]
+  (ec.str/downcase (str s)))
+
+(defn .sym [v]
+  (symbol (name v)))
+
+(defn .startsWith [s prefix]
+  (ec.str/starts-with? (str s) (str prefix)))
+
+(defn .endsWith [s suffix]
+  (ec.str/ends-with? (str s) (str suffix)))
+
+(defn .contains [coll x]
+  (cond
+    (string? coll) (ec.str/contains? coll (str x))
+    (transient? coll) (contains? coll x)
+    (set? coll) (contains? coll x)
+    (map? coll) (contains? coll x)
+    (sequential? coll) (boolean (some #(= % x) coll))
+    :else false))
+
+(defn bean [x]
+  (if (map? x)
+    (into {} (map (fn [[k v]] [(keyword (name k)) v]) x))
+    {:value x}))
+
+(def ^:dynamic *print-length* nil)
+(def ^:dynamic *print-level* nil)
+(def ^:dynamic *print-dup* nil)
+(def ^:dynamic *print-meta* nil)
+(def ^:dynamic *print-namespace-maps* false)
+(def ^:dynamic *print-readably* true)
+(def ^:dynamic *math-context* nil)
+
+(declare ec-print-val)
+
+(defn- format-var-str [v]
+  (let [ns-s (namespace v)
+        nm (name v)
+        full-ns (if (or (nil? ns-s) (= ns-s "ec.core") (= ns-s "core") (= ns-s "bl.core"))
+                  "clojure.core"
+                  ns-s)]
+    (str "#'" full-ns "/" nm)))
+
+(defn- common-map-ns [m]
+  (let [ks (keys m)]
+    (when (seq ks)
+      (let [first-k (first ks)
+            first-ns (when (qualified-ident? first-k) (namespace first-k))]
+        (when (and first-ns
+                   (every? (fn [k] (and (qualified-ident? k) (= first-ns (namespace k)))) ks))
+          first-ns)))))
+
+(defn- format-unqualified-key [k _readably?]
+  (if (keyword? k)
+    (str ":" (name k))
+    (name k)))
+
+(defn- format-seq-items [xs open close depth readably?]
+  (if (and (some? *print-level*) (>= depth *print-level*))
+    "#"
+    (let [s (seq xs)]
+      (if (nil? s)
+        (str open close)
+        (let [lim *print-length*
+              next-d (inc depth)]
+          (if (and (some? lim) (<= lim 0))
+            (str open "..." close)
+            (loop [cur s
+                   i 0
+                   parts []]
+              (if (nil? cur)
+                (str open (apply str (interpose " " parts)) close)
+                (if (and (some? lim) (>= i lim))
+                  (str open (apply str (interpose " " (conj parts "..."))) close)
+                  (recur (next cur)
+                         (inc i)
+                         (conj parts (ec-print-val (first cur) next-d readably?))))))))))))
+
+(defn- format-map-val [m depth readably?]
+  (if (and (some? *print-level*) (>= depth *print-level*))
+    "#"
+    (let [entries (seq m)]
+      (if (nil? entries)
+        "{}"
+        (let [lim *print-length*
+              next-d (inc depth)
+              ns-prefix (when *print-namespace-maps* (common-map-ns m))
+              open (if ns-prefix (str "#:" ns-prefix "{") "{")]
+          (if (and (some? lim) (<= lim 0))
+            (str open "...}")
+            (loop [cur entries
+                   i 0
+                   parts []]
+              (if (nil? cur)
+                (str open (apply str (interpose ", " parts)) "}")
+                (if (and (some? lim) (>= i lim))
+                  (str open (apply str (interpose ", " (conj parts "..."))) "}")
+                  (let [[k v] (first cur)
+                        ks (if ns-prefix
+                             (format-unqualified-key k readably?)
+                             (ec-print-val k next-d readably?))
+                        vs (ec-print-val v next-d readably?)]
+                    (recur (next cur)
+                           (inc i)
+                           (conj parts (str ks " " vs)))))))))))))
+
+(defn- ec-print-val [x depth readably?]
+  (let [rm (ec.val/raw-meta x)
+        is-var? (and (map? rm) (:__ec_var rm))
+        is-jbigint? (and (map? rm) (:__ec_java_bigint rm))
+        m (when *print-meta* (meta x))
+        body
+        (cond
+          (nil? x) "nil"
+
+          is-var?
+          (format-var-str x)
+
+          (and *print-dup* is-jbigint?)
+          (str "#=(java.math.BigInteger. \"" (str x) "\")")
+
+          (and (map? x) (or (:__ec_plain_ex x) (:__ec_ex_info x)))
+          (str "#error " (ec-print-val (Throwable->map x) depth true))
+
+          (string? x)
+          (if (or readably? *print-dup*)
+            (ec.io/pr-val-raw x)
+            x)
+
+          (vector? x)
+          (format-seq-items x "[" "]" depth readably?)
+
+          (set? x)
+          (format-seq-items x "#{" "}" depth readably?)
+
+          (map? x)
+          (format-map-val x depth readably?)
+
+          (or (list? x) (seq? x) (queue? x))
+          (format-seq-items x "(" ")" depth readably?)
+
+          (or readably? *print-dup*)
+          (ec.io/pr-val-raw x)
+
+          :else
+          (str x))]
+    (if (and *print-meta* (some? m))
+      (str "^" (ec-print-val m depth true) " " body)
+      body)))
+
+(defn pr-str
+  "pr to a string, returning it."
+  [& more]
+  (apply str (interpose " " (map (fn [x] (ec-print-val x 0 true)) more))))
+
+(defn print-str
+  "print to a string, returning it."
+  [& more]
+  (apply str (interpose " " (map (fn [x] (ec-print-val x 0 false)) more))))
+
+(defn println-str
+  "println to a string, returning it."
+  [& more]
+  (str (apply print-str more) "\n"))
+
+(defn prn-str
+  "prn to a string, returning it."
+  [& more]
+  (str (apply pr-str more) "\n"))
+
+(defmacro with-out-str [& body]
+  `(let [buf# (atom "")]
+     (binding [*out* buf#]
+       ~@body)
+     @buf#))
+
+(defmacro with-precision [precision & exprs]
+  (let [[mode body] (if (= :rounding (first exprs))
+                      [(name (second exprs)) (drop 2 exprs)]
+                      ["HALF_UP" exprs])]
+    `(binding [*math-context* {:precision ~precision :rounding ~mode}]
+       ~@body)))
+
+(defmacro as-> [expr name & forms]
+  `(let [~name ~expr
+         ~@(interleave (repeat name) forms)]
+     ~name))
+
+(defn- case-match-expr [g test-const]
+  (if (and (seq? test-const) (not (empty? test-const)))
+    (list* 'or (map (fn [t] (list '= g (list 'quote t))) test-const))
+    (list '= g (list 'quote test-const))))
+
+(defn- case-clauses [g cs]
+  (loop [cs cs acc []]
+    (cond
+      (empty? cs)
+      (conj acc :else (list 'throw (list 'IllegalArgumentException. (list 'str "No matching clause: " g))))
+
+      (empty? (rest cs))
+      (conj acc :else (first cs))
+
+      :else
+      (recur (rest (rest cs))
+             (conj acc (case-match-expr g (first cs)) (second cs))))))
+
+(defmacro case [e & clauses]
+  (let [g (gensym "case_val__")]
+    `(let [~g ~e]
+       (cond ~@(case-clauses g clauses)))))
+
+(defn partitionv
+  ([n coll] (partitionv n n coll))
+  ([n step coll]
+   (letfn [(go [s]
+             (lazy-seq
+               (when-let [s (seq s)]
+                 (let [p (vec (take n s))]
+                   (when (= n (count p))
+                     (cons p (go (nthrest s step))))))))]
+     (go coll)))
+  ([n step pad coll]
+   (letfn [(go [s]
+             (lazy-seq
+               (when-let [s (seq s)]
+                 (let [p (vec (take n s))]
+                   (if (= n (count p))
+                     (cons p (go (nthrest s step)))
+                     (list (vec (take n (concat p pad)))))))))]
+     (go coll))))
+
+(defn partitionv-all
+  ([n]
+   (fn [rf]
+     (let [a (volatile! [])]
+       (fn
+         ([] (rf))
+         ([result]
+          (let [v @a
+                result (if (empty? v)
+                         result
+                         (do (vreset! a [])
+                             (unreduced (rf result v))))]
+            (rf result)))
+         ([result input]
+          (let [v (vswap! a conj input)]
+            (if (= n (count v))
+              (do (vreset! a [])
+                  (rf result v))
+              result)))))))
+  ([n coll] (partitionv-all n n coll))
+  ([n step coll]
+   (letfn [(go [s]
+             (lazy-seq
+               (when-let [s (seq s)]
+                 (let [seg (vec (take n s))]
+                   (cons seg (go (nthrest s step)))))))]
+     (go coll))))
+
+(defn reductions
+  ([f coll]
+   (lazy-seq
+     (if-let [s (seq coll)]
+       (reductions f (first s) (rest s))
+       (list (f)))))
+  ([f init coll]
+   (if (reduced? init)
+     (list @init)
+     (cons init
+           (lazy-seq
+             (when-let [s (seq coll)]
+               (reductions f (f init (first s)) (rest s))))))))
+
+(defn iteration
+  [step & {:keys [somef vf kf initk]
+           :or {vf identity
+                kf identity
+                somef some?
+                initk nil}}]
+  (letfn [(go [k]
+            (lazy-seq
+              (let [ret (step k)]
+                (when (somef ret)
+                  (let [v (vf ret)
+                        nk (kf ret)]
+                    (cons v (when (some? nk) (go nk))))))))]
+    (go initk)))
 
 (ns ec.core)

@@ -59,7 +59,7 @@ mod linux_xdna {
     const O_RDWR: c_int = 2;
 
     extern "C" {
-        fn open(path: *const c_char, oflag: c_int) -> c_int;
+        fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
         fn close(fd: c_int) -> c_int;
         fn ioctl(fd: c_int, req: c_ulong, ...) -> c_int;
         fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
