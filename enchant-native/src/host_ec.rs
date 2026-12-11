@@ -5334,13 +5334,12 @@ pub fn dispatch_ec_native(
             Value::list_from_slice(&items)
         }
         "ec.bytes/at" => {
-            let raw = value_bytes(&args[0]);
             let pos = args.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize;
-            if pos < raw.len() {
-                Value::int(raw[pos] as i64)
-            } else {
-                return Err(format!("ec.bytes/at: index {} out of bounds (len={})", pos, raw.len()));
-            }
+            with_value_bytes(&args[0], |raw| {
+                raw.get(pos).map(|&byte| Value::int(byte as i64)).ok_or_else(|| {
+                    format!("ec.bytes/at: index {} out of bounds (len={})", pos, raw.len())
+                })
+            })?
         }
         "ec.bytes/copy" => {
             let raw = value_bytes(&args[0]);
@@ -5350,17 +5349,14 @@ pub fn dispatch_ec_native(
             Value::bytes(&out)
         }
         "ec.bytes/part" => {
-            let raw = value_bytes(&args[0]);
             let start = args.get(1).and_then(|v| v.as_int()).unwrap_or(0);
             let len = args.get(2).and_then(|v| v.as_int()).unwrap_or(0);
-            let (s_idx, e_idx) = if len >= 0 {
-                (start.max(0) as usize, (start + len).max(0) as usize)
-            } else {
-                ((start + len).max(0) as usize, start.max(0) as usize)
-            };
-            let s_clamped = s_idx.min(raw.len());
-            let e_clamped = e_idx.min(raw.len()).max(s_clamped);
-            Value::bytes(&raw[s_clamped..e_clamped])
+            let end = start.saturating_add(len);
+            with_value_bytes(&args[0], |raw| {
+                let lo = (start.min(end).max(0) as usize).min(raw.len());
+                let hi = (start.max(end).max(0) as usize).min(raw.len());
+                Value::bytes(&raw[lo..hi])
+            })
         }
         "ec.bytes/encode-unsigned" => {
             let n = args[0].as_int().unwrap_or(0).max(0) as u64;
@@ -7819,6 +7815,24 @@ mod host_perf_tests {
         assert_eq!(m.map_get(&Value::keyword("uid")).as_int(), Some(meta.uid() as i64));
         assert_eq!(m.map_get(&Value::keyword("gid")).as_int(), Some(meta.gid() as i64));
         assert_eq!(m.map_len(), 7);
+    }
+
+    #[test]
+    fn byte_access_respects_subviews_fallbacks_and_clamped_ranges() {
+        let rt = crate::macro_eval::EvalRuntime::new(true);
+        let call = |name: &str, args: &[Value]| dispatch_ec_native(name, args, &rt).unwrap().unwrap();
+        let view = Value::bytes_arc(std::sync::Arc::from(&b"xabcdefy"[..]), 1, 6);
+        let list = Value::vec(b"abcdef".iter().map(|b| Value::int(*b as i64)).collect());
+        for input in [view, Value::string("abcdef"), list] {
+            assert_eq!(call("ec.bytes/at", &[input.clone(), Value::int(1)]).as_int(), Some(98));
+            let part = |start, len| {
+                value_bytes(&call("ec.bytes/part", &[input.clone(), Value::int(start), Value::int(len)]))
+            };
+            assert_eq!(part(4, -3), b"bcd");
+            assert_eq!(part(2, i64::MAX), b"cdef");
+            assert!(part(-1, i64::MIN).is_empty());
+            assert!(dispatch_ec_native("ec.bytes/at", &[input, Value::int(6)], &rt).is_err());
+        }
     }
 
     #[test]
