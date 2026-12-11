@@ -1,0 +1,91 @@
+#+TITLE: Continuity — navigating and changing a running Enchant system
+#+DATE: 2026-12-11
+#+STATE: Proposed implementation sequence
+#+OPTIONS: toc:2 num:nil
+
+* The experience we are building
+
+An operator clicks an incorrect order total. Continuity opens the receipt, the exact pricing function and dependencies that handled it, the inputs that function read, and the transaction that recorded the result. The operator can ask what the desk believed when it charged the customer, what rule now applies to that same sale date, and what would have happened with a proposed fix. These are three different questions. Only an explicit publication can change the running desk.
+
+Make that interaction work in the native REPL first. Expose the same commands to Loom and MCP. Continuity owns prices, orders, fixtures and the presentation story. Another application must be able to use the whole mechanism by supplying its handlers, schemas, migrations and invariant checks.
+
+* Where the design came from
+
+| Source | What to carry forward | What still needs an end-to-end test |
+|--------+-----------------------+-------------------------------------|
+| [[file:../../research/enchant-next/frontiers/06-smalltalk-lisp-machine-rebirth.bl.org][Frontier VII, Living Lisp Machine, sections 2.1–2.5]] and its [[file:../../research/enchant-next/prototypes/selfhost/frontier7_living_image_time_travel.ec][executable cell]] | Content-addressed executable plus immutable facts, private forks, provenance views and resumable conditions. | The cell checks three transaction positions, a private branch and inspector shapes. Its code revision is a number. Load the original executable closure and query valid time independently. |
+| [[file:../../research/enchant-next/journal/04-waves-abc-six-frontiers-productized.ec.org][Wave 2 journal]] and [[file:../../research/enchant-next/prototypes-wave2/ec/proto06_living_workspace.ec][F6 living human and agent workspace]] | Rival candidates, isolated checks and a human-selected restart. | The winning source is stored as a string. Execute that exact candidate against the recorded input before promoting it. |
+| [[file:../../research/enchant-next/prototypes-wave2/ec/proto08_distributed_time_travel.ec][Wave 2 F8 causal debugger]], [[file:../../research/enchant-next/prototypes-wave2/ec/proto10_local_first_sync.ec][F10 offline sync]] and F9 in the wave journal | Follow parents across nodes, shrink a failing schedule, sync an offline editor, invalidate compiled callers after redefinition. | Show a peer reproducing an intermediate revision, an in-flight call finishing on its old dependency, and a new call reaching the changed helper. |
+| [[file:../../research/enchant-next/frontiers/05-dbsp-choreographies-calm-and-lenses.bl.org][Frontier VI, sections 1 and 4]] and [[file:../../docs/datom-bitemporal.bl.md][Datom valid-time semantics]] | Incremental projections, editable provenance, migration lenses, and independent recorded/effective time. | Test interval boundaries, retractions, an irreversible migration, and a late correction to already billed work. |
+| [[file:../../research/workspace-spike/RESULTS.md][Workspace spike]], [[file:../../docs/scenario/10-time-travel-ui.md][scenario scrubber and witness]], and [[file:../../research/live-migration/README.org][live migration and crash probes]] | Try/save/make-live, stale-basis refusal, a per-view read head, and crash injection around durable work. | Run the same behaviors through native public entry points and render the real acceptance run as the showcase. |
+
+The monograph calls the living machine Frontier VII. Wave 2 assigns the workspace number 6 and the causal debugger number 8. They describe successive pieces of this design. The [[file:PLAN-continuity-conference-demo.org][original Continuity plan]] and [[file:../../examples/continuity/README.org][walkthrough]] remain the baseline for owner identity, old clients, queued jobs, and recovery from a semantically wrong release.
+
+* Architecture round 1 — establish one history that can answer both questions
+
+** 1. Facts, revisions and read coordinates
+
+Use [[file:../../priv/std/ec/compat.ec][ec.time and ec.datom]] as the temporal contract. Extract those namespaces with parity tests and remove their dependencies on compatibility spellings. Use [[file:../../priv/std/ec/image.ec][ec.image]] for materialized worlds, overlays and branches. Factor its repeated in-memory transition into one pure function. A single writer per authoritative stream appends durable transactions and acknowledges after commit. The workspace and UI use the same admission path. Today [[file:../../priv/std/ec/living_workspace.ec][the workspace]] reads then resets an atom, while [[file:../../priv/std/ec/ui/app.ec][the UI hub]] already serializes calls. Keep storage I/O outside retryable atom updates.
+
+Define and test the following identities before adding commands. The fields describe the contract and leave the encoding open.
+
+| Value | Identity and use |
+|-------+------------------|
+| Committed transaction | Stable stream and transaction ID, parent, ordered assertions/retractions, valid intervals and idempotency key. An accepted transaction has one position in its stream. |
+| Code revision | Digest of a canonical manifest binding source, transitive dependencies, compiler/runtime ABI and executable artifact digest. Reuse [[file:../../priv/std/ec/image_build.ec][ec.image-build]] source hashes. Pin resolvable artifacts and source spans for the supported history horizon. Missing bytes produce an explicit unavailable result. |
+| Publication | Owner, expected and selected revision, state schema, migration identity, evidence digest and commit position. Repeated selection of the same code at different times produces distinct activation records. |
+| Receipt | Stable request/effect ID, serving owner and revision, input basis or captured reads, outcome, commit position and optional causal parent. Record an observed execution once. Later corrections append facts. |
+| Read coordinate | Stream/branch and transaction basis, optional effective instant, selected entity or request. A cross-node inspection names each relevant stream position. Causal links explain ordering across streams. |
+
+The distinction matters for backdating. At T1 record rate A effective from day 1. At T2 charge an order dated day 12 under revision A. At T3 record rule B as applicable over days [10,20). At basis T2, day 12 selects A. At basis T3, day 12 selects B and day 20 selects A. At both bases the T2 receipt names the actual handler A. A simulated bill under B belongs to a fork. A real adjustment has its own receipt. Exercise the same read through entity, history and the workspace inspector, using the appropriate cardinality and retractions.
+
+** 2. Replication and projections
+
+Give [[file:../../priv/std/ec/image.ec][image delta frames]] and [[file:../../priv/std/ec/sync.ec][local-first sync]] one transaction-envelope codec. Both currently flatten batches. Separate pending local proposal IDs from the last acknowledged server position. Verify parent and digest on import, deduplicate retries, surface divergence, and request missing ranges or a checkpoint with a declared history floor. A peer with a checkpoint alone can answer only the history it retains. Keep authorization and tenant projections at the read boundary.
+
+Native REPL baseline at =c8aa84cfa=: encode three successive code changes into one frame, apply it to an empty peer and inspect transaction 1. Origin and peer heads are 3 and 1. The origin returns revision 1 and the peer returns revision 3. A separate =ec.time/filter-facts= probe using an explicit windowed retraction and replacement returned old/new/old before recording, inside the corrected window, and at its exclusive end. The first implementation gate exercises both cases through durable storage, restart, and real peer sync.
+
+* Architecture round 2 — bind checked code to running work
+
+** 3. Prepare and publish a revision
+
+Port the compare-and-publish and request-pinning semantics from [[file:../../priv/std/reload/generation.bl][reload.generation]]. Keep dependency discovery, evidence policy, artifact selection and migration plans in Enchant. Begin with existing native compiler, realm and store interfaces. Add a Rust primitive only if a tested lifetime, atomic swap or isolation guarantee cannot be expressed through them.
+
+A private REPL edit is immediate. Saving structurally writes source. Preparing resolves the complete manifest, loads that candidate in an isolated realm, runs required ANF, protocol and application checks, and binds the evidence to its digest. Publishing selects that digest for one owner at the expected head. Return distinct results for each operation. A second-file failure, stale source basis or rejected witness leaves the active graph intact. Stage multi-file source changes with a recoverable journal if offering all-or-nothing saves. [[file:../../priv/std/ec/repl/core.ec][REPL promotion]], [[file:../../priv/std/ec/workbench.ec][staged writes]], [[file:../../priv/std/ec/ui/gui.ec][GUI reload]], and the [[file:../../priv/lib/live/self_evolving.bl][shadow canary]] become callers. A canary must invoke the candidate entry point and report its digest. A source-graph update alone cannot certify that execution.
+
+** 4. Upgrade the state owner and recover after interruption
+
+Use [[file:../../priv/std/ec/actor.ec][native Enchant actors]] for stable identity and admission. Prepare expensive work off-owner. Serialize the final expected-generation check, migration of current state, invariant check and handler selection at a mailbox boundary. Define a bound on that turn. For larger migrations use staged copy/backfill, concurrent-write tracking and a short final fence. Refuse or defer when the bound cannot be met. Carry the message, state and data checks, old reply shapes, leases, and queue-handler pins from [[file:../../priv/std/proc/evolve.bl][proc.evolve]]. Use [[file:../../priv/std/ec/lens.ec][ec.lens]] for declared conversions. Record which laws and samples passed. A lossy change requires an explicit forward recovery strategy.
+
+Journal intent and outcome against an idempotent activation ID using the existing Foundry reconciliation contract described in the original plan. Persist the selected revision and updated durable state together where the store permits it. Otherwise use durable phases and reconcile before reopening admissions. Recover interrupted activations and ambiguous effects by inspecting durable receipts. Retire old code after its calls, clients, jobs and retained callbacks drain. Keep archived artifacts available for historical reads according to retention policy. The normal upgrade must finish with writers active. Moving a stale-ticket retry loop out of the demo is insufficient.
+
+** 5. Open a historical realm and explain a result
+
+The workspace composes a read coordinate, revision loader, and capability-limited fork. Browsing a receipt only reads. Reproduction resolves the pinned revision, loads its data basis, and feeds recorded request, clock, randomness and effect responses. If an input is missing, report which one prevents faithful replay. Use [[file:../../priv/std/ec/cluster_debug.ec][ec.cluster-debug]] for event ancestry and [[file:../../priv/std/ec/replay.ec][ec.replay]] for replay/shrinking. Persist the causal slice referenced by a retained witness before the recorder ring evicts it. Mark partial traces and preserve parent dependencies when minimizing. A historical fork cannot issue live payments, publish code or resume a production fiber through replay.
+
+From the REPL or MCP, inspect a frame, select an available restart, try a candidate, diff the result, and capture a failing example. A historical restart runs inside its fork. A live restart targets an explicitly identified suspended request with a one-use choice. Promotion revalidates the candidate against the current head. Attach the same request, revision and transaction IDs in both interfaces.
+
+* UI polish — one witness, several views
+
+Use the [[file:../../priv/lib/scenario/runner/kit.bl][scenario runner vocabulary]] for the read head, verdict and evidence. Define the screen in [[file:../../priv/lib/loom/parts.bl][loom.parts]] and [[file:../../priv/lib/loom/motif.bl][loom.motif]]. Use the existing [[file:../../priv/lib/loom/edit.bl][in-place editor]] and a validated putback for editable projections. The REPL, desktop, terminal and phone share command meanings and selection IDs. A renderer paints and forwards events. The desk supplies domain labels and views.
+
+1. Start at the live desk with an unsent note and orders arriving. Select a receipt using the keyboard or touch. Open its pricing definition, inputs and causal path.
+2. Freeze the viewer at its recorded basis. Move the effective date across the correction boundary. Show actual charge, corrected rule and hypothetical total with distinct labels. Preserve the selected receipt as live orders continue.
+3. Fork from that point. Enter a fix in place or through the REPL, reproduce the failing order, compare two candidates, select a restart, and save the reduced regression. The live desk counter keeps advancing.
+4. Publish the passing revision. Keep a v1 request and queued job pinned during cutover. Recover the deliberate one-cent fault using current receipts. Disconnect and rejoin a phone, then open the same historical receipt and source there.
+5. Test focus, selection, draft, scroll, keyboard navigation, touch target sizing, narrow layout and reduced motion through reload and reconnect. Historical views show their basis, fork destinations and unavailable evidence. Display actual receipts and test verdicts from the acceptance run.
+
+* Delivery order and deletion gates
+
+| Change | Depends on | Evidence required before the next consumer switches |
+|--------+------------+----------------------------------------------------|
+| A. Native temporal store and shared writer | Existing ec.time/datom/image | Two concurrent writers keep every acknowledged transaction. Crash/reopen reproduces the head. Backdated assertion, interval end, and retraction produce the expected code and data views. |
+| B. Envelope sync and retention | A | Batch, duplicate, reorder, reconnect and an offline conflicting proposal. Two peers agree at every retained basis. Eviction returns a declared gap. Live projections keep their existing behavior. |
+| C. Immutable preparation, selection and source promotion | A | Candidate calls its changed transitive helper. Rejected multi-file edit, stale expected head and failed canary leave serving code intact. In-flight and fresh calls select the expected distinct revisions. |
+| D. Owner migration, pins and recovery | C | Three concurrent writers during cutover. Match acknowledged order IDs and totals to durable receipts, bound the owner pause, retain old replies/jobs, then retire. Kill the process before and after selection and before acknowledgment. Reopen with one unambiguous outcome. |
+| E. Causal replay, fork and promotion | B, C, D | Capture one wrong receipt, reproduce and shrink it on a second peer, fix it privately, and compare with live state. Missing inputs produce a partial result. Duplicate restart or publication cannot repeat an effect. |
+| F. Native Continuity and second consumer | A–E | Drive the same run through the native REPL and Loom. Use the ordinary GUI reload or a minimal unrelated service as a second consumer. Pass the desktop/browser and phone-width experience, including native and offline-peer checks. Record machine-readable receipts and the revisions exercised. |
+
+Land focused native tests with each change. Put the end-to-end scenario under the existing [[file:../../.github/workflows/ci.yml][Enchant Native CI]] using the checkout's =bin/ec=. Exercise the generic modules without importing Continuity, then exercise the public example. Measure writer progress and maximum cutover pause independently of presenter delays. Derive and record the test budget from a fixed workload. Use fault injection for crash and retry boundaries.
+
+Retire legacy pieces in the same order their last consumers switch. First remove duplicate transaction reducers/codecs and demo retry policy. Then remove GUI-specific reload coordination and redirect wrapper APIs after caller checks. Finally remove the legacy launcher, GenServer grants and BEAM publication adapters from this path when the native tests pass in a clean environment with no BEAM runtime. Preserve portable Enchant logic and historical evidence regardless of filename extension. Completion means a second application and Continuity both pass through the same infrastructure.
