@@ -380,6 +380,7 @@
 (defn app-spec [svc]
   {:id :continuity :title "Continuity · Replay studio" :theme :ledger :ns 'continuity.native
    :state {:page :studio :order "disputed" :day 12 :basis nil}
+   :on-document-open (fn [s] (assoc s :page :studio :message nil))
    :view (fn [s] (view svc s))
    :on-event (fn [s ev] (event svc s ev))})
 
