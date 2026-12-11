@@ -5,15 +5,17 @@
 
 ;; 1. Bidirectional spawn-link + trap-exit + O(1) demonitor
 (let [prev-trap (ec.proc/trap-exit true)
-      p (ec.proc/spawn-link (fn [] (throw "boom-linked")))
+      p (ec.proc/spawn-link (fn [] (receive [:finish] (throw "boom-linked"))))
       mref (ec.proc/monitor p)]
   (ec.proc/demonitor mref)
+  (ec.proc/send p [:finish])
   (let [got (receive
               [:EXIT from reason] [(= from p) reason]
               (after 1000 :timeout))]
     (ec.proc/trap-exit prev-trap)
     (assert (= (first got) true))
-    (assert (= (second got) "uncaught exception: boom-linked"))))
+    (assert (= (second got) "uncaught exception: boom-linked"))
+    (assert (receive [:DOWN _ :process _ _] false (after 0 true)))))
 
 ;; 2. Preemptive :kill interrupts an infinite loop cleanly
 (let [p (ec.proc/spawn (fn [] (loop [i 0] (recur (+ i 1)))))
