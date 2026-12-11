@@ -6863,46 +6863,7 @@ impl EvalRuntime {
             "ec.mem/promote" => {
                 Ok(crate::arena_ec::promote_if_arena(args[0].clone()))
             }
-            "str" => {
-                if args.is_empty() {
-                    return Ok(Value::string(""));
-                }
-                if args.len() == 1
-                    && !matches!(
-                        args[0].as_heap().map(|h| &h.payload),
-                        Some(HeapPayload::Bytes { .. })
-                    )
-                {
-                    return Ok(crate::ec_vm::value_to_str_single(&args[0]));
-                }
-                let has_bytes = args.iter().any(|a| {
-                    matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::Bytes { .. }))
-                });
-                if !has_bytes {
-                    Ok(crate::ec_vm::concat_values_to_str(args))
-                } else {
-                    let mut out = Vec::with_capacity(args.len() * 8);
-                    for a in args {
-                        if !a.is_nil() {
-                            if let Some(h) = a.as_heap() {
-                                match &h.payload {
-                                    HeapPayload::Bytes { buf, start, len }
-                                    | HeapPayload::Str { buf, start, len } => {
-                                        out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
-                                        continue;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            crate::ec_vm::push_value_str_bytes(a, &mut out);
-                        }
-                    }
-                    match std::str::from_utf8(&out) {
-                        Ok(s) => Ok(Value::string(s)),
-                        Err(_) => Ok(Value::bytes(&out)),
-                    }
-                }
-            }
+            "str" => Ok(crate::ec_vm::str_values(args)),
             "string/join" | "Enum/join" => {
                 let (sep, xs) = if name == "Enum/join" {
                     (
