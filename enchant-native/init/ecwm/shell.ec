@@ -58,19 +58,20 @@
 
 (defonce ^:private last-scenes (atom {}))
 
-(defn- project [id tree rect system]
-  (let [signature [tree rect system (look/revision)] previous (get @last-scenes id)]
+(defn- project [id tree rect system optics]
+  (let [signature [tree rect system optics (look/revision)] previous (get @last-scenes id)]
     (if (= signature (:signature previous)) (:scene previous)
-      (let [frame (scene/project tree rect system {})]
+      (let [frame (scene/project tree rect system optics)]
         (swap! last-scenes assoc id {:signature signature :scene frame}) frame))))
 
 (defn scenes [st]
   (let [vw (:width st) w (max 1 (- vw 16)) system (system-id st)
-        bar (project :bar (bar-tree st) [8 8 w nil] system)
+        optics (select-keys (:shader-cfg st) [:glass? :blur])
+        bar (project :bar (bar-tree st) [8 8 w nil] system optics)
         top (+ 16 (nth (:bounds bar) 3)) panel-width (min w 384) repl-width (min w 680)]
     (cond-> [bar]
-      (:control? st) (conj (project :control (control-tree st) [(- vw panel-width 8) top panel-width nil] system))
-      (:copilot? st) (conj (project :copilot (copilot-tree st) [(quot (- vw repl-width) 2) top repl-width nil] system)))))
+      (:control? st) (conj (project :control (control-tree st) [(- vw panel-width 8) top panel-width nil] system optics))
+      (:copilot? st) (conj (project :copilot (copilot-tree st) [(quot (- vw repl-width) 2) top repl-width nil] system optics)))))
 
 (defn render! [fb st]
   (let [frames (scenes st)]

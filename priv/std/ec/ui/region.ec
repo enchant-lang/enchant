@@ -3,6 +3,17 @@
 (ns ec.ui.region
   (:require [ec.ui.layout :as layout]))
 
+(defn input-draft [draft ev]
+  (let [[_ _ term initial maximum value] ev]
+    (assoc (or draft {:term term :initial initial :maximum maximum}) :value value)))
+
+(defn valid-draft? [{:keys [maximum value]}]
+  (or (nil? maximum) (<= (count value) maximum)))
+
+(defn commit-term [{:keys [term initial value] :as draft}]
+  (when (and term (valid-draft? draft) (not= initial value))
+    (conj (if (vector? term) term [term]) {:value value})))
+
 (defn project [tree drafts]
   (cond
     (layout/element? tree)
@@ -15,6 +26,7 @@
              {:id id :key id :data-part "edit-runs" :role "textbox"
               :aria-label (get-in tree [2 1 :aria-label]) :value value :rows 1
               :syntax :plain :region-mode (:as m)
+              :on-keydown.enter [:region/commit id]
               :on-input [:region/input id (:send m) (:value m) (:max m)]}]
             [:span {:id id :key id :data-part "edit-runs"} value]))
         (into [(first tree) attrs] (map #(project % drafts) (layout/children-of tree)))))

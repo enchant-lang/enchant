@@ -164,7 +164,7 @@
             (dom/dispatch-event! "live:mount" (str eff-tx)))
           (let [ops (diff/diff old-tree next-tree)]
             (when (not (empty? ops))
-              (dom/apply-patches! ops)
+              (dom/apply-patches! (diff/wire-ops ops ec.html/render))
               (dom/dispatch-event! "live:patch" (str (count ops))))
             (swap! STATE assoc :tree next-tree :last-ops (count ops))))))))
 

@@ -106,19 +106,7 @@ class MainActivity : ComponentActivity() {
         EnchantHost.ensureLoaded()
         BlBridge.attach(this)
         glView = EnchantGlView(this)
-        EnchantHost.onRootJson = { _, _ -> /* rendered directly by gl_ec.rs via ec.gl/submit! */ }
-        EnchantHost.onThemeJson = { _ -> }
-        EnchantHost.onUiCall = { op, payload ->
-            when (op) {
-                "show_keyboard" -> {
-                    val j = try { JSONObject(payload) } catch (_: Throwable) { JSONObject() }
-                    glView.showKeyboard(j.optInt("change_handle", 0), j.optInt("submit_handle", 0), j.optString("text", ""))
-                    """{"ok":true}"""
-                }
-                "hide_keyboard" -> { glView.hideKeyboard(); """{"ok":true}""" }
-                else -> """{"ok":true}"""
-            }
-        }
+        glView.bindHost()
         setContentView(glView)
         EnchantHost.startFromAsset(this, "ec.phone.app", "app.ecimg")
     }

@@ -133,7 +133,6 @@
         base-fg (get-in th [:inks :text])
         focus-k (:focus ui-state)
         hover-k (:hover ui-state)
-        cursors (or (:cursors ui-state) {})
         grid-t  (make-row-atoms cols rows base-fg base-bg)]
     (doseq [nd nodes]
       (let [kind     (:kind nd)
@@ -170,34 +169,19 @@
                 (recur (inc i)))))
 
           (= kind :input)
-          (let [val-s (str (or (:value nd) ""))
-                ph    (str (or (:placeholder nd) ""))
-                empty-v? (empty? val-s)
-                shown (if (and empty-v? (not focused?)) ph val-s)
-                fg    (if (and empty-v? (not focused?)) (get-in th [:editor :placeholder]) (:fg c))
-                sel   (when focused?
-                        (ed/normalize-sel val-s (or (get-in ui-state [:selections k])
-                                                    (get cursors k)
-                                                    (count val-s))))
-                cur   (if sel (:head sel) (layout/clamp-cursor val-s (or (get cursors k) (count val-s))))
-                [s0 s1] (if (and sel (ed/has-selection? sel)) (ed/sel-range sel) [0 0])
-                hscroll (max 0 (- cur (max 0 (- iw 2))))
-                vis   (if (< hscroll (count shown)) (subs shown hscroll) "")
-                sel-bg (get-in th [:editor :selection])]
-            (draw-text-line! grid-t cols rows ix iy vis iclip fg (:bg c) false empty-v?)
-            (when (and focused? (> s1 s0))
-              (loop [ci (max s0 hscroll)]
-                (when (and (< ci s1) (< (- ci hscroll) iw))
-                  (let [px (+ ix (- ci hscroll))
-                        ch-at (if (< ci (count val-s)) (subs val-s ci (inc ci)) " ")]
-                    (put-cell! grid-t cols rows px iy ch-at fg sel-bg false false))
-                  (recur (inc ci)))))
-            (when focused?
-              (let [cx-pos (+ ix (- cur hscroll))
-                    ch-at  (if (< cur (count val-s)) (subs val-s cur (inc cur)) " ")]
-                (when (and (>= cx-pos ix) (< cx-pos (+ ix iw)))
-                  (put-cell! grid-t cols rows cx-pos iy ch-at
-                             (get-in th [:editor :caret-text]) (get-in th [:editor :caret]) true false)))))
+          (let [r (first (:rows (ed/cell-viewport nd ui-state 1 1)))
+                value (:text r) caret (:caret r) [a b] (:selection r)
+                placeholder? (and (empty? (:value nd)) (not focused?))
+                fg (if placeholder? (get-in th [:editor :placeholder]) (:fg c))]
+            (draw-text-line! grid-t cols rows ix iy (if placeholder? (:placeholder nd) value)
+                             iclip fg (:bg c) false placeholder?)
+            (doseq [i (range a b)]
+              (put-cell! grid-t cols rows (+ ix i) iy (subs value i (inc i)) fg
+                         (get-in th [:editor :selection]) false false))
+            (when (and (some? caret) (< caret iw))
+              (put-cell! grid-t cols rows (+ ix caret) iy
+                         (if (< caret (count value)) (subs value caret (inc caret)) " ")
+                         (get-in th [:editor :caret-text]) (get-in th [:editor :caret]) true false)))
 
           (= kind :textarea)
           (let [{:keys [gutter] :as view} (ed/cell-viewport nd ui-state 1 1)
@@ -476,7 +460,7 @@
               (when k
                 (live/focus! session k))
               (cond
-                (= kind :textarea)
+                (contains? #{:textarea :input} kind)
                 (let [pos (ed/cell-offset nd @ui-atom 1 1 mx my)]
                   (swap! ui-atom
                          (fn [u]
@@ -484,15 +468,6 @@
                                (assoc-in [:cursors k] pos)
                                (assoc-in [:selections k] (ed/collapse-sel pos))
                                (assoc-in [:follow-caret? k] true)))))
-
-                (= kind :input)
-                (let [[ix _ _ _] (:inner nd)
-                      pos (layout/clamp-cursor (:value nd) (max 0 (- mx ix)))]
-                  (swap! ui-atom
-                         (fn [u]
-                           (-> u
-                               (assoc-in [:cursors k] pos)
-                               (assoc-in [:selections k] (ed/collapse-sel pos))))))
 
                 (:on-click attrs)
                 (live/dispatch! session (:on-click attrs))

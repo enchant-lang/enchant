@@ -107,7 +107,7 @@
         sel (normalize-sel value (or (get-in ui [:selections k]) (get-in ui [:cursors k])))
         {line :line col :col} (offset->line-col value (:head sel))
         [a b] (sel-range sel) height (max 1 (quot h lh))
-        gutter (if (get-in node [:attrs :region-mode]) 0 (inc (max 3 (count (str (count lines))))))
+        gutter (if (or (= :input (:kind node)) (get-in node [:attrs :region-mode])) 0 (inc (max 3 (count (str (count lines))))))
         width (max 1 (- (quot w cw) gutter))
         scroll (min (max 0 (- (count lines) height)) (max 0 (or (:scroll-y node) 0)))
         top (if (and focused? (get-in ui [:follow-caret? k] true))

@@ -706,6 +706,44 @@
 (let [layer (gui/gl-frame 390 844)]
   (assert! "the live REPL projects the current view to native GL commands with hit targets"
            (and (seq (:hits layer)) (some #(= :rrect (:op %)) (:ops layer)))))
+(let [node {:kind :input :key :name :inner [0 0 5 1] :value "123456789"}
+      ui {:focus :name :selections {:name {:anchor 4 :head 9}}}
+      row (first (:rows (ed/cell-viewport node ui 1 1)))]
+  (assert! "a scrolled single-line field shares selection, caret and pointer offsets across cell renderers"
+           (and (= "789" (:text row)) (= [0 3] (:selection row)) (= 3 (:caret row))
+                (= 6 (ed/cell-offset node ui 1 1 0 0)))))
+
+(let [state (atom {:src "* Original"})
+      basis (ec.ui.org/basis (:src @state))
+      intervened (atom false)
+      session (live/create-session
+                (assoc (org-studio/app-spec) :id :concurrent-edit :state-atom state
+                       :on-event (fn [old ev]
+                                   (when-not @intervened
+                                     (reset! intervened true)
+                                     (swap! state assoc :src "* Changed in REPL"))
+                                   (org-studio/on-event old ev))))]
+  (live/dispatch! session [:org/replace-words 0 basis {:value "Obsolete"}])
+  (assert! "a REPL edit interleaved between basis validation and commit survives the retry"
+           (and (= "* Changed in REPL" (:src @state)) (:save-msg @state))))
+
+(doseq [module ["shaders" "wayland" "wm" "shell" "gl_shell"]]
+  (ec.sys/load-file (str "enchant-native/init/ecwm/" module ".ec")))
+(let [st {:width 1440 :height 900 :theme :night :workspace :all :control? true :copilot? true
+          :focused 7 :order [7] :windows {7 {:id 7 :title "Notes"}}}
+      gl (ecwm.gl-shell/render-bar-gl! st (:width st) (:height st))
+      flat (ecwm.gl-shell/render-bar-gl! (assoc-in st [:shader-cfg :glass?] false) (:width st) (:height st))
+      hits (ecwm.shell/render! (ec.gfx/create (:width st) (:height st)) st)]
+  (assert! "both compositor renderers expose the same positioned window and panel actions"
+           (and (= hits (:hits gl) (:hits flat)) (some #(= [:focus 7] (:action %)) hits)
+                (some #(= [:toggle-shader :glass?] (:action %)) hits)))
+  (assert! "the Glass control switches the shared scene's optical material"
+           (and (some :glass (:ops gl)) (not-any? :glass (:ops flat)))))
+
+(let [leaf (ec.ui.diff/wire-ops [[:replace [0] "<literal>"]] ec.html/render)]
+  (assert! "serialized subtree patches escape plain document text"
+           (= [[:replace [0] "&lt;literal&gt;"]] leaf)))
+
 (println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
 (when (pos? @fail-count)
   (throw (str "portable-org-editor-test failed with " @fail-count " failures")))

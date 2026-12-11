@@ -95,17 +95,18 @@
 
 (defn gl-frame!
   "Submit either an android.ui tree or a semantic Loom view to the same native surface."
-  [tree width height scroll-y]
+  ([tree width height scroll-y] (gl-frame! tree width height scroll-y {}))
+  ([tree width height scroll-y drafts]
   (if (vector? tree)
-    (do (require 'ec.ui.scene)
-        (loom.gl/submit! (ec.ui.scene/gl-frame tree (int width) (int height) :loom
+    (do (require 'ec.ui.scene 'ec.ui.region)
+        (loom.gl/submit! (ec.ui.scene/gl-frame (ec.ui.region/project tree drafts) (int width) (int height) :loom
                                                {:document-scroll (int scroll-y)})))
-    (loom.gl/render! tree width height scroll-y)))
+    (loom.gl/render! tree width height scroll-y))))
 
-(defn- gl-render-if-loaded! [tree scroll-y]
+(defn- gl-render-if-loaded! [tree scroll-y drafts]
   (when (or (vector? tree) (erlang/function_exported :loom.gl :render! 4))
     (let [m (ec.gl/metrics)]
-      (gl-frame! tree (or (:width m) 360) (or (:height m) 780) (or scroll-y 0)))))
+      (gl-frame! tree (or (:width m) 360) (or (:height m) 780) (or scroll-y 0) drafts))))
 
 (defn- semantic-handles [hits]
   (let [reg (atom {:next 1 :map {}})]
@@ -125,9 +126,9 @@
         assigns (or (:assigns (:socket entry)) {})
         tree (or (call-screen ns-str :render (list assigns))
                  {:type :column :props {} :children []})
-        gl-res (gl-render-if-loaded! tree (:scroll-y @gl-touch-state))
+        gl-res (gl-render-if-loaded! tree (:scroll-y @gl-touch-state) (:drafts entry))
         semantic? (vector? tree)
-        native (serialize-tree (if semantic? {:type :gpu_view :props {:fill_width true :fill_height true}} tree))
+        native (serialize-tree (if semantic? {:type :gpu_view :props {:fill_width true :fill_height true :system_insets true}} tree))
         json (ec.json/encode (:json-map native))]
     (ec.android/set-root! json (or transition "none"))
     (assoc entry :handles (if semantic? (semantic-handles (:hits gl-res)) (:handles native))
@@ -167,11 +168,20 @@
     stack
     (try
       (let [top (last stack)
-            res (call-screen (:ns top) :handle_info (list msg (:socket top)))
-            new-sock (if (and (tuple? res) (>= (erlang/tuple_size res) 2))
-                       (elem res 1)
-                       (:socket top))
-            updated-top (assoc top :socket new-sock)
+            tag (when (and (tuple? msg) (> (erlang/tuple_size msg) 1)) (elem msg 1))
+            op (when (vector? tag) (first tag))
+            change? (and (= op :region/input) (= (elem msg 0) :change))
+            commit? (and (= op :region/commit) (= (elem msg 0) :submit))
+            id (when (or change? commit?) (second tag))
+            draft (get-in top [:drafts id])
+            term (when commit? (ec.ui.region/commit-term draft))
+            updated (cond change? (update-in top [:drafts id] ec.ui.region/input-draft (conj tag (elem msg 2)))
+                          (and commit? (ec.ui.region/valid-draft? draft)) (update top :drafts dissoc id)
+                          :else top)
+            event (cond term (tuple :tap term) (or change? commit?) nil :else msg)
+            res (when event (call-screen (:ns top) :handle_info (list event (:socket top))))
+            updated-top (if (and (tuple? res) (>= (erlang/tuple_size res) 2))
+                          (assoc updated :socket (elem res 1)) updated)
             [next-stack tr] (apply-nav-ops stack updated-top)
             rendered-top (render-and-push! (last next-stack) tr)
             final-stack (conj (vec (butlast next-stack)) rendered-top)]
@@ -181,17 +191,16 @@
         (println "[android.host] screen error:" (str e))
         stack))))
 
-(defn- dispatch-handle [stack handle mk-msg]
-  (if (empty? stack)
-    stack
-    (let [top (last stack)
-          entry (get (:handles top) handle)]
-      (if-let [[pid tag] entry]
-        (let [msg (mk-msg tag)]
-          (if (or (nil? pid) (= pid (ec.proc/self)))
-            (handle-screen-msg stack msg)
-            (do (ec.proc/send pid msg) stack)))
-        stack))))
+(defn- dispatch-handle [stack handle kind & args]
+  (let [top (last stack)
+        bindings (if (contains? #{:change :submit} kind)
+                   (merge (:handles top) (:keyboard-handles top)) (:handles top))]
+    (if-let [[pid tag] (get bindings handle)]
+      (let [msg (apply tuple kind tag args)]
+        (if (or (nil? pid) (= pid (ec.proc/self)))
+          (handle-screen-msg stack msg)
+          (do (ec.proc/send pid msg) stack)))
+      stack)))
 
 (defn- ui-loop [stack]
   (let [next-stack
@@ -209,7 +218,7 @@
             (let [top (last stack)
                   nsy (max 0.0 (+ (double (or (:scroll-y @gl-touch-state) 0.0)) (double dv)))
                   _ (swap! gl-touch-state assoc :scroll-y nsy)
-                  gl-res (gl-render-if-loaded! (:last-tree top) nsy)
+                  gl-res (gl-render-if-loaded! (:last-tree top) nsy (:drafts top))
                   top' (assoc top :gl-hits (or (:hits gl-res) (:gl-hits top)))
                   st' (conj (vec (butlast stack)) top')]
               (swap! host-state assoc :stack st')
@@ -232,7 +241,7 @@
                   (if (> (abs dy) 10.0)
                     (let [nsy (max 0.0 (+ (double (or (:start-scroll ts) 0.0)) dy))
                           _ (swap! gl-touch-state assoc :scroll-y nsy :dragged? true)
-                          gl-res (gl-render-if-loaded! (:last-tree top) nsy)
+                          gl-res (gl-render-if-loaded! (:last-tree top) nsy (:drafts top))
                           top' (assoc top :gl-hits (or (:hits gl-res) (:gl-hits top)))
                           st' (conj (vec (butlast stack)) top')]
                       (swap! host-state assoc :stack st')
@@ -269,9 +278,13 @@
                             (ec.android/ui-call "show_keyboard"
                               (ec.json/encode {"change_handle" (or ch-h 0)
                                                "submit_handle" (or sb-h 0)
-                                               "text" (or (:value hit) "")}))
+                                               "text" (or (:value hit) "")
+                                               "multiline" (boolean (:multiline? hit))}))
                             (catch _ nil))
-                          stack)
+                          (let [updated (assoc top :keyboard-handles (select-keys (:handles top) [ch-h sb-h]))
+                                st (conj (vec (butlast stack)) updated)]
+                            (swap! host-state assoc :stack st)
+                            st))
 
                         (some? (:on-tap hit))
                         (let [ot (:on-tap hit)
@@ -288,28 +301,28 @@
                 :else stack)))
 
           [:ui_tap handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :tap tag)))
+          (dispatch-handle stack handle :tap)
 
           [:ui_long_press handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :long_press tag)))
+          (dispatch-handle stack handle :long_press)
 
           [:ui_double_tap handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :double_tap tag)))
+          (dispatch-handle stack handle :double_tap)
 
           [:ui_dismiss handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :dismiss tag)))
+          (dispatch-handle stack handle :dismiss)
 
           [:ui_change handle val]
-          (dispatch-handle stack handle (fn [tag] (tuple :change tag val)))
+          (dispatch-handle stack handle :change val)
 
           [:ui_submit handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :submit tag)))
+          (dispatch-handle stack handle :submit)
 
           [:ui_focus handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :focus tag)))
+          (dispatch-handle stack handle :focus)
 
           [:ui_blur handle]
-          (dispatch-handle stack handle (fn [tag] (tuple :blur tag)))
+          (dispatch-handle stack handle :blur)
 
           :ui_back
           (if (> (count stack) 1)

@@ -3,7 +3,8 @@
   (:require [ec.ui.layout :as layout]
             [ec.ui.theme :as theme]
             [ec.ui.editor :as ed]
-            [loom.gl :as gl]))
+            [loom.gl :as gl]
+            [loom.material :as material]))
 
 (defn- clamp-u32 [v]
   (max 0 (int v)))
@@ -38,9 +39,9 @@
    (let [sc         (max 1.0 (double (or dpi-scale 1.0)))
          isc        (max 1 (int (+ 0.5 sc)))
          clear-argb (theme/rgb->argb (get-in th [:surfaces :base]))
+         fonts      (theme/font-specs (:id th))
          focus-k    (:focus ui-state)
          hover-k    (:hover ui-state)
-         cursors    (or (:cursors ui-state) {})
          cpu-quads  (atom [])
          quad! (fn [rect clip fill border bw radius]
                  (swap! cpu-quads conj {:rect rect :clip clip :fill fill :border border :bw bw :radius radius}))
@@ -63,11 +64,16 @@
              bw         (if (or (pos? (:bw nd)) focused?) (sc-px (max 1 (:border-w c)) sc) 0)
              rad        (sc-px (:radius c) sc)
              fg-u32     (theme/rgb->argb (:fg c))
+             gl-size    (* sc (nth (get fonts (or (:type ir) :body) ["sans" 14]) 1))
              scale      (* isc (layout/text-scale layout/gui-retro-metrics ir))
              lh         (:line-h nd)
              cw         (:char-w nd)]
          (when (or (pos? fill-u32) (and (pos? bw) (pos? border-u32)))
-           (quad! rect clip fill-u32 border-u32 bw rad))
+           (let [mat (when (and (:material ir) (get ui-state :glass? true))
+                       (material/resolve-material (:material ir)))]
+             (swap! cpu-quads conj
+                    (cond-> {:rect rect :clip clip :fill fill-u32 :border border-u32 :bw bw :radius rad}
+                      mat (assoc :material (cond-> mat (:blur ui-state) (assoc :blur (:blur ui-state))))))))
          (cond
            (= kind :hr)
            (let [[rx ry rw _] rect
@@ -83,29 +89,24 @@
                  (let [ln (nth lines i)]
                    (when (not (empty? ln))
                      (swap! texts conj {:x ix :y (+ iy (* i lh) y-off) :text ln
-                                        :argb fg-u32 :scale scale :clip iclip})))
+                                        :argb fg-u32 :size gl-size :scale scale :clip iclip})))
                  (recur (inc i)))))
 
            (= kind :input)
-           (let [val-s    (str (or (:value nd) ""))
-                 ph       (str (or (:placeholder nd) ""))
-                 empty-v? (empty? val-s)
-                 shown    (if (and empty-v? (not focused?)) ph val-s)
-                 t-argb   (if (and empty-v? (not focused?))
-                            (theme/rgb->argb (get-in th [:editor :placeholder]))
-                            fg-u32)
-                 cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
-                 vis-cols (max 1 (quot iw (max 1 cw)))
-                 hscroll  (max 0 (- cur (max 0 (- vis-cols 2))))
-                 vis      (if (< hscroll (count shown)) (subs shown hscroll) "")
-                 y-off    (quot (max 0 (- lh (* 8 isc))) 2)]
-             (when (not (empty? vis))
-               (swap! texts conj {:x ix :y (+ iy y-off) :text vis :argb t-argb :scale isc :clip iclip}))
-             (when focused?
-               (let [cx-px (+ ix (* (- cur hscroll) cw))
-                     cw-c  (sc-px 2 sc)
-                     caret (theme/rgb->argb (get-in th [:editor :caret]))]
-                 (quad! [cx-px iy cw-c lh] iclip caret 0 0 0))))
+           (let [r (first (:rows (ed/cell-viewport nd ui-state cw lh)))
+                 caret (:caret r) [a b] (:selection r)
+                 placeholder? (and (empty? (:value nd)) (not focused?))
+                 shown (if placeholder? (:placeholder nd) (:text r))
+                 color (fn [role] (theme/rgb->argb (get-in th [:editor role])))
+                 y-off (quot (max 0 (- lh (* 8 isc))) 2)]
+             (when (< a b)
+               (quad! [(+ ix (* a cw)) iy (* (- b a) cw) lh] iclip (color :selection) 0 0 0))
+             (when (seq shown)
+               (swap! texts conj {:x ix :y (+ iy y-off) :text shown
+                                  :argb (if placeholder? (color :placeholder) fg-u32)
+                                  :size gl-size :scale isc :clip iclip}))
+             (when (some? caret)
+               (quad! [(+ ix (* caret cw)) iy (sc-px 2 sc) lh] iclip (color :caret) 0 0 0)))
 
            (= kind :textarea)
            (let [{:keys [gutter rows]} (ed/cell-viewport nd ui-state cw lh)
@@ -118,8 +119,8 @@
                  (when (< a b)
                    (quad! [(+ text-x (* a cw)) py (* (- b a) cw) lh] iclip (color :selection) 0 0 0))
                  (swap! texts conj {:x ix :y (+ py y-off) :text (:number r)
-                                    :argb (color (if (some? caret) :active-gutter :gutter)) :scale isc :clip iclip}
-                                   {:x text-x :y (+ py y-off) :text (:text r) :argb fg-u32 :scale isc :clip iclip})
+                                    :argb (color (if (some? caret) :active-gutter :gutter)) :size gl-size :scale isc :clip iclip}
+                                   {:x text-x :y (+ py y-off) :text (:text r) :argb fg-u32 :size gl-size :scale isc :clip iclip})
                  (when (some? caret)
                    (quad! [(+ text-x (* caret cw)) py (sc-px 2 sc) lh] iclip (color :caret) 0 0 0)))))
 
@@ -137,7 +138,13 @@
 (defn paint-quads! [fb scene]
   (doseq [q (:cpu-quads scene)]
     (let [[x y w h] (:rect q) [cx cy cw ch] (:clip q)]
-      (ec.gfx/rounded-rect fb x y w h (:radius q) (:fill q) (:border q) (:bw q) cx cy cw ch))))
+      (if (and (:material q) (= (:clip q) (:rect q)))
+        (ec.gfx/shader fb :frosted-glass x y w h
+                       {:blur (int (:blur (:material q))) :radius (:radius q)
+                        :bg (bit-or (bit-shift-left (int (* 255 (:glass (:material q)))) 24)
+                                    (bit-and (:fill q) 0xffffff))
+                        :border (:border q)})
+        (ec.gfx/rounded-rect fb x y w h (:radius q) (:fill q) (:border q) (:bw q) cx cy cw ch)))))
 
 (defn paint-text! [fb scene]
   (doseq [t (:texts scene)]
@@ -153,7 +160,7 @@
                        (when (and (or action input?) (pos? w) (pos? h))
                          (cond-> {:x x :y y :w w :h h :key (:key nd)}
                            action (assoc :action action :on-tap action)
-                           input? (assoc :input? true :value (:value nd) :on-change (:on-input attrs)
+                           input? (assoc :input? true :multiline? (= :textarea (:kind nd)) :value (:value nd) :on-change (:on-input attrs)
                                          :on-submit (:on-keydown.enter attrs)))))) nodes)]
     (assoc (compile-scene nodes (theme/get-theme theme-id) ui 1.0) :hits (vec hits) :bounds (:rect (first nodes)))))
 
@@ -163,12 +170,13 @@
                     [{:op :clip :x x :y y :w w :h h} op {:op :unclip}]))
         quads (mapcat (fn [q]
                         (let [[x y w h] (:rect q)]
-                          (clipped q {:op :rrect :x x :y y :w w :h h :radius (:radius q)
-                                      :bg (gl/argb->rgba-f32 (:fill q))
-                                      :border (gl/argb->rgba-f32 (:border q)) :border-w (:bw q)})))
+                          (clipped q (merge (select-keys (:material q) [:glass :specular]) {:op :rrect :x x :y y :w w :h h :radius (:radius q)
+                                      :bg (let [rgba (gl/argb->rgba-f32 (:fill q))]
+                                            (if-let [mat (:material q)] (assoc rgba 3 (:glass mat)) rgba))
+                                      :border (gl/argb->rgba-f32 (:border q)) :border-w (:bw q)}))))
                       (:cpu-quads scene))
         texts (mapcat (fn [t]
-                        (clipped t {:op :text :x (:x t) :y (:y t) :size (* 8 (:scale t))
+                        (clipped t {:op :text :x (:x t) :y (+ (:y t) (/ (- (* 8 (:scale t)) (:size t)) 2)) :size (:size t)
                                     :color (gl/argb->rgba-f32 (:argb t)) :text (:text t)}))
                       (:texts scene))]
     {:ops (into (vec quads) texts) :hits (:hits scene)}))

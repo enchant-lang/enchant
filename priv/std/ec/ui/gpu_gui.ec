@@ -274,7 +274,7 @@
                      (when (:qbar? vr)
                        (ec.gfx/fill-rect fb-id (- text-x (sc-px 2 sc)) (+ ry (sc-px 2 sc))
                                          (sc-px 2 sc) (max 2 (- rh (sc-px 4 sc))) (theme/rgb->argb (get-in th [:lines (:line-l vr)]))))
-                     (when (:first-v? vr)
+                     (when (and (pos? gutter-px) (:first-v? vr))
                        (let [lnum  (str (inc li))
                              pad-l (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum)
                              gy    (+ ry (quot (max 0 (- rh (or (:h g-fm) gpx-sm))) 2))]
@@ -607,8 +607,7 @@
                                                         (get-in @ui-atom [:cursors k])
                                                         (count val-s)))
                       off   (if (= (active-style session) :retro)
-                              (let [cw (max 1 (:char-w nd))]
-                                (layout/clamp-cursor val-s (quot (max 0 (- mx ix)) cw)))
+                              (ed/cell-offset nd @ui-atom (:char-w nd) (:line-h nd) mx my)
                               (let [ec (when-let [ca (:editor-cache sf)] (get @ca k))
                                     sh (or (:shaped ec)
                                            (let [m (layout/gui-metrics-for :modern sc @(:theme session))

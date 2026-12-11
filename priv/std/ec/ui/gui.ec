@@ -161,7 +161,7 @@
              sys (systems/by-id @(:theme sess))]
          (merge (cond-> {:key k :target target :part part :theme (:id sys) :facts facts}
                   (:rect nd) (assoc :rect (:rect nd)))
-                (look/inspect part facts (:skin sys))))))))
+                (look/inspect part facts (:skin sys) (:viewport-width nd))))))))
 
 (defn hit
   "Return the topmost interactive node at `(x, y)`."

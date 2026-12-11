@@ -45,7 +45,8 @@
 
 (ns loom.look
   (:require [loom.fact :as fact]
-            [loom.paint :as paint]))
+            [loom.paint :as paint]
+            [loom.material :as material]))
 
 ;; ── the registry: kind → parent, look, how it renders ───────────────
 
@@ -157,6 +158,9 @@
    :fade      (fn [v] "opacity:.45;pointer-events:none")
    :container (fn [v] "container-type:inline-size")
    :motion    (fn [v] (str "transition:" (join "," (map (fn [p] (str p " var(--m-fast) var(--m-ease)")) v))))
+   :material  (fn [v] (let [mat (material/resolve-material v)]
+                         (when-not mat (throw (str "Unknown Loom material " v)))
+                         (str "backdrop-filter:blur(" (:blur mat) "px)")))
    :cursor    (fn [v] (str "cursor:" (name v)))
    :css       (fn [v] v)})
 

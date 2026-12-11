@@ -173,7 +173,7 @@
           focus (when (or hover (= (:surface style) :field)) (resolve (conj facts :focus)))
           flow (:flow style)
           pad (:pad style)]
-      (cond-> (select-keys style [:align :justify :grow :ink :radius :surface :depth :cursor :type])
+      (cond-> (select-keys style [:material :align :justify :grow :ink :radius :surface :depth :cursor :type])
         focus (assoc :focus-ring? (:ring focus))
         (:surface hover) (assoc :hover-surface (:surface hover))
         (vector? (:paint style)) (assoc :paint (:paint style))
@@ -620,7 +620,7 @@
                 (= kind :textarea)
                 (split-lines (:value node))
                 :else nil)
-        entry {:kind kind
+        entry {:kind kind :viewport-width (:viewport-width metrics)
                :path (:path node)
                :key  (:key node)
                :tag  tag

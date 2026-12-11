@@ -456,6 +456,7 @@
    :state-atom STATE
    :initial-focus :org-editor
    :view (fn [s] (view s))
+   :atomic-events #{:org/replace-words :org/toggle-todo :org/toggle-check :editor/set :editor/append}
    :on-event (fn [s ev] (on-event s ev))})
 
 (defn start!

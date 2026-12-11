@@ -49,6 +49,7 @@
                     :title (or (:title app-spec) "Enchant App")
                     :state st-atom
                     :view view-atom
+                    :atomic-events (:atomic-events app-spec)
                     :on-event ev-atom
                     :theme theme-atom
                     :ui ui-atom
@@ -242,13 +243,12 @@
 
 (defn finish-edit! [session id keep?]
   (when-let [draft (get-in @(:ui session) [:drafts id])]
-    (let [{:keys [term initial value maximum]} draft]
-      (when (or (not keep?) (nil? maximum) (<= (count value) maximum))
-        (swap! (:ui session) update :drafts dissoc id)
-        (when (and keep? (not= initial value))
-          (dispatch! session (conj (if (vector? term) term [term]) {:value value})))
-        (touch! session)
-        true))))
+    (when (or (not keep?) (region/valid-draft? draft))
+      (swap! (:ui session) update :drafts dissoc id)
+      (when-let [ev (and keep? (region/commit-term draft))]
+        (dispatch! session ev))
+      (touch! session)
+      true)))
 
 (defn focus! [session key]
   (let [ui (:ui session) old (:focus @ui)]
@@ -262,11 +262,13 @@
   [session ev]
   (cond
     (and (vector? ev) (= :region/input (first ev)))
-    (let [[_ id term initial maximum value] ev]
-      (swap! (:ui session) update-in [:drafts id]
-             (fn [draft] (assoc (or draft {:term term :initial initial :maximum maximum}) :value value)))
+    (do
+      (swap! (:ui session) update-in [:drafts (second ev)] region/input-draft ev)
       (touch! session)
       @(:state session))
+
+    (and (vector? ev) (= :region/commit (first ev)))
+    (do (finish-edit! session (second ev) true) @(:state session))
 
     (= ev [:history/undo])
     (do (undo! session) @(:state session))
@@ -278,6 +280,15 @@
     (let [r (eval-code! session (second ev))]
       (swap! (:state session) assoc :repl/last r)
       @(:state session))
+
+    ;; These reducers are pure and can safely retry against a concurrent REPL edit.
+    (contains? (:atomic-events session) (if (vector? ev) (first ev) ev))
+    (let [before @(:rev session)
+          [old next] (swap-vals! (:state session) @(:on-event session) ev)]
+      (when (not= old next)
+        (record-history! session next)
+        (when (= before @(:rev session)) ((:notify! session))))
+      next)
 
     :else
     (let [cur @(:state session)

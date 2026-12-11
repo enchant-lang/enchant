@@ -679,8 +679,8 @@
 (look/deflook :scroll-pane :is :scroll {:flow :stack :gap :tight :grow 1 :css "overflow:auto;min-height:0"})
 (look/deflook :document-paragraph :is :prose :tag :div {})
 (look/deflook :document-quote :is :prose :tag :blockquote {:surface :sunken :pad :tight :radius :control})
-(look/deflook :shell-strip :is :cluster {:surface :surface :line :subtle :radius :control :pad :tight :gap :tight})
-(look/deflook :shell-panel :is :panel {:flow :stack :gap :related :pad :related})
+(look/deflook :shell-strip :is :cluster {:material :pill-glass :surface :surface :line :subtle :radius :control :pad :tight :gap :tight})
+(look/deflook :shell-panel :is :panel {:material :frosted-glass :flow :stack :gap :related :pad :related})
 (look/deflook :shell-action :is :button :tag :button
   {:pad [0.5 1.5] :type :small [:on :active] {:surface :selected :ink :accent}})
 
