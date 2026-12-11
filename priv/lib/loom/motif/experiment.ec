@@ -5,7 +5,7 @@
 ;; the two endpoints, so the fork stays attached as its labels wrap.
 (look/deflook :experiment-page {:flow :stack :surface :base :ink :text :css "min-height:100vh;box-sizing:border-box;padding:0 clamp(16px,4vw,64px) 40px"})
 (look/deflook :experiment-wrap {:flow :stack :w "100%" :max-w "1200px" :css "margin:auto;margin-block:0;min-width:0"})
-(look/deflook :experiment-head :tag :header {:flow :row :align :center :justify :between :line-b :strong :pad [3 0]})
+(look/deflook :experiment-head :tag :header {:flow :wrap :align :center :justify :between :line-b :strong :pad [3 0]})
 (look/deflook :experiment-stage {:flow :stack :css "margin:clamp(14px,2.5vw,34px) 0 0;background:#152825;color:#f7f4e8;border-radius:16px;overflow:hidden;isolation:isolate"})
 (look/deflook :experiment-hero {:flow :stack :gap :related :css "padding:clamp(20px,3vw,44px);background-image:radial-gradient(#496159 1px,transparent 1px);background-size:20px 20px"
   [:screen 820] {:flow :grid :cols "minmax(0,.95fr) minmax(0,1.1fr)" :gap :section :align :center}})
