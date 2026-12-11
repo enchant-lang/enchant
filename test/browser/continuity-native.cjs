@@ -31,9 +31,18 @@ async function main() {
       await send('Runtime.enable');
       await send('Page.navigate', {url});
       const waitText = text => until(() => evaluate('document.body.innerText.includes(' + JSON.stringify(text) + ')'), text);
-      const click = id => evaluate('document.getElementById(' + JSON.stringify(id) + ').click()');
-      await waitText('Charged 1501 cents');
+      const click = async id => {
+        const ref = 'document.getElementById(' + JSON.stringify(id) + ')';
+        assert.ok(await evaluate(ref + '?.checkVisibility()'), 'hidden or missing control ' + id);
+        await evaluate(ref + '.click()');
+      };
+      await waitText('A one-cent overcharge');
       await until(() => evaluate('window.Live?.ws?.readyState === 1'), 'workspace connection');
+      await click('ec-preview');
+      await waitText('Compare the charges');
+      assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("[data-part=review-number]"), n => n.textContent)'), ['$15.01', '$15.00']);
+      await click('ec-discard');
+      await waitText('A one-cent overcharge');
       await click('ec-fork');
       const editor = 'document.querySelector("#pricing-source [contenteditable]")';
       await until(() => evaluate('!!' + editor), 'in-place source');
@@ -45,10 +54,9 @@ async function main() {
         'reconnect discarded the focused private draft');
       await send('Input.dispatchKeyEvent', {type:'keyDown', key:'Enter', code:'Enter', windowsVirtualKeyCode:13, modifiers:2});
       await send('Input.dispatchKeyEvent', {type:'keyUp', key:'Enter', code:'Enter', windowsVirtualKeyCode:13, modifiers:2});
-      await waitText('Draft changed');
+      await waitText('Draft saved');
       await click('ec-try');
-      await waitText('Candidate ran against the recorded input');
-      await waitText('1500');
+      await waitText('Compare the charges');
       await click('ec-correct');
       await waitText('Correction recorded');
       await click('ec-publish');
@@ -64,21 +72,37 @@ async function main() {
         (assert (not= (get-in (i/world-at peer head 12) [:pricing :rule])
                       (get-in (i/world-at peer head 20) [:pricing :rule])))
         (assert (= head (:tx-id (sync/fetch-history peer "${url}/history")))))`]);
+      await click('ec-rule-history');
+      await waitText('Charge the order amount.');
+      await evaluate('document.querySelector("input[type=range]").value = 0; document.querySelector("input[type=range]").dispatchEvent(new Event("input", {bubbles:true}))');
+      await waitText('No pricing rule had been recorded');
+      await click('ec-tools');
+      await waitText('Place a test order');
       await click('ec-order');
-      await waitText('returned');
+      await waitText('Test order charged $15.00');
+      await click('ec-review');
+      await waitText('Compare the charges');
+      await click('ec-discard');
+      await waitText('A one-cent overcharge');
       await send('Page.reload');
-      await waitText('Charged 1501 cents');
+      await waitText('A one-cent overcharge');
       await until(() => evaluate('window.Live?.ws?.readyState === 1'), 'workspace connection');
+      assert.equal(await evaluate('document.getElementById("ec-receipt-first").checkVisibility()'), false);
+      await click('ec-journal');
+      await until(() => evaluate('document.getElementById("ec-receipt-first").checkVisibility()'), 'receipt picker');
       await click('ec-receipt-first');
-      await waitText('Charged 900 cents');
+      await waitText('The charge matches');
+      await waitText('$9.00');
       await chromium(async second => {
         await second.send('Page.enable');
         await second.send('Page.navigate', {url});
         await until(() => second.evaluate('window.Live?.ws?.readyState === 1'), 'second view');
-        await until(() => second.evaluate('document.body.innerText.includes("Charged 1501 cents")'), 'independent read head');
+        await until(() => second.evaluate('document.body.innerText.includes("A one-cent overcharge")'), 'independent read head');
+        await second.evaluate('document.getElementById("ec-tools").click()');
+        await until(() => second.evaluate('!!document.getElementById("ec-order")'), 'service tools');
         await second.evaluate('document.getElementById("ec-order").click()');
-        await until(() => second.evaluate('document.body.innerText.includes("returned")'), 'second view order');
-        assert.ok(await evaluate('document.body.innerText.includes("Charged 900 cents")'));
+        await until(() => second.evaluate('document.body.innerText.includes("Test order charged $15.00")'), 'second view order');
+        assert.ok(await evaluate('document.body.innerText.includes("The charge matches")'));
         assert.deepEqual(second.errs, []);
       });
       assert.deepEqual(errs, []);

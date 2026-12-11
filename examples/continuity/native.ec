@@ -1,7 +1,7 @@
 (ns continuity.native
   (:require [ec.image :as img] [ec.image-owner :as owner] [ec.revision :as rev]
             [ec.live-service :as service] [ec.sync :as sync] [ec.ui.portable :as portable]
-            [loom.parts :as p] [loom.motif.time :as time]))
+            [loom.parts :as p] [loom.motif.time :as time] [loom.motif.review :as review]))
 
 (def correct-price "(defn price [cents] cents)")
 (def faulty-price "(defn price [cents] (+ cents 1))")
@@ -72,35 +72,58 @@
     (when-not (and (int? basis) (<= 0 basis (img/latest-tx (service/image svc)))) (throw "Unknown transaction"))
     (assoc state :basis basis)))
 
+(defn- money [n]
+  (let [v (abs n) frac (rem v 100)]
+    (str (when (neg? n) "−") "$" (quot v 100) "." (when (< frac 10) "0") frac)))
+
+(defn- order-amount [receipt]
+  (let [input (:input receipt)] (if (map? input) (:cents input) input)))
+
+(defn- open-draft [svc state suggested?]
+  (let [im (service/image svc)
+        r (:revision (service/inspect-receipt im :desk (:order state)))]
+    (assoc state :draft (if suggested? correct-price (second (first (:files r))))
+           :expected (select-keys (selection im) [:revision :activation])
+           :editor-open (not suggested?) :trial nil :published nil :corrected nil :message nil)))
+
+(defn- replay-draft [svc state]
+  (let [trial (service/replay (service/image svc) :desk (:order state)
+                              (release (:draft state) true) {:protocol 2})]
+    (assoc state :trial trial :editor-open (not (:ok trial)) :message (when-not (:ok trial) (str "Replay failed — " (:error trial))))))
+
 (defn event [svc state [op arg value]]
   (try
     (case op
-      :desk/select (assoc state :order arg :draft nil :trial nil :message "")
+      :desk/select (assoc state :journal-open false :order arg :draft nil :trial nil :code-open false :message nil
+                          :page (if (= :history (:page state)) :history :review))
+      :desk/page (assoc state :page arg :message nil)
+      :desk/at-receipt (assoc (seek svc state arg) :page :history :message nil)
+      :desk/rule-history (assoc state :page :history :basis nil :day 12 :message nil)
+      :desk/editor (assoc state :editor-open true :trial nil :message nil)
+      :desk/journal (update state :journal-open not)
+      :desk/discard (assoc state :draft nil :trial nil :message nil)
       :desk/seek (seek svc state (or value arg))
-      :desk/history (update state :history-open not)
+      :desk/history (assoc state :page :history)
       :desk/code (update state :code-open not)
       :desk/now (assoc state :basis nil)
       :desk/day (assoc state :day arg)
-      :desk/fork (let [im (service/image svc)
-                       r (:revision (service/inspect-receipt im :desk (:order state)))]
-                   (assoc state :draft (second (first (:files r))) :expected (select-keys (selection im) [:revision :activation])
-                          :trial nil :message "Editing a private pricing revision"))
-      :desk/edit (assoc state :draft (if (map? arg) (or (:value arg) (get arg "value")) arg) :trial nil :message "Draft changed")
-      :desk/try (let [candidate (release (:draft state) true)
-                      trial (service/replay (service/image svc) :desk (:order state) candidate {:protocol 2})]
-                  (assoc state :trial trial :message "Candidate ran against the recorded input"))
+      :desk/fork (open-draft svc state false)
+      :desk/preview (replay-draft svc (open-draft svc state true))
+      :desk/edit (assoc state :draft (if (map? arg) (or (:value arg) (get arg "value")) arg)
+                        :trial nil :published nil :corrected nil :message "Draft saved. Replay it to compare the charge.")
+      :desk/try (replay-draft svc state)
       :desk/correct (let [candidate (repair svc state)
                           res (reconcile-rule! svc candidate)]
-                      (assoc state :message (if (:ok res) "Correction recorded for days 10–19" (str (:error res)))))
+                      (assoc state :corrected (:ok res) :message (if (:ok res) "Correction recorded for days 10–19." (str (:error res)))))
       :desk/publish
       (let [candidate (repair svc state)
             res (service/publish! svc :desk [:repair (:expected state) (:id candidate)]
                                   (:expected state) candidate {:protocol 2 :schema 2
                                      :rebuild-from-receipts {:entry :recover-order :seed {:gross-cents 0}}})]
-        (assoc state :message (if (:ok res) "Revision published" (str "Publication refused " (:error res)))))
+        (assoc state :published (:ok res) :message (if (:ok res) "Revision published. New orders now use this pricing rule." (str "Publication refused " (:error res)))))
       :desk/order (let [id (ec.crypto/hex-encode (ec.crypto/rand-bytes 8))
                         res (service/request! svc :desk id {:cents 1500})]
-                    (assoc state :message (str "Order " id " returned " (:reply res))))
+                    (assoc state :message (if (:ok res) (str "Test order charged " (money (cents (:reply res))) ". Its receipt is in the journal.") (str "Order failed — " (:error res)))))
       :desk/retire
       (let [old (:revision (:receipt (service/inspect-receipt (service/image svc) :desk "first")))
             _ (service/release! svc :desk :retained-price)
@@ -109,77 +132,167 @@
         (assoc state :message (if (:ok result) "Old live code retired. Receipts remain replayable."
                                 (str "Retirement waiting for " (pr-str (:pins result))))))
       :desk/drain (let [res (service/drain! svc :desk :invoice)]
-                    (assoc state :message (str "Original invoice returned " (:result res))))
+                    (assoc state :message (if (int? (:result res)) (str "Invoice completed for " (money (:result res)) ".") (str "Invoice result — " (pr-str res)))))
       state)
     (catch e (assoc state :message (str e)))))
 
-(defn- action [id label] (p/toolbar-action {:key id :on-click [id]} label))
+(defn- action [id label weight]
+  (p/button {:key id :on-click [id] :tone (if (= weight :solid) :accent :neutral) :weight weight} label))
+
+(defn- receipt-name [r]
+  (case (:id r) "first" "Opening order" "disputed" "Disputed order" (str "Order at entry " (:tx r))))
+
+(defn- receipt-journal [world state]
+  (let [receipts (reverse (sort-by :tx (keep (fn [[key rec]]
+                     (when (and (vector? key) (= :receipt (first key)) (= :desk (second key)))
+                       (:value rec))) world)))]
+    (p/element :review-journal {:data-open (str (boolean (:journal-open state)))}
+      (p/element :review-journal-toggle {:key :journal :type "button" :aria-expanded (str (boolean (:journal-open state)))
+                                         :aria-controls "receipt-list" :on-click [:desk/journal]}
+        (p/element :text "Choose receipt") (p/element :code (if (:journal-open state) "Close ↑" (str (count receipts) " ↓"))))
+      (p/element :review-journal-heading (p/element :review-label (str (count receipts) (if (= 1 (count receipts)) " receipt" " receipts")))
+      (p/element :title "Order journal"))
+      (if (seq receipts)
+        (apply p/element :review-journal-list {:id "receipt-list"}
+          (mapv (fn [r] (review/journal-row (str "receipt-" (:id r)) (= (:id r) (:order state))
+                            [:desk/select (:id r)] (receipt-name r) (str "Entry " (:tx r)) (money (cents (:reply r))))) receipts))
+        (p/element :prose "No receipts had been recorded at this entry.")))))
+
+(defn- pricing-code [source]
+  (apply p/element :stack
+    (mapv (fn [[path code]] (p/element :group (p/element :review-label path)
+                                               (p/element :review-code code))) source)))
+
+(defn- receipt-review [world state r]
+  (let [amount (order-amount r) charged (cents (:reply r)) delta (- charged amount)]
+    (p/element :review-card {:key :receipt-review}
+      (p/element :review-label (str (receipt-name r) "  /  Entry " (:tx r)))
+      (p/element :title (cond (= delta 1) "A one-cent overcharge" (zero? delta) "The charge matches"
+                              (pos? delta) (str "Overcharged by " (money delta)) :else (str "Undercharged by " (money (abs delta)))))
+      (review/metrics [["Order amount" (money amount)] ["Recorded charge" (money charged)]])
+      (p/element :prose (if (zero? delta)
+        "The recorded charge equals the amount on the order. Inspect the pricing code or try a different rule."
+        "Try charging the order amount exactly. A private replay shows what the same order would have cost."))
+      (p/element :cluster
+        (action :desk/preview "Preview corrected charge" :solid)
+        (action :desk/fork "Edit pricing code" :plain))
+      (p/divider)
+      (p/element :group (p/element :review-label "Rule used on this receipt")
+        (p/element :review-code (second (first (get-in world [[:revision (:revision r)] :value :files]))))
+        (p/element :cluster
+          (action :desk/code (if (:code-open state) "Hide source files" "Inspect source files") :plain)
+          (p/button {:weight :plain :on-click [:desk/at-receipt (:tx r)]} "See this point in time")))
+      (when (:code-open state) (pricing-code (get-in world [[:revision (:revision r)] :value :files]))))))
+
+(defn- draft-review [state r]
+  (let [trial (:trial state) ok (:ok trial)
+        ready (and ok (= (order-amount r) (cents (:reply trial))))]
+    (p/element :review-card {:key :private-replay}
+      (p/element :review-label (str "Private replay  /  " (receipt-name r)))
+      (p/element :title (if ok "Compare the charges" "Edit the pricing rule"))
+      (when ok (review/metrics [["Recorded charge" (money (cents (:recorded trial)))]
+                                ["With your rule" (money (cents (:reply trial)))]]))
+      (when ok (p/element :prose (if ready "The replay matches the order amount. The original receipt stays in the journal."
+                                          "The replay still differs from the order amount. Edit the rule and replay again.")))
+      (when (and ok (not (:editor-open state))) (p/element :cluster (action :desk/editor "Edit draft code" :plain)))
+      (when (:editor-open state)
+        (p/element :group
+          (p/element :review-label "Pricing function · price.ec")
+          (p/editable {:id "pricing-source" :label "Pricing function" :as :prose :value (:draft state) :on-save [:desk/edit]})
+          (p/element :hint "Tap outside the code to save, or press Ctrl+Enter. Then replay the order.")
+          (p/element :cluster (action :desk/try "Replay this order" :solid))))
+      (when ready
+        (p/element :group
+          (p/element :heading "Apply this rule")
+          (p/element :prose "Publishing sets the price for new orders. Recording a correction changes which rule applies to days 10–19 in history.")
+          (p/element :cluster
+            (if (:published state) (p/badge {:tone :success} "Published") (action :desk/publish "Publish for future orders" :solid))
+            (if (:corrected state) (action :desk/rule-history "See correction in history" :plain) (action :desk/correct "Record for days 10–19" :plain)))))
+      (p/element :cluster (action :desk/discard "Back to receipt" :plain)))))
+
+(defn- journal-moment [entry]
+  (let [keys (mapv second (:datoms entry))
+        ids (keep (fn [k] (when (vector? k) k)) keys)
+        find-id (fn [kind] (first (filter (fn [k] (= kind (first k))) ids)))
+        receipt (find-id :receipt) activation (find-id :activation)
+        job (find-id :job) client (find-id :client)]
+    {:label (cond receipt (str "Recorded " (receipt-name {:id (nth receipt 2) :tx (:tx entry)}))
+                  activation (case (nth activation 2) :open "Opened the order desk" :upgrade "Updated the pricing code" "Published a revision")
+                  (some #{:pricing} keys) "Recorded an effective pricing rule"
+                  job "Updated the queued invoice" client "Updated a retained service handle"
+                  :else "Updated the service")
+     :by (str "Entry " (:tx entry)) :when "Order desk"}))
+
+(defn- history-review [im state basis r]
+  (let [day (:day state)
+        id (get-in (img/world-at im basis day) [:pricing :rule])
+        files (get-in (img/as-of im basis) [[:revision id] :value :files])
+        price (second (first files))]
+    (p/element :review-card
+      (p/element :review-label "Recorded history")
+      (p/element :title "What was known when?")
+      (p/element :prose "Choose a journal entry to see what the desk knew then. Choose an effective day to see which pricing rule applied.")
+      (time/scrubber {:id "recorded" :moments (mapv journal-moment (:tx-log im)) :show-hints? false
+                      :at basis :to (fn [n] [:desk/seek n]) :on-input [:desk/seek [:from :value]]
+                      :close (if (:basis state) [:desk/now] [:desk/page :review])})
+      (p/element :review-label "Effective day")
+      (p/segmented {:key :day :value day :options [[9 "Day 9"] [12 "Day 12"] [20 "Day 20"]]
+                    :on-pick (fn [n] [:desk/day n])})
+      (p/element :heading (str "Pricing on day " day))
+      (p/element :prose (cond (= price correct-price) "Charge the order amount."
+                              (= price faulty-price) "Add one cent to the order amount."
+                              id "A custom pricing rule was recorded." :else "No pricing rule had been recorded for this day."))
+      (when price (p/element :review-code price))
+      (if r
+        (p/element :group (p/element :review-label (str (receipt-name r) " · Linked receipts"))
+          (time/timeline {:label "Linked receipts"
+            :events (mapv (fn [e] {:what (receipt-name (:receipt e)) :to (money (cents (get-in e [:receipt :reply])))
+                                    :when (str "Entry " (get-in e [:receipt :tx]))})
+                          (:events (service/ancestry im :desk (:order state))))}))
+        (p/element :hint "The selected order had no receipt at this entry.")))))
+
+(defn- service-tools []
+  (p/element :review-card
+    (p/element :review-label "Live service")
+    (p/element :title "Operate the desk")
+    (p/element :group (p/element :heading "Place a test order")
+      (p/element :prose "Send a $15.00 order through the published rule and add its receipt to the journal.")
+      (p/element :cluster (action :desk/order "Place $15.00 order" :solid)))
+    (p/divider)
+    (p/element :group (p/element :heading "Finish the earlier invoice")
+      (p/element :prose "Run the queued invoice with the pricing revision it originally captured.")
+      (p/element :cluster (action :desk/drain "Finish queued invoice" :plain)))
+    (p/divider)
+    (p/element :group (p/element :heading "Retire the old code")
+      (p/element :prose "Release the old service handles. Retirement waits for the invoice to finish and keeps past receipts replayable.")
+      (p/element :cluster (action :desk/retire "Retire old revision" :plain)))))
 
 (defn view [svc state]
-  (let [im (service/image svc)
-        basis (or (:basis state) (img/latest-tx im))
-        world (img/as-of im basis)
-        day (:day state)
-        rule (get-in (img/world-at im basis day) [:pricing :rule])
-        observed (get-in world [[:receipt :desk (:order state)] :value])
-        receipts (sort-by :tx (keep (fn [[key rec]]
-                                      (when (and (vector? key) (= :receipt (first key)) (= :desk (second key)))
-                                        (:value rec))) world))
-        source (get-in world [[:revision (:revision observed)] :value :files])
-        moments (mapv (fn [e] {:label (str "Transaction " (:tx e))}) (:tx-log im))]
-    (p/element :workspace {:key :desk}
-      (p/element :bar
-        (p/heading-text 1 "Continuity order desk")
-        (p/element :cluster (action :desk/order "Take order") (action :desk/drain "Finish queued invoice")
-                    (action :desk/retire "Retire old revision")))
-      (p/element :workspace-pane
-        (apply p/element :cluster
-          (mapv (fn [r] (p/toolbar-action {:key (str "receipt-" (:id r)) :on-click [:desk/select (:id r)]
-                                           :aria-pressed (= (:id r) (:order state))}
-                                          (str "Order " (:id r)))) receipts))
-        (p/heading-text 2 (str "Order " (:order state)))
-        (p/element :prose (if observed (str "Charged " (cents (:reply observed)) " cents")
-                             "Order had not been recorded"))
-        (when observed (p/element :prose (str "Transaction " (:tx observed) " · serving revision " (subs (:revision observed) 0 12) " · input " (pr-str (:input observed)))))
-        (p/element :prose (if rule (str "Effective pricing revision " (subs rule 0 12)) "No pricing rule recorded"))
-        (when observed
-          (p/element :cluster (action :desk/fork "Fork receipt")
-            (action :desk/code (if (:code-open state) "Hide code" "Serving code"))))
-        (action :desk/history (if (:history-open state) "Hide history" "Transaction history"))
-        (when (:history-open state)
-          (p/element :workspace-pane
-            (time/scrubber {:id "recorded" :moments moments :at basis :to (fn [n] [:desk/seek n])
-                            :on-input [:desk/seek [:from :value]] :close [:desk/now]})
-            (p/segmented {:key :day :value day :options [[9 "Day 9"] [12 "Sale day 12"] [20 "Day 20"]]
-                          :on-pick (fn [n] [:desk/day n])})))
-        (when (and observed (:history-open state))
-          (time/timeline
-            {:label "Request ancestry"
-             :events (mapv (fn [e] {:what (str "Order " (second (:eid e)))
-                                     :to (str (cents (get-in e [:receipt :reply])) " cents")
-                                     :when (str "Transaction " (get-in e [:receipt :tx]))})
-                           (:events (service/ancestry im :desk (:order state))))}))
-        (when (and observed (:code-open state))
-          (apply p/element :workspace-pane
-            (mapv (fn [[path code]] (p/element :document-paragraph (str path "  " code))) source))))
-      (when (:draft state)
-        (p/element :workspace-pane {:key :draft}
-          (p/editable {:id "pricing-source" :label "Pricing function" :as :prose
-                       :value (:draft state) :on-save [:desk/edit]})
-          (action :desk/try "Replay order")
-          (when (:trial state)
-            (p/element :cluster
-              (time/before-after {:from "receipt" :to "candidate"
-                                  :things [{:title "Charge" :changes [{:label "Cents"
-                                            :before (str (cents (:recorded (:trial state))))
-                                            :after (str (cents (:reply (:trial state))))}]}]})
-              (action :desk/correct "Record effective rule")
-              (action :desk/publish "Publish revision")))))
-      (p/element :prose (:message state)))))
-
+  (let [im (service/image svc) page (or (:page state) :review)
+        basis (if (= page :history) (or (:basis state) (img/latest-tx im)) (img/latest-tx im))
+        world (img/as-of im basis) r (get-in world [[:receipt :desk (:order state)] :value])]
+    (p/element :review-page {:key :desk}
+      (p/element :review-width
+        (p/element :review-head (p/element :review-brand "Continuity")
+          (p/badge {:tone :success :weight :soft} "Service online"))
+        (p/element :review-intro
+          (p/element :display "Order desk")
+          (p/element :prose "Follow a charge from its receipt to the code that priced it."))
+        (p/element :review-nav {:aria-label "Order desk views"}
+          (review/tab :review "Order review" (= page :review) [:desk/page :review])
+          (review/tab :history "Time travel" (= page :history) [:desk/page :history])
+          (review/tab :tools "Service tools" (= page :tools) [:desk/page :tools]))
+        (p/element :review-columns
+          (receipt-journal world state)
+          (p/element :group
+            (when (seq (:message state)) (p/element :review-status {:role "status"} (:message state)))
+            (case page
+              :tools (service-tools)
+              :history (history-review im state basis r)
+              (if (:draft state) (draft-review state r) (receipt-review world state r)))))))))
 (defn app-spec [svc]
-  {:id :continuity :title "Continuity" :ns 'continuity.native
-   :state {:order "disputed" :day 12 :basis nil}
+  {:id :continuity :title "Continuity · Order desk" :theme :ledger :ns 'continuity.native
+   :state {:page :review :order "disputed" :day 12 :basis nil}
    :view (fn [s] (view svc s))
    :on-event (fn [s ev] (event svc s ev))})
 
