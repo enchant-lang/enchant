@@ -62,7 +62,7 @@
               (p/element :experiment-title (cond (nil? run) "Fork a live checkout." (:missed-test run) "A passing test missed a bug." (:accepted run) "Correction activated." :else "Release blocked."))
               (p/element :experiment-copy {:aria-live "polite"}
                 (cond (nil? run) (if (= source flat-price) "A flat $15 fixes the disputed receipt. Will it survive a $30 order? Run the edit against a private copy of the checkout." "Run your pricing code against the original $15 receipt, then send a fresh $30 order through the same branch.")
-                      (:missed-test run) "The flat price passed the $15 receipt test. Then the branch charged only $15 for a $30 order."
+                      (:missed-test run) (str "Your rule passed the $15 receipt test. Then the branch charged " (money (:new-charge run)) " for a $30 order.")
                       (:accepted run) (str "The next $30 order on the branch cost " (money (:new-charge run)) ". Replay the original receipt and it still returns " (money (:receipt-charge run)) ".")
                       :else (str "The " (money (:failure-input run)) " receipt test caught the bug before activation. The next $30 order cost " (money (:new-charge run)) "."))))
             (if probe?
