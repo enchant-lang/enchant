@@ -7942,19 +7942,19 @@ mod host_perf_tests {
 
     #[test]
     fn byte_access_respects_subviews_fallbacks_and_clamped_ranges() {
-        let rt = crate::macro_eval::EvalRuntime::new(true);
-        let call = |name: &str, args: &[Value]| dispatch_ec_native(name, args, &rt).unwrap().unwrap();
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
         let view = Value::bytes_arc(std::sync::Arc::from(&b"xabcdefy"[..]), 1, 6);
         let list = Value::vec(b"abcdef".iter().map(|b| Value::int(*b as i64)).collect());
         for input in [view, Value::string("abcdef"), list] {
+            let mut call = |name: &str, args: &[Value]| dispatch_ec_native(name, args, &mut rt).unwrap().unwrap();
             assert_eq!(call("ec.bytes/at", &[input.clone(), Value::int(1)]).as_int(), Some(98));
-            let part = |start, len| {
+            let mut part = |start, len| {
                 value_bytes(&call("ec.bytes/part", &[input.clone(), Value::int(start), Value::int(len)]))
             };
             assert_eq!(part(4, -3), b"bcd");
             assert_eq!(part(2, i64::MAX), b"cdef");
             assert!(part(-1, i64::MIN).is_empty());
-            assert!(dispatch_ec_native("ec.bytes/at", &[input, Value::int(6)], &rt).is_err());
+            assert!(dispatch_ec_native("ec.bytes/at", &[input, Value::int(6)], &mut rt).is_err());
         }
     }
 
