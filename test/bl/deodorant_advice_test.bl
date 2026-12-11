@@ -59,7 +59,11 @@
     (is (= [19 33 60 96] (lines f)) "every fixed sleep; :19's comment is not an allowance")))
 
 (deftest the-real-browser-page-library
-  (let [f (adv/advise "optional/browser-port/bl/browser/page.bl")]
-    (is (not (some #{105 117} (lines f))) "wait! and wait-url! poll; they are the deterministic waits")
-    ; lines as of aca16c887, which added five lines above the pacing sleeps
-    (is (= [164 227 269 272] (lines f)) "the pointer-pacing sleeps need a stated reason")))
+  (let [path "optional/browser-port/bl/browser/page.bl"
+        source (String/split (File/read! path) "\n")
+        reported (mapv (fn [f] (String/trim (nth source (dec (:line f))))) (adv/advise path))
+        pacing ["(Process/sleep 120)" "(Process/sleep (quot duration-ms steps))"
+                "(Process/sleep 180)" "(Process/sleep 120)"]]
+    (is (= (count pacing) (count reported)))
+    (is (every? true? (map (fn [line call] (String/starts_with? line call)) reported pacing))
+        "only the four pointer-pacing sleeps are findings")))

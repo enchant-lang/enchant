@@ -106,7 +106,7 @@
           (is (= 0 (:compiled r2)) "fresh outputs reuse complete addressed units")
           (is (= (count sources) (:cached r2))
               "every replayable namespace, including its initializer, is cached")
-          (doseq [m ["Greeter" "Hello" "Math"]]
+          (doseq [m ["Greeter" "Hello" "Fixture.Aot.Math"]]
             (let [beam (str "Elixir.BeamLisp.Ns." m ".beam")]
               (is (File/exists? (Path/join out-b beam))
                   (str "expected " beam " linked into out-b"))

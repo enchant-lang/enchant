@@ -232,10 +232,10 @@
                (erlang/apply probe :source_relatives (list ns)))
             (str "source_relatives " (pr-str ns))))
       ; The munged spelling is present for a dashed segment and absent otherwise.
-      (is (= (list "a-b/c.bl" "a-b/c.bl.md" "a-b/c.bl.org" "a-b/c.clj" "a-b/c.cljc"
-                   "a_b/c.bl" "a_b/c.bl.md" "a_b/c.bl.org" "a_b/c.clj" "a_b/c.cljc")
+      (is (= (list "a-b/c.ec" "a-b/c.ec.org" "a-b/c.bl" "a-b/c.bl.md" "a-b/c.bl.org" "a-b/c.clj" "a-b/c.cljc"
+                   "a_b/c.ec" "a_b/c.ec.org" "a_b/c.bl" "a_b/c.bl.md" "a_b/c.bl.org" "a_b/c.clj" "a_b/c.cljc")
              (erlang/apply probe :source_relatives (list "a-b.c"))))
-      (is (= (list "a/b.bl" "a/b.bl.md" "a/b.bl.org" "a/b.clj" "a/b.cljc")
+      (is (= (list "a/b.ec" "a/b.ec.org" "a/b.bl" "a/b.bl.md" "a/b.bl.org" "a/b.clj" "a/b.cljc")
              (erlang/apply probe :source_relatives (list "a.b"))))
       (File/rm_rf! dir))))
 
@@ -583,8 +583,8 @@
         (is (includes? text "declared=\"cold.demo\"") text)
         (is (includes? text "meta=\"codebase\"") text)
         (is (includes? text "none=nil") text)
-        (is (includes? text "relatives=[\"a-b/c.bl\", \"a-b/c.bl.md\", \"a-b/c.bl.org\", \"a-b/c.clj\", \"a-b/c.cljc\", \"a_b/c.bl\", \"a_b/c.bl.md\", \"a_b/c.bl.org\", \"a_b/c.clj\", \"a_b/c.cljc\"]") text)
-        (is (includes? text "exts=[\".bl\", \".bl.md\", \".bl.org\", \".clj\", \".cljc\"]") text)
+        (is (includes? text "relatives=[\"a-b/c.ec\", \"a-b/c.ec.org\", \"a-b/c.bl\", \"a-b/c.bl.md\", \"a-b/c.bl.org\", \"a-b/c.clj\", \"a-b/c.cljc\", \"a_b/c.ec\", \"a_b/c.ec.org\", \"a_b/c.bl\", \"a_b/c.bl.md\", \"a_b/c.bl.org\", \"a_b/c.clj\", \"a_b/c.cljc\"]") text)
+        (is (includes? text "exts=[\".ec\", \".ec.org\", \".bl\", \".bl.md\", \".bl.org\", \".clj\", \".cljc\"]") text)
         (is (includes? text "docsrc=\"(+ 1 2)\"") text)
         (is (includes? text "ok") text))
       (File/rm_rf! dir))))
