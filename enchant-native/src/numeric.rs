@@ -1270,3 +1270,19 @@ mod numeric_tower_tests {
         assert_eq!(BigInt::from_i64(1).shl(100).shr(100), BigInt::from_i64(1));
     }
 }
+
+/// IEEE remainder, with ties going to the even quotient. Reducing by two
+/// periods preserves quotient parity even when x / y would overflow.
+pub fn ieee_remainder(x: f64, y: f64) -> f64 {
+    let period = y.abs();
+    let r = x.abs() % (period + period);
+    let residual = if r >= period {
+        let t = r - period;
+        if t >= period - t { t - period } else { t }
+    } else if r > period - r {
+        r - period
+    } else {
+        r
+    };
+    if x.is_sign_negative() { -residual } else { residual }
+}

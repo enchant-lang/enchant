@@ -5,6 +5,7 @@
 (ns live.dev-pin
   (:require [bl.env :as env]
             [bl.json :as json]
+            [live.hiccup :as hiccup]
             [web]))
 
 (def ^:private Conn :"Elixir.Plug.Conn")
@@ -68,9 +69,10 @@
 
 (def ^:private RE-NON-SLUG (Regex/compile! "[^a-z0-9]+"))
 (def ^:private RE-NS-LINE (Regex/compile! "^\\s*\\(ns\\s+(?:\\^[^\\s]+\\s+)?([A-Za-z0-9_.\\-]+)"))
-(def ^:private RE-FN-LINE (Regex/compile! "^\\s*\\((?:defn-?|defpart|def)\\s+(?:\\^[^\\s]+\\s+)?([A-Za-z0-9_.\\-!?*+/<>=]+)"))
+(def ^:private RE-FN-LINE (Regex/compile! "^\\s*\\((?:defn-?|(?:[A-Za-z0-9_.-]+/)?def(?:part|view|look)|def)\\s+(?:\\^[^\\s]+\\s+)?([A-Za-z0-9_.\\-!?*+/<>=]+)"))
 (def ^:private RE-HICCUP-LINE (Regex/compile! "\\[:[a-z][a-z0-9\\-]*[# .\\]]"))
-(def ^:private RE-PART-LINE (Regex/compile! "\\((?:part|loom\\.part/part)\\s+:[a-z]"))
+(def ^:private RE-PART-LINE (Regex/compile! "\\((?:[A-Za-z0-9_.-]+/)?(?:element|part)\\s+:[a-z]"))
+(def ^:private RE-LITERAL-KEY (Regex/compile! ":key\\s+(?::([^\\s,)}\\]]+)|\"([^\"]+)\")"))
 (def ^:private RE-ATTR-LINE (Regex/compile! ":data-part|:data-ui-component|:id\\s+\"|:on-click"))
 
 (defn- slugify [s]
@@ -150,7 +152,8 @@
                                {})
                tailnet-aliases (into {} (map (fn [[k v]] [(String/downcase (str k)) (str v)]) raw-aliases))]
            {:enabled? true
-            :source-map? (not= false (:source-map? dp))
+            :source-map? (and (not= "0" (System/get_env "BL_DEV_SOURCEMAP"))
+                              (not= false (:source-map? dp)))
             :allow-direct-launch? (not= false (:allow-direct-launch? dp))
             :auto-launch? (= true (:auto-launch? dp))
             :user user
@@ -263,6 +266,10 @@
 
 (def ^:private SKIP-DIRS #{".git" ".local" ".bl" "node_modules" "target" "_build" "deps" "vendor" "result"})
 
+(defn- source-file? [path]
+  (boolean (some (fn [ext] (String/ends_with? path ext))
+                 [".ec" ".ec.org" ".bl" ".bl.org" ".bl.md"])))
+
 (defn- list-source-files
   ([root] (list-source-files root "" 0 []))
   ([root rel depth acc]
@@ -282,8 +289,9 @@
                  (cond
                    (String/starts_with? name ".") acc
                    (contains? SKIP-DIRS name) acc
+                   (= :ok (erlang/element 1 (File/read_link child-abs))) acc
                    (File/dir? child-abs) (list-source-files root child-rel (inc depth) acc)
-                   (or (String/ends_with? name ".bl") (String/ends_with? name ".bl.org"))
+                   (source-file? name)
                    (conj acc child-rel)
                    :else acc))))
            acc (erlang/element 2 res)))))))
@@ -292,17 +300,17 @@
   (when (and (string? rel-or-abs) (seq rel-or-abs))
     (let [root-abs (Path/expand root)
           cand (Path/expand rel-or-abs root-abs)
-          ext-ok? (or (String/ends_with? cand ".bl")
-                      (String/ends_with? cand ".bl.org")
-                      (String/ends_with? cand ".bl.md"))]
-      (when (and ext-ok?
-                 (or (String/starts_with? cand (str root-abs "/")) (= cand root-abs))
-                 (File/regular? cand))
-        (let [info (File/stat! cand)]
-          (when (<= (:size info 0) MAX-SOURCE-BYTES)
-            {:path cand
-             :rel (Path/relative_to cand root-abs)
-             :text (File/read! cand)}))))))
+          ext-ok? (source-file? cand)]
+      (when (and ext-ok? (String/starts_with? cand (str root-abs "/"))
+                 (loop [p cand]
+                   (or (= p root-abs)
+                       (and (not= :ok (erlang/element 1 (File/read_link p)))
+                            (recur (Path/dirname p))))))
+        (try
+          (let [info (File/stat! cand)]
+            (when (and (= :regular (:type info)) (<= (:size info) MAX-SOURCE-BYTES))
+              {:path cand :rel (Path/relative_to cand root-abs) :text (File/read! cand)}))
+          (catch _ nil))))))
 
 (defn- snippet-around [text line-num radius]
   (let [lines (String/split (or text "") "\n")
@@ -347,31 +355,27 @@
                     next-ns next-ns
                     next-fn next-fn
                     :else nil)
-              interesting? (or (some? fn-m)
+              key-match (Regex/run RE-LITERAL-KEY line)
+              key (when key-match (or (not-empty (nth key-match 1 nil)) (nth key-match 2 nil)))
+              interesting? (or key (some? fn-m)
                                (Regex/match? RE-HICCUP-LINE line)
                                (Regex/match? RE-PART-LINE line)
                                (Regex/match? RE-ATTR-LINE line))]
           (recur (inc i) next-ns next-fn
                  (if interesting?
-                   (conj out {:file rel :line ln :symbol sym :text line})
+                   (conj out {:file rel :line ln :symbol sym :text line :key key})
                    out)))))))
 
 (defn- project-source-index [root]
   (let [files (list-source-files root)
-        fp (mapv (fn [rel]
-                   (let [p (Path/join root rel)]
-                     [rel (try (:mtime (File/stat! p)) (catch _ 0))]))
-                 files)
-        cached (get @source-index-cache root)]
-    (if (and cached (= fp (:fp cached)))
-      (:entries cached)
-      (let [entries (vec (mapcat (fn [rel]
-                                   (if-let [s (safe-read-source root rel)]
-                                     (index-file-entries rel (:text s))
-                                     []))
-                                 files))]
-        (swap! source-index-cache assoc root {:fp fp :entries entries})
-        entries))))
+        previous (get @source-index-cache root)
+        index (into {} (keep (fn [file]
+                               (when-let [source (safe-read-source root file)]
+                                 (let [text (:text source) cached (get previous file)]
+                                   [file (if (= text (:text cached)) cached
+                                           {:text text :entries (index-file-entries file text)})]))) files))]
+    (swap! source-index-cache assoc root index)
+    (mapcat (fn [file] (get-in index [file :entries])) files)))
 
 (defn- score-index-entry [entry hint]
   (let [line (:text entry)
@@ -381,12 +385,15 @@
         tag (not-empty (get hint "tag"))
         text (not-empty (get hint "text"))
         classes (get hint "classes" [])
-        s 0
+        key (get hint "key")
+        s (if (and (string? key) (seq key)
+                   (= (:key entry) (if (String/starts_with? key ":") (subs key 1) key))) 160 0)
         s (if (and id (or (includes? line (str "#" id))
                           (includes? line (str ":id \"" id "\""))))
             (+ s 60) s)
         s (if (and comp (includes? line (str "\"" comp "\""))) (+ s 50) s)
-        s (if (and part (or (includes? line (str "(part :" part))
+        s (if (and part (or (includes? line (str "/element :" part " "))
+                            (includes? line (str "(part :" part))
                             (includes? line (str ":data-part \"" part "\""))
                             (includes? line (str ":" part " "))))
             (+ s 35) s)
@@ -407,7 +414,7 @@
     s))
 
 (defn resolve-source
-  "Resolve exact compile-time `data-bl-src` or fall back to AST/source index."
+  "Resolve an explicit source location or find a unique matching line in project source."
   [project-root payload]
   (let [parsed (parse-bl-src (get payload "src"))]
     (if-let [src-doc (when parsed (safe-read-source project-root (:file parsed)))]
@@ -421,9 +428,10 @@
       (let [entries (project-source-index project-root)
             best (reduce (fn [acc entry]
                            (let [sc (score-index-entry entry payload)]
-                             (if (> sc (:score acc))
-                               {:score sc :entry entry}
-                               acc)))
+                             (cond
+                               (> sc (:score acc)) {:score sc :entry entry}
+                               (= sc (:score acc)) (dissoc acc :entry)
+                               :else acc)))
                          {:score 14 :entry nil} entries)]
         (if-let [hit (:entry best)]
           (if-let [src-doc (safe-read-source project-root (:file hit))]
@@ -1141,15 +1149,10 @@
             (let [plug-conn? (= Conn (maps/get :__struct__ conn nil))
                   req-conn (if plug-conn?
                              (erlang/apply Conn :register_before_send (list conn inject-response))
-                             conn)
-                  prev (Process/get :live.hiccup/source-map?)]
-              (Process/put :live.hiccup/source-map? (boolean (:source-map? cfg)))
-              (try
-                (let [resp (plug-fn req-conn)]
-                  (if plug-conn? resp (inject-response resp)))
-                (finally
-                  (if (nil? prev)
-                    (Process/delete :live.hiccup/source-map?)
-                    (Process/put :live.hiccup/source-map? prev)))))
+                             conn)]
+              (hiccup/with-source-map (and (:source-map? cfg) (:can-view-source? viewer))
+                (fn []
+                  (let [resp (plug-fn req-conn)]
+                    (if plug-conn? resp (inject-response resp))))))
             (plug-fn conn)))))
     plug-fn))

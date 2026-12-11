@@ -33,25 +33,6 @@ pub fn builtin_paths(priv_dir: &Path, include_build: bool) -> impl DoubleEndedIt
         .map(|tier| priv_dir.join(tier))
 }
 
-static HICCUP_SRC_MAP: std::sync::OnceLock<std::sync::RwLock<HashMap<u64, Arc<str>>>> = std::sync::OnceLock::new();
-
-fn hiccup_src_map() -> &'static std::sync::RwLock<HashMap<u64, Arc<str>>> {
-    HICCUP_SRC_MAP.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
-}
-
-fn is_hiccup_source_tag(kw: &str) -> bool {
-    let base = kw.split(|c| c == '.' || c == '#').next().unwrap_or(kw);
-    matches!(
-        base,
-        "div" | "section" | "article" | "header" | "footer" | "main" | "aside" | "nav"
-            | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-            | "p" | "span" | "a" | "button" | "form" | "input" | "textarea" | "select" | "label"
-            | "ul" | "ol" | "li" | "table" | "thead" | "tbody" | "tr" | "th" | "td"
-            | "figure" | "figcaption" | "img" | "dialog" | "details" | "summary"
-            | "pre" | "code" | "blockquote" | "dl" | "dt" | "dd" | "svg"
-    )
-}
-
 fn compute_line_starts(src: &[u8]) -> Vec<usize> {
     let mut starts = vec![0usize];
     for (i, &b) in src.iter().enumerate() {
@@ -1130,7 +1111,6 @@ impl EvalRuntime {
             "datom.codec/decode-int" => return Some(Value::symbol("ec.datom/decode-int")),
             "datom.codec/encode-float" => return Some(Value::symbol("ec.datom/encode-float")),
             "datom.codec/escape-nul" => return Some(Value::symbol("ec.datom/escape-nul")),
-            "live.hiccup/hiccup->html" => return Some(Value::symbol("ec.html/render")),
             "live.hiccup/escape" => return Some(Value::symbol("ec.html/escape")),
             "live.diff/normalize" => return Some(Value::symbol("ec.html/normalize")),
             "loom.token/realize" => return Some(Value::symbol("ec.html/realize")),
@@ -1157,12 +1137,8 @@ impl EvalRuntime {
                     _ => {}
                 }
             }
-            if target_ns == "live.hiccup" {
-                match short {
-                    "hiccup->html" => return Some(Value::symbol("ec.html/render")),
-                    "escape" => return Some(Value::symbol("ec.html/escape")),
-                    _ => {}
-                }
+            if target_ns == "live.hiccup" && short == "escape" {
+                return Some(Value::symbol("ec.html/escape"));
             }
             if target_ns == "live.diff" && short == "normalize" {
                 return Some(Value::symbol("ec.html/normalize"));
@@ -1510,7 +1486,7 @@ impl EvalRuntime {
                         .get(start..end)
                         .and_then(|b| std::str::from_utf8(b).ok())
                         .map(|s| s.to_string());
-                    let v = match self.form_to_value_rt(&src, &ra, *fid, Some((&rel_src, &line_starts))) {
+                    let v = match self.form_to_value_rt(&src, &ra, *fid) {
                         Ok(v) => v,
                         Err(e) => {
                             self.current_source_file = saved_file;
@@ -1732,19 +1708,10 @@ impl EvalRuntime {
     }
 
     pub fn form_to_value(src: &[u8], arena: &ReaderArena, fid: FormId) -> Value {
-        Self::form_to_value_with_src(src, arena, fid, None)
-    }
-
-    pub fn form_to_value_with_src(
-        src: &[u8],
-        arena: &ReaderArena,
-        fid: FormId,
-        file_ctx: Option<(&str, &[usize])>,
-    ) -> Value {
         match arena.forms[fid.0 as usize] {
             FormKind::Meta { meta, target } => {
-                let target_val = Self::form_to_value_with_src(src, arena, target, file_ctx);
-                let meta_val = Self::form_to_value_with_src(src, arena, meta, file_ctx);
+                let target_val = Self::form_to_value(src, arena, target);
+                let meta_val = Self::form_to_value(src, arena, meta);
                 Self::attach_reader_meta(target_val, meta_val)
             }
             FormKind::Nil => Value::nil(),
@@ -1793,7 +1760,7 @@ impl EvalRuntime {
                 let items: Vec<Value> = arena
                     .child_slice(start, len)
                     .iter()
-                    .map(|&c| Self::form_to_value_with_src(src, arena, c, file_ctx))
+                    .map(|&c| Self::form_to_value(src, arena, c))
                     .collect();
                 Value::list_from_slice(&items)
             }
@@ -1801,30 +1768,17 @@ impl EvalRuntime {
                 let children = arena.child_slice(start, len);
                 let items: Vec<Value> = children
                     .iter()
-                    .map(|&c| Self::form_to_value_with_src(src, arena, c, file_ctx))
+                    .map(|&c| Self::form_to_value(src, arena, c))
                     .collect();
-                let v = Value::vec(items);
-                if let (Some((file_path, line_starts)), Some(&first_c)) = (file_ctx, children.first()) {
-                    if let FormKind::Keyword(kw_ref) = arena.forms[first_c.0 as usize] {
-                        let kw_name = arena.slice_str(src, kw_ref);
-                        if is_hiccup_source_tag(kw_name) {
-                            let line = offset_to_line(line_starts, arena.spans[fid.0 as usize].start as usize);
-                            let tag: Arc<str> = Arc::from(format!("{}:{}", file_path, line));
-                            if let Ok(mut w) = hiccup_src_map().write() {
-                                w.insert(v.raw_bits(), tag);
-                            }
-                        }
-                    }
-                }
-                v
+                Value::vec(items)
             }
             FormKind::Map { start, len } => {
                 let items = arena.child_slice(start, len);
                 let mut m = Value::empty_map();
                 let mut i = 0;
                 while i + 1 < items.len() {
-                    let k = Self::form_to_value_with_src(src, arena, items[i], file_ctx);
-                    let v = Self::form_to_value_with_src(src, arena, items[i + 1], file_ctx);
+                    let k = Self::form_to_value(src, arena, items[i]);
+                    let v = Self::form_to_value(src, arena, items[i + 1]);
                     m = m.map_assoc(k, v);
                     i += 2;
                 }
@@ -1834,12 +1788,12 @@ impl EvalRuntime {
                 let items: Vec<Value> = arena
                     .child_slice(start, len)
                     .iter()
-                    .map(|&c| Self::form_to_value_with_src(src, arena, c, file_ctx))
+                    .map(|&c| Self::form_to_value(src, arena, c))
                     .collect();
                 Value::set(items)
             }
             FormKind::Tagged { tag, payload } => {
-                let payload_val = Self::form_to_value_with_src(src, arena, payload, file_ctx);
+                let payload_val = Self::form_to_value(src, arena, payload);
                 let span_start = arena.spans[fid.0 as usize].start as usize;
                 let tag_str = arena.slice_str(src, tag);
                 if src.get(span_start + 1) == Some(&b':') {
@@ -1902,19 +1856,18 @@ impl EvalRuntime {
         src: &[u8],
         arena: &ReaderArena,
         fid: FormId,
-        file_ctx: Option<(&str, &[usize])>,
     ) -> Result<Value, String> {
         match arena.forms[fid.0 as usize] {
             FormKind::Meta { meta, target } => {
-                let target_val = self.form_to_value_rt(src, arena, target, file_ctx)?;
-                let meta_val = self.form_to_value_rt(src, arena, meta, file_ctx)?;
+                let target_val = self.form_to_value_rt(src, arena, target)?;
+                let meta_val = self.form_to_value_rt(src, arena, meta)?;
                 Ok(Self::attach_reader_meta(target_val, meta_val))
             }
             FormKind::List { start, len } => {
                 let children: Vec<FormId> = arena.child_slice(start, len).to_vec();
                 let mut items = Vec::with_capacity(children.len());
                 for c in children {
-                    items.push(self.form_to_value_rt(src, arena, c, file_ctx)?);
+                    items.push(self.form_to_value_rt(src, arena, c)?);
                 }
                 Ok(Value::list_from_slice(&items))
             }
@@ -1922,30 +1875,17 @@ impl EvalRuntime {
                 let children: Vec<FormId> = arena.child_slice(start, len).to_vec();
                 let mut items = Vec::with_capacity(children.len());
                 for &c in &children {
-                    items.push(self.form_to_value_rt(src, arena, c, file_ctx)?);
+                    items.push(self.form_to_value_rt(src, arena, c)?);
                 }
-                let v = Value::vec(items);
-                if let (Some((file_path, line_starts)), Some(&first_c)) = (file_ctx, children.first()) {
-                    if let FormKind::Keyword(kw_ref) = arena.forms[first_c.0 as usize] {
-                        let kw_name = arena.slice_str(src, kw_ref);
-                        if is_hiccup_source_tag(kw_name) {
-                            let line = offset_to_line(line_starts, arena.spans[fid.0 as usize].start as usize);
-                            let tag: Arc<str> = Arc::from(format!("{}:{}", file_path, line));
-                            if let Ok(mut w) = hiccup_src_map().write() {
-                                w.insert(v.raw_bits(), tag);
-                            }
-                        }
-                    }
-                }
-                Ok(v)
+                Ok(Value::vec(items))
             }
             FormKind::Map { start, len } => {
                 let items: Vec<FormId> = arena.child_slice(start, len).to_vec();
                 let mut m = Value::empty_map();
                 let mut i = 0;
                 while i + 1 < items.len() {
-                    let k = self.form_to_value_rt(src, arena, items[i], file_ctx)?;
-                    let v = self.form_to_value_rt(src, arena, items[i + 1], file_ctx)?;
+                    let k = self.form_to_value_rt(src, arena, items[i])?;
+                    let v = self.form_to_value_rt(src, arena, items[i + 1])?;
                     m = m.map_assoc(k, v);
                     i += 2;
                 }
@@ -1955,7 +1895,7 @@ impl EvalRuntime {
                 let children: Vec<FormId> = arena.child_slice(start, len).to_vec();
                 let mut items = Vec::with_capacity(children.len());
                 for c in children {
-                    items.push(self.form_to_value_rt(src, arena, c, file_ctx)?);
+                    items.push(self.form_to_value_rt(src, arena, c)?);
                 }
                 Ok(Value::set(items))
             }
@@ -1984,7 +1924,7 @@ impl EvalRuntime {
                 }
             }
             FormKind::Tagged { tag, payload } => {
-                let payload_val = self.form_to_value_rt(src, arena, payload, file_ctx)?;
+                let payload_val = self.form_to_value_rt(src, arena, payload)?;
                 let span_start = arena.spans[fid.0 as usize].start as usize;
                 let tag_str = arena.slice_str(src, tag);
                 if src.get(span_start + 1) == Some(&b':') {
@@ -2011,7 +1951,7 @@ impl EvalRuntime {
                     self.dispatch_tagged_literal(tag_str, payload_val)
                 }
             }
-            _ => Ok(Self::form_to_value_with_src(src, arena, fid, file_ctx)),
+            _ => Ok(Self::form_to_value(src, arena, fid)),
         }
     }
 
@@ -2530,27 +2470,6 @@ impl EvalRuntime {
                         match self.eval_flow(x, env)? {
                             EvalFlow::Val(v) => out.push(v),
                             other => return Ok(other),
-                        }
-                    }
-                    if !out.is_empty() && crate::host_ec::hiccup_source_map_enabled(self.self_pid) {
-                        if let Some(src_tag) = hiccup_src_map()
-                            .read()
-                            .ok()
-                            .and_then(|r| r.get(&form.raw_bits()).cloned())
-                        {
-                            if let Some(kw) = out[0].as_atom() {
-                                if is_hiccup_source_tag(&atom_name(kw)) {
-                                    let k_src = Value::keyword("data-bl-src");
-                                    if out.len() >= 2 && matches!(out[1].as_heap().map(|h| &h.payload), Some(HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. })) {
-                                        if out[1].map_get(&k_src).is_nil() {
-                                            out[1] = out[1].clone().map_assoc(k_src, Value::string(&src_tag));
-                                        }
-                                    } else {
-                                        let m = Value::empty_map().map_assoc(k_src, Value::string(&src_tag));
-                                        out.insert(1, m);
-                                    }
-                                }
-                            }
                         }
                     }
                     return Ok(EvalFlow::Val(Value::vec(out)));
@@ -5346,13 +5265,13 @@ impl EvalRuntime {
                 let ok = KW_OK.get_or_init(|| Value::keyword("ok"));
                 Ok(Some(Value::vec(vec![
                     ok.clone(),
-                    crate::host_ec::datetime_map_from_unix(n, unit),
+                    crate::civil_time::datetime_map_from_unix(n, unit),
                 ])))
             }
             FastOp::TimeToUnix if args.len() == 1 || args.len() == 2 => {
                 let unit_owned = args.get(1).and_then(|v| v.as_atom()).map(atom_name);
                 let unit = unit_owned.as_deref().unwrap_or("second");
-                Ok(Some(Value::int(crate::host_ec::datetime_to_unix(&args[0], unit))))
+                Ok(Some(Value::int(crate::civil_time::datetime_to_unix(&args[0], unit))))
             }
             _ => Ok(None),
         }
@@ -6833,399 +6752,6 @@ impl EvalRuntime {
                 let id = args[0].as_int().ok_or("ec.html/render-template-list: expected template id")?;
                 crate::html_ec::render_template_list_value(id, &args[1])
             }
-            "ec.frontier/bench-mono-shape-jit" => {
-                let active_kw = args[1].as_atom().ok_or("bench-mono-shape-jit: arg 1 must be keyword")?;
-                let price_kw = args[2].as_atom().ok_or("bench-mono-shape-jit: arg 2 must be keyword")?;
-                let iters = args[3].as_int().ok_or("bench-mono-shape-jit: arg 3 must be int")? as usize;
-                #[cfg(target_arch = "x86_64")]
-                let (sum, ms) = crate::frontiers::bench_monomorphic_shape_jit(&args[0], active_kw, price_kw, iters)?;
-                #[cfg(not(target_arch = "x86_64"))]
-                let (sum, ms): (i64, f64) = { let _ = (&args[0], active_kw, price_kw, iters); return Err("bench-mono-shape-jit: x86_64 only".into()); };
-                let mut m = Value::empty_map();
-                m = m.map_assoc(Value::keyword("sum"), Value::int(sum));
-                m = m.map_assoc(Value::keyword("ms"), Value::float(ms));
-                Ok(m)
-            }
-            "ec.frontier/bench-arena" => {
-                let reqs = args[0].as_int().ok_or("bench-arena: arg 0 must be int")? as usize;
-                let nodes = args[1].as_int().ok_or("bench-arena: arg 1 must be int")? as usize;
-                let (heap_ms, arena_ms, checksum) = crate::frontiers::bench_request_arena(reqs, nodes);
-                let mut m = Value::empty_map();
-                m = m.map_assoc(Value::keyword("heap-ms"), Value::float(heap_ms));
-                m = m.map_assoc(Value::keyword("arena-ms"), Value::float(arena_ms));
-                m = m.map_assoc(Value::keyword("checksum"), Value::int(checksum as i64));
-                Ok(m)
-            }
-            "ec.col/from-entities" => {
-                let slice: &[Value] = match args[0].as_heap().map(|h| &h.payload) {
-                    Some(HeapPayload::Vec(xs)) => xs.as_slice(),
-                    _ => return Err("ec.col/from-entities: expected vector of entity maps".into()),
-                };
-                let tbl = crate::frontiers::ColumnarTable::from_entities(slice);
-                let id = crate::frontiers::col_register(tbl);
-                Ok(Value::int(id as i64))
-            }
-            "ec.col/sum-where" => {
-                let id = args[0].as_int().ok_or("ec.col/sum-where: expected table id")? as u64;
-                let want_type = args[1].as_atom().map(|a| a.0).unwrap_or(0);
-                let want_place = args[2].as_int().unwrap_or(0) as u64;
-                let tbl = crate::frontiers::col_get(id).ok_or("ec.col/sum-where: unknown table id")?;
-                Ok(Value::int(tbl.sum_where(want_type, want_place)))
-            }
-            "ec.col/count-where" => {
-                let id = args[0].as_int().ok_or("ec.col/count-where: expected table id")? as u64;
-                let want_type = args[1].as_atom().map(|a| a.0).unwrap_or(0);
-                let want_place = args[2].as_int().unwrap_or(0) as u64;
-                let tbl = crate::frontiers::col_get(id).ok_or("ec.col/count-where: unknown table id")?;
-                Ok(Value::int(tbl.count_where(want_type, want_place) as i64))
-            }
-            "ec.col/build" => {
-                let entities: &[Value] = match args[0].as_heap().map(|h| &h.payload) {
-                    Some(HeapPayload::Vec(xs)) => xs.as_slice(),
-                    _ => return Err("ec.col/build: arg 0 must be vector of entity maps".into()),
-                };
-                let schema: Vec<AtomId> = match args[1].as_heap().map(|h| &h.payload) {
-                    Some(HeapPayload::Vec(xs)) => xs.iter().filter_map(|v| v.as_atom()).collect(),
-                    _ => return Err("ec.col/build: arg 1 must be vector of column keywords".into()),
-                };
-                let id_atom = args.get(2).and_then(|v| v.as_atom());
-                let store = crate::columnar_ec::ColumnarStore::build(entities, &schema, id_atom);
-                let id = crate::columnar_ec::register_store(store);
-                Ok(Value::int(id as i64))
-            }
-            "ec.col/apply-deltas!" => {
-                let id = args[0].as_int().ok_or("ec.col/apply-deltas!: expected table id")? as u64;
-                let mut deltas: Vec<(i64, AtomId, Value, bool)> = Vec::new();
-                if let Some(h) = args[1].as_heap() {
-                    if let HeapPayload::Vec(rows) = &h.payload {
-                        for row in rows {
-                            if let Some(rh) = row.as_heap() {
-                                if let HeapPayload::Vec(tup) = &rh.payload {
-                                    if tup.len() >= 4 {
-                                        if let (Some(eid), Some(attr)) = (tup[0].as_int(), tup[1].as_atom()) {
-                                            deltas.push((eid, attr, tup[2].clone(), tup[3].is_truthy()));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                let store = crate::columnar_ec::get_store(id).ok_or("ec.col/apply-deltas!: unknown table id")?;
-                let applied = store.lock().unwrap().apply_deltas(&deltas);
-                Ok(Value::int(applied as i64))
-            }
-            "ec.col/stats" => {
-                let id = args[0].as_int().ok_or("ec.col/stats: expected table id")? as u64;
-                let store = crate::columnar_ec::get_store(id).ok_or("ec.col/stats: unknown table id")?;
-                let g = store.lock().unwrap();
-                let mut m = Value::empty_map();
-                m = m.map_assoc(Value::keyword("len"), Value::int(g.len as i64));
-                m = m.map_assoc(Value::keyword("shape-fast-hits"), Value::int(g.shape_fast_hits as i64));
-                Ok(m)
-            }
-            "ec.col/query-sum" => {
-                let id = args[0].as_int().ok_or("ec.col/query-sum: expected table id")? as u64;
-                let sum_col = args[1].as_atom().ok_or("ec.col/query-sum: arg 1 must be sum column kw")?;
-                let mut preds: Vec<(AtomId, Value)> = Vec::new();
-                if let Some(h) = args[2].as_heap() {
-                    if let HeapPayload::Vec(xs) = &h.payload {
-                        for pair in xs.chunks_exact(2) {
-                            if let Some(a) = pair[0].as_atom() {
-                                preds.push((a, pair[1].clone()));
-                            }
-                        }
-                    }
-                }
-                let store = crate::columnar_ec::get_store(id).ok_or("ec.col/query-sum: unknown table id")?;
-                let ans = store.lock().unwrap().sum_where(sum_col, &preds);
-                Ok(Value::int(ans))
-            }
-            "ec.col/query-count" => {
-                let id = args[0].as_int().ok_or("ec.col/query-count: expected table id")? as u64;
-                let mut preds: Vec<(AtomId, Value)> = Vec::new();
-                if let Some(h) = args[1].as_heap() {
-                    if let HeapPayload::Vec(xs) = &h.payload {
-                        for pair in xs.chunks_exact(2) {
-                            if let Some(a) = pair[0].as_atom() {
-                                preds.push((a, pair[1].clone()));
-                            }
-                        }
-                    }
-                }
-                let store = crate::columnar_ec::get_store(id).ok_or("ec.col/query-count: unknown table id")?;
-                let ans = store.lock().unwrap().count_where(&preds);
-                Ok(Value::int(ans as i64))
-            }
-            "ec.col/compile-query" => {
-                // (ec.col/compile-query store-id sum-col-or-nil [[col op val] ...])
-                let id = args[0].as_int().ok_or("ec.col/compile-query: expected store id")? as u64;
-                let sum_col = if args[1].is_nil() { None } else { args[1].as_atom() };
-                let mut preds: Vec<(AtomId, crate::query_jit_ec::PredOp, Value)> = Vec::new();
-                if let Some(h) = args[2].as_heap() {
-                    if let HeapPayload::Vec(rows) = &h.payload {
-                        for row in rows {
-                            if let Some(rh) = row.as_heap() {
-                                if let HeapPayload::Vec(xs) = &rh.payload {
-                                    if xs.len() == 3 {
-                                        if let (Some(col), Some(op_a)) = (xs[0].as_atom(), xs[1].as_atom()) {
-                                            let op_name = crate::value::atom_name(op_a);
-                                            let op = crate::query_jit_ec::PredOp::from_atom_name(&op_name)
-                                                .ok_or_else(|| format!("ec.col/compile-query: unknown op {}", op_name))?;
-                                            preds.push((col, op, xs[2].clone()));
-                                        }
-                                    } else if xs.len() == 2 {
-                                        if let Some(col) = xs[0].as_atom() {
-                                            preds.push((col, crate::query_jit_ec::PredOp::Eq, xs[1].clone()));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                let cq = crate::query_jit_ec::compile_query(id, sum_col, &preds)?;
-                let qid = crate::query_jit_ec::register_query(cq);
-                Ok(Value::int(qid as i64))
-            }
-            "ec.col/run-compiled-query" => {
-                let qid = args[0].as_int().ok_or("ec.col/run-compiled-query: expected query id")? as u64;
-                let q = crate::query_jit_ec::get_query(qid).ok_or("ec.col/run-compiled-query: unknown query id")?;
-                let ans = crate::query_jit_ec::run_compiled_query(&q)?;
-                Ok(Value::int(ans))
-            }
-            "ec.col/query-info" => {
-                let qid = args[0].as_int().ok_or("ec.col/query-info: expected query id")? as u64;
-                let q = crate::query_jit_ec::get_query(qid).ok_or("ec.col/query-info: unknown query id")?;
-                let mut m = Value::empty_map();
-                m = m.map_assoc(Value::keyword("avx2?"), Value::bool(q.avx2_enabled));
-                m = m.map_assoc(Value::keyword("code-bytes"), Value::int(q.code_bytes as i64));
-                m = m.map_assoc(Value::keyword("preds"), Value::int(q.preds.len() as i64));
-                Ok(m)
-            }
-            "ec.col/arm64-kernel-words" => {
-                let qid = args[0].as_int().ok_or("ec.col/arm64-kernel-words: expected query id")? as u64;
-                let q = crate::query_jit_ec::get_query(qid).ok_or("ec.col/arm64-kernel-words: unknown query id")?;
-                let words = crate::query_jit_ec::emit_arm64_fused_kernel_words(q.sum_col.is_some(), &q.preds);
-                Ok(Value::vec(words.into_iter().map(|w| Value::int(w as i64)).collect()))
-            }
-            "ec.slab/ring-create" => {
-                let path = args[0].as_str_owned().ok_or("ec.slab/ring-create: expected path")?;
-                let cap = args[1].as_int().unwrap_or(1024) as usize;
-                let r = crate::slab_ec::ring_create(&path, cap)?;
-                Ok(Value::int(crate::slab_ec::register_ring(r) as i64))
-            }
-            "ec.slab/ring-attach" => {
-                let path = args[0].as_str_owned().ok_or("ec.slab/ring-attach: expected path")?;
-                let r = crate::slab_ec::ring_attach(&path)?;
-                Ok(Value::int(crate::slab_ec::register_ring(r) as i64))
-            }
-            "ec.slab/ring-publish!" => {
-                let rid = args[0].as_int().ok_or("ec.slab/ring-publish!: expected ring id")? as u64;
-                let mut deltas: Vec<(i64, AtomId, Value, bool)> = Vec::new();
-                if let Some(h) = args[1].as_heap() {
-                    if let HeapPayload::Vec(rows) = &h.payload {
-                        for row in rows {
-                            if let Some(rh) = row.as_heap() {
-                                if let HeapPayload::Vec(xs) = &rh.payload {
-                                    if xs.len() >= 4 {
-                                        if let (Some(eid), Some(attr)) = (xs[0].as_int(), xs[1].as_atom()) {
-                                            deltas.push((eid, attr, xs[2].clone(), xs[3].is_truthy()));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                let ring = crate::slab_ec::get_ring(rid).ok_or("ec.slab/ring-publish!: unknown ring id")?;
-                let seq = ring.publish(&deltas)?;
-                Ok(Value::int(seq as i64))
-            }
-            "ec.slab/ring-poll!" => {
-                let rid = args[0].as_int().ok_or("ec.slab/ring-poll!: expected ring id")? as u64;
-                let cursor = args[1].as_int().unwrap_or(0).max(0) as u64;
-                let ring = crate::slab_ec::get_ring(rid).ok_or("ec.slab/ring-poll!: unknown ring id")?;
-                let (new_seq, slots) = ring.poll(cursor);
-                let mut out_deltas: Vec<Value> = Vec::with_capacity(slots.len());
-                for sl in slots {
-                    out_deltas.push(Value::vec(vec![
-                        Value::int(sl.eid),
-                        Value::int(sl.attr_hash as i64),
-                        Value::int(sl.val_i64),
-                        Value::bool((sl.flags & 1) != 0),
-                    ]));
-                }
-                let mut m = Value::empty_map();
-                m = m.map_assoc(Value::keyword("cursor"), Value::int(new_seq as i64));
-                m = m.map_assoc(Value::keyword("count"), Value::int(out_deltas.len() as i64));
-                m = m.map_assoc(Value::keyword("deltas"), Value::vec(out_deltas));
-                Ok(m)
-            }
-            "ec.slab/export-columnar" => {
-                let store_id = args[0].as_int().ok_or("ec.slab/export-columnar: expected store id")? as u64;
-                let path = args[1].as_str_owned().ok_or("ec.slab/export-columnar: expected path string")?;
-                let st = crate::slab_ec::export_columnar(store_id, &path)?;
-                let mut m = Value::empty_map();
-                m = m.map_assoc(Value::keyword("path"), Value::string(&path));
-                m = m.map_assoc(Value::keyword("bytes"), Value::int(st.bytes as i64));
-                m = m.map_assoc(Value::keyword("rows"), Value::int(st.rows as i64));
-                m = m.map_assoc(Value::keyword("cols"), Value::int(st.cols as i64));
-                Ok(m)
-            }
-            "ec.slab/attach" => {
-                let path = args[0].as_str_owned().ok_or("ec.slab/attach: expected path string")?;
-                let slab = crate::slab_ec::attach_slab(&path)?;
-                let sid = crate::slab_ec::register_slab(slab);
-                Ok(Value::int(sid as i64))
-            }
-            "ec.slab/info" => {
-                let sid = args[0].as_int().ok_or("ec.slab/info: expected slab id")? as u64;
-                let slab = crate::slab_ec::get_slab(sid).ok_or("ec.slab/info: unknown slab id")?;
-                let mut m = Value::empty_map();
-                m = m.map_assoc(Value::keyword("rows"), Value::int(slab.row_count as i64));
-                m = m.map_assoc(Value::keyword("cols"), Value::int(slab.cols.len() as i64));
-                m = m.map_assoc(Value::keyword("bytes"), Value::int(slab.byte_len() as i64));
-                m = m.map_assoc(Value::keyword("zero-copy"), Value::bool(true));
-                Ok(m)
-            }
-            "ec.slab/sum-where" => {
-                let sid = args[0].as_int().ok_or("ec.slab/sum-where: expected slab id")? as u64;
-                let sum_col = args[1].as_atom().ok_or("ec.slab/sum-where: expected sum col kw")?;
-                let mut preds: Vec<(AtomId, Value)> = Vec::new();
-                if let Some(h) = args[2].as_heap() {
-                    if let HeapPayload::Vec(xs) = &h.payload {
-                        for pair in xs.chunks_exact(2) {
-                            if let Some(a) = pair[0].as_atom() {
-                                preds.push((a, pair[1].clone()));
-                            }
-                        }
-                    }
-                }
-                let slab = crate::slab_ec::get_slab(sid).ok_or("ec.slab/sum-where: unknown slab id")?;
-                Ok(Value::int(slab.sum_where(sum_col, &preds)))
-            }
-            "ec.slab/count-where" => {
-                let sid = args[0].as_int().ok_or("ec.slab/count-where: expected slab id")? as u64;
-                let mut preds: Vec<(AtomId, Value)> = Vec::new();
-                if let Some(h) = args[1].as_heap() {
-                    if let HeapPayload::Vec(xs) = &h.payload {
-                        for pair in xs.chunks_exact(2) {
-                            if let Some(a) = pair[0].as_atom() {
-                                preds.push((a, pair[1].clone()));
-                            }
-                        }
-                    }
-                }
-                let slab = crate::slab_ec::get_slab(sid).ok_or("ec.slab/count-where: unknown slab id")?;
-                Ok(Value::int(slab.count_where(&preds) as i64))
-            }
-            "ec.anf/analyze-source" => {
-                let src_str = args[0].as_str_owned().ok_or("ec.anf/analyze-source: expected source string")?;
-                let src = src_str.as_bytes();
-                let mut r_arena = crate::reader::ReaderArena::new();
-                let mut a_arena = crate::anf::AnfArena::new();
-                match crate::reader::Reader::read_all(src, &mut r_arena) {
-                    Err(e) => {
-                        let mut m = Value::empty_map();
-                        m = m.map_assoc(Value::keyword("ok"), Value::bool(false));
-                        m = m.map_assoc(Value::keyword("error"), Value::string(&e.msg));
-                        m = m.map_assoc(Value::keyword("offset"), Value::int(e.offset as i64));
-                        Ok(m)
-                    }
-                    Ok(forms) => {
-                        let unit = crate::anf::Compiler::compile_unit(src, &r_arena, &forms, &mut a_arena);
-                        let facts = crate::facts::FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
-                        // Collect callees across the compiled unit's ANF nodes
-                        let mut all_callees: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-                        for node in &a_arena.nodes {
-                            if let crate::anf::AnfNode::Call { callee, .. } = node {
-                                if let crate::anf::AnfNode::Global { name: sym, .. } | crate::anf::AnfNode::Var { sym, .. } = a_arena.nodes[callee.0 as usize] {
-                                    all_callees.insert(a_arena.sym_str(sym).to_string());
-                                }
-                            }
-                        }
-                        let mut defs_vec: Vec<Value> = Vec::with_capacity(facts.summaries.len());
-                        for sum in &facts.summaries {
-                            let mut dm = Value::empty_map();
-                            dm = dm.map_assoc(Value::keyword("name"), Value::string(&sum.name));
-                            dm = dm.map_assoc(Value::keyword("arity"), Value::int(sum.param_tags.len() as i64));
-                            dm = dm.map_assoc(Value::keyword("pure?"), Value::bool(sum.pure));
-                            dm = dm.map_assoc(Value::keyword("unbox?"), Value::bool(sum.unbox_eligible));
-                            defs_vec.push(dm);
-                        }
-                        let callees_vec: Vec<Value> = all_callees.into_iter().map(|c| Value::string(&c)).collect();
-                        let mut m = Value::empty_map();
-                        m = m.map_assoc(Value::keyword("ok"), Value::bool(true));
-                        m = m.map_assoc(Value::keyword("ns"), Value::string(&unit.ns));
-                        m = m.map_assoc(Value::keyword("nodes"), Value::int(unit.nodes_emitted as i64));
-                        m = m.map_assoc(Value::keyword("defs"), Value::vec(defs_vec));
-                        m = m.map_assoc(Value::keyword("callees"), Value::vec(callees_vec));
-                        Ok(m)
-                    }
-                }
-            }
-            "ec.anf/compile-js" => {
-                let src_str = args[0].as_str_owned().ok_or("ec.anf/compile-js: expected source string")?;
-                let src = src_str.as_bytes();
-                let mut r_arena = crate::reader::ReaderArena::new();
-                let mut a_arena = crate::anf::AnfArena::new();
-                match crate::reader::Reader::read_all(src, &mut r_arena) {
-                    Err(e) => {
-                        let mut m = Value::empty_map();
-                        m = m.map_assoc(Value::keyword("ok"), Value::bool(false));
-                        m = m.map_assoc(Value::keyword("error"), Value::string(&e.msg));
-                        Ok(m)
-                    }
-                    Ok(forms) => {
-                        let unit = crate::anf::Compiler::compile_unit(src, &r_arena, &forms, &mut a_arena);
-                        let js = crate::lower_js::JsEmitter::emit_unit(&a_arena, &unit);
-                        let mut m = Value::empty_map();
-                        m = m.map_assoc(Value::keyword("ok"), Value::bool(true));
-                        m = m.map_assoc(Value::keyword("ns"), Value::string(&unit.ns));
-                        m = m.map_assoc(Value::keyword("nodes"), Value::int(unit.nodes_emitted as i64));
-                        m = m.map_assoc(Value::keyword("js"), Value::string(&js));
-                        Ok(m)
-                    }
-                }
-            }
-            "ec.mem/freeze" => {
-                Ok(crate::arena_ec::freeze_immortal(args[0].clone()))
-            }
-            "ec.mem/immortal?" => {
-                Ok(Value::bool(args[0].is_immortal()))
-            }
-            "ec.mem/arena-reset!" => {
-                crate::arena_ec::arena_reset();
-                Ok(Value::nil())
-            }
-            "ec.mem/arena-stats" => {
-                let (used, cap, resets, bytes, objs) = crate::arena_ec::arena_stats();
-                let mut m = Value::empty_map();
-                m = m.map_assoc(Value::keyword("used"), Value::int(used as i64));
-                m = m.map_assoc(Value::keyword("cap"), Value::int(cap as i64));
-                m = m.map_assoc(Value::keyword("resets"), Value::int(resets as i64));
-                m = m.map_assoc(Value::keyword("bytes"), Value::int(bytes as i64));
-                m = m.map_assoc(Value::keyword("objs"), Value::int(objs as i64));
-                Ok(m)
-            }
-            "ec.mem/arena-str" => {
-                let s = args[0].as_str_owned().unwrap_or_else(|| format!("{}", args[0]));
-                Ok(crate::arena_ec::arena_alloc_str(&s))
-            }
-            "ec.mem/arena-vec" => {
-                let xs: Vec<Value> = match args[0].as_heap().map(|h| &h.payload) {
-                    Some(HeapPayload::Vec(v)) => v.clone(),
-                    _ => args.to_vec(),
-                };
-                Ok(crate::arena_ec::arena_alloc_vec(xs))
-            }
-            "ec.mem/arena?" => {
-                Ok(Value::bool(args[0].is_arena()))
-            }
-            "ec.mem/promote" => {
-                Ok(crate::arena_ec::promote_if_arena(args[0].clone()))
-            }
             "str" => {
                 if args.is_empty() {
                     return Ok(Value::string(""));
@@ -7334,7 +6860,7 @@ impl EvalRuntime {
                 let forms = Reader::read_all(bytes, &mut ra).map_err(|e| e.msg)?;
                 let mut vals = Vec::with_capacity(forms.len());
                 for &fid in &forms {
-                    vals.push(self.form_to_value_rt(bytes, &ra, fid, None)?);
+                    vals.push(self.form_to_value_rt(bytes, &ra, fid)?);
                 }
                 Ok(Value::list_from_slice(&vals))
             }
@@ -8454,7 +7980,7 @@ impl EvalRuntime {
                 let forms = Reader::read_all(text.as_bytes(), &mut ra).map_err(|e| e.msg)?;
                 let mut vals = Vec::with_capacity(forms.len());
                 for &fid in &forms {
-                    vals.push(self.form_to_value_rt(text.as_bytes(), &ra, fid, None)?);
+                    vals.push(self.form_to_value_rt(text.as_bytes(), &ra, fid)?);
                 }
                 Ok(Value::vec(vals))
             }
@@ -8474,7 +8000,7 @@ impl EvalRuntime {
                 let mut ra = ReaderArena::new();
                 let forms = Reader::read_all(text.as_bytes(), &mut ra).map_err(|e| e.msg)?;
                 if let Some(&fid) = forms.first() {
-                    self.form_to_value_rt(text.as_bytes(), &ra, fid, None)
+                    self.form_to_value_rt(text.as_bytes(), &ra, fid)
                 } else {
                     Ok(Value::nil())
                 }
@@ -8938,7 +8464,7 @@ impl EvalRuntime {
                         .get(start..end)
                         .and_then(|b| std::str::from_utf8(b).ok())
                         .map(|s| s.to_string());
-                    let v = match self.form_to_value_rt(&src, &ra, *fid, Some((&path_s, &line_starts))) {
+                    let v = match self.form_to_value_rt(&src, &ra, *fid) {
                         Ok(v) => v,
                         Err(e) => {
                             self.current_source_file = saved_file;
@@ -9253,12 +8779,9 @@ impl EvalRuntime {
             "ec.math/floor" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).floor())),
             "ec.math/rint" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).round_ties_even())),
             "ec.math/ieee-remainder" => {
-                extern "C" {
-                    fn remainder(x: f64, y: f64) -> f64;
-                }
                 let x = numeric_as_f64(&args[0]).unwrap_or(f64::NAN);
                 let y = numeric_as_f64(&args[1]).unwrap_or(f64::NAN);
-                Ok(Value::float(unsafe { remainder(x, y) }))
+                Ok(Value::float(crate::numeric::ieee_remainder(x, y)))
             }
             "bigdec" => {
                 let Some(v) = args.first() else {

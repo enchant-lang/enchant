@@ -249,19 +249,7 @@
                   :else (conj acc c)))
           [] cs))
 
-(defn hiccup->html
-  "Render a hiccup tree to an HTML string.
-
-   Elements are `[:tag attrs? child*]`; a leading map is attributes. A seq
-   in child position splices (so `(for …)` produces adjacent children). A
-   string/number is escaped text. nil is dropped. A vector whose head is
-   not a keyword is a GROUP of children and splices like a seq, so eager
-   `(mapv …)` works wherever `(for …)` does; a vector headed by an attrs map
-   (attributes with no tag) is an error."
-  [node]
-  (try
-    (ec.html/render node)
-    (catch _
+(defn- render-node [node source-map?]
   (cond
     (nil? node) ""
     (string? node) (escape node)
@@ -282,7 +270,7 @@
             children (if has-attrs (drop 2 node) (rest node))
             sh (parse-tag (first node))
             tag (:tag sh)
-            attrs (if (and (true? (Process/get :live.hiccup/source-map?))
+            attrs (if (and source-map?
                            (not (contains? attrs :data-bl-src))
                            (not (contains? #{"html" "head" "title" "meta" "link" "style" "script" "base"} tag))
                            (string? (get node-meta :bl/src)))
@@ -301,14 +289,14 @@
                  "</" tag ">")
           :else
             (str open
-                 (join "" (map hiccup->html children))
+                 (join "" (map (fn [c] (render-node c source-map?)) children))
                  "</" tag ">")))
     ;; a child group in child position: splice its rendered children. A group
     ;; is any seq OR list: in this runtime an EMPTY list (`(apply list [])`, what
     ;; `loom.token/realize` makes of an empty `for`) is `list?` but not `seq?`,
     ;; and fell through to `escape` — the literal text "()" on every live page
     ;; that mapped an empty collection (FUP-123 Finding E).
-    (or (seq? node) (list? node)) (join "" (map hiccup->html node))
+    (or (seq? node) (list? node)) (join "" (map (fn [c] (render-node c source-map?)) node))
     ;; a VECTOR group: a vector whose head is not a tag keyword is a group of
     ;; children, the eager twin of a seq — `(mapv (fn [x] [:li x]) xs)` renders
     ;; like `(for …)` without building a lazy seq (whose capture walk is costly).
@@ -317,8 +305,22 @@
       (if (map? (first node))
         (throw (str "hiccup: a vector with attributes needs a tag [:tag {…} …], got "
                     (pr-str node)))
-        (join "" (map hiccup->html node)))
-    :else (escape node)))))
+        (join "" (map (fn [c] (render-node c source-map?)) node)))
+    :else (escape node)))
+
+(defn hiccup->html
+  "Render a hiccup tree to an HTML string.
+
+   Elements are `[:tag attrs? child*]`; a leading map is attributes. A seq
+   in child position splices (so `(for …)` produces adjacent children). A
+   string/number is escaped text. nil is dropped. A vector whose head is
+   not a keyword is a GROUP of children and splices like a seq, so eager
+   `(mapv …)` works wherever `(for …)` does; a vector headed by an attrs map
+   (attributes with no tag) is an error."
+  [node]
+  (if (true? (Process/get :live.hiccup/source-map?))
+    (render-node node true)
+    (try (ec.html/render node) (catch _ (render-node node false)))))
 
 (defn with-source-map
   "Run `(f)` with dev hiccup source-map attributes (`data-bl-src`) enabled on

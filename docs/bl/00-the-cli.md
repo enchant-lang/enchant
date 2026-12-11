@@ -951,6 +951,14 @@ Every variable `bl` reads, once. A preference belongs in `env.bl`, `~/.config/bl
 | `BL_ANDROID_JAVA_HOME` | override | JDK home for Android builds (default `/usr/lib/jvm/java-21-openjdk`) |
 | `BL_ANDROID_ABI` | override | Android ABI for this invocation: `x86_64` or `arm64-v8a`; `--abi` wins, and blank uses the `env.bl` selection |
 | `BL_ANDROID_NATIVES` | override | immutable Android native-product bundle whose ABI, Source/API contract and library hash match the selected SDK |
+| `BL_USER_ENV` / `BL_NO_USER_ENV` | override | path to user-wide project defaults, or `1` to skip loading them |
+| `BL_DEV_PIN` / `BL_DEV_SOURCEMAP` | override | enable the development pin overlay with `1` or disable it with `0`. Set the source-map switch to `0` to suppress source annotations |
+| `BL_DEV_PIN_PROJECT_ROOT` / `BL_DEV_PIN_ASSETS_ROOT` | override | project directory inspected for source, and directory serving the pin overlay assets |
+| `BL_DEV_PIN_USER` / `BL_DEV_PIN_HARNESS` | override | workstation user and launch harness for a pin |
+| `BL_DEV_PIN_TAILNET_USERS` / `BL_DEV_PIN_TAILNET_REPORTERS` | override | comma-separated owner and reporter identities for the development overlay |
+| `BL_DEV_PIN_MESSAGES_SOCKET` / `BL_DEV_PIN_LOOM_SOCKET` | override | local sockets for pin handoffs and Loom workspace control |
+| `BL_DEV_PIN_WORKSPACE_URL` / `BL_DEV_PIN_WORKSPACE_LABEL` | override | workspace link and label shown by the pin overlay |
+| `BEAM_LISP_ONNX_WORKER` | override | external ONNX inference worker executable |
 | `BL_ENV` | override | loading environment; `production` and `prod` select startup loading by default |
 | `BL_JS_CACHE` | override | `on`: enable the experimental checked JavaScript ANF cache |
 | `BL_DEMO_EXPORT` | override | `1`: export rendered scenario demo captures |

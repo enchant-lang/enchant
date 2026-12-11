@@ -3736,7 +3736,7 @@ extern "C" fn ec_jit_buf_new_borrowed(cap_bits: u64) -> u64 {
         Some(n) if n >= 0 => (n as usize).min(16 * 1024 * 1024),
         _ => return 0,
     };
-    let id = crate::host_ec::tl_buf_new(cap);
+    let id = crate::byte_buf::tl_buf_new(cap);
     VJIT_TAG_INT | ((id as u64) & VJIT_PAYLOAD_MASK)
 }
 
@@ -3748,7 +3748,7 @@ extern "C" fn ec_jit_buf_push_borrowed(buf_bits: u64, val_bits: u64) -> u64 {
         None => return 0,
     };
     let vv = unsafe { crate::value::Value::from_raw_bits_borrowed(val_bits) };
-    match crate::host_ec::tl_buf_push(id, &vv) {
+    match crate::byte_buf::tl_buf_push(id, &vv) {
         Ok(()) => buf_bits,
         Err(_) => 0,
     }
@@ -3766,7 +3766,7 @@ extern "C" fn ec_jit_buf_push_u8_borrowed(buf_bits: u64, byte_bits: u64) -> u64 
         Some(n) => (n & 0xFF) as u8,
         None => return 0,
     };
-    match crate::host_ec::tl_buf_push_u8(id, byte) {
+    match crate::byte_buf::tl_buf_push_u8(id, byte) {
         Ok(()) => buf_bits,
         Err(_) => 0,
     }

@@ -713,7 +713,7 @@ fn run_test_file_isolated(
     rt.fuel_limit = fuel;
     let env = EnvFrame::default();
     for fid in &forms {
-        let v = match rt.form_to_value_rt(&src, &ra, *fid, None) {
+        let v = match rt.form_to_value_rt(&src, &ra, *fid) {
             Ok(v) => v,
             Err(e) => {
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;

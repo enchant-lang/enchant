@@ -44,6 +44,11 @@ async function exercise(ws, scenario, url) {
   await send('Runtime.enable');
   await send('Page.navigate', {url});
   await until(() => evaluate('!!window.__EC_WASM__ && document.documentElement.dataset.live === "1"'), 'WASM mount');
+  const portableValues = '(let [b (ec.buf/new 4)] (ec.buf/push! b "ok") ' +
+    '(and (= "ok" (ec.buf/freeze b)) (= 1970 (:year (second (ec.time/from-unix 0)))) ' +
+    '(= -1.0 (ec.math/ieee-remainder 7.0 2.0))))';
+  const values = await evaluate('window.__EC_WASM__.evalEc(' + JSON.stringify(portableValues) + ')');
+  if (values !== 'true') throw new Error('WASM portable values returned ' + values);
   if (scenario === 'loom') {
     await click('loom-inc');
     return { cnt: await waitText('loom-cnt', 'n=7'), errs };

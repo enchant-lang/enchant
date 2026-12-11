@@ -59,6 +59,8 @@ mod workbench;
 mod macro_eval;
 mod mem;
 mod native_store;
+mod byte_buf;
+mod civil_time;
 mod numeric;
 mod reactor;
 mod reactive;
@@ -936,7 +938,7 @@ fn cmd_run_source(
         .map_err(|e| format!("{}: {}", script.display(), e.msg))?;
     let env = macro_eval::EnvFrame::default();
     for fid in &forms {
-        let v = rt.form_to_value_rt(&src, &ra, *fid, None)?;
+        let v = rt.form_to_value_rt(&src, &ra, *fid)?;
         let _ = rt.eval_val(&v, &env)?;
     }
     Ok(())

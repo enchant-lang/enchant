@@ -3870,7 +3870,7 @@ fn exec_bc_loop(
                     .as_int()
                     .unwrap_or(64)
                     .clamp(0, 64 * 1024 * 1024) as usize;
-                rt.vm_regs[bp + dst as usize] = Value::int(crate::host_ec::tl_buf_new(cap));
+                rt.vm_regs[bp + dst as usize] = Value::int(crate::byte_buf::tl_buf_new(cap));
                 pc += 1;
             }
             Op::BufPush(dst, buf_r, val_r) => {
@@ -3881,7 +3881,7 @@ fn exec_bc_loop(
                     Ok(i) => i,
                     Err(e) => break Err(e),
                 };
-                if let Err(e) = crate::host_ec::tl_buf_push(id, &rt.vm_regs[bp + val_r as usize]) {
+                if let Err(e) = crate::byte_buf::tl_buf_push(id, &rt.vm_regs[bp + val_r as usize]) {
                     break Err(e);
                 }
                 rt.vm_regs[bp + dst as usize] = Value::int(id);
@@ -3896,7 +3896,7 @@ fn exec_bc_loop(
                     Some(n) => (n & 0xff) as u8,
                     None => break Err("ec.buf/push-u8!: invalid byte".to_string()),
                 };
-                if let Err(e) = crate::host_ec::tl_buf_push_u8(id, b) {
+                if let Err(e) = crate::byte_buf::tl_buf_push_u8(id, b) {
                     break Err(e);
                 }
                 rt.vm_regs[bp + dst as usize] = Value::int(id);
@@ -3907,7 +3907,7 @@ fn exec_bc_loop(
                     Some(i) => i,
                     None => break Err("ec.buf/freeze: invalid buf id".to_string()),
                 };
-                let raw = match crate::host_ec::tl_buf_take(id) {
+                let raw = match crate::byte_buf::tl_buf_take(id) {
                     Ok(r) => r,
                     Err(e) => break Err(e),
                 };
