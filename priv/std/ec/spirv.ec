@@ -1531,27 +1531,24 @@
       :word-count (count words) :byte-len (* 4 (count words)) :hash (ec.crypto/sha256 bytes) :bound bound})))
 
 (defn emit-subgroup-linear4-grad-kernel
-  "Frontier 37: Vulkan 1.1+ Hardware Warp-Shuffle (`OpCapability GroupNonUniform` +
-   `OpCapability GroupNonUniformArithmetic` + `OpGroupNonUniformFAdd` opcode 350!)
-   32-thread warp reduction for 4-parameter multivariate linear layer!
-   ZERO Workgroup SRAM, ZERO `OpControlBarrier`, ZERO 64-step reduction loop —
-   reduces all 32 warp lanes in 1 hardware warp-shuffle instruction per weight!"
+  "Reduce four gradients per Vulkan subgroup. One elected invocation per subgroup
+   adds the partial sums to the global accumulators."
   []
   (let [id-void 1 id-fn-t 2 id-bool 3 id-u32 4 id-i32 5 id-f32 6 id-v3u 7
         id-pin-v3u 8 id-pin-u32 9
         id-arr-f32 10 id-ssbo-f32 11 id-psb-f32-st 12 id-psb-f32 13
         id-arr-i32 14 id-ssbo-i32 15 id-psb-i32-st 16 id-psb-i32 17
         id-u0 18 id-u1 19 id-u2 20 id-u3 21 id-u4 22 id-fscale 23
-        id-gid-var 24 id-lid-var 25 id-xs-var 26 id-w-var 27 id-gacc-var 28
+        id-gid-var 24 id-xs-var 26 id-w-var 27 id-gacc-var 28
         id-main 29 id-entry 30 id-then 31 id-merge 32
-        id-p-gid 33 id-gid 34 id-p-lid 35 id-lid 36
+        id-p-gid 33 id-gid 34
         id-b4 37 id-i1 38 id-i2 39 id-i3 40
         id-px0 41 id-x0 42 id-px1 43 id-x1 44 id-px2 45 id-x2 46 id-py 47 id-y 48
         id-pw0 49 id-w0 50 id-pw1 51 id-w1 52 id-pw2 53 id-w2 54 id-pb 55 id-b 56
         id-m0 57 id-m1 58 id-m2 59 id-s01 60 id-s012 61 id-pred 62 id-err 63
         id-g0 64 id-g1 65 id-g2 66
         id-sg0 67 id-sg1 68 id-sg2 69 id-sg3 70
-        id-is0 71
+        id-elected 71
         id-q0f 72 id-q1f 73 id-q2f 74 id-q3f 75
         id-q0i 76 id-q1i 77 id-q2i 78 id-q3i 79
         id-pa0 80 id-o0 81 id-pa1 82 id-o1 83 id-pa2 84 id-o2 85 id-pa3 86 id-o3 87
@@ -1564,10 +1561,9 @@
             ;; OpCapability Shader(1), GroupNonUniform(61), GroupNonUniformArithmetic(64)
             (spv-op 17 [1]) (spv-op 17 [61]) (spv-op 17 [64])
             (spv-op 14 [0 1])
-            (spv-op 15 [5 id-main 0x6E69616D 0 id-gid-var id-lid-var])
-            ;; local_size_x = 32 (1 exact NVIDIA warp!)
+            (spv-op 15 [5 id-main 0x6E69616D 0 id-gid-var])
             (spv-op 16 [id-main 17 32 1 1])
-            (spv-op 71 [id-gid-var 11 28]) (spv-op 71 [id-lid-var 11 27])
+            (spv-op 71 [id-gid-var 11 28])
             (spv-op 71 [id-arr-f32 6 4]) (spv-op 72 [id-ssbo-f32 0 35 0]) (spv-op 71 [id-ssbo-f32 2])
             (spv-op 71 [id-arr-i32 6 4]) (spv-op 72 [id-ssbo-i32 0 35 0]) (spv-op 71 [id-ssbo-i32 2])
             (spv-op 71 [id-xs-var   34 0]) (spv-op 71 [id-xs-var   33 0])
@@ -1586,14 +1582,12 @@
             (spv-op 43 [id-u32 id-u4 4])
             (spv-op 43 [id-f32 id-fscale (f64->ieee754-f32-u32 65536.0)])
             (spv-op 59 [id-pin-v3u    id-gid-var  1])
-            (spv-op 59 [id-pin-v3u    id-lid-var  1])
             (spv-op 59 [id-psb-f32-st id-xs-var   12])
             (spv-op 59 [id-psb-f32-st id-w-var    12])
             (spv-op 59 [id-psb-i32-st id-gacc-var 12])
             (spv-op 54 [id-void id-main 0 id-fn-t])
             (spv-op 248 [id-entry])
             (spv-op 65 [id-pin-u32 id-p-gid id-gid-var id-u0]) (spv-op 61 [id-u32 id-gid id-p-gid])
-            (spv-op 65 [id-pin-u32 id-p-lid id-lid-var id-u0]) (spv-op 61 [id-u32 id-lid id-p-lid])
             (spv-op 132 [id-u32 id-b4 id-gid id-u4])
             (spv-op 128 [id-u32 id-i1 id-b4 id-u1])
             (spv-op 128 [id-u32 id-i2 id-b4 id-u2])
@@ -1621,10 +1615,10 @@
             (spv-op 350 [id-f32 id-sg1 id-u3 0 id-g1])
             (spv-op 350 [id-f32 id-sg2 id-u3 0 id-g2])
             (spv-op 350 [id-f32 id-sg3 id-u3 0 id-err])
-            ;; Only lane 0 atomically adds the 32-lane warp sum!
-            (spv-op 170 [id-bool id-is0 id-lid id-u0])
+            ;; OpGroupNonUniformElect selects one writer for each reduced sum.
+            (spv-op 333 [id-bool id-elected id-u3])
             (spv-op 247 [id-merge 0])
-            (spv-op 250 [id-is0 id-then id-merge])
+            (spv-op 250 [id-elected id-then id-merge])
             (spv-op 248 [id-then])
             (spv-op 133 [id-f32 id-q0f id-sg0 id-fscale]) (spv-op 110 [id-i32 id-q0i id-q0f])
             (spv-op 133 [id-f32 id-q1f id-sg1 id-fscale]) (spv-op 110 [id-i32 id-q1i id-q1f])
