@@ -27,7 +27,7 @@ use std::sync::{Arc, RwLock};
 use crate::value::{atom_alloc, atom_deref, atom_name, atom_reset, intern_atom, snapshot_atoms, snapshot_shapes, HeapPayload, LazyState};
 use crate::ec_vm::compile_user_fn;
 
-const MAGIC: &[u8; 8] = b"ECIMG003";
+pub(crate) const MAGIC: &[u8; 8] = b"ECIMG003";
 
 const TAG_NIL: u8 = 0;
 const TAG_FALSE: u8 = 1;

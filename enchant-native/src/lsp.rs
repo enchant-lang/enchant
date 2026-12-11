@@ -409,8 +409,9 @@ impl LspServer {
             "initialize" => {
                 if let Some(id_s) = id {
                     out.push(format!(
-                        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"documentSymbolProvider\":true,\"codeLensProvider\":{{\"resolveProvider\":false}},\"inlayHintProvider\":true}},\"serverInfo\":{{\"name\":\"enchant-lsp\",\"version\":\"0.1.0\"}}}}}}",
-                        id_s
+                        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"documentSymbolProvider\":true,\"codeLensProvider\":{{\"resolveProvider\":false}},\"inlayHintProvider\":true}},\"serverInfo\":{{\"name\":\"enchant-lsp\",\"version\":\"{}\"}}}}}}",
+                        id_s,
+                        crate::cli::json_escape(crate::cli::VERSION)
                     ));
                 }
             }

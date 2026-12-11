@@ -35,8 +35,13 @@ pub fn json_escape(s: &str) -> String {
 
 fn cli_cache_key() -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
+    let compat_override = env::var_os("ENCHANT_COMPAT_EC").and_then(|path| std::fs::read(path).ok());
     for chunk in [
-        VERSION.as_bytes(),
+        crate::ecimg::MAGIC.as_slice(),
+        crate::macro_eval::EMBEDDED_CORE_BL,
+        compat_override.as_deref().unwrap_or(crate::macro_eval::EMBEDDED_COMPAT_EC.as_bytes()),
+        include_bytes!("../../priv/std/ec/time.ec").as_slice(),
+        include_bytes!("../../priv/std/ec/datom.ec").as_slice(),
         EMBEDDED_CLOJURE_STRING.as_bytes(),
         EMBEDDED_SURFACE_BL.as_bytes(),
         EMBEDDED_TARGETS_BL.as_bytes(),
@@ -56,7 +61,7 @@ fn cli_cache_path() -> std::path::PathBuf {
         .or_else(|| env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
         .unwrap_or_else(env::temp_dir);
     base.join("enchant")
-        .join(format!("ec-cli-{}-{:016x}.ecimg", VERSION, cli_cache_key()))
+        .join(format!("ec-cli-{:016x}.ecimg", cli_cache_key()))
 }
 
 fn boot_cli_rt() -> Result<EvalRuntime, String> {
