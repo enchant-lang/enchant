@@ -27,7 +27,7 @@
 
 (ns sandbox.api.test)
 
-(def ^:private math (Path/join (BeamLisp/cwd) "test/fixtures/aot/math.bl"))
+(def ^:private math (Path/join (BeamLisp/cwd) "test/fixtures/aot/fixture/aot/math.bl"))
 
 ; ── what `use BeamLisp.ExUnitCase, warm: {:sandbox_math, [math]}` does ───────
 
@@ -63,7 +63,7 @@
   [r]
   (elem r 1))
 
-(defn- answer [] (var-of (BeamLisp.Env/fetch "math" "answer")))
+(defn- answer [] (var-of (BeamLisp.Env/fetch "fixture.aot.math" "answer")))
 
 ; ── the five cases ──────────────────────────────────────────────────────────
 
@@ -73,7 +73,7 @@
 
 (deftest writes-stay-in-the-fork
   (with-fork (fn []
-    (BeamLisp.Env/intern "math" "answer" 43)
+    (BeamLisp.Env/intern "fixture.aot.math" "answer" 43)
     (is (= 43 (answer))))))
 
 (deftest the-base-is-untouched-by-the-previous-test-s-shadow
@@ -87,7 +87,7 @@
 (deftest a-cold-env-sees-only-the-prelude-until-it-loads
   (BeamLisp.Env/isolated :global
     (fn []
-      (is (= :error (BeamLisp.Env/fetch "math" "answer")))
+      (is (= :error (BeamLisp.Env/fetch "fixture.aot.math" "answer")))
       ; core prelude is reachable through the chain
       (is (= :ok (elem (BeamLisp.Env/fetch "user" "map") 0)))
       (BeamLisp.Sandbox/eval "(ns sandbox.cold) (def x 7)")

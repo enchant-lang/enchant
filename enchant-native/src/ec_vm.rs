@@ -3489,7 +3489,7 @@ fn exec_bc_loop(
                         Value::vec(cv.set_elems())
                     }
                     Some(HeapPayload::Tuple(xs)) => Value::vec(xs.to_vec()),
-                    Some(HeapPayload::Cons(_, _)) | Some(HeapPayload::LazySeq(_)) => {
+                    Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_)) => {
                         Value::vec(rt.seq_to_vec_forced(&cv)?)
                     }
                     None => Value::vec(vec![]),
@@ -3509,15 +3509,8 @@ fn exec_bc_loop(
             Op::Str(dst, base, argc) => {
                 let start = bp + base as usize;
                 let argc_u = argc as usize;
-                if argc_u == 0 {
-                    rt.vm_regs[bp + dst as usize] = Value::string("");
-                } else if argc_u == 1 {
-                    let v = &rt.vm_regs[start];
-                    rt.vm_regs[bp + dst as usize] = value_to_str_single(v);
-                } else {
-                    rt.vm_regs[bp + dst as usize] =
-                        concat_values_to_str(&rt.vm_regs[start..start + argc_u]);
-                }
+                let result = str_values(&rt.vm_regs[start..start + argc_u]);
+                rt.vm_regs[bp + dst as usize] = result;
                 pc += 1;
             }
             Op::StrLen(dst, src) => {
@@ -4011,8 +4004,33 @@ pub(crate) fn push_value_str_bytes(v: &Value, out: &mut Vec<u8>) {
     let _ = write!(out, "{}", v);
 }
 
+/// Enchant concatenates binary components before testing UTF-8 validity. Two
+/// individually invalid slices can therefore form one valid string.
+pub(crate) fn str_values(values: &[Value]) -> Value {
+    let raw = |v: &Value| matches!(v.as_heap().map(|h| &h.payload), Some(HeapPayload::Bytes { .. }));
+    match values {
+        [] => return Value::string(""),
+        [only] if !raw(only) => return value_to_str_single(only),
+        _ if !values.iter().any(raw) => return concat_values_to_str(values),
+        _ => {}
+    }
+
+    let mut bytes = Vec::new();
+    for value in values {
+        if let Some(HeapPayload::Bytes { buf, start, len }) = value.as_heap().map(|h| &h.payload) {
+            bytes.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
+        } else {
+            push_value_str_bytes(value, &mut bytes);
+        }
+    }
+    match std::str::from_utf8(&bytes) {
+        Ok(text) => Value::string(text),
+        Err(_) => Value::bytes(&bytes),
+    }
+}
+
 #[inline]
-pub(crate) fn value_to_str_single(v: &Value) -> Value {
+fn value_to_str_single(v: &Value) -> Value {
     if v.is_nil() {
         return Value::string("");
     }
@@ -4210,6 +4228,18 @@ fn is_eager_vm_builtin(full_name: &str, short_name: &str) -> bool {
 mod call_builtin_tests {
     use super::*;
     use crate::ecimg::{load_ecimg, save_ecimg_with_options, ImageOptions};
+
+    #[test]
+    fn vec_realizes_lazy_heads_and_cons_tails_after_promotion() {
+        let mut rt = EvalRuntime::new(false);
+        rt.eval_source(b"(defn realize-vector [xs] (vec xs))").unwrap();
+        let inputs = br#"[(realize-vector (BeamLisp.LazySeq/from_fun (fn [] nil)))
+                          (realize-vector (cons nil (BeamLisp.LazySeq/from_fun (fn [] (list 9)))))
+                          (realize-vector (BeamLisp.LazySeq/from_fun (fn [] (list nil))))]"#;
+        for _ in 0..8 {
+            assert_eq!(rt.eval_source(inputs).unwrap().to_string(), "[[] [nil 9] [nil]]");
+        }
+    }
 
     #[test]
     fn compiles_and_executes_ec_and_core_builtins_in_bytecode() {
@@ -4610,6 +4640,28 @@ mod call_builtin_tests {
                 v_t1 = rt.eval_source(expr.as_bytes()).expect("tier-1");
             }
             assert_eq!(v_ast, v_t1, "AST vs Tier-1 JIT mismatch for {}", expr);
+        }
+    }
+
+    #[test]
+    fn str_preserves_byte_slice_contents_after_vm_promotion() {
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).unwrap();
+        rt.eval_source(br#"
+            (ns vm.strbytes)
+            (defn unpack [x]
+              [(str (ec.bytes/part x 1 2))
+               (str "[" (ec.bytes/part x 1 1) nil (ec.bytes/part x 2 1) "]")
+               (str (ec.bytes/part x 2 1))
+               (str 7 (ec.bytes/part x 2 1))])
+        "#).unwrap();
+        let expected = Value::vec(vec![
+            Value::string("é"), Value::string("[é]"),
+            Value::bytes(&[0xa9]), Value::bytes(&[b'7', 0xa9]),
+        ]);
+        for _ in 0..8 {
+            let got = rt.eval_source(br#"(vm.strbytes/unpack (ec.bytes/hex-decode "00c3a9"))"#).unwrap();
+            assert_eq!(got, expected);
         }
     }
 

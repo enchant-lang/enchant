@@ -28,13 +28,13 @@
        runtime (Path/dirname (BeamLisp.Loader/source_path "js.emit"))
        script (str "import * as R from " (emit/js-str (str "file://" runtime "/rt.mjs")) ";\n"
                    "import * as C from " (emit/js-str (str "file://" runtime "/actor/module.mjs")) ";\n"
+                   "import * as H from " (emit/js-str (str "file://" runtime "/actor/host.mjs")) ";\n"
                    (join "\n" (emit/kw-decls)) "\n"
                    (join "\n" (:lines result)) "\nconst f=" (:val result)
-                   ";console.log(f(20)(22));")
+                   ";const inner=f(20); console.log(H.isFn(f),H.isFn(inner),inner(22));")
        output (node-result script)]
-  (is (String/contains? (:val result) "C.fn("))
   (is (= 0 (elem output 1)) (elem output 0))
-  (is (= "42\n" (elem output 0)))))
+  (is (= "true true 42\n" (elem output 0)))))
 
 (deftest native-objects-keep-all-three-emitter-input-collections-aligned
  (emit/reset-state!)

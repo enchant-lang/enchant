@@ -4134,7 +4134,7 @@ pub(crate) static MCP_SERVICE: OnceLock<McpService> = OnceLock::new();
 pub fn dispatch_ec_native(
     name: &str,
     args: &[Value],
-    rt: &crate::macro_eval::EvalRuntime,
+    rt: &mut crate::macro_eval::EvalRuntime,
 ) -> Result<Option<Value>, String> {
     if name.starts_with("ec.buf/") {
         if let Some(value) = crate::byte_buf::dispatch(name, args)? {
@@ -5301,7 +5301,7 @@ pub fn dispatch_ec_native(
             } else {
                 return Err("ec.str/join expects 1 or 2 args".into());
             };
-            Value::string(&fast_str_join(&sep, coll))
+            Value::string(&fast_str_join(&sep, coll, rt)?)
         }
         "ec.str/replace" => {
             let s = value_to_string_loose(&args[0]);
@@ -5475,13 +5475,12 @@ pub fn dispatch_ec_native(
             Value::list_from_slice(&items)
         }
         "ec.bytes/at" => {
-            let raw = value_bytes(&args[0]);
             let pos = args.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize;
-            if pos < raw.len() {
-                Value::int(raw[pos] as i64)
-            } else {
-                return Err(format!("ec.bytes/at: index {} out of bounds (len={})", pos, raw.len()));
-            }
+            with_value_bytes(&args[0], |raw| {
+                raw.get(pos).map(|&byte| Value::int(byte as i64)).ok_or_else(|| {
+                    format!("ec.bytes/at: index {} out of bounds (len={})", pos, raw.len())
+                })
+            })?
         }
         "ec.bytes/copy" => {
             let raw = value_bytes(&args[0]);
@@ -5491,17 +5490,14 @@ pub fn dispatch_ec_native(
             Value::bytes(&out)
         }
         "ec.bytes/part" => {
-            let raw = value_bytes(&args[0]);
             let start = args.get(1).and_then(|v| v.as_int()).unwrap_or(0);
             let len = args.get(2).and_then(|v| v.as_int()).unwrap_or(0);
-            let (s_idx, e_idx) = if len >= 0 {
-                (start.max(0) as usize, (start + len).max(0) as usize)
-            } else {
-                ((start + len).max(0) as usize, start.max(0) as usize)
-            };
-            let s_clamped = s_idx.min(raw.len());
-            let e_clamped = e_idx.min(raw.len()).max(s_clamped);
-            Value::bytes(&raw[s_clamped..e_clamped])
+            let end = start.saturating_add(len);
+            with_value_bytes(&args[0], |raw| {
+                let begin = (start.min(end).max(0) as usize).min(raw.len());
+                let limit = (start.max(end).max(0) as usize).min(raw.len());
+                Value::bytes(&raw[begin..limit])
+            })
         }
         "ec.bytes/encode-unsigned" => {
             let n = args[0].as_int().unwrap_or(0).max(0) as u64;
@@ -7945,6 +7941,24 @@ mod host_perf_tests {
     }
 
     #[test]
+    fn byte_access_respects_subviews_fallbacks_and_clamped_ranges() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        let view = Value::bytes_arc(std::sync::Arc::from(&b"xabcdefy"[..]), 1, 6);
+        let list = Value::vec(b"abcdef".iter().map(|b| Value::int(*b as i64)).collect());
+        for input in [view, Value::string("abcdef"), list] {
+            let mut call = |name: &str, args: &[Value]| dispatch_ec_native(name, args, &mut rt).unwrap().unwrap();
+            assert_eq!(call("ec.bytes/at", &[input.clone(), Value::int(1)]).as_int(), Some(98));
+            let mut part = |start, len| {
+                value_bytes(&call("ec.bytes/part", &[input.clone(), Value::int(start), Value::int(len)]))
+            };
+            assert_eq!(part(4, -3), b"bcd");
+            assert_eq!(part(2, i64::MAX), b"cdef");
+            assert!(part(-1, i64::MIN).is_empty());
+            assert!(dispatch_ec_native("ec.bytes/at", &[input, Value::int(6)], &mut rt).is_err());
+        }
+    }
+
+    #[test]
     fn write_value_bytes_handles_short_str_heap_str_and_raw_bytes() {
         let mut out = Vec::new();
         write_value_bytes(&Value::string("hi"), &mut out).unwrap();
@@ -8001,9 +8015,9 @@ mod host_perf_tests {
 
     #[test]
     fn strftime_builtin_rejects_non_map_input() {
-        let rt = crate::macro_eval::EvalRuntime::new(true);
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
         let bad_tuple = Value::vec(vec![Value::keyword("ok"), datetime_map_from_unix(0, "second")]);
-        let err = dispatch_ec_native("ec.time/strftime", &[bad_tuple, Value::string("%Y")], &rt)
+        let err = dispatch_ec_native("ec.time/strftime", &[bad_tuple, Value::string("%Y")], &mut rt)
             .expect_err("expected strftime to reject [:ok map] tuple");
         assert!(err.contains("expected a datetime map"), "unexpected err: {}", err);
     }
@@ -8772,16 +8786,16 @@ fn append_val_str_bytes(v: &Value, out: &mut Vec<u8>) {
     out.extend_from_slice(value_to_string_loose(v).as_bytes());
 }
 
-fn fast_str_join(sep: &str, coll: &Value) -> String {
+fn fast_str_join(sep: &str, coll: &Value, rt: &mut crate::macro_eval::EvalRuntime) -> Result<String, String> {
     if coll.is_nil() || coll.is_empty_list() {
-        return String::new();
+        return Ok(String::new());
     }
     let sep_bytes = sep.as_bytes();
     if let Some(h) = coll.as_heap() {
         match &h.payload {
             HeapPayload::Vec(xs) => {
                 if xs.is_empty() {
-                    return String::new();
+                    return Ok(String::new());
                 }
                 let mut est = sep_bytes.len().saturating_mul(xs.len().saturating_sub(1));
                 for x in xs {
@@ -8805,32 +8819,49 @@ fn fast_str_join(sep: &str, coll: &Value) -> String {
                     }
                     append_val_str_bytes(x, &mut buf);
                 }
-                return String::from_utf8(buf)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned());
+                return Ok(String::from_utf8(buf)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned()));
             }
-            HeapPayload::Cons(_, _) => {
+            HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_) => {
                 let mut buf = Vec::with_capacity(64);
-                let mut cur = coll.clone();
                 let mut first = true;
-                while let Some(ch) = cur.as_heap() {
-                    if let HeapPayload::Cons(hd, tl) = &ch.payload {
-                        if !first && !sep_bytes.is_empty() {
-                            buf.extend_from_slice(sep_bytes);
+                let mut append = |x: &Value| {
+                    if !first {
+                        buf.extend_from_slice(sep_bytes);
+                    }
+                    first = false;
+                    append_val_str_bytes(x, &mut buf);
+                };
+                let mut cur = coll.clone();
+                loop {
+                    match cur.payload_ref() {
+                        Some(HeapPayload::Cons(head, tail)) => {
+                            append(head);
+                            cur = tail.clone();
                         }
-                        first = false;
-                        append_val_str_bytes(hd, &mut buf);
-                        cur = tl.clone();
-                    } else {
-                        break;
+                        Some(HeapPayload::LazySeq(_)) => cur = rt.force_lazy(&cur)?,
+                        Some(HeapPayload::Vec(tail)) => {
+                            for x in tail {
+                                append(x);
+                            }
+                            break;
+                        }
+                        Some(_) => {
+                            for x in rt.seq_to_vec_forced(&cur)? {
+                                append(&x);
+                            }
+                            break;
+                        }
+                        None => break,
                     }
                 }
-                return String::from_utf8(buf)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned());
+                return Ok(String::from_utf8(buf)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned()));
             }
             _ => {}
         }
     }
-    value_to_string_loose(coll)
+    Ok(value_to_string_loose(coll))
 }
 
 #[cfg(test)]
@@ -8839,17 +8870,32 @@ mod str_join_and_ls_stat_tests {
 
     #[test]
     fn fast_str_join_handles_vec_list_short_and_heap_strings() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
         let v = Value::vec(vec![
             Value::string("a"),
             Value::string("hello world"),
             Value::int(42),
             Value::string("z"),
         ]);
-        assert_eq!(fast_str_join("\n", &v), "a\nhello world\n42\nz");
-        assert_eq!(fast_str_join("", &v), "ahello world42z");
-        assert_eq!(fast_str_join(",", &Value::vec(vec![])), "");
+        assert_eq!(fast_str_join("\n", &v, &mut rt).unwrap(), "a\nhello world\n42\nz");
+        assert_eq!(fast_str_join("", &v, &mut rt).unwrap(), "ahello world42z");
+        assert_eq!(fast_str_join(",", &Value::vec(vec![]), &mut rt).unwrap(), "");
         let lst = Value::list_from_slice(&[Value::string("x"), Value::string("y")]);
-        assert_eq!(fast_str_join(":", &lst), "x:y");
+        assert_eq!(fast_str_join(":", &lst, &mut rt).unwrap(), "x:y");
+    }
+
+    #[test]
+    fn native_join_forces_lazy_roots_and_tails() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        for (source, expected) in [
+            (r#"(ec.str/join "," (lazy-seq (cons 1 (lazy-seq [2 3]))))"#, "1,2,3"),
+            (r#"(ec.str/join (cons 1 (lazy-seq [2 3])))"#, "123"),
+            (r#"(ec.str/join "," (lazy-seq []))"#, ""),
+            (r#"(ec.str/join "," (lazy-seq #{7}))"#, "7"),
+        ] {
+            assert_eq!(rt.eval_source(source.as_bytes()).unwrap(), Value::string(expected));
+        }
+        assert!(rt.eval_source(br#"(ec.str/join "," (lazy-seq (throw "failed")))"#).is_err());
     }
 
     #[test]

@@ -6,7 +6,7 @@
 ; caller enters, so a guard dropped from the generated shim would send
 ; every call to the first clause.
 
-(ns math)
+(ns fixture.aot.math)
 
 (defn square [x] (* x x))
 

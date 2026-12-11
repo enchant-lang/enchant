@@ -30,10 +30,10 @@
 
 (def compile-path
   "A THROWAWAY output dir. The value is load-bearing: the child VM's
-   `loaded_from=` assertion pins `Ns.Math` to exactly this path."
+   `loaded_from=` assertion pins `Ns.Fixture.Aot.Math` to exactly this path."
   (Path/join (System/tmp_dir!) "beam_lisp_aot_fixtures"))
 
-(def math-mod :Elixir.BeamLisp.Ns.Math)
+(def math-mod :Elixir.BeamLisp.Ns.Fixture.Aot.Math)
 (def hello-mod :Elixir.BeamLisp.Ns.Hello)
 (def greeter-mod :Elixir.BeamLisp.Ns.Greeter)
 
@@ -87,7 +87,7 @@
     ; source fallback would let every assertion below pass without testing it.
     (BeamLisp.Loader/with_search_dir fixture-dir
      (fn []
-      (doseq [ns (list "math" "hello" "greeter")]
+      (doseq [ns (list "fixture.aot.math" "hello" "greeter")]
        (let [loaded (BeamLisp.Loader/ensure_loaded ns)
              mod (BeamLisp.Emit/module_for ns)
              actual (code/which mod)]
@@ -109,29 +109,29 @@
     (is (File/exists? (beam-path mod)) (str "missing " (beam-path mod)))))
 
 (deftest compiled-modules-answer-correctly-in-process
-  (is (= 36 (BeamLisp.Ns.Math/square 6)))
-  (is (= 15 (BeamLisp.Ns.Math/add 7 8)))
+  (is (= 36 (BeamLisp.Ns.Fixture.Aot.Math/square 6)))
+  (is (= 15 (BeamLisp.Ns.Fixture.Aot.Math/add 7 8)))
   ; value def read from a defn body, re-interned by __bl_init__/0
-  (is (= 126 (BeamLisp.Ns.Math/answer-mul 3)))
-  (is (= "answer=42" (BeamLisp.Ns.Math/describe)))
+  (is (= 126 (BeamLisp.Ns.Fixture.Aot.Math/answer-mul 3)))
+  (is (= "answer=42" (BeamLisp.Ns.Fixture.Aot.Math/describe)))
   ; macro defined and used in the same file
-  (is (= 42 (BeamLisp.Ns.Math/double 21)))
+  (is (= 42 (BeamLisp.Ns.Fixture.Aot.Math/double 21)))
 
   ; Three clauses of ONE arity, chosen by their `:when` guards. This is the
   ; AOT-specific risk: the generated namespace module holds shims, and a shim
   ; that dropped its guard would forward every call to the first clause —
   ; `sign(-1)` would answer `:positive`.
-  (is (= :positive (BeamLisp.Ns.Math/sign 5)))
-  (is (= :negative (BeamLisp.Ns.Math/sign -5)))
-  (is (= :zero (BeamLisp.Ns.Math/sign 0)))
+  (is (= :positive (BeamLisp.Ns.Fixture.Aot.Math/sign 5)))
+  (is (= :negative (BeamLisp.Ns.Fixture.Aot.Math/sign -5)))
+  (is (= :zero (BeamLisp.Ns.Fixture.Aot.Math/sign 0)))
   (is (= "hi, world!" (BeamLisp.Ns.Hello/greet "world")))
   (is (= "LOUD" (BeamLisp.Ns.Hello/shout "loud")))
   ; cross-ns :require + :refer + :as all resolve
   (is (= "hi, aot! | 16 | LOUD" (BeamLisp.Ns.Greeter/report 4)))
 
   ; fn *values* are interned as captures, so `map f` / RT.invoke work
-  (let [sumv (elem (BeamLisp.Env/fetch "math" "sum") 1)
-        addv (elem (BeamLisp.Env/fetch "math" "add") 1)]
+  (let [sumv (elem (BeamLisp.Env/fetch "fixture.aot.math" "sum") 1)
+        addv (elem (BeamLisp.Env/fetch "fixture.aot.math" "add") 1)]
     (is (= 10 (BeamLisp.Ns.Rt/invoke sumv (list 1 2 3 4))))
     (is (= 19 (BeamLisp.Ns.Rt/invoke addv (list 9 10))))))
 
@@ -142,15 +142,15 @@
     "(ns fixture.wave9-cold)\n"
     "(Code/prepend_path " (pr-str compile-path) ")\n"
     "(BeamLisp.Loader/with_search_dir " (pr-str fixture-dir) " (fn [] "
-    "(doseq [n [\"math\" \"hello\" \"greeter\"]] "
+    "(doseq [n [\"fixture.aot.math\" \"hello\" \"greeter\"]] "
     "(assert (= :ok (BeamLisp.Loader/ensure_loaded n))) "
     "(assert (= (str " (pr-str compile-path) " \"/\" (BeamLisp.Emit/module_for n) \".beam\") "
     "(erlang/list_to_binary (code/which (BeamLisp.Emit/module_for n))))))))\n"
-    "(println (str \"loaded_from=\" (erlang/list_to_binary (code/which :Elixir.BeamLisp.Ns.Math))))\n"
-    "(println (str \"has_bl_init=\" (erlang/function_exported :Elixir.BeamLisp.Ns.Math :__bl_init__ 0)))\n"
-    "(println (str \"square=\" (BeamLisp.Ns.Math/square 9)))\n"
-    "(println (str \"answer_mul=\" (BeamLisp.Ns.Math/answer-mul 3)))\n"
-    "(println (str \"double=\" (BeamLisp.Ns.Math/double 21)))\n"
+    "(println (str \"loaded_from=\" (erlang/list_to_binary (code/which :Elixir.BeamLisp.Ns.Fixture.Aot.Math))))\n"
+    "(println (str \"has_bl_init=\" (erlang/function_exported :Elixir.BeamLisp.Ns.Fixture.Aot.Math :__bl_init__ 0)))\n"
+    "(println (str \"square=\" (BeamLisp.Ns.Fixture.Aot.Math/square 9)))\n"
+    "(println (str \"answer_mul=\" (BeamLisp.Ns.Fixture.Aot.Math/answer-mul 3)))\n"
+    "(println (str \"double=\" (BeamLisp.Ns.Fixture.Aot.Math/double 21)))\n"
     "(println (str \"greet=\" (BeamLisp.Ns.Hello/greet \"world\")))\n"
     "(println (str \"report=\" (BeamLisp.Ns.Greeter/report 3)))\n"))
 
@@ -209,31 +209,31 @@
 ; `BeamLisp.Ns.<Ns>` module. A later runtime `(def)` into that namespace reloads
 ; it; the BEAM keeps two versions and purges the oldest on the third load,
 ; stranding every fn capture and macro closure that lived in the reloaded module
-; — `(math/square 3)` and the `twice` macro would raise BadFunctionError /
+; — `(fixture.aot.math/square 3)` and the `twice` macro would raise BadFunctionError /
 ; "undefined function …Ns.Fn.M<n>". The fix houses real code in a never-reloaded
 ; `BeamLisp.Ns.Body.<Ns>` and macro closures in `BeamLisp.Ns.Init.<Ns>`; only the
-; thin shim module churns. This test locks that in by churning `math` and then
+; thin shim module churns. This test locks that in by churning `fixture.aot.math` and then
 ; using both a fn and a macro from it.
 
 (deftest an-aot-loaded-namespace-survives-runtime-def-churn-of-its-module
-  (BeamLisp.Loader/with_search_dir fixture-dir #(BeamLisp.Loader/ensure_loaded "math"))
+  (BeamLisp.Loader/with_search_dir fixture-dir #(BeamLisp.Loader/ensure_loaded "fixture.aot.math"))
 
   ; Sanity: the fn and the macro work before any churn.
-  (is (= 25 (BeamLisp/eval "(math/square 5)")))
-  (is (= 14 (BeamLisp/eval "(math/twice 7)")))
+  (is (= 25 (BeamLisp/eval "(fixture.aot.math/square 5)")))
+  (is (= 14 (BeamLisp/eval "(fixture.aot.math/twice 7)")))
 
-  ; Churn the `math` namespace hard: each `(def)` rebuilds the shim module, and
+  ; Churn the `fixture.aot.math` namespace hard: each `(def)` rebuilds the shim module, and
   ; the BEAM purges an old version every third load. Four is comfortably past
   ; the purge threshold.
   (doseq [i (list 1 2 3 4)]
     (BeamLisp.Compiler/eval_string (str "(defn churn" i " [] " i ")")
-                                   (BeamLisp.Compiler/new_env "math")))
+                                   (BeamLisp.Compiler/new_env "fixture.aot.math")))
 
-  ; The AOT-loaded fn still runs: its code lives in Ns.Body.Math, never
+  ; The AOT-loaded fn still runs: its code lives in Ns.Body.Fixture.Aot.Math, never
   ; reloaded, so the capture the shim forwards to was never purged.
-  (is (= 36 (BeamLisp/eval "(math/square 6)")))
-  (is (= 19 (BeamLisp/eval "(math/add 9 10)")))
+  (is (= 36 (BeamLisp/eval "(fixture.aot.math/square 6)")))
+  (is (= 19 (BeamLisp/eval "(fixture.aot.math/add 9 10)")))
 
   ; The AOT-loaded MACRO still expands: its expander closure lives in
-  ; Ns.Init.Math, also never reloaded.
-  (is (= 16 (BeamLisp/eval "(math/twice 8)"))))
+  ; Ns.Init.Fixture.Aot.Math, also never reloaded.
+  (is (= 16 (BeamLisp/eval "(fixture.aot.math/twice 8)"))))

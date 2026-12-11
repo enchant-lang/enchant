@@ -6752,46 +6752,7 @@ impl EvalRuntime {
                 let id = args[0].as_int().ok_or("ec.html/render-template-list: expected template id")?;
                 crate::html_ec::render_template_list_value(id, &args[1])
             }
-            "str" => {
-                if args.is_empty() {
-                    return Ok(Value::string(""));
-                }
-                if args.len() == 1
-                    && !matches!(
-                        args[0].as_heap().map(|h| &h.payload),
-                        Some(HeapPayload::Bytes { .. })
-                    )
-                {
-                    return Ok(crate::ec_vm::value_to_str_single(&args[0]));
-                }
-                let has_bytes = args.iter().any(|a| {
-                    matches!(a.as_heap().map(|h| &h.payload), Some(HeapPayload::Bytes { .. }))
-                });
-                if !has_bytes {
-                    Ok(crate::ec_vm::concat_values_to_str(args))
-                } else {
-                    let mut out = Vec::with_capacity(args.len() * 8);
-                    for a in args {
-                        if !a.is_nil() {
-                            if let Some(h) = a.as_heap() {
-                                match &h.payload {
-                                    HeapPayload::Bytes { buf, start, len }
-                                    | HeapPayload::Str { buf, start, len } => {
-                                        out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
-                                        continue;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            crate::ec_vm::push_value_str_bytes(a, &mut out);
-                        }
-                    }
-                    match std::str::from_utf8(&out) {
-                        Ok(s) => Ok(Value::string(s)),
-                        Err(_) => Ok(Value::bytes(&out)),
-                    }
-                }
-            }
+            "str" => Ok(crate::ec_vm::str_values(args)),
             "string/join" | "Enum/join" => {
                 let (sep, xs) = if name == "Enum/join" {
                     (
@@ -9899,6 +9860,21 @@ pub fn pr_str_val(v: &Value) -> String {
             HeapPayload::BigInt(b) => {
                 return format!("{}N", b);
             }
+            HeapPayload::Cons(head, tail) => {
+                let mut out = format!("({}", pr_str_val(head));
+                let mut rest = tail.unwrap_meta();
+                while let Some(HeapPayload::Cons(item, next)) = rest.payload_ref() {
+                    out.push(' ');
+                    out.push_str(&pr_str_val(item));
+                    rest = next.unwrap_meta();
+                }
+                if !rest.is_empty_list() {
+                    out.push_str(" . ");
+                    out.push_str(&pr_str_val(rest));
+                }
+                out.push(')');
+                return out;
+            }
             HeapPayload::Vec(xs) => {
                 let inner: Vec<String> = xs.iter().map(pr_str_val).collect();
                 return format!("[{}]", inner.join(" "));
@@ -9921,6 +9897,24 @@ pub fn pr_str_val(v: &Value) -> String {
         }
     }
     format!("{}", v)
+}
+
+#[cfg(test)]
+mod readable_list_tests {
+    use super::*;
+
+    #[test]
+    fn pr_str_preserves_string_literals_in_executable_lists() {
+        let mut runtime = EvalRuntime::new(true);
+        runtime.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).unwrap();
+        let roundtrip = runtime.eval_source(br#"
+            (let [form '(if (= ca "a") ["a b" {"quoted" "a\"b"}] (str "a\nb" "x\\y"))]
+              (= form (ec.edn/read-string (pr-str form))))
+        "#).unwrap();
+        assert_eq!(roundtrip.as_bool(), Some(true));
+        let dotted = Value::cons(Value::string("head"), Value::string("tail"));
+        assert_eq!(pr_str_val(&dotted), r#"("head" . "tail")"#);
+    }
 }
 
 fn simple_format(fmt: &str, args: &[Value]) -> String {

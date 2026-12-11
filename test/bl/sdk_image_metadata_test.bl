@@ -156,16 +156,23 @@
  (fixture (fn [{:keys [root module row]}]
   (let [name "plain.bl" file (Path/join root name) source "(ns plain)"
         claimed (assoc row :source name :source-digest (crypto/hash :sha256 source))
-        pattern (tuple :Elixir.BeamLisp.Ns.Body.Rt :call-invoke 2)]
+        module-name :Elixir.BeamLisp.Ns.Body.Rt
+        pattern (tuple module-name :call-invoke 2)]
    (File/write! file source)
-   (try
-    (let [started (erlang/trace_pattern pattern true (list :local :call_count))
-          path (BeamLisp.AOT/sdk_unit_source_path root name)
-          current (BeamLisp.AOT/sdk_source_current? root module claimed)
-          calls (erlang/trace_info pattern :call_count)]
-     (erlang/trace_pattern pattern false (list :local :call_count))
-     (is (= 1 started))
-     (is (= file path))
-     (is (= true current))
-     (is (= (tuple :call_count 0) calls)))
-    (finally (erlang/trace_pattern pattern false (list :local :call_count))))))))
+   ;; The qualifier has other live processes. Measure calls by this reader only.
+   (let [session (trace/session_create :sdk_source_provenance (erlang/self) (list))]
+    (try
+     (let [started (trace/function session pattern true (list :call_time))
+           traced (trace/process session (erlang/self) true (list :call))
+           path (BeamLisp.AOT/sdk_unit_source_path root name)
+           current (BeamLisp.AOT/sdk_source_current? root module claimed)
+           calls (trace/info session pattern :call_time)
+           ;; Prove that the same trace sees a known call on the measured process.
+           _ (erlang/apply module-name :call-invoke (list (fn [] true) (list)))
+           calibrated (trace/info session pattern :call_time)]
+      (is (= 1 started traced))
+      (is (= file path))
+      (is (= true current))
+      (is (= (tuple :call_time (list)) calls))
+      (is (pos? (elem (first (elem calibrated 1)) 1))))
+     (finally (trace/session_destroy session))))))))
