@@ -23,6 +23,14 @@
 
 ;; ── small parts ─────────────────────────────────────────────────────────
 
+(defonce ^:private target-a (atom :tui))
+(defn- glyph
+  "A symbol the target's font can draw (the GPU font is ASCII only)."
+  [k]
+  (if (= :gui @target-a)
+    (get {:brand ">" :dot "*" :ell "..." :sep ">" :tip "*" :more ">" :here ">"} k "?")
+    (get {:brand "◆" :dot "●" :ell "…" :sep "›" :tip "✦" :more "›" :here "▸"} k "?")))
+
 (defn- tx [opts & body] (into [:span opts] body))
 (defn- row [opts & kids] (into [:row (merge {:gap 0} opts)] (remove nil? kids)))
 (defn- col
@@ -33,14 +41,17 @@
         (map (fn [k] (if (and (vector? k) (= :span (first k))) [:row {} k] k)) (remove nil? kids))))
 (defn- spacer [] [:row {:grow 1} ""])
 
-(defn- clip [s n] (let [s (str s)] (if (> (count s) n) (str (subs s 0 (max 0 (dec n))) "…") s)))
-(defn- clip-left [s n] (let [s (str s)] (if (> (count s) n) (str "…" (subs s (- (count s) (dec n)))) s)))
+(defn- clip [s n] (let [s (str s) e (glyph :ell)] (if (> (count s) n) (str (subs s 0 (max 0 (- n (count e)))) e) s)))
+(defn- clip-left [s n] (let [s (str s) e (glyph :ell)] (if (> (count s) n) (str e (subs s (- (count s) (- n (count e))))) s)))
 
 (defn- key-label [k]
   (-> k (str/replace "space" "␣") (str/replace "alt-" "⌥") (str/replace "ctrl-" "^")
       (str/replace "right" "→") (str/replace "left" "←") (str/replace "up" "↑") (str/replace "down" "↓")))
 
-(defn- kbd [k] (tx {:paint [:neutral :soft]} (str " " (key-label k) " ")))
+(defn- kbd
+  "A key, as a chip. `w` pads it so labels after chips line up."
+  ([k] (tx {:paint [:neutral :soft]} (str " " (key-label k) " ")))
+  ([k w] (let [l (key-label k)] (tx {:paint [:neutral :soft]} (str " " l (apply str (repeat (max 0 (- w (count l) 1)) " ")))))))
 
 (def ^:private mode-paint
   {:normal [:accent :solid] :insert [:success :solid] :select [:info :solid]
@@ -108,17 +119,19 @@
               line-fills (overlapping fills ls le)
               line-strong (overlapping strong ls le)
               line (str/replace (subs src ls le) "\t" " ")
-              cs (sort (cuts-in ls le (concat line-toks line-fills line-strong)))
+              ;; a selection does not paint the indentation of the lines it continues on
+              indent-end (+ ls (count (or (re-find #"^[ \t]*" line) "")))
+              cs (sort (conj (cuts-in ls le (concat line-toks line-fills line-strong)) indent-end))
               runs (loop [cs cs acc []]
                      (if (empty? (rest cs)) acc
                        (let [x (first cs) y (second cs)
                              fill (covering line-fills x)
+                             fill (if (and (contains? #{:sel :extra :flash} fill) (< x indent-end)) nil fill)
                              bold (covering line-strong x)
                              ink (cond (= fill :caret) :caret bold bold :else (or (covering line-toks x) :plain))]
                          (recur (rest cs) (if (< x y) (conj acc [(subs line (- x ls) (- y ls)) ink fill (boolean bold)]) acc)))))
               runs (cond-> runs
-                     (contains? carets le) (conj [" " :caret :caret false])
-                     (and sel (< (first sel) le) (> (second sel) le) (< ln last-ln)) (conj [" " :plain :sel false]))]
+                     (contains? carets le) (conj [" " :caret :caret false]))]
           (recur (inc ln) i
                  (conj out {:n (str (inc ln)) :cur? (= ln cur-ln) :runs runs
                             :fill (cond past? :past (= ln cur-ln) :line :else nil)})))))))
@@ -127,17 +140,6 @@
 
 (defn- section [title & kids]
   (apply col {:gap 0} (tx {:ink :text-3 :fade true} title) kids))
-
-(defn- wrap-words
-  "Lines of at most `w` characters."
-  [s w]
-  (loop [ws (str/split (str s) #" ") line "" acc []]
-    (if (empty? ws)
-      (if (str/blank? line) acc (conj acc line))
-      (let [x (first ws) cand (if (= "" line) x (str line " " x))]
-        (if (and (> (count cand) w) (not= "" line))
-          (recur (rest ws) x (conj acc line))
-          (recur (rest ws) cand acc))))))
 
 (defn- para [s w & [opts]]
   ;; one span: layout wraps it to whatever width the panel really has
@@ -188,17 +190,24 @@
       (section "TRY"
         (apply col {}
           (for [cmd (take 5 (ed/applicable st))]
-            (row {:gap 8} (kbd (first (:keys cmd))) (tx {:ink :text-2} (clip (:label cmd) (- w 8))))))))))
+            (row {:gap 8} (kbd (first (:keys cmd)) 4) (tx {:ink :text-2} (clip (:label cmd) (- w 7))))))))))
+
+(def ^:private prefix-names
+  {"m" "match and surround" "m s" "surround with" "m r" "change delimiters to"
+   "g" "go" "space" "menu"})
 
 (defn- which-key [st w]
-  (let [pend (:pending st)]
+  (let [pend (:pending st) here (str/join " " pend)]
     (col {:gap 8}
       (row {:gap 8}
-        (tx {:paint [:accent :soft]} (str " " (str/join " " (map key-label pend)) " "))
-        (tx {:ink :text-3} "then"))
+        (tx {:paint [:accent :solid]} (str " " (str/join " " (map key-label pend)) " "))
+        (tx {:ink :text :type :heading} (get prefix-names here "then")))
       (apply col {}
-        (for [[k label] (ed/continuations pend)]
-          (row {:gap 8} (kbd k) (tx {:ink :text-2} (clip label (- w 8)))))))))
+        (for [[k label] (ed/continuations pend)
+              :let [sub (str here " " k)]]
+          (row {:gap 8} (kbd k 4)
+               (tx {:ink (if (contains? prefix-names sub) :accent :text-2)}
+                   (clip (if (contains? prefix-names sub) (str (get prefix-names sub) " " (glyph :ell)) label) (- w 7)))))))))
 
 (defn- help-panel [st w]
   (apply col {:gap 16}
@@ -218,18 +227,22 @@
   (let [rs (:records (:hist st)) n (count rs) k (or (:scrub st) n)]
     (col {:gap 8}
       (row {:gap 8} (tx {:ink :text :type :heading} "History") (spacer)
-           (tx {:ink :text-3} (str n " transactions")))
-      (para (if (= k n) "Now. `k` steps back in time; Enter restores the file as it was then (as a new edit)."
-              (str "As it was after #" k ". The code shows that moment; Enter restores it, Esc returns to now."))
+           (tx {:ink :text-3} (str n " transaction" (when (not= 1 n) "s"))))
+      (para (cond (= k n) "This is now. `k` steps back through time; Enter restores the file as it was then, as a new edit."
+                  (zero? k) "As the file was opened. Enter restores it (as a new edit); Esc returns to now."
+                  :else (str "As it was after #" k ". Enter restores it (as a new edit); Esc returns to now."))
             w {:ink :text-3})
       (apply col {}
         (for [i (range (dec n) (max -1 (- n 30)) -1)
               :let [r (nth rs i) here? (= (inc i) k)]]
           (row {:gap 8 :surface (when here? :selected)}
-            (tx {:ink (if here? :accent :text-3)} (str (if here? "▸" " ") (inc i)))
+            (tx {:ink (if here? :accent :text-3)} (str (if here? (glyph :here) " ") (inc i)))
             (tx {:ink (case (:kind r) :live :success :undo :warning :redo :warning :text)} (clip (:label r) (- w 18)))
             (spacer)
-            (tx {:ink :text-3} (hist/ago (:at r)))))))))
+            (tx {:ink :text-3} (hist/ago (:at r))))))
+      (row {:gap 8 :surface (when (zero? k) :selected)}
+        (tx {:ink (if (zero? k) :accent :text-3)} (str (if (zero? k) (glyph :here) " ") "0"))
+        (tx {:ink :text-3} "As opened")))))
 
 (defn- palette-panel [st w]
   (let [pr (:prompt st) hits (ed/palette-hits (:text pr)) cur (min (or (:cursor pr) 0) (max 0 (dec (count hits))))]
@@ -276,20 +289,24 @@
   (if (= :insert (:mode st)) ""
     (let [id (ed/sel-node st)
           chain (reverse (cons id (sx/ancestors-of t (:parent (sx/node t id)))))]
-      (str/join " › "
+      (str/join (str " " (glyph :sep) " ")
                 (for [i (filter pos? chain) :let [n (sx/node t i)]]
                   (case (:kind n)
-                    :list (let [h (sx/head-text t i) nm (sx/def-name t i)]
-                            (cond nm (str h " " nm) h (str "(" h ")") :else "(…)"))
-                    :vector "[…]" :map "{…}" :set "#{…}" :fn "#(…)"
+                    :list (let [h (sx/head-text t i) nm (sx/def-name t i)
+                                hd (or h (some-> (first (sx/forms t i)) (as-> f (when (contains? sx/leaf-kinds (:kind (sx/node t f))) (sx/text t f)))))]
+                            (cond nm (str h " " nm) hd (str "(" (clip hd 14) ")") :else (str "(" (glyph :ell) ")")))
+                    :vector (str "[" (glyph :ell) "]") :map (str "{" (glyph :ell) "}") :set (str "#{" (glyph :ell) "}") :fn (str "#(" (glyph :ell) ")")
                     (clip (sx/text t i) 18)))))))
 
 (defn- top-bar [st t]
   (let [n-edits (count (filter (fn [r] (= :edit (:kind r))) (:records (:hist st))))]
     (row {:gap 8 :surface :inset :pad [0 8]}
-      (tx {:ink :accent :type :heading} "◆")
-      (tx {:ink :text :type :heading} (or (:path st) "scratch"))
-      (when (ed/dirty? st) (tx {:ink :warning} "● unsaved"))
+      (tx {:ink :accent :type :heading} (glyph :brand))
+      (let [p (or (:path st) "scratch") i (str/last-index-of p "/")]
+        (row {:gap 0}
+          (when i (tx {:ink :text-3} (subs p 0 (inc i))))
+          (tx {:ink :text :type :heading} (if i (subs p (inc i)) p))))
+      (when (ed/dirty? st) (tx {:ink :warning} (str (glyph :dot) " unsaved")))
       (when-let [nm (sx/ns-name-of t)] (tx {:ink :text-3} (str "ns " nm)))
       (spacer)
       (when (seq (sx/errors t)) (tx {:ink :danger} (str (count (sx/errors t)) " unbalanced")))
@@ -319,9 +336,36 @@
 
 ;; ── the screen ──────────────────────────────────────────────────────────
 
+(defonce screen-cols
+  ;; The width the screen was last laid out at, in cells (TUI) — set by the
+  ;; terminal, or by a headless driver.
+  (atom nil))
+
+(defn- terminal-cols [target]
+  (or @screen-cols
+      (when (= target :tui) (try (:cols (ec.tty/size)) (catch _ nil)))
+      140))
+
+(defn- truncate-rows
+  "Cut rows to `cols` columns, ending a cut line with a dim marker."
+  [rows cols]
+  (mapv (fn [r]
+          (let [len (reduce + 0 (map (fn [run] (count (first run))) (:runs r)))]
+            (if (<= len cols) r
+              (assoc r :runs
+                     (loop [runs (:runs r) used 0 acc []]
+                       (let [[txt ink fill b] (first runs) n (count (str txt))]
+                         (cond
+                           (empty? runs) acc
+                           (< (+ used n) cols) (recur (rest runs) (+ used n) (conj acc (first runs)))
+                           :else (conj (if (> (- cols 1 used) 0) (conj acc [(subs txt 0 (- cols 1 used)) ink fill b]) acc)
+                                       [(glyph :more) :dim nil false]))))))))
+        rows))
+
 (defn screen
   "The whole editor for state `st` on `target` (:tui, :gui or :web)."
   [st target]
+  (reset! target-a target)
   (let [past? (some? (:scrub st))
         src (if past? (hist/source-as-of (:hist st) (:src st) (:scrub st)) (:src st))
         t (ed/tree-of src)
@@ -330,7 +374,11 @@
         h (:rows vp)
         top (min (or (:top st) 0) (max 0 (dec (sx/line-count t))))
         gutter (+ 2 (count (str (sx/line-count t))))
-        side-w 38 outline-w 24
+        cols (if (= target :tui) (terminal-cols target) 160)
+        ;; narrow terminals give the code the room: the outline goes first
+        outline? (>= cols 118)
+        side-w (cond (>= cols 150) 42 (>= cols 118) 38 :else 34)
+        outline-w 24
         px (fn [n] (if (= target :tui) n (* n 9)))
         live-t (ed/tree st)
         cw (- side-w 2)
@@ -342,14 +390,15 @@
                :else (form-card st live-t cw))]
     (col {:key :editor-root :surface :frame :grow 1 :height :full}
       (top-bar st live-t)
-      (row {:grow 1 :gap 0}
-        (col {:width (px outline-w) :surface :base :pad [8 8] :gap 8}
-          (tx {:ink :text-3} "DEFINITIONS")
-          (outline st live-t (- outline-w 2) (max 4 (- h 3))))
-        [:code-surface {:key :code :rows (code-rows st src t top h) :gutter gutter :grow 1 :look {:type :mono}
+      (row {:grow 1 :gap (px 1) :align :stretch}
+        (when outline?
+          (col {:width (px outline-w) :surface :sunken :pad [0 8] :gap 0}
+            (row {:gap 8} (tx {:ink :text-3} "DEFINITIONS") (spacer) (tx {:ink :text-3} (str (count (:rows (:views st))))))
+            (outline st live-t (- outline-w 2) (max 4 (- h 2)))))
+        [:code-surface {:key :code :rows (truncate-rows (code-rows st src t top h) (max 10 (:cols vp))) :gutter gutter :grow 1 :look {:type :mono}
                         :surface (if past? :sunken :base)
                         :on-key [:ed/key] :on-click-cell [:ed/click]}]
-        (col {:width (px side-w) :surface :base :pad [8 8] :gap 16}
+        (col {:width (px side-w) :surface :sunken :pad [0 8] :gap 16}
           side
           (spacer)
           (tip-box st cw)))

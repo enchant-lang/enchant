@@ -80,18 +80,103 @@
   (let [n (sx/node tree id) p (:parent n) pn (when p (sx/node tree p))]
     (when (and pn (not (sx/root? pn)))
       (let [fs (sx/forms tree p) i (sx/position fs id)
-            h (sx/head-text tree p)]
+            h (or (sx/head-text tree p)
+                  (when (= :list (:kind pn))
+                    (when-let [f (first fs)] (when (= :keyword (:kind (sx/node tree f))) (sx/text tree f)))))]
         (cond
           (nil? i) nil
           (and (= :list (:kind pn)) (zero? i)) (str "the head of this call")
+          (and (contains? def-heads h) (= :string (:kind n))) (str "the docstring of `" (or (sx/def-name tree p) h) "`")
+          (and (contains? fn-heads h) (= :vector (:kind n))) (str "the parameters of `" (or (sx/def-name tree p) h) "`")
+          (and (contains? def-heads h) (> i 1)) (str "the body of `" (or (sx/def-name tree p) h) "`")
           (and (= :list (:kind pn)) h (contains? #{"defn" "defn-" "def" "defmacro" "defonce"} h) (= 1 i)) (str "the name in `" h "`")
           (and (= :list (:kind pn)) h (contains? #{"let" "loop" "for" "doseq" "binding" "when-let" "if-let"} h) (= 1 i)) (str "the bindings of `" h "`")
           (and (= :list (:kind pn)) h) (str (ordinal i) " argument of `" h "`")
           (= :map (:kind pn)) (if (even? i) "a key in this map" "a value in this map")
+          (and (= :vector (:kind pn)) (contains? fn-heads (sx/head-text tree (:parent pn))))
+          (str "a parameter of `" (or (sx/def-name tree (:parent pn)) "this fn") "`")
           (and (= :vector (:kind pn)) (let [g (:parent pn) gh (when g (sx/head-text tree g))]
                                         (contains? #{"let" "loop" "for" "doseq" "binding" "when-let" "if-let"} gh)))
           (if (even? i) "a name being bound" "the value it is bound to")
           :else (str "item " (inc i) " of this " (name (:kind pn))))))))
+
+(def ^:private fn-heads #{"defn" "defn-" "fn" "defmacro" "fn*"})
+(def ^:private let-heads #{"let" "loop" "when-let" "if-let" "when-some" "if-some" "binding" "with-open" "doseq" "for" "dotimes"})
+(def ^:private def-heads #{"defn" "defn-" "def" "defmacro" "defonce" "defmulti"})
+
+(defn- symbols-in
+  "Symbol nodes anywhere under `id` (destructuring binds them all)."
+  [tree id]
+  (let [n (sx/node tree id)]
+    (if (= :symbol (:kind n)) [id] (mapcat (fn [c] (symbols-in tree c)) (sx/forms tree id)))))
+
+(defn binding-of
+  "Where the symbol `id` is bound in scope: {:how :param|:local :head h
+   :owner name :line n}, or nil."
+  [tree id]
+  (let [name (sx/text tree id)]
+    (loop [a (:parent (sx/node tree id))]
+      (let [an (sx/node tree a)]
+        (when (and an (not (sx/root? an)))
+          (let [h (sx/head-text tree a)
+                fs (sx/forms tree a)
+                hit (cond
+                      (contains? fn-heads h)
+                      (when-let [pv (some (fn [f] (when (= :vector (:kind (sx/node tree f))) f)) (rest fs))]
+                        (when (some (fn [s] (= name (sx/text tree s))) (symbols-in tree pv))
+                          {:how :param :head h :owner (sx/def-name tree a) :at (:start (sx/node tree pv))}))
+                      (contains? let-heads h)
+                      (when-let [bv (second fs)]
+                        (when (= :vector (:kind (sx/node tree bv)))
+                          (let [bs (sx/forms tree bv)
+                                targets (mapcat (fn [k] (symbols-in tree (nth bs k))) (range 0 (count bs) 2))]
+                            (when (some (fn [s] (= name (sx/text tree s))) targets)
+                              {:how :local :head h :at (:start (sx/node tree bv))})))))]
+            (if hit (assoc hit :line (inc (sx/line-of tree (:at hit)))) (recur (:parent an)))))))))
+
+(defn- defined-here [tree name]
+  (some (fn [top] (when (= name (sx/def-name tree top)) {:line (inc (sx/line-of tree (:start (sx/node tree top))))
+                                                          :head (sx/head-text tree top)}))
+        (sx/forms tree 0)))
+
+(defn- runtime-doc [name]
+  (try
+    (let [[ns-s short] (if (str/includes? name "/") (str/split name #"/") ["clojure.core" name])
+          ns-s (case ns-s "str" "clojure.string" ns-s)
+          m (ec.env/var-meta ns-s short)]
+      (when (and m (or (:doc m) (:arglists m))) m))
+    (catch _ nil)))
+
+(defn- symbol-lesson
+  "What a symbol means where it stands."
+  [tree id]
+  (let [name (sx/text tree id) p (:parent (sx/node tree id))
+        b (binding-of tree id)
+        here (defined-here tree name)]
+    (cond
+      (and b (= :param (:how b)))
+      (str "`" name "` is a parameter of `" (or (:owner b) (:head b)) "` (line " (:line b) "): the value a caller passes in.")
+      (and b (= :local (:how b)))
+      (str "`" name "` is a local, bound by `" (:head b) "` on line " (:line b) ". It exists only inside that form.")
+      here (str "`" name "` is defined in this file by `" (:head here) "` on line " (:line here) ". `g d` goes there.")
+      (get heads name) (get heads name)
+      (and (= :list (:kind (sx/node tree p))) (= id (first (sx/forms tree p))) (nil? (runtime-doc name)))
+      (str "`" name "` is the function this call runs.")
+      :else (when-let [m (runtime-doc name)]
+              (str "`" name "`"
+                   (when-let [al (:arglists m)] (str " " (pr-str al)))
+                   (when-let [d (:doc m)] (str ": " (first (str/split (str d) #"\n")))))))))
+
+(defn- call-lesson
+  "What a call means: the head's own lesson, or where its function comes from."
+  [tree id h]
+  (if-let [known (get heads h)]
+    known
+    (let [hl (symbol-lesson tree (first (sx/forms tree id)))
+          n (dec (count (sx/forms tree id)))]
+      (if hl
+        (str "A call to `" h "`. " hl)
+        (str "A call: `" h "` runs with " n " argument" (when (not= 1 n) "s") ".")))))
 
 (defn card
   "The words for the selected node: {:kind :title :lesson :place :head}."
@@ -103,8 +188,8 @@
      :title (cond (and h (= :list k)) (str "(" h " …)")
                   t (if (> (count t) 28) (str (subs t 0 27) "…") t)
                   :else (name k))
-     :lesson (or (when h (get heads h))
-                 (when (and t (= :symbol k)) (get heads t))
+     :lesson (or (when h (call-lesson tree id h))
+                 (when (= :symbol k) (symbol-lesson tree id))
                  (get kinds k))
      :place (place tree id)
      :head h}))

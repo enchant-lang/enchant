@@ -62,7 +62,9 @@
   (let [t (tree-of src)]
     {:src src :path path :saved-hash (hist/digest src)
      :sel (first-form-span t) :extra [] :mode :normal :carets [] :insert nil
-     :pending [] :count nil :register "" :msg nil :tip nil :tips-shown #{} :flash nil
+     :pending [] :count nil :register ""
+     :msg {:text "Arrows or h j k l walk the forms · space opens the menu · ? shows every key" :tone :quiet}
+     :tip nil :tips-shown #{} :flash nil
      :prompt nil :search nil :jumps [] :eval nil :panel :card :scrub nil :top 0
      :streak nil :last-cmd nil
      :hist (hist/open path src)
@@ -827,6 +829,7 @@
   "One key event, in whatever mode the editor is in."
   [st ev]
   (let [ch (chord ev)
+        st (if (:tip st) (assoc st :tip nil) st)
         st (case (:mode st)
              :insert (insert-key st ch)
              :select (select-key st ch)

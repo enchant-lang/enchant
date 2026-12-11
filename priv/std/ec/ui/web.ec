@@ -56,7 +56,9 @@
                    pad (px pad) :else nil)]
     (str/join ";"
       (remove nil?
-        [(case tag :row "display:flex;flex-direction:row;align-items:baseline" :stack "display:flex;flex-direction:column" nil)
+        [(case tag
+           :row (str "display:flex;flex-direction:row;align-items:" (if (= :stretch (:align attrs)) "stretch" "baseline"))
+           :stack "display:flex;flex-direction:column" nil)
          (when (and (:gap attrs) (contains? #{:row :stack} tag)) (str "gap:" (px (:gap attrs))))
          (when pads (str "padding:" pads))
          (when (number? (:width attrs)) (str "width:" (:width attrs) "px;flex:none;box-sizing:border-box"))
