@@ -17,9 +17,10 @@ CADDY=${CADDY:-/nix/store/95hr3qbmspavzzkwmbc7bf6bmlxi1ncd-caddy-2.11.7/bin/cadd
 (cd "$ROOT" && exec ./bin/ec run examples/enchant_edit.ec -- --target web --port "$EDIT_PORT" --file "$FILE") &
 (cd "$KIT" && PORT=$DOC_PORT HOST=127.0.0.1 exec "$BL" serve serve.bl -- "$HERE/review.ec.org") &
 
-# Answer nothing until both backends listen: a readiness probe that meets a
-# refused connection waits; one that meets a 502 gives up.
-until (exec 3<>/dev/tcp/127.0.0.1/"$EDIT_PORT") 2>/dev/null && (exec 3<>/dev/tcp/127.0.0.1/"$DOC_PORT") 2>/dev/null; do
+# The editor starts in about two seconds; the review (a cold Beam VM) takes
+# twenty or more. Answer as soon as the editor listens: while the review boots,
+# Caddy serves a page that says so and reloads itself.
+until (exec 3<>/dev/tcp/127.0.0.1/"$EDIT_PORT") 2>/dev/null; do
   sleep 1
 done
 
