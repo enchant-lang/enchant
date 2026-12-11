@@ -103,7 +103,7 @@
                  empty-v? (empty? val-s)
                  shown    (if (and empty-v? (not focused?)) ph val-s)
                  t-argb   (if (and empty-v? (not focused?))
-                            (theme/rgb->argb (get-in th [:inks :text-3]))
+                            (theme/rgb->argb (get-in th [:editor :placeholder]))
                             fg-u32)
                  cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
                  vis-cols (max 1 (quot iw (max 1 cw)))
@@ -115,7 +115,7 @@
              (when focused?
                (let [cx-px (+ ix (* (- cur hscroll) cw))
                      cw-c  (sc-px 2 sc)
-                     caret (theme/rgb->argb (get-in th [:lines :focus]))]
+                     caret (theme/rgb->argb (get-in th [:editor :caret]))]
                  (pack-quad! quads-t [cx-px iy cw-c lh] iclip caret 0 0 0)
                  (swap! cpu-quads conj {:rect [cx-px iy cw-c lh] :clip iclip :fill caret :border 0 :bw 0 :radius 0}))))
 
@@ -137,9 +137,9 @@
                  text-w    (max cw (- iw gutter-px))
                  vis-cols  (max 1 (quot text-w cw))
                  y-off     (quot (max 0 (- lh (* 8 isc))) 2)
-                 ln-fg     (theme/rgb->argb (get-in th [:inks :text-3]))
-                 act-fg    (theme/rgb->argb (get-in th [:inks :accent]))
-                 hl-bg     (theme/rgb->argb (get-in th [:surfaces :inset]))]
+                 ln-fg     (theme/rgb->argb (get-in th [:editor :gutter]))
+                 act-fg    (theme/rgb->argb (get-in th [:editor :active-gutter]))
+                 hl-bg     (theme/rgb->argb (get-in th [:editor :active-line]))]
              (loop [row 0]
                (when (< row vis-rows)
                  (let [li (+ sy row)
@@ -164,7 +164,7 @@
                        (when act?
                          (let [cx-px (+ text-x (* (- cur-col hscr) cw))
                                cw-c  (sc-px 2 sc)
-                               caret (theme/rgb->argb (get-in th [:lines :focus]))]
+                               caret (theme/rgb->argb (get-in th [:editor :caret]))]
                            (pack-quad! quads-t [cx-px py cw-c lh] iclip caret 0 0 0)
                            (swap! cpu-quads conj {:rect [cx-px py cw-c lh] :clip iclip :fill caret :border 0 :bw 0 :radius 0})))))
                    (recur (inc row))))))
@@ -261,10 +261,10 @@
          follow-m   (or (:follow-caret? ui-state) {})
          caret-on?  (if (:live-blink? ui-state) (not= false (:caret-on? ui-state true)) true)
          light?     (= (:mode th) :light)
-         sel-argb   (theme/rgb->argb (get-in th [:lines :focus]) (if light? 42 58))
-         brk-fill   (theme/rgb->argb (get-in th [:lines :focus]) (if light? 26 36))
-         brk-bdr    (theme/rgb->argb (get-in th [:lines :focus]) (if light? 110 130))
-         thumb-argb (theme/rgb->argb (get-in th [:inks :text-3]) (if light? 95 115))
+         sel-argb   (theme/rgb->argb (get-in th [:editor :selection]))
+         brk-fill   (theme/rgb->argb (get-in th [:editor :match-fill]))
+         brk-bdr    (theme/rgb->argb (get-in th [:editor :match-line]))
+         thumb-argb (theme/rgb->argb (get-in th [:editor :scroll-thumb]))
          gpu-res    {:gpu? (boolean (and gpu-ctx (:available gpu-ctx)))}
          texts-log  (atom [])]
      ;; An incremental overlay pass keeps the underlying framebuffer.
@@ -340,7 +340,7 @@
                  empty-v? (empty? val-s)
                  shown    (if (and empty-v? (not focused?)) ph val-s)
                  t-argb   (if (and empty-v? (not focused?))
-                            (theme/rgb->argb (get-in th [:inks :text-3]))
+                            (theme/rgb->argb (get-in th [:editor :placeholder]))
                             fg-u32)
                  [fk px _] (layout/font-spec-for metrics ir)
                  sh       (ed/shape-line (if (and empty-v? (not focused?)) shown val-s) fk px)
@@ -365,7 +365,7 @@
              (when (and focused? caret-on?)
                (let [cx-px (- (+ ix head-x) hpx)
                      cw-c  (max 2 (sc-px 2 sc))
-                     caret (theme/rgb->argb (get-in th [:lines :focus]))]
+                     caret (theme/rgb->argb (get-in th [:editor :caret]))]
                  (ec.gfx/rounded-rect fb-id cx-px (+ iy (sc-px 1 sc)) cw-c
                                       (max (sc-px 14 sc) (- ih (sc-px 2 sc))) 1 caret 0 0 icx icy icw ich))))
 
@@ -394,10 +394,10 @@
                  [tcx tcy tcw tch] tclip
                  gpx-sm    (sc-px 12 sc)
                  g-fm      (ed/font-metrics "mono" gpx-sm)
-                 ln-fg     (theme/rgb->argb (get-in th [:inks :text-3]))
-                 act-fg    (theme/rgb->argb (get-in th [:inks :text]))
-                 hl-bg     (theme/rgb->argb (get-in th [:surfaces :inset]))
-                 sep-col   (theme/rgb->argb (get-in th [:lines :subtle]))
+                 ln-fg     (theme/rgb->argb (get-in th [:editor :gutter]))
+                 act-fg    (theme/rgb->argb (get-in th [:editor :active-gutter]))
+                 hl-bg     (theme/rgb->argb (get-in th [:editor :active-line]))
+                 sep-col   (theme/rgb->argb (get-in th [:editor :separator]))
                  vrows     (:vrows dlay)]
              ;; Cache GPUI `last_layout` so mouse/keyboard use the EXACT same coordinates!
              (when editor-cache-a
@@ -473,7 +473,7 @@
                      cy-px (+ iy (- (:y pt) scroll-px) (sc-px 2 sc))
                      ch-px (max (sc-px 14 sc) (- (:h pt) (sc-px 4 sc)))
                      cw-c  (max 2 (sc-px 2 sc))
-                     caret (theme/rgb->argb (get-in th [:lines :focus]))]
+                     caret (theme/rgb->argb (get-in th [:editor :caret]))]
                  (when (and (> (+ cy-px ch-px) iy) (< cy-px (+ iy ih)))
                    (ec.gfx/rounded-rect fb-id cx-px cy-px cw-c ch-px 1 caret 0 0 tcx tcy tcw tch))))
              ;; 5. Slim shadcn/GPUI vertical scrollbar thumb when content overflows

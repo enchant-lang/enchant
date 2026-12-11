@@ -3,6 +3,7 @@
   (:require [clojure.string :as str]
             [loom.look :as look]
             [loom.paint :as paint]
+            [loom.parts :as parts]
             [loom.systems :as systems]))
 
 (defn- rgb [hex]
@@ -45,9 +46,12 @@
 ;; A palette is independent of a frame. Reloading this namespace clears it.
 (def palettes (atom {}))
 (defn get-theme [id]
-  (let [sys (systems/by-id id) k (:id sys)]
+  (let [sys (systems/by-id id) k [sys parts/editor-roles]]
     (or (get @palettes k)
-        (let [theme (native-theme sys)] (swap! palettes assoc k theme) theme))))
+        (let [base (native-theme sys)
+              editor (into {} (for [[mark path] parts/editor-roles] [mark (get-in base path)]))
+              theme (assoc base :editor editor)]
+          (swap! palettes assoc k theme) theme))))
 
 (defn rgb->argb
   "Pack `[r g b]` + alpha (0..255) into a 32-bit 0xAARRGGBB integer."

@@ -187,7 +187,7 @@
       (part/part :command-dialog {:key :palette-dialog :open true :aria-label "Command Palette"}
         (part/part :spread (part/part :heading "Command Palette")
                    (p/button {:key :palette-close :on-click (:on-close opts)} "Esc"))
-        (part/part :input {:key :palette-input :id "palette-input" :aria-label "Search commands"
+        (part/part :text-entry {:key :palette-input :id "palette-input" :aria-label "Search commands"
                            :placeholder "Type a command or search..." :value (or (:query opts) "")
                            :on-input (or (:on-query opts) [:palette/query])})
         (if (empty? items)
@@ -221,7 +221,7 @@
 
 (defn repl-bar [opts]
   (part/part :inline (p/badge "REPL")
-    (part/part :input {:key :repl-input :id "repl-input" :aria-label "REPL expression"
+    (part/part :text-entry {:key :repl-input :id "repl-input" :aria-label "REPL expression"
                        :value (or (:expr opts) "") :placeholder "(gui/theme! :ledger)"
                        :on-input [:repl/set-expr] :on-keydown.enter [:repl/eval]})
     (p/button {:key :repl-run :tone :accent :weight :solid :on-click [:repl/eval]} "Eval")

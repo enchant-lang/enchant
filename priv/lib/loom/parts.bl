@@ -678,7 +678,20 @@
 (look/deflook :split-panes {:flow :row :gap :related :grow 1})
 (look/deflook :scroll-pane :is :scroll {:flow :stack :gap :tight :grow 1 :css "overflow:auto;min-height:0"})
 (look/deflook :document-quote :is :prose :tag :blockquote {:surface :sunken :pad :tight :radius :control})
-(look/deflook :source-field :is :input :tag :textarea {:grow 1 :type :data :pad :related :css "width:100%;resize:none"})
+(def editor-roles
+  "Loom tokens for the marks inside an editable text control."
+  {:caret [:inks :accent] :caret-text [:surfaces :base]
+   :selection [:surfaces :selected] :placeholder [:inks :text-3]
+   :gutter [:inks :text-3] :active-gutter [:inks :accent]
+   :active-line [:surfaces :inset] :separator [:lines :subtle]
+   :match-fill [:surfaces :selected] :match-line [:lines :accent]
+   :scroll-thumb [:inks :text-3]})
+
+(look/deflook :text-entry :is :input :tag :input
+  {:css (str "caret-color:var(--i-" (name (second (:caret editor-roles))) ")")
+   [:sub "::selection"] {:surface (second (:selection editor-roles))}
+   [:sub "::placeholder"] {:ink (second (:placeholder editor-roles))}})
+(look/deflook :source-field :is :text-entry :tag :textarea {:grow 1 :type :data :pad :related :css "width:100%;resize:none"})
 (look/deflook :source-block :tag :pre {:type :data :surface :sunken :pad :tight})
 (look/deflook :fold-toggle :is :button :tag :button {:pad 0 :ink :text-3})
 (look/deflook :check-label :is :button :tag :button :role "checkbox"

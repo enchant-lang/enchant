@@ -598,6 +598,13 @@
                 (str/includes? (:html web) "data-ev-click=")))
   (assert! "an ordinary Loom tree also renders through the original CLI target"
            (= "Ready" (targets/render-tui (view {}) {:color? false}))))
+(let [th (theme/get-theme :loom)
+      css (theme/theme->web-css :loom)]
+  (assert! "editor marks have native colors and their browser equivalents"
+           (and (every? (fn [[_ color]] (and (vector? color) (= 3 (count color)))) (:editor th))
+                (= (get-in th [:editor :caret]) (get-in th (:caret parts/editor-roles)))
+                (str/includes? css "caret-color:var(--i-accent)")
+                (str/includes? css "::selection{background:var(--s-selected)"))))
 (doseq [metrics [layout/tui-metrics layout/gui-modern-metrics]]
   (let [nodes (layout/layout-tree (parts/meter {:value 1 :max 4 :caption "1/4"}) 160 50 metrics)
         width (fn [id] (some (fn [n] (when (= id (:data-part (:attrs n))) (nth (:rect n) 2))) nodes))]

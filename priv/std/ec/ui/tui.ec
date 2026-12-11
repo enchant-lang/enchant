@@ -174,7 +174,7 @@
                 ph    (str (or (:placeholder nd) ""))
                 empty-v? (empty? val-s)
                 shown (if (and empty-v? (not focused?)) ph val-s)
-                fg    (if (and empty-v? (not focused?)) (get-in th [:inks :text-3]) (:fg c))
+                fg    (if (and empty-v? (not focused?)) (get-in th [:editor :placeholder]) (:fg c))
                 sel   (when focused?
                         (ed/normalize-sel val-s (or (get-in ui-state [:selections k])
                                                     (get cursors k)
@@ -183,7 +183,7 @@
                 [s0 s1] (if (and sel (ed/has-selection? sel)) (ed/sel-range sel) [0 0])
                 hscroll (max 0 (- cur (max 0 (- iw 2))))
                 vis   (if (< hscroll (count shown)) (subs shown hscroll) "")
-                sel-bg (get-in th [:surfaces :selected])]
+                sel-bg (get-in th [:editor :selection])]
             (draw-text-line! grid-t cols rows ix iy vis iclip fg (:bg c) false empty-v?)
             (when (and focused? (> s1 s0))
               (loop [ci (max s0 hscroll)]
@@ -197,7 +197,7 @@
                     ch-at  (if (< cur (count val-s)) (subs val-s cur (inc cur)) " ")]
                 (when (and (>= cx-pos ix) (< cx-pos (+ ix iw)))
                   (put-cell! grid-t cols rows cx-pos iy ch-at
-                             (get-in th [:surfaces :base]) (get-in th [:lines :focus]) true false)))))
+                             (get-in th [:editor :caret-text]) (get-in th [:editor :caret]) true false)))))
 
           (= kind :textarea)
           (let [val-s   (str (or (:value nd) ""))
@@ -208,7 +208,7 @@
                                                       (count val-s))))
                 cur     (if sel (:head sel) (layout/clamp-cursor val-s (or (get cursors k) (count val-s))))
                 [s0 s1] (if (and sel (ed/has-selection? sel)) (ed/sel-range sel) [0 0])
-                sel-bg  (get-in th [:surfaces :selected])
+                sel-bg  (get-in th [:editor :selection])
                 lc      (layout/cursor->line-col val-s cur)
                 cur-ln  (:line lc)
                 cur-col (:col lc)
@@ -241,8 +241,8 @@
                           vis   (if (< hscr (count ln-s)) (subs ln-s hscr) "")]
                       (draw-text-line! grid-t cols rows ix py pad-l iclip
                                        (if (and focused? (= li cur-ln))
-                                         (get-in th [:inks :accent])
-                                         (get-in th [:inks :text-3]))
+                                         (get-in th [:editor :active-gutter])
+                                         (get-in th [:editor :gutter]))
                                        (:bg c) false true)
                       (draw-text-line! grid-t cols rows text-x py vis iclip
                                        (:fg c) (:bg c) false false)
@@ -261,7 +261,7 @@
                               ch-at  (if (< cur-col (count ln-s)) (subs ln-s cur-col (inc cur-col)) " ")]
                           (when (and (>= cx-pos text-x) (< cx-pos (+ text-x text-w)))
                             (put-cell! grid-t cols rows cx-pos py ch-at
-                                       (get-in th [:surfaces :base]) (get-in th [:lines :focus]) true false))))))
+                                       (get-in th [:editor :caret-text]) (get-in th [:editor :caret]) true false))))))
                   (recur (inc row))))))
 
           :else nil)))
