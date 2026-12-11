@@ -6420,6 +6420,7 @@ pub fn dispatch_ec_native(
                         bt: o.map_get(&Value::keyword("bt")).as_int().unwrap_or(16) as usize,
                         api: crate::llm_gguf::GpuApi {
                             alloc: crate::runtime::vulkan_compute::alloc_ssbo,
+                            free: crate::runtime::vulkan_compute::free_ssbo,
                             patch: crate::runtime::vulkan_compute::patch_ssbo,
                             dispatch: crate::runtime::vulkan_compute::dispatch_compute,
                             read: crate::runtime::vulkan_compute::read_ssbo_into,

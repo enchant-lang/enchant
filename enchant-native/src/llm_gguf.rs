@@ -571,6 +571,7 @@ pub struct Counters {
 #[derive(Clone, Copy)]
 pub struct GpuApi {
     pub alloc: fn(&[f32]) -> Result<u64, String>,
+    pub free: fn(u64) -> Result<(), String>,
     pub patch: fn(u64, usize, &[f32]) -> Result<f64, String>,
     pub dispatch: fn(&[u8], &[u64], u32) -> Result<f64, String>,
     pub read: fn(u64, usize, &mut [f32]) -> Result<f64, String>,
@@ -578,11 +579,28 @@ pub struct GpuApi {
 #[derive(Clone)]
 pub struct GpuOpts { pub spv: Vec<u8>, pub local_x: usize, pub bt: usize, pub api: GpuApi }
 
+struct GpuBuffer {
+    id: u64,
+    free: fn(u64) -> Result<(), String>,
+}
+
+impl GpuApi {
+    fn buffer(&self, values: &[f32]) -> Result<GpuBuffer, String> {
+        Ok(GpuBuffer { id: (self.alloc)(values)?, free: self.free })
+    }
+}
+
+impl Drop for GpuBuffer {
+    fn drop(&mut self) {
+        let _ = (self.free)(self.id);
+    }
+}
+
 struct GpuState {
     spv: Vec<u8>, local_x: usize, api: GpuApi,
     bt: usize, xt: Vec<f32>, yt: Vec<f32>,
-    w: Vec<u64>, x: u64, y: u64, cap: usize,
-    params: HashMap<(usize, usize, usize), u64>,
+    w: Vec<GpuBuffer>, x: GpuBuffer, y: GpuBuffer, cap: usize,
+    params: HashMap<(usize, usize, usize), GpuBuffer>,
     dispatches: u64,
 }
 impl GpuState {
@@ -593,7 +611,10 @@ impl GpuState {
     fn gemm(&mut self, w: u64, rows: usize, cols: usize, x: &[f32], b: usize, y: &mut [f32]) -> Result<(), String> {
         const MAC_CAP: usize = 2_000_000_000;
         let bt = self.bt;
-        let groups = (b + bt - 1) / bt;
+        if rows == 0 || cols == 0 || rows.max(cols) > self.cap / bt {
+            return Err("GPU matrix tile exceeds the workspace dimensions".into());
+        }
+        let groups = b.div_ceil(bt);
         let per = (MAC_CAP / (rows * cols * bt)).min(self.cap / (cols * bt)).min(self.cap / (rows * bt)).max(1);
         let mut g0 = 0;
         while g0 < groups {
@@ -609,20 +630,21 @@ impl GpuState {
                     for k in 0..cols { self.xt[base + k * bt] = xr[k]; }
                 }
             }
-            (self.api.patch)(self.x, 0, &self.xt)?;
+            (self.api.patch)(self.x.id, 0, &self.xt)?;
             let cells = ng * rows;
             let key = (rows, cols, cells);
             let p = match self.params.get(&key) {
-                Some(&p) => p,
+                Some(p) => p.id,
                 None => {
-                    let p = (self.api.alloc)(&[rows as f32, cols as f32, cells as f32, 0.0])?;
-                    self.params.insert(key, p);
-                    p
+                    let buffer = self.api.buffer(&[rows as f32, cols as f32, cells as f32, 0.0])?;
+                    let id = buffer.id;
+                    self.params.insert(key, buffer);
+                    id
                 }
             };
-            (self.api.dispatch)(&self.spv, &[w, self.x, self.y, p], ((cells + self.local_x - 1) / self.local_x) as u32)?;
+            (self.api.dispatch)(&self.spv, &[w, self.x.id, self.y.id, p], cells.div_ceil(self.local_x) as u32)?;
             self.yt.resize(ng * rows * bt, 0.0);
-            (self.api.read)(self.y, 0, &mut self.yt)?;
+            (self.api.read)(self.y.id, 0, &mut self.yt)?;
             for g in 0..ng {
                 for j in 0..bt {
                     let i = (g0 + g) * bt + j;
@@ -646,7 +668,7 @@ struct Lora {
     a: Vec<f32>, bt: Vec<f32>,
     ga: Vec<f32>, gbt: Vec<f32>, n_pos: u64,
     ma: Vec<f32>, va: Vec<f32>, mbt: Vec<f32>, vbt: Vec<f32>, t: u64,
-    bt_gpu: Option<u64>,
+    bt_gpu: Option<GpuBuffer>,
 }
 
 /// Hidden states and sampled actions of the last `rollouts` call, kept for `forward_backward`.
@@ -872,11 +894,17 @@ impl Model {
 
     /// Decode every Q8_0 matrix to f32 and make it resident in VRAM.
     fn attach_gpu(&mut self, o: GpuOpts) -> Result<(), String> {
+        if !(1..=1024).contains(&o.local_x) || o.bt == 0 {
+            return Err("GPU local-x must be in 1..=1024 and bt must be positive".into());
+        }
         let cap = 65535usize * o.local_x.min(64);
         let mut w = Vec::new();
         for (i, q) in self.all_mats().iter().enumerate() {
             if q.id != i { return Err("gpu: unexpected matrix layout".into()); }
             let (rows, cols, rb) = (q.rows, q.cols, q.cols / 32 * Q8_BLOCK);
+            if rows.max(cols) > cap / o.bt {
+                return Err(format!("GPU tile of width {} exceeds workspace for {rows}x{cols} matrix", o.bt));
+            }
             let mut dense = vec![0f32; rows * cols];
             let (dp, wp, kern) = (MutPtr(dense.as_mut_ptr()), BytePtr(q.ptr), self.kern);
             let nch = (self.pool.threads * 8).min(rows).max(1);
@@ -885,11 +913,11 @@ impl Model {
                     kern.decode_row(wp.get().add(r * rb), cols, dp.get().add(r * cols));
                 }
             });
-            w.push((o.api.alloc)(&dense)?);
+            w.push(o.api.buffer(&dense)?);
         }
-        let x = (o.api.alloc)(&vec![0f32; cap])?;
-        let y = (o.api.alloc)(&vec![0f32; cap])?;
-        self.gpu = Some(Mutex::new(GpuState { spv: o.spv, local_x: o.local_x, api: o.api, bt: o.bt.max(1), xt: Vec::new(), yt: Vec::new(), w, x, y, cap, params: HashMap::new(), dispatches: 0 }));
+        let x = o.api.buffer(&vec![0f32; cap])?;
+        let y = o.api.buffer(&vec![0f32; cap])?;
+        self.gpu = Some(Mutex::new(GpuState { spv: o.spv, local_x: o.local_x, api: o.api, bt: o.bt, xt: Vec::new(), yt: Vec::new(), w, x, y, cap, params: HashMap::new(), dispatches: 0 }));
         Ok(())
     }
     pub fn gpu_matrices(&self) -> usize { self.gpu.as_ref().map_or(0, |g| g.lock().unwrap().w.len()) }
@@ -1034,18 +1062,19 @@ impl Model {
     pub fn avx512(&self) -> bool { self.kern.avx512 }
 
     /// y[b, rows] = x[b, cols] * W^T. Each weight row is decoded once for all `b`.
-    fn matmul(&self, w: &QMat, x: &[f32], b: usize, y: &mut [f32]) {
+    fn matmul(&self, w: &QMat, x: &[f32], b: usize, y: &mut [f32]) -> Result<(), String> {
         let (rows, cols) = (w.rows, w.cols);
         debug_assert!(x.len() >= b * cols && y.len() >= b * rows);
         if let Some(gpu) = &self.gpu {
             let mut g = gpu.lock().unwrap();
-            let wh = g.w[w.id];
-            if let Err(e) = g.gemm(wh, rows, cols, x, b, y) { panic!("GPU dispatch failed: {}", e); }
+            let wh = g.w[w.id].id;
+            g.gemm(wh, rows, cols, x, b, y)?;
             self.ctr.gpu_macs.fetch_add((b * rows * cols) as u64, Ordering::Relaxed);
-            return;
+            return Ok(());
         }
         if let Some(npu) = &self.npu {
-            return self.matmul_npu(&mut npu.lock().unwrap(), w, x, b, y);
+            self.matmul_npu(&mut npu.lock().unwrap(), w, x, b, y);
+            return Ok(());
         }
         self.ctr.cpu_macs.fetch_add((b * rows * cols) as u64, Ordering::Relaxed);
         let rb = cols / 32 * Q8_BLOCK;
@@ -1069,6 +1098,7 @@ impl Model {
                 }
             }
         });
+        Ok(())
     }
 
     fn rmsnorm(&self, x: &[f32], w: &[f32], out: &mut [f32]) {
@@ -1104,7 +1134,7 @@ impl Model {
     fn forward(
         &self, base: Option<&[LayerKv]>, base_len: usize, tails: &mut [Vec<LayerKv>],
         rows: &[(usize, usize, u32)], want: &[usize],
-    ) -> (Vec<f32>, Vec<f32>) {
+    ) -> Result<(Vec<f32>, Vec<f32>), String> {
         let (b, d, hd, ff) = (rows.len(), self.d, self.hd, self.ff);
         let (qd, kd) = (self.n_head * hd, self.n_kv * hd);
         let group = self.n_head / self.n_kv;
@@ -1125,9 +1155,9 @@ impl Model {
 
         for (l, ly) in self.layers.iter().enumerate() {
             self.rmsnorm(&h, &ly.attn_norm, &mut xn);
-            self.matmul(&ly.q, &xn, b, &mut q);
-            self.matmul(&ly.k, &xn, b, &mut k);
-            self.matmul(&ly.v, &xn, b, &mut v);
+            self.matmul(&ly.q, &xn, b, &mut q)?;
+            self.matmul(&ly.k, &xn, b, &mut k)?;
+            self.matmul(&ly.v, &xn, b, &mut v)?;
             self.rmsnorm(&q, &ly.q_norm, &mut qn);
             self.rmsnorm(&k, &ly.k_norm, &mut kn);
             for (i, &(s, pos, _)) in rows.iter().enumerate() {
@@ -1172,27 +1202,27 @@ impl Model {
                     }
                 });
             }
-            self.matmul(&ly.o, &att, b, &mut o);
+            self.matmul(&ly.o, &att, b, &mut o)?;
             for i in 0..b * d { h[i] += o[i]; }
             self.rmsnorm(&h, &ly.ffn_norm, &mut xn);
-            self.matmul(&ly.gate, &xn, b, &mut g);
-            self.matmul(&ly.up, &xn, b, &mut u);
+            self.matmul(&ly.gate, &xn, b, &mut g)?;
+            self.matmul(&ly.up, &xn, b, &mut u)?;
             for i in 0..b * ff {
                 let x = g[i];
                 g[i] = x / (1.0 + (-x).exp()) * u[i];
             }
-            self.matmul(&ly.down, &g, b, &mut o);
+            self.matmul(&ly.down, &g, b, &mut o)?;
             for i in 0..b * d { h[i] += o[i]; }
         }
-        if want.is_empty() { return (Vec::new(), Vec::new()); }
+        if want.is_empty() { return Ok((Vec::new(), Vec::new())); }
         let mut hn = vec![0f32; want.len() * d];
         for (j, &i) in want.iter().enumerate() {
             self.rmsnorm(&h[i * d..(i + 1) * d], &self.out_norm, &mut hn[j * d..(j + 1) * d]);
         }
         let mut logits = vec![0f32; want.len() * self.vocab];
-        self.matmul(&self.embd, &hn, want.len(), &mut logits);
+        self.matmul(&self.embd, &hn, want.len(), &mut logits)?;
         self.add_lora(&hn, want.len(), &mut logits);
-        (logits, hn)
+        Ok((logits, hn))
     }
 
     /// logits += scale * B (A h) for each row.
@@ -1219,7 +1249,7 @@ impl Model {
         let mut rng = Rng(seed | 1);
         let a: Vec<f32> = (0..r * d).map(|_| (rng.next_f32() - 0.5) * 2.0 / (d as f32).sqrt()).collect();
         let bt = vec![0f32; r * v];
-        let bt_gpu = match &self.gpu { Some(g) => Some((g.lock().unwrap().api.alloc)(&bt)?), None => None };
+        let bt_gpu = match &self.gpu { Some(g) => Some(g.lock().unwrap().api.buffer(&bt)?), None => None };
         *self.lora.lock().unwrap() = Some(Lora {
             r, scale, a, bt, ga: vec![0.0; r * d], gbt: vec![0.0; r * v], n_pos: 0,
             ma: vec![0.0; r * d], va: vec![0.0; r * d], mbt: vec![0.0; r * v], vbt: vec![0.0; r * v], t: 0, bt_gpu,
@@ -1252,7 +1282,7 @@ impl Model {
         for ch in pos.chunks(chunk) {
             let n = ch.len();
             for (j, &(i, t)) in ch.iter().enumerate() { h[j * d..(j + 1) * d].copy_from_slice(&cap.hs[i][t * d..(t + 1) * d]); }
-            self.matmul(&self.embd, &h[..n * d], n, &mut g[..n * v]);
+            self.matmul(&self.embd, &h[..n * d], n, &mut g[..n * v])?;
             for j in 0..n {
                 for ri in 0..r {
                     let zr = unsafe { self.kern.dot1(l.a.as_ptr().add(ri * d), h.as_ptr().add(j * d), d) };
@@ -1283,9 +1313,9 @@ impl Model {
                 loss -= adv[i] as f64 * lp;
             }
             // B^T g  (r x vocab weight against vocab-wide rows)
-            match (&self.gpu, l.bt_gpu) {
+            match (&self.gpu, &l.bt_gpu) {
                 (Some(gpu), Some(bh)) => {
-                    gpu.lock().unwrap().gemm(bh, r, v, &g[..n * v], n, &mut btg[..n * r])?;
+                    gpu.lock().unwrap().gemm(bh.id, r, v, &g[..n * v], n, &mut btg[..n * r])?;
                     self.ctr.gpu_macs.fetch_add((n * r * v) as u64, Ordering::Relaxed);
                 }
                 _ => {
@@ -1334,7 +1364,7 @@ impl Model {
         adam(&mut l.bt, &mut l.gbt, &mut l.mbt, &mut l.vbt);
         let used = l.n_pos;
         l.n_pos = 0;
-        if let (Some(gpu), Some(bh)) = (&self.gpu, l.bt_gpu) { (gpu.lock().unwrap().api.patch)(bh, 0, &l.bt)?; }
+        if let (Some(gpu), Some(bh)) = (&self.gpu, &l.bt_gpu) { (gpu.lock().unwrap().api.patch)(bh.id, 0, &l.bt)?; }
         Ok((used, norm.sqrt()))
     }
 
@@ -1396,7 +1426,7 @@ impl Model {
         let t0 = Instant::now();
         let mut base = vec![vec![LayerKv::default(); self.n_layer]];
         let rows: Vec<(usize, usize, u32)> = ids.iter().enumerate().map(|(p, &t)| (0, p, t)).collect();
-        let (first, first_h) = self.forward(None, 0, &mut base, &rows, &[rows.len() - 1]);
+        let (first, first_h) = self.forward(None, 0, &mut base, &rows, &[rows.len() - 1])?;
         let base = base.pop().unwrap();
         let prefill_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -1420,7 +1450,7 @@ impl Model {
             if active.is_empty() { break; }
             let rows: Vec<(usize, usize, u32)> = active.iter().map(|&i| (i, n0 + outs[i].len() - 1, *outs[i].last().unwrap())).collect();
             let want: Vec<usize> = (0..rows.len()).collect();
-            let (logits, hn) = self.forward(Some(&base), n0, &mut tails, &rows, &want);
+            let (logits, hn) = self.forward(Some(&base), n0, &mut tails, &rows, &want)?;
             steps += 1;
             let mut still = Vec::with_capacity(active.len());
             for (j, &i) in active.iter().enumerate() {
