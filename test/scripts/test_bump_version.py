@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -122,6 +124,41 @@ class BumpVersionTest(unittest.TestCase):
         self.assertTrue(changed)
         self.assertEqual(next_v, (0, 52, 2))
         self.assertEqual((prs, direct), (1, 2))
+
+    def test_accounted_head_survives_a_retry_and_an_interleaved_push(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", "-C", tmp, *args], text=True).strip()
+
+            git("init", "-q")
+            git("config", "user.name", "Version test")
+            git("config", "user.email", "version@example.test")
+            git("commit", "--allow-empty", "-qm", "initial")
+            workflow = repo / ".github/workflows/bump-version.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.touch()
+            git("add", ".")
+            git("commit", "-qm", "Merge pull request #64")
+            through = git("rev-parse", "HEAD")
+
+            def count(version):
+                before = bump_version.last_accounted_commit(repo, "HEAD")
+                commits = bump_version.list_pushed_commits(repo, before, "HEAD")
+                return bump_version.compute_next_version(
+                    version, commits, lambda _, subject: bump_version.classify_commit_subject(subject)
+                )[0]
+
+            self.assertEqual(count((0, 52, 0)), (0, 53, 0))
+            git("commit", "--allow-empty", "-qm", "Merge pull request #65")
+            git("commit", "--allow-empty", "-qm", "chore(version): bump enchant-native to 0.53.0",
+                "-m", f"Version-Through: {through}")
+            self.assertEqual(count((0, 53, 0)), (0, 54, 0))
+            through = git("rev-parse", "HEAD")
+            git("commit", "--allow-empty", "-qm", "chore(version): bump enchant-native to 0.54.0",
+                "-m", f"Version-Through: {through}")
+            self.assertEqual(count((0, 54, 0)), (0, 54, 0))
 
     def test_skips_own_bump_commit(self) -> None:
         commits = [("d4", "chore(version): bump enchant-native to 0.52.0")]

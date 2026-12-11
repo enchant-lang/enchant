@@ -35,7 +35,13 @@ pub fn json_escape(s: &str) -> String {
 
 fn cli_cache_key() -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
+    let compat_override = env::var_os("ENCHANT_COMPAT_EC").and_then(|path| std::fs::read(path).ok());
     for chunk in [
+        crate::ecimg::MAGIC.as_slice(),
+        crate::macro_eval::EMBEDDED_CORE_BL,
+        compat_override.as_deref().unwrap_or(crate::macro_eval::EMBEDDED_COMPAT_EC.as_bytes()),
+        include_bytes!("../../priv/std/ec/time.ec").as_slice(),
+        include_bytes!("../../priv/std/ec/datom.ec").as_slice(),
         EMBEDDED_CLOJURE_STRING.as_bytes(),
         EMBEDDED_SURFACE_BL.as_bytes(),
         EMBEDDED_TARGETS_BL.as_bytes(),

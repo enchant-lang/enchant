@@ -196,10 +196,6 @@ def compute_next_version(
     if not commits:
         return (current, False, 0, 0)
 
-    # Guard against bumping on top of our own version-bump commit.
-    if commits[-1][1].strip().startswith(BUMP_COMMIT_PREFIX):
-        return (current, False, 0, 0)
-
     major, minor, patch = current
     seen_prs: set[int] = set()
     pr_bumps = 0
@@ -231,6 +227,20 @@ def run_git(repo_root: Path, *args: str, check: bool = True) -> subprocess.Compl
         capture_output=True,
         check=check,
     )
+
+
+def last_accounted_commit(repo_root: Path, head: str) -> str:
+    """The last pushed version records the head it actually counted."""
+    marker = run_git(repo_root, "log", head, "--first-parent", "-1",
+                     "--grep=^Version-Through: [0-9a-f]", "--format=%(trailers:key=Version-Through,valueonly)").stdout.strip()
+    if marker:
+        return marker
+    # First installation starts at the merge introducing this workflow.
+    install = run_git(repo_root, "log", head, "--first-parent", "--diff-filter=A", "-1",
+                      "--format=%H", "--", ".github/workflows/bump-version.yml").stdout.strip()
+    if not install:
+        raise ValueError("version workflow installation commit unavailable")
+    return f"{install}^1"
 
 
 def list_pushed_commits(repo_root: Path, before: str | None, after: str) -> list[tuple[str, str]]:
@@ -271,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Bump enchant-native version monotonically.")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--before", default="", help="Previous ref/SHA before push")
+    parser.add_argument("--since-release", action="store_true", help="Count all main commits since the last recorded version")
     parser.add_argument("--after", default="HEAD", help="New ref/SHA after push")
     parser.add_argument("--base-branch", default="main", help="Base branch name for PR filtering")
     parser.add_argument(
@@ -300,7 +311,8 @@ def main(argv: list[str] | None = None) -> int:
         next_ver = (current[0], current[1], current[2] + 1)
         changed, pr_bumps, direct_bumps = True, 0, 1
     else:
-        commits = list_pushed_commits(repo_root, args.before.strip() or None, args.after)
+        before = last_accounted_commit(repo_root, args.after) if args.since_release else args.before.strip() or None
+        commits = list_pushed_commits(repo_root, before, args.after)
         token = os.environ.get("GITHUB_TOKEN", "").strip()
         gh_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
         api_base = os.environ.get("GITHUB_API_URL", "https://api.github.com").strip()
