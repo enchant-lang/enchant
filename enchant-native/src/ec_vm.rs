@@ -3462,7 +3462,9 @@ fn exec_bc_loop(
                         Value::vec(cv.set_elems())
                     }
                     Some(HeapPayload::Tuple(xs)) => Value::vec(xs.to_vec()),
-                    Some(HeapPayload::Cons(_, _)) => Value::vec(list_to_vec(&cv).unwrap_or_default()),
+                    Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_)) => {
+                        Value::vec(rt.seq_to_vec_forced(&cv)?)
+                    }
                     None => Value::vec(vec![]),
                     Some(_) => {
                         let mut out = Vec::new();
@@ -4172,6 +4174,18 @@ fn is_eager_vm_builtin(full_name: &str, short_name: &str) -> bool {
 mod call_builtin_tests {
     use super::*;
     use crate::ecimg::{load_ecimg, save_ecimg_with_options, ImageOptions};
+
+    #[test]
+    fn vec_realizes_lazy_heads_and_cons_tails_after_promotion() {
+        let mut rt = EvalRuntime::new(false);
+        rt.eval_source(b"(defn realize-vector [xs] (vec xs))").unwrap();
+        let inputs = br#"[(realize-vector (BeamLisp.LazySeq/from_fun (fn [] nil)))
+                          (realize-vector (cons nil (BeamLisp.LazySeq/from_fun (fn [] (list 9)))))
+                          (realize-vector (BeamLisp.LazySeq/from_fun (fn [] (list nil))))]"#;
+        for _ in 0..8 {
+            assert_eq!(rt.eval_source(inputs).unwrap().to_string(), "[[] [nil 9] [nil]]");
+        }
+    }
 
     #[test]
     fn compiles_and_executes_ec_and_core_builtins_in_bytecode() {
