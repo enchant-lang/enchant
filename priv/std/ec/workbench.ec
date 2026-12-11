@@ -165,7 +165,8 @@
     (ec.fs/sync (ec.path/dirname path))))
 
 (defn- matches? [a b]
-  (= [(:existed a) (:content a)] [(:existed b) (:content b)]))
+  (and (= [(:existed a) (:content a)] [(:existed b) (:content b)])
+       (or (nil? (:mode b)) (= (:mode a) (:mode b)))))
 
 (defn- restore! [entries]
   (doseq [e (reverse entries)]

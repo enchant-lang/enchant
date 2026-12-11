@@ -24,7 +24,7 @@
       (assert (= (:tx-log snapshot) (:tx-log (service/image svc))))
       (assert (= :stale-revision (:error (service/publish! svc :desk :repair old candidate {:protocol 2}))))
       (let [parent (ec.proc/self)
-            options {:protocol 2 :schema 2}]
+            options {:protocol 2 :schema 2 :rebuild-from-receipts {:entry :recover-order :seed {:gross-cents 0}}}]
         (doseq [worker [1 2 3]]
           (ec.proc/spawn
             (fn []
@@ -36,6 +36,11 @@
           (assert (= res (service/publish! svc :desk :repair base candidate options))))
         (dotimes [_ 3]
           (assert (= [true true true] (receive [:orders done] done (after 10000 :timeout))))))
+      (let [world (img/current-world (service/image svc))
+            receipts (keep (fn [[k e]] (when (and (vector? k) (= :receipt (first k))) (:value e))) world)
+            billed (reduce + (map (fn [r] (let [v (:reply r)] (if (map? v) (:charge v) v))) receipts))]
+        (assert (= 11 (count receipts)))
+        (assert (= billed (get-in world [[:service :desk] :value :state :gross-cents]))))
       (assert (= :pinned (:error (service/retire! svc :desk old))))
       (assert (= :closed (service/release! svc :desk :counter)))
       (assert (= 1500 (:result (service/drain! svc :desk :invoice))))
@@ -79,4 +84,15 @@
     (assert (= :refused
                (try (revision/prepare [["bad.ec" "(defn bad [s] (ec.fs/read s))"]] [[:bad ["x"] 0]])
                     :ok (catch _ :refused))))
+    (finally (service/close! svc))))
+
+
+;; A stale preview stays stale even after another activation reselects identical code.
+(let [svc (desk/boot!)]
+  (try
+    (let [draft (desk/event svc (:state (desk/app-spec svc)) [:desk/fork])
+          selected (:expected draft)
+          active (:revision (service/inspect-receipt (service/image svc) :desk "disputed"))]
+      (assert (:ok (service/publish! svc :desk :renew selected active {:schema 2 :protocol 2})))
+      (assert (= :stale-revision (:error (service/publish! svc :desk :old-preview selected active {:schema 2 :protocol 2})))))
     (finally (service/close! svc))))

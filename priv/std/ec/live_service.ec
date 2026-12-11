@@ -35,6 +35,15 @@
           {:recovery (:recover policy) :checked 1})
       :else nil)))
 
+(defn- fold-receipts [f name entry state entries]
+  (reduce (fn [s tx]
+            (reduce (fn [acc [op key attr receipt]]
+                      (if (and (= op :add) (= attr :value) (vector? key)
+                               (= :receipt (first key)) (= name (second key)))
+                        (f entry [acc receipt]) acc))
+                    s (:datoms tx)))
+          state entries))
+
 (defn publish!
   "Prepare outside the writer, then atomically publish code, current migrated
    state and an activation receipt. Retries reuse the same operation id."
@@ -43,20 +52,28 @@
         id (:id checked)
         f (binding! svc checked)
         key [:activation name operation]
-        spec [expected id (:evidence checked) opts]]
+        spec [expected id (:evidence checked) opts]
+        rebuild (:rebuild-from-receipts opts)
+        snapshot (image svc)
+        prepared (when (and rebuild (not (at snapshot key)))
+                   (fold-receipts f name (:entry rebuild) (:seed rebuild) (:tx-log snapshot)))]
     (run-change! svc
       (fn [im]
         (let [before (at im [:service name])
               prev (at im key)]
           (cond
             prev (if (= spec (:spec prev)) [nil prev] (throw "activation id already used"))
-            (not= expected (:revision before)) [nil {:ok false :error :stale-revision :active (:revision before)}]
+            (not= expected (if (map? expected) (select-keys before [:revision :activation]) (:revision before))) [nil {:ok false :error :stale-revision :active (:revision before)}]
             :else
             (let [started (ec.time/mono :nanosecond)
                   evidence (when before (migration-check f opts (:state before)))
-                  state (if before (f :migrate [(:state before)]) (:initial-state opts))
-                  selection {:revision id :state state :protocol (:protocol opts) :schema (:schema opts)}
-                  receipt {:ok true :migration evidence :owner name :id operation :basis (img/latest-tx im)
+                  state (cond
+                          rebuild (fold-receipts f name (:entry rebuild) prepared
+                                    (subvec (:tx-log im) (img/latest-tx snapshot)))
+                          before (f :migrate [(:state before)])
+                          :else (:initial-state opts))
+                  selection {:revision id :activation (inc (img/latest-tx im)) :state state :protocol (:protocol opts) :schema (:schema opts)}
+                  receipt {:ok true :migration evidence :rebuild-basis (when rebuild (img/latest-tx snapshot)) :owner name :id operation :basis (img/latest-tx im)
                            :tx (inc (img/latest-tx im)) :spec spec :revision id :evidence (:evidence checked)}]
               (when-not (= true (f :valid [state])) (throw "migrated state violates candidate invariant"))
               (when (and before (not= (:protocol before) (:protocol opts)))

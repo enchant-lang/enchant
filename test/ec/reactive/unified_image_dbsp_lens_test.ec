@@ -88,3 +88,27 @@
   (doseq [[base batch] [[im0 (img/history-frame im3 1)] [divergent (img/history-frame im3 1)]
                         [im0 (assoc-in frame [:entries 2 :datoms] [])]]]
     (assert (= :refused (try (img/apply-history base batch) :accepted (catch _ :refused))))))
+
+;; Native temporal connections share the durable writer cursor, including under
+;; racing calls. A later effective correction leaves the original basis intact.
+(let [dir (str "/tmp/ec-temporal-writers-" (ec.time/mono :nanosecond))
+      conn (ec.datom/open dir)
+      parent (ec.proc/self)]
+  (try
+    (assert (= :busy (try (ec.datom/open dir) :opened (catch _ :busy))))
+    (doseq [writer [1 2 3]]
+      (ec.proc/spawn (fn []
+                       (ec.proc/send parent [:committed
+                         (mapv (fn [n] (:t (ec.datom/transact! conn [[:db/add [writer n] :value n]]))) [1 2 3])]))))
+    (let [positions (vec (mapcat identity
+                         (mapv (fn [_] (receive [:committed ts] ts (after 5000 []))) [1 2 3])))]
+      (assert (= (vec (range 1 10)) (sort positions))))
+    (ec.datom/transact! conn [[:db/add :price :amount 10]])
+    (ec.datom/transact! conn [[:db/retract :price :amount 10] [:db/add :price :amount 15]]
+                        {:valid-from 10 :valid-to 20})
+    (finally (ec.datom/close conn)))
+  (let [again (ec.datom/open dir) db (ec.datom/db again)
+        amount (fn [tx day] (:amount (ec.datom/entity (ec.datom/valid-at (ec.datom/as-of db tx) day) :price)))]
+    (try
+      (assert (= [10 15 10] [(amount 10 12) (amount 11 12) (amount 11 20)]))
+      (finally (ec.datom/close again) (ec.fs/rm-rf dir)))))

@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const {spawn, execFileSync} = require('node:child_process');
 const {once} = require('node:events');
 const {createServer} = require('node:net');
+const http = require('node:http');
 const {chromium, until} = require('./chromium.cjs');
 
 async function main() {
@@ -17,7 +18,13 @@ async function main() {
   try {
     await until(async () => {
       if (app.exitCode !== null) throw new Error('Continuity exited ' + app.exitCode);
-      try { return (await fetch(url)).ok; } catch { return false; }
+      return new Promise(resolve => {
+        http.get(url, {agent:false}, res => {
+          res.on('end', () => resolve(res.statusCode === 200));
+          res.on('error', () => resolve(false));
+          res.resume();
+        }).on('error', () => resolve(false));
+      });
     }, 'native desk');
     await chromium(async ({send, evaluate, errs}) => {
       await send('Page.enable');
@@ -62,6 +69,18 @@ async function main() {
       await send('Page.reload');
       await waitText('Charged 1501 cents');
       await until(() => evaluate('window.Live?.ws?.readyState === 1'), 'workspace connection');
+      await click('ec-receipt-first');
+      await waitText('Charged 900 cents');
+      await chromium(async second => {
+        await second.send('Page.enable');
+        await second.send('Page.navigate', {url});
+        await until(() => second.evaluate('window.Live?.ws?.readyState === 1'), 'second view');
+        await until(() => second.evaluate('document.body.innerText.includes("Charged 1501 cents")'), 'independent read head');
+        await second.evaluate('document.getElementById("ec-order").click()');
+        await until(() => second.evaluate('document.body.innerText.includes("returned")'), 'second view order');
+        assert.ok(await evaluate('document.body.innerText.includes("Charged 900 cents")'));
+        assert.deepEqual(second.errs, []);
+      });
       assert.deepEqual(errs, []);
     });
   } finally {

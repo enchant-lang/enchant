@@ -18,11 +18,11 @@ BOOT = """
 MARK = '(ec.fs/write (ec.sys/env "READY_FILE") "ready") (ec.proc/sleep 60000)'
 
 
-def run(env, forms, kill=False):
+def run(env, forms, kill=False, *, cwd=ROOT, boot=BOOT):
     marker = Path(env["READY_FILE"])
     marker.unlink(missing_ok=True)
-    cmd = [str(ROOT / "bin/ec"), "eval", "(do " + BOOT + forms + (MARK if kill else "") + ")"]
-    with subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+    cmd = [str(ROOT / "bin/ec"), "eval", "(do " + boot + forms + (MARK if kill else "") + ")"]
+    with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
             if kill:
                 deadline = time.monotonic() + 10
@@ -57,3 +57,25 @@ with tempfile.TemporaryDirectory() as tmp:
       (assert (= 1500 (:result (service/drain! svc :desk :invoice))))
       (service/close! svc)
     """)
+
+    # Interrupt a real multi-file source promotion between the two renames.
+    project = Path(tmp) / "project"
+    project.mkdir()
+    for filename in ("a.ec", "b.ec"):
+        (project / filename).write_text("(def version 1)\n")
+    wb = "(require '[ec.workbench :as wb])"
+    run(env, r"""
+      (assert (:ok (ec.eval/eval-captured "ec.workbench"
+        "(def original-install install-file!)
+         (defn install-file! [e target]
+           (original-install e target)
+           (ec.fs/write (ec.sys/env \"READY_FILE\") \"installed\")
+           (ec.proc/sleep 60000))")))
+      (wb/commit-tx! (-> (wb/begin-tx "crash")
+                         (wb/stage-write "a.ec" "(def version 2)")
+                         (wb/stage-write "b.ec" "(def version 2)")))
+    """, kill=True, cwd=project, boot=wb)
+    assert (project / "a.ec").read_text() == "(def version 2)"
+    assert (project / "b.ec").read_text() == "(def version 1)\n"
+    run(env, '(assert (= :ok (wb/recover-tx!)))', cwd=project, boot=wb)
+    assert all((project / f).read_text() == "(def version 1)\n" for f in ("a.ec", "b.ec"))

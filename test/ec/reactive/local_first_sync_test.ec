@@ -65,4 +65,12 @@
     (assert (= :write-conflict (:error (sync/sync-now! edge (:url srv)))))
     (assert (= 4 (get-in (sync/snapshot edge) [:world :code :version])))
     (assert (= 5 (get-in (sync/snapshot server) [:world :code :version])))
+    (let [review (sync/review-conflict edge (:url srv))]
+      (assert (= 5 (get-in review [:world :code :version])))
+      (sync/apply-local! edge [[:add :note :text "draft"]])
+      (assert (= :stale-review (:error (sync/resolve-conflict! edge review []))))
+      (assert (:ok (sync/resolve-conflict! edge (sync/review-conflict edge (:url srv))
+                     [[[:add :note :text "draft"]]])))
+      (assert (:ok (sync/sync-now! edge (:url srv))))
+      (assert (= (:world (sync/snapshot edge)) (:world (sync/snapshot server)))))
     (finally (sync/stop-sync-server! srv))))

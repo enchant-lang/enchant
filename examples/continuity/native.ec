@@ -16,6 +16,7 @@
                ["restore.ec" "(defn restore [s] {:total (:gross-cents s)})"]
                ["decode.ec" "(defn decode [protocol order] (if (= protocol 1) {:cents order} order))"]
                ["encode.ec" "(defn encode [protocol reply] (if (= protocol 1) (:charge reply) reply))"]
+               ["recover-order.ec" "(defn recover-order [s receipt] (let [r (:reply receipt)] {:gross-cents (+ (:gross-cents s) (if (map? r) (:charge r) r))}))"]
                ["handle.ec" (str "(defn handle [s order] (let [amount (price " value ")] {:state {"
                                   field " (+ (" field " s) amount)} :reply " reply "}))")]]]
     (rev/prepare files [[:valid [(if modern? {:gross-cents 0} {:total 0})] true]])))
@@ -78,7 +79,7 @@
       :desk/day (assoc state :day arg)
       :desk/fork (let [im (service/image svc)
                        r (:revision (service/inspect-receipt im :desk (:order state)))]
-                   (assoc state :draft (second (first (:files r))) :expected (:revision (selection im))
+                   (assoc state :draft (second (first (:files r))) :expected (select-keys (selection im) [:revision :activation])
                           :trial nil :message "Editing a private pricing revision"))
       :desk/edit (assoc state :draft (if (map? arg) (or (:value arg) (get arg "value")) arg) :trial nil :message "Draft changed")
       :desk/try (let [candidate (release (:draft state) true)
@@ -90,7 +91,8 @@
       :desk/publish
       (let [candidate (repair svc state)
             res (service/publish! svc :desk [:repair (:expected state) (:id candidate)]
-                                  (:expected state) candidate {:protocol 2 :schema 2})]
+                                  (:expected state) candidate {:protocol 2 :schema 2
+                                     :rebuild-from-receipts {:entry :recover-order :seed {:gross-cents 0}}})]
         (assoc state :message (if (:ok res) "Revision published" (str "Publication refused " (:error res)))))
       :desk/order (let [id (ec.crypto/hex-encode (ec.crypto/rand-bytes 8))
                         res (service/request! svc :desk id {:cents 1500})]

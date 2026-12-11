@@ -36,14 +36,15 @@
     (assoc st :view (advance-view (:view st) (img/current-world (:image st)) datoms)
               :image (:image (img/transact-memory (:image st) datoms)))))
 
+(defn- propose [state replica-id datoms]
+  (if (empty? datoms) state
+    (let [next-state (apply-batch state datoms)]
+      (if (:serving state) next-state
+        (-> next-state (update :next-op inc)
+            (update :pending conj {:op [replica-id (:next-op state)] :datoms (vec datoms)}))))))
+
 (defn apply-local! [rep datoms]
-  (let [st (swap! (:state rep)
-             (fn [s]
-               (if (empty? datoms) s
-                 (let [next-state (apply-batch s datoms)]
-                   (if (:serving s) next-state
-                     (-> next-state (update :next-op inc)
-                         (update :pending conj {:op [(:id rep) (:next-op s)] :datoms (vec datoms)})))))))]
+  (let [st (swap! (:state rep) propose (:id rep) datoms)]
     {:tx (img/latest-tx (:image st)) :totals (:group-totals (:view st))}))
 
 (defn apply-putback-local!
@@ -135,21 +136,47 @@
                                :synced-tx (img/latest-tx next-image) :pending pending)]
       (reduce (fn [s p] (apply-batch s (:datoms p))) confirmed pending)))
 
-(defn sync-now! [rep url]
-  (let [snap @(:state rep)
-        base (:confirmed snap)
-        req {:version 2 :basis (img/latest-tx base) :parent (:id (peek (:tx-log base)))
-             :proposals (:pending snap)}
-        wire (ec.crypto/b64-encode (ec.bytes/term-encode req))
+(defn- exchange [url req]
+  (let [wire (ec.crypto/b64-encode (ec.bytes/term-encode req))
         resp (ec.http/request {:method "POST" :url (str url "/sync") :body wire})]
     (if (contains? #{200 409} (:status resp))
-      (let [reply (ec.bytes/term-decode (ec.crypto/b64-decode (:body resp)))]
-        (if (and (= 200 (:status resp)) (:ok reply))
-          (let [st (swap! (:state rep) install-reply req (:frame reply))]
-            {:ok true :synced-tx (:synced-tx st) :sent-datoms (count (mapcat :datoms (:proposals req)))
-             :recv-datoms (:recv-datoms reply) :wire-bytes (count wire)})
-          reply))
+      (assoc (ec.bytes/term-decode (ec.crypto/b64-decode (:body resp))) :wire-bytes (count wire))
       {:ok false :status (:status resp)})))
+
+(defn- proposal-request [snap proposals]
+  (let [base (:confirmed snap)]
+    {:version 2 :basis (img/latest-tx base) :parent (:id (peek (:tx-log base))) :proposals proposals}))
+
+(defn sync-now! [rep url]
+  (let [snap @(:state rep)
+        req (proposal-request snap (:pending snap))
+        reply (exchange url req)]
+    (if (:ok reply)
+      (let [st (swap! (:state rep) install-reply req (:frame reply))]
+        {:ok true :synced-tx (:synced-tx st) :sent-datoms (count (mapcat :datoms (:proposals req)))
+         :recv-datoms (:recv-datoms reply) :wire-bytes (:wire-bytes reply)})
+      reply)))
+
+(defn review-conflict [rep url]
+  (let [snap @(:state rep)
+        reply (exchange url (proposal-request snap []))]
+    (if (:ok reply)
+      (let [server (:image (img/apply-history (:confirmed snap) (:frame reply)))]
+        {:ok true :pending (:pending snap) :basis (:synced-tx snap)
+         :frame (:frame reply) :world (img/current-world server)})
+      reply)))
+
+(defn resolve-conflict!
+  "Replace the reviewed pending proposals, including an empty selection to
+   accept the server. A newer local edit requires another review."
+  [rep review batches]
+  (let [state (:state rep) before @state]
+    (if (and (:ok review) (= (:pending before) (:pending review)) (= (:synced-tx before) (:basis review)))
+      (let [clean (install-reply before {:proposals (:pending review)} (:frame review))
+            next (reduce (fn [s ds] (propose s (:id rep) ds)) clean batches)]
+        (if (= before (first (swap-vals! state (fn [current] (if (= current before) next current))))) {:ok true :basis (:synced-tx next)}
+          {:ok false :error :stale-review}))
+      {:ok false :error :stale-review})))
 
 (defn stop-sync-server! [sync-srv]
   (ec.http/stop! (:id (:server sync-srv)))
