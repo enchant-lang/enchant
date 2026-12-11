@@ -674,9 +674,10 @@ impl DaemonState {
 3) Never ask the user to restart a running Enchant process for .ec/.ec.org changes — reload live in-place! Pass `port: 7888` to `repl` (or call `(ec/remote 7888 '(gui/reload!))`) to inspect and update running UI windows (`(gui/stats)`, `(gui/screenshot \"/tmp/ui.png\")`, `(gui/click! ...)`, `(gui/type! ...)`, `(gui/key! ...)`, `(gui/reload!)`) while preserving live state, undo history, keymap, and Wayland/network connections. Only native Rust `enchant-native` rebuilds require a restart. \
 4) Compose verification + live reload in one Enchant expression, e.g. `(when (:ok (ec/check \"app.ec\")) (ec/remote 7888 '(gui/reload!)))`, and finish with `(ec/verify file true)` / `ec gate`.";
                 format!(
-                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"{}\",\"serverInfo\":{{\"name\":\"enchant-native\",\"version\":\"0.1.0\"}},\"capabilities\":{{\"tools\":{{}}}},\"instructions\":\"{}\"}}}}",
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"{}\",\"serverInfo\":{{\"name\":\"enchant-native\",\"version\":\"{}\"}},\"capabilities\":{{\"tools\":{{}}}},\"instructions\":\"{}\"}}}}",
                     id,
                     json_esc(&proto),
+                    json_esc(crate::cli::VERSION),
                     json_esc(instr)
                 )
             }

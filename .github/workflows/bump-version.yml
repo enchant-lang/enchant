@@ -1,0 +1,74 @@
+name: Bump Enchant Version
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump mode (auto inspects HEAD, or force minor/patch)"
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - minor
+          - patch
+
+concurrency:
+  group: bump-version-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  bump:
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(version): ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Compute and apply monotonic version bump
+        id: bump
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+        run: |
+          set -euo pipefail
+          BUMP_MODE="${{ inputs.bump || 'auto' }}"
+          python3 scripts/bump-version.py \
+            --before "${{ github.event.before }}" \
+            --after "${{ github.sha }}" \
+            --base-branch main \
+            --bump "$BUMP_MODE" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Verify Cargo.lock stays locked and valid
+        if: steps.bump.outputs.changed == 'true'
+        run: cargo metadata --format-version 1 --locked --no-deps --manifest-path enchant-native/Cargo.toml > /dev/null
+
+      - name: Commit and push bumped version
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          NEW_VERSION: ${{ steps.bump.outputs.new_version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add enchant-native/Cargo.toml enchant-native/Cargo.lock docs/man/man1/ec.1
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m "chore(version): bump enchant-native to ${NEW_VERSION}"
+          if ! git push origin HEAD:main; then
+            git fetch origin main
+            git rebase origin/main
+            git push origin HEAD:main
+          fi
