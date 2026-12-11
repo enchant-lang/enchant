@@ -1157,7 +1157,9 @@
     (and (map? pid) (= :ec.http/server (:__type pid))) (ec.http/server-alive? pid)
     :else false))
 (defn monitor [pid] (ec.proc/monitor pid))
-(defn demonitor [ref] (ec.proc/demonitor ref))
+(defn demonitor
+  ([ref] (ec.proc/demonitor ref))
+  ([ref _opts] (ec.proc/demonitor ref)))
 (defn get
   ([k] (ec.proc/pdict-get k))
   ([k default] (ec.proc/pdict-get k default)))
@@ -1545,6 +1547,7 @@
 (ns ec.core)
 (defn sorted-map? [x] (ec.coll/sorted-map? x))
 (defn sorted-set? [x] (ec.coll/sorted-set? x))
+(defn sorted-dissoc [m k] (ec.map/dissoc m k))
 (defn coll? [x] (or (vector? x) (list? x) (seq? x) (map? x) (set? x)))
 (defn sequential? [x] (or (vector? x) (list? x) (seq? x)))
 (defn associative? [x] (or (map? x) (vector? x)))
@@ -1922,9 +1925,9 @@
 (defn fjall_cas [h k exp nv] (let [ok (ec.store/cas! h k exp nv)] (tuple ok (if ok nv (ec.store/get h k nil)))))
 (defn fjall_commit [h ops] (ec.store/commit! h ops false) :ok)
 (defn fjall_sync [h] (ec.store/sync! h) :ok)
+(defn fjall_close [h] (ec.store/close h) :ok)
 (defn fjall_count_range [h lo hi lim]
-  (let [r (ec.store/count-range h lo hi lim)]
-    {:count (or (:count r) 0) :capped (boolean (:capped? r))}))
+  (ec.store/count-range-capped h lo hi lim))
 (defn fjall_stats [h] (ec.store/stats h))
 (defn fjall_raw_page [h start after stop rows max-bytes]
   (let [pg (ec.store/range-page h start after stop rows false max-bytes)]
@@ -1956,6 +1959,8 @@
 (defn lookup
   ([var-name] (ec.ns/peek (BeamLisp.Env/current_ns) var-name))
   ([ns-name var-name] (ec.ns/peek ns-name var-name)))
+(defn definition_context [] nil)
+(defn namespace_generations [_namespaces] nil)
 
 (ns proc.work)
 (defn start! [opts] (atom {:opts opts :active 0 :history []}))
@@ -2546,19 +2551,28 @@
 (defn prepare-handoff! [id owner]
   (let [st (observe id)]
     (if (= :active (:status st))
-      (let [prep {:id id :owner owner :status :pending :accepted id}]
-        (ec.table/put __exec_tbl [:handoff id] prep)
+      (let [new-id (swap! __exec_seq inc)
+            target (assoc st :id new-id :status :pending :owner owner :source-id id)
+            prep {:id id :owner owner :status :pending :accepted new-id}]
+        (ec.table/put __exec_tbl new-id target)
+        (ec.table/put __exec_tbl [:handoff new-id] prep)
         prep)
       {:id id :owner owner :status :cancelled})))
 (defn accept-handoff!
   ([prepared] (accept-handoff! prepared nil))
   ([prepared _request]
-   (let [id (or (:accepted prepared) (:id prepared))
-         st (observe id)]
-     (if (= :active (:status st))
+   (let [new-id (or (:accepted prepared) (:id prepared))
+         src-id (:id prepared)
+         target (observe new-id)
+         src (observe src-id)]
+     (cond
+       (= :active (:status target))
+       {:status :accepted :registration new-id}
+       (and (= :pending (:status target)) (= :active (:status src)))
        (do
-         (ec.table/put __exec_tbl id (assoc st :owner (or (:owner prepared) (ec.proc/self))))
-         {:status :accepted :registration id})
+         (ec.table/put __exec_tbl new-id (assoc target :status :active :owner (or (:owner prepared) (ec.proc/self))))
+         {:status :accepted :registration new-id})
+       :else
        {:status :cancelled}))))
 (defn handoff-status [prepared]
   {:status (or (:status prepared) :pending)})

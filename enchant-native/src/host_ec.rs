@@ -7596,6 +7596,54 @@ fn etf_encode_term(v: &Value, out: &mut Vec<u8>) {
                 }
                 return;
             }
+            HeapPayload::SortedMap { entries, .. } => {
+                out.push(116); // MAP_EXT
+                out.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+                for (k, val) in entries {
+                    etf_encode_term(k, out);
+                    etf_encode_term(val, out);
+                }
+                return;
+            }
+            HeapPayload::SortedSet { elems, .. } => {
+                out.push(116); // MAP_EXT
+                out.extend_from_slice(&2u32.to_be_bytes());
+                etf_encode_term(&Value::keyword("__struct__"), out);
+                etf_encode_term(&Value::keyword("Elixir.MapSet"), out);
+                etf_encode_term(&Value::keyword("map"), out);
+                out.push(116);
+                out.extend_from_slice(&(elems.len() as u32).to_be_bytes());
+                for x in elems {
+                    etf_encode_term(x, out);
+                    out.push(106); // []
+                }
+                return;
+            }
+            HeapPayload::WithMeta(inner, meta) => {
+                if meta.is_map_like()
+                    && meta.map_get(&Value::keyword("__ec_record")).as_bool() == Some(true)
+                    && inner.is_map_like()
+                {
+                    let rec_type = meta.map_get(&Value::keyword("__ec_type"));
+                    let entries = inner.map_entries();
+                    let extra = if rec_type.is_nil() { 1 } else { 2 };
+                    out.push(116); // MAP_EXT
+                    out.extend_from_slice(&((entries.len() + extra) as u32).to_be_bytes());
+                    etf_encode_term(&Value::keyword("__ec_record"), out);
+                    etf_encode_term(&Value::bool(true), out);
+                    if !rec_type.is_nil() {
+                        etf_encode_term(&Value::keyword("__ec_type"), out);
+                        etf_encode_term(&rec_type, out);
+                    }
+                    for (k, val) in &entries {
+                        etf_encode_term(k, out);
+                        etf_encode_term(val, out);
+                    }
+                    return;
+                }
+                etf_encode_term(inner, out);
+                return;
+            }
             _ => {}
         }
     }
@@ -7780,6 +7828,18 @@ pub(crate) fn etf_decode_term(data: &[u8], pos: &mut usize) -> Result<Value, Str
                     }
                     _ => {}
                 }
+            }
+            if m.map_get(&Value::keyword("__ec_record")).as_bool() == Some(true) {
+                let rec_type = m.map_get(&Value::keyword("__ec_type"));
+                let clean = m
+                    .map_dissoc(&Value::keyword("__ec_record"))
+                    .map_dissoc(&Value::keyword("__ec_type"));
+                let mut raw_meta = Value::empty_map();
+                raw_meta = raw_meta.map_assoc(Value::keyword("__ec_record"), Value::bool(true));
+                if !rec_type.is_nil() {
+                    raw_meta = raw_meta.map_assoc(Value::keyword("__ec_type"), rec_type);
+                }
+                return Ok(clean.with_meta(raw_meta));
             }
             Ok(m)
         }

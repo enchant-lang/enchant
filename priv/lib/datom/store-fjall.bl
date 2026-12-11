@@ -566,7 +566,11 @@
 (extend-protocol datom.store/Closeable
   FjallStore
   (-close [store]
-   (when (= :legacy (native-mutation store :fjall-sync [])) (native-result! (BeamLisp.Native.Datom.StoreFjall/fjall_sync (:handle store)))) nil))
+   (when (= :legacy (native-mutation store :fjall-sync []))
+     (native-result! (BeamLisp.Native.Datom.StoreFjall/fjall_sync (:handle store)))
+     (when (erlang/function_exported :Elixir.BeamLisp.Native.Datom.StoreFjall :fjall_close 1)
+       (BeamLisp.Native.Datom.StoreFjall/fjall_close (:handle store))))
+   nil))
 
 (defn open-fresh
   "Open a fjall store at a fresh unique path. The engine owns its naming

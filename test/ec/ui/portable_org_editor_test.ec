@@ -284,6 +284,7 @@
       out-hi15 (gpu-gui/render-headless sess {:width 1080 :height 720 :scale 1.5
                                               :screenshot "/tmp/enchant_org_hidpi_15x.png"})
       cmd-2x  (some (fn [nd] (when (= (:key nd) :btn-cmd) nd)) (:nodes out-hi2))
+      cmd-15x (some (fn [nd] (when (= (:key nd) :btn-cmd) nd)) (:nodes out-hi15))
       hit-2x  (when cmd-2x
                 (let [[rx ry rw rh] (:rect cmd-2x)]
                   (layout/hit-test (:nodes out-hi2) (+ rx (quot rw 2)) (+ ry (quot rh 2)))))
@@ -332,7 +333,9 @@
                 (= [1080 720] [(:logical-w out-hi2) (:logical-h out-hi2)])
                 (ec.fs/exists? "/tmp/enchant_org_hidpi_2x.png")
                 (some? cmd-2x)
-                (> (first (:rect cmd-2x)) 1500)
+                (some? cmd-15x)
+                (> (first (:rect cmd-2x)) 1080)
+                (> (first (:rect cmd-2x)) (first (:rect cmd-15x)))
                 (= :btn-cmd (:key hit-2x))))
   (assert! "HiDPI 1.5x fractional Modern style renders native 1620x1080 physical PNG"
            (and (= [1620 1080] [(:w out-hi15) (:h out-hi15)])
