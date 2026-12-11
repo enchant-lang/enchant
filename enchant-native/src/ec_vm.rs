@@ -2365,8 +2365,6 @@ fn try_auto_tier_call_inner(
     None
 }
 
-#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
-
 /// Eagerly Tier-1 JIT-compile eligible shaken arities immediately after `.ecimg` load
 /// so standalone binaries execute at native x86-64 speed on call #1 (zero 60-call warmup).
 #[derive(Debug, Clone, Copy, Default)]
@@ -2446,6 +2444,7 @@ pub fn pre_jit_loaded_world(rt: &mut EvalRuntime) -> PreJitStats {
     }
 }
 
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
 fn try_auto_tier_call(rt: &mut EvalRuntime, ch: &ArityChunk, args: &[Value]) -> Option<Value> {
     try_auto_tier_call_inner(rt, ch, Some(args), (0, 0))
 }

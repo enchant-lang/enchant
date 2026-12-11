@@ -216,11 +216,18 @@
   (let [next-stack
         (receive
           [:host-start-root ns-str params from tag]
-          (let [e (render-and-push! (mount-entry! ns-str params) "none")
-                st [e]]
-            (swap! host-state assoc :stack st)
-            (ec.proc/send from (tuple :host-reply tag :ok))
-            st)
+          (try
+            (let [root (mount-entry! ns-str params)
+                  st [(assoc root :needs-paint? true)]]
+              (swap! host-state assoc :stack st)
+              ;; The screen is mounted. Queue its first paint before exposing
+              ;; the root to callers, just as on subsequent state changes.
+              (ec.proc/send (ec.proc/self) :host-redraw)
+              (ec.proc/send from (tuple :host-reply tag :ok))
+              st)
+            (catch error
+              (ec.proc/send from (tuple :host-reply tag {:error (str error)}))
+              stack))
 
           :host-redraw
           (let [top (last stack)]

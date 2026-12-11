@@ -8,19 +8,12 @@
 use crate::host_ec::value_to_string_loose;
 use crate::value::{HeapPayload, Value};
 use std::collections::{HashMap, VecDeque};
-use std::ffi::CString;
+use crate::pty_vt::{recv_rights, send_rights, unix_connect_nonblocking, unix_listen};
 use std::os::unix::io::RawFd;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 // ── Minimal libc FFI (Linux x86_64/aarch64) ──────────────────────────────────
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SockAddrUn {
-    sun_family: u16,
-    sun_path: [u8; 108],
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -31,31 +24,6 @@ struct SockAddrIn {
     sin_zero: [u8; 8],
 }
 
-#[repr(C)]
-struct IoVec {
-    iov_base: *mut u8,
-    iov_len: usize,
-}
-
-#[repr(C)]
-struct MsgHdr {
-    msg_name: *mut u8,
-    msg_namelen: u32,
-    msg_iov: *mut IoVec,
-    msg_iovlen: usize,
-    msg_control: *mut u8,
-    msg_controllen: usize,
-    msg_flags: i32,
-}
-
-#[repr(C)]
-struct CMsgHdr {
-    cmsg_len: usize,
-    cmsg_level: i32,
-    cmsg_type: i32,
-}
-
-const AF_UNIX: i32 = 1;
 const AF_INET: i32 = 2;
 const SOCK_STREAM: i32 = 1;
 const SOCK_NONBLOCK: i32 = 0o4000;
@@ -64,37 +32,28 @@ const SOL_SOCKET: i32 = 1;
 const SO_REUSEADDR: i32 = 2;
 const IPPROTO_TCP: i32 = 6;
 const TCP_NODELAY: i32 = 1;
-const SCM_RIGHTS: i32 = 1;
 const MSG_DONTWAIT: i32 = 0x40;
 const MSG_NOSIGNAL: i32 = 0x4000;
-const MSG_CMSG_CLOEXEC: i32 = 0x40000000;
 const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
 const MFD_CLOEXEC: u32 = 1;
 const EAGAIN: i32 = 11;
-const EINPROGRESS: i32 = 115;
 
 extern "C" {
     fn socket(domain: i32, ty: i32, proto: i32) -> i32;
     fn bind(fd: i32, addr: *const core::ffi::c_void, len: u32) -> i32;
-    #[link_name = "connect"]
-    fn wl_connect(fd: i32, addr: *const core::ffi::c_void, len: u32) -> i32;
     fn listen(fd: i32, backlog: i32) -> i32;
     fn accept4(fd: i32, addr: *mut core::ffi::c_void, len: *mut u32, flags: i32) -> i32;
     fn setsockopt(fd: i32, level: i32, opt: i32, val: *const core::ffi::c_void, len: u32) -> i32;
-    fn recvmsg(fd: i32, msg: *mut core::ffi::c_void, flags: i32) -> isize;
-    fn sendmsg(fd: i32, msg: *const core::ffi::c_void, flags: i32) -> isize;
     fn recv(fd: i32, buf: *mut u8, len: usize, flags: i32) -> isize;
     fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
     fn close(fd: i32) -> i32;
-    fn unlink(path: *const i8) -> i32;
-    fn chmod(path: *const i8, mode: u32) -> i32;
     fn ftruncate(fd: i32, length: i64) -> i32;
     fn mmap(addr: *mut core::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut core::ffi::c_void;
     fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
     #[cfg(not(target_os = "android"))]
-    fn memfd_create(name: *const i8, flags: u32) -> i32;
+    fn memfd_create(name: *const core::ffi::c_char, flags: u32) -> i32;
     #[cfg(not(target_os = "android"))]
     fn __errno_location() -> *mut i32;
     #[cfg(target_os = "android")]
@@ -111,14 +70,14 @@ fn errno() -> i32 {
 #[cfg(target_os = "android")]
 #[link(name = "android")]
 extern "C" {
-    fn ASharedMemory_create(name: *const i8, size: usize) -> i32;
+    fn ASharedMemory_create(name: *const core::ffi::c_char, size: usize) -> i32;
 }
 
 fn shared_fd(name: &std::ffi::CStr, size: usize) -> Result<i32, String> {
     #[cfg(target_os = "android")]
-    let fd = unsafe { ASharedMemory_create(name.as_ptr().cast(), size) };
+    let fd = unsafe { ASharedMemory_create(name.as_ptr(), size) };
     #[cfg(not(target_os = "android"))]
-    let fd = unsafe { memfd_create(name.as_ptr().cast(), MFD_CLOEXEC) };
+    let fd = unsafe { memfd_create(name.as_ptr(), MFD_CLOEXEC) };
     if fd < 0 {
         return Err(format!("Wayland shared memory allocation failed: errno={}", errno()));
     }
@@ -131,15 +90,7 @@ fn shared_fd(name: &std::ffi::CStr, size: usize) -> Result<i32, String> {
     Ok(fd)
 }
 
-const fn cmsg_align(len: usize) -> usize {
-    (len + std::mem::size_of::<usize>() - 1) & !(std::mem::size_of::<usize>() - 1)
-}
-const fn cmsg_space(len: usize) -> usize {
-    cmsg_align(std::mem::size_of::<CMsgHdr>()) + cmsg_align(len)
-}
-const fn cmsg_len(len: usize) -> usize {
-    cmsg_align(std::mem::size_of::<CMsgHdr>()) + len
-}
+
 
 // ── Value helpers ────────────────────────────────────────────────────────────
 
@@ -1455,31 +1406,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 return Err("ec.wl/listen expects (path)".into());
             }
             let path = as_str(&args[0], "ec.wl/listen")?;
-            let cpath = CString::new(path.as_str()).map_err(|_| "invalid path")?;
-            unsafe { unlink(cpath.as_ptr() as *const i8) };
-            let fd = unsafe { socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
-            if fd < 0 {
-                return Err(format!("ec.wl/listen socket failed: errno={}", errno()));
-            }
-            let mut addr = SockAddrUn { sun_family: AF_UNIX as u16, sun_path: [0; 108] };
-            let bytes = path.as_bytes();
-            if bytes.len() >= 108 {
-                unsafe { close(fd) };
-                return Err("ec.wl/listen: path too long".into());
-            }
-            addr.sun_path[..bytes.len()].copy_from_slice(bytes);
-            let len = (2 + bytes.len() + 1) as u32;
-            if unsafe { bind(fd, &addr as *const SockAddrUn as *const core::ffi::c_void, len) } < 0 {
-                let e = errno();
-                unsafe { close(fd) };
-                return Err(format!("ec.wl/listen bind failed: errno={e}"));
-            }
-            unsafe { chmod(cpath.as_ptr() as *const i8, 0o777) };
-            if unsafe { listen(fd, 64) } < 0 {
-                let e = errno();
-                unsafe { close(fd) };
-                return Err(format!("ec.wl/listen listen failed: errno={e}"));
-            }
+            let fd = unix_listen(&path, 0o777)?;
             Ok(Some(Value::int(fd as i64)))
         }
 
@@ -1488,25 +1415,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 return Err("ec.wl/connect expects (path)".into());
             }
             let path = as_str(&args[0], "ec.wl/connect")?;
-            let fd = unsafe { socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
-            if fd < 0 {
-                return Err(format!("ec.wl/connect socket failed: errno={}", errno()));
-            }
-            let mut addr = SockAddrUn { sun_family: AF_UNIX as u16, sun_path: [0; 108] };
-            let bytes = path.as_bytes();
-            if bytes.len() >= 108 {
-                unsafe { close(fd) };
-                return Err("ec.wl/connect: path too long".into());
-            }
-            addr.sun_path[..bytes.len()].copy_from_slice(bytes);
-            let len = (2 + bytes.len() + 1) as u32;
-            if unsafe { wl_connect(fd, &addr as *const SockAddrUn as *const core::ffi::c_void, len) } < 0 {
-                let e = errno();
-                if e != EINPROGRESS && e != EAGAIN {
-                    unsafe { close(fd) };
-                    return Err(format!("ec.wl/connect({}) failed: errno={e}", path));
-                }
-            }
+            let fd = unix_connect_nonblocking(&path)?;
             state()
                 .lock()
                 .unwrap()
@@ -1613,61 +1522,23 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             }
             let fd = as_i64(&args[0], "ec.wl/recv")? as RawFd;
             let mut tmp = [0u8; 16384];
-            let mut ctrl = [0u8; cmsg_space(16 * std::mem::size_of::<RawFd>())];
+
             let mut st = state().lock().unwrap();
             let entry = st.clients.entry(fd).or_insert_with(|| WlClientBuf { bytes: Vec::new(), fds: VecDeque::new() });
             let mut eof = false;
             loop {
-                let mut iov = IoVec { iov_base: tmp.as_mut_ptr(), iov_len: tmp.len() };
-                let mut hdr = MsgHdr {
-                    msg_name: std::ptr::null_mut(),
-                    msg_namelen: 0,
-                    msg_iov: &mut iov,
-                    msg_iovlen: 1,
-                    msg_control: ctrl.as_mut_ptr(),
-                    msg_controllen: ctrl.len(),
-                    msg_flags: 0,
+                let mut fds = Vec::new();
+                let n = match recv_rights(fd, &mut tmp, &mut fds, MSG_DONTWAIT) {
+                    Ok(n) => n,
+                    Err(e) => { eof = e != EAGAIN; break; }
                 };
-                let n = unsafe { recvmsg(fd, &mut hdr as *mut MsgHdr as *mut core::ffi::c_void, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) };
-                if n > 0 {
-                    entry.bytes.extend_from_slice(&tmp[..(n as usize)]);
-                    // Extract SCM_RIGHTS fds
-                    let mut off = 0usize;
-                    while off + std::mem::size_of::<CMsgHdr>() <= hdr.msg_controllen {
-                        let cmsg = unsafe { &*(ctrl.as_ptr().add(off) as *const CMsgHdr) };
-                        if cmsg.cmsg_len < std::mem::size_of::<CMsgHdr>() || off + cmsg.cmsg_len > hdr.msg_controllen {
-                            break;
-                        }
-                        if cmsg.cmsg_level == SOL_SOCKET && cmsg.cmsg_type == SCM_RIGHTS {
-                            let data_off = off + cmsg_align(std::mem::size_of::<CMsgHdr>());
-                            let data_len = cmsg.cmsg_len.saturating_sub(cmsg_align(std::mem::size_of::<CMsgHdr>()));
-                            let n_fds = data_len / std::mem::size_of::<RawFd>();
-                            for i in 0..n_fds {
-                                let mut f = 0i32;
-                                unsafe {
-                                    std::ptr::copy_nonoverlapping(
-                                        ctrl.as_ptr().add(data_off + i * 4),
-                                        &mut f as *mut i32 as *mut u8,
-                                        4,
-                                    );
-                                }
-                                entry.fds.push_back(f);
-                            }
-                        }
-                        off += cmsg_align(cmsg.cmsg_len);
-                    }
-                    if (n as usize) < tmp.len() {
-                        break;
-                    }
-                } else if n == 0 {
+                if n == 0 {
                     eof = true;
                     break;
-                } else {
-                    if errno() != EAGAIN {
-                        eof = true;
-                    }
-                    break;
                 }
+                entry.bytes.extend_from_slice(&tmp[..n]);
+                entry.fds.extend(fds);
+                if n < tmp.len() { break; }
             }
 
             let mut msgs = Vec::new();
@@ -1732,38 +1603,8 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             for w in words {
                 buf.extend_from_slice(&w.to_ne_bytes());
             }
-            let mut iov = IoVec { iov_base: buf.as_mut_ptr(), iov_len: buf.len() };
-            let mut ctrl = [0u8; cmsg_space(8 * std::mem::size_of::<RawFd>())];
-            let mut hdr = MsgHdr {
-                msg_name: std::ptr::null_mut(),
-                msg_namelen: 0,
-                msg_iov: &mut iov,
-                msg_iovlen: 1,
-                msg_control: std::ptr::null_mut(),
-                msg_controllen: 0,
-                msg_flags: 0,
-            };
-            if !fds.is_empty() {
-                let fd_bytes = fds.len() * std::mem::size_of::<RawFd>();
-                hdr.msg_control = ctrl.as_mut_ptr();
-                hdr.msg_controllen = cmsg_space(fd_bytes);
-                let cmsg = unsafe { &mut *(ctrl.as_mut_ptr() as *mut CMsgHdr) };
-                cmsg.cmsg_level = SOL_SOCKET;
-                cmsg.cmsg_type = SCM_RIGHTS;
-                cmsg.cmsg_len = cmsg_len(fd_bytes);
-                let data_off = cmsg_align(std::mem::size_of::<CMsgHdr>());
-                for (i, &sfd) in fds.iter().enumerate() {
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            &sfd as *const i32 as *const u8,
-                            ctrl.as_mut_ptr().add(data_off + i * 4),
-                            4,
-                        );
-                    }
-                }
-            }
-            let n = unsafe { sendmsg(fd, &hdr as *const MsgHdr as *const core::ffi::c_void, MSG_DONTWAIT | MSG_NOSIGNAL) };
-            Ok(Some(Value::bool(n > 0)))
+            let sent = send_rights(fd, &buf, &fds, MSG_DONTWAIT | MSG_NOSIGNAL);
+            Ok(Some(Value::bool(sent.is_ok())))
         }
 
         "ec.wl/pack-str" => {
