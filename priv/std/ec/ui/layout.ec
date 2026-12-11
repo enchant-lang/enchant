@@ -118,36 +118,18 @@
       (when (= (count parts) 2)
         [(keyword (nth parts 0)) (keyword (nth parts 1))]))))
 
-(defn- tag-defaults [tag]
+(defn- intrinsic-layout [tag]
   (case tag
-    :row        {:layout :row}
-    :stack      {:layout :stack}
-    :div        {:layout :stack}
-    :box        {:layout :stack}
-    :section    {:layout :stack}
-    :main       {:layout :stack}
-    :header     {:layout :row :align :center}
-    :footer     {:layout :row :align :center}
-    :scroll     {:layout :stack :scroll? true}
-    :dialog     {:layout :stack :floating? true :scrim true :surface :overlay :border :normal
-                 :radius :editorial :pad :group :gap :related}
-    :h1         {:type :display :inline false}
-    :h2         {:type :title :inline false}
-    :h3         {:type :heading :inline false}
-    :p          {:type :body :inline false}
-    :pre        {:type :mono :surface :sunken :pad :related :radius :control :border :subtle}
-    :code       {:type :mono :surface :inset :pad [:hair :tight] :radius :control :inline true}
-    :button     {:layout :row :align :center :surface :surface :border :subtle
-                 :pad [:hair :related] :radius :control :inline true :clickable? true}
-    :badge      {:layout :row :align :center :radius :pill :pad [:hair :tight] :inline true}
-    :input      {:surface :field :border :normal :pad [:tight :related] :radius :control :type :mono}
-    :textarea   {:surface :field :border :subtle :pad :related :radius :control :type :mono :scroll? true :grow true}
-    :hr         {:hr? true :border :subtle}
-    :span       {:inline true}
-    :text       {:inline true}
-    :ul         {:layout :stack :gap :tight}
-    :li         {:layout :row :gap :tight}
-    {}))
+    :dialog {:layout :stack :floating? true}
+    :scroll {:layout :stack :scroll? true}
+    :textarea {:scroll? true}
+    :button {:layout :row :inline true :clickable? true}
+    :hr {:hr? true}
+    (cond
+      (contains? #{:row :header :footer :li} tag) {:layout :row}
+      (contains? #{:stack :div :box :section :main :ul} tag) {:layout :stack}
+      (contains? #{:span :text :code :badge} tag) {:inline true}
+      :else {})))
 
 (defn part-facts [attrs]
   (set (for [[k v] (fact/read attrs) :when (= v true)] k)))
@@ -194,10 +176,7 @@
   ([tag attrs surf-depth]
    (resolve-ir tag attrs surf-depth {:part-looks (atom {})}))
   ([tag attrs surf-depth metrics]
-   (let [defaults (tag-defaults tag)
-         base (if (:data-part attrs)
-                (select-keys defaults [:layout :floating? :scroll? :inline :hr? :clickable?])
-                defaults)
+   (let [base (intrinsic-layout tag)
          look-ir (surface/parse-look (:look attrs))
          overrides (cond-> {}
                    (:flow attrs)       (assoc :layout (if (= (:flow attrs) :wrap) :row (:flow attrs)))
@@ -396,7 +375,9 @@
         :checkbox (parts/check opts)
         :disclosure (parts/fold-toggle opts)
         :icon (motif/icon opts)
-        node))
+        (if-let [kind (and (nil? (:data-part opts)) (get parts/element-kinds (first node)))]
+          (into [(first node) (assoc opts :data-part (name kind))] (children-of node))
+          node)))
     node))
 
 (defn- norm-node [node metrics path surf-depth]

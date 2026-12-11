@@ -125,7 +125,7 @@
   [{:key :ins-h1     :group "Insert" :label "Insert Heading (*)"        :hint "Append heading"   :term [:editor/append "\n* New Section\n"]}
    {:key :ins-todo   :group "Insert" :label "Insert TODO Item"          :hint "Append TODO"      :term [:editor/append "\n* TODO Ship portable UI\n- [ ] Verify GPU/TUI/Web\n"]}
    {:key :ins-code   :group "Insert" :label "Insert Enchant Code Block" :hint "Executable src"   :term [:editor/append "\n#+begin_src enchant\n(+ 40 2)\n#+end_src\n"]}
-   {:key :file-save  :group "File"   :label "Save Org Document"         :hint "Ctrl-S"           :term [:file/save]}
+   {:key :file-save  :group "File"   :label "Save Org Document"         :term [:file/save]}
    {:key :flt-all    :group "Filter" :label "Filter: Show All Blocks"   :hint "Reset filter"     :term [:filter/set :all]}
    {:key :flt-todo   :group "Filter" :label "Filter: Open TODOs Only"   :hint "Focus open tasks" :term [:filter/set :todo]}
    {:key :flt-done   :group "Filter" :label "Filter: Completed Only"    :hint "Review done"      :term [:filter/set :done]}
@@ -373,8 +373,10 @@
             (p/element :caption
              (or (:save-msg state)
                  (str (:lines stats) "L | " (:words stats) "W | " (:headings stats) "H")))
-            (p/element :caption
-             "Ctrl-K Cmds | Ctrl-S Save | Ctrl-Z Undo")))
+            (motifs/hints
+              (keep (fn [[action label]]
+                      (when-let [chord (km/hint-for [:global] action)] [chord label]))
+                    [[:palette/toggle "Commands"] [:file/save "Save"] [:history/undo "Undo"]]))))
 
         ;; Right Pane: Live Rendered Org Preview (folding, filter, clickable TODOs/checks & Eval Live!)
         preview-pane

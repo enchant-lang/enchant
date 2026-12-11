@@ -225,16 +225,13 @@
             ns-sym (:ns session)]
         (ec.proc/pdict-put ::evaluating-session session)
         (try
-          (let [res (try
-                      (let [wrapped (str "(do "
-                                         (when ns-sym (str "(in-ns '" (name ns-sym) ") "))
-                                         "(try (require '[ec.ui.gui :as gui]) (catch _ nil)) "
-                                         src "\n)")
-                            value (eval (read-string wrapped))]
-                        {:ok true :value value :text (pr-str value)})
-                      (catch e {:ok false :error (str e) :text (str e)}))]
+          (let [result (ec.eval/eval-captured (when ns-sym (name ns-sym))
+                         (str "(try (require '[ec.ui.gui :as gui]) (catch _ nil))\n" src))
+                res (assoc result :text (if (:ok result)
+                                          (str (:out result) (pr-str (:value result)))
+                                          (str (:out result) (:error result))))]
             (swap! (:repl-log session) conj (assoc res :code src))
-            (touch! session)
+            (ec.ui.live/touch! session)
             (ec.ui.live/repaint-all! session true)
             res)
           (finally (ec.proc/pdict-put ::evaluating-session previous)))))))

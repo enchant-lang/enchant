@@ -145,7 +145,7 @@
   "Return the shortest active chord for a command in the supplied contexts."
   ([action]
    (or (some #(hint-for [%] action) (keys @KEYMAP))
-       (when (vector? action) (hint-for (first action)))))
+       (when (and (vector? action) (= 1 (count action))) (hint-for (first action)))))
   ([contexts action]
    (let [maps (mapv #(get @KEYMAP %) contexts)
          chords (distinct (mapcat keys maps))

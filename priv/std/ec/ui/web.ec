@@ -1,5 +1,5 @@
 ;; Shared projection from Loom controls into browser markup and event attributes.
-(ns ^:native ec.ui.web (:require [ec.surface :as surface] [ec.ui.layout :as layout]))
+(ns ^:native ec.ui.web (:require [ec.surface :as surface] [ec.ui.layout :as layout] [ec.ui.keymap :as km]))
 
 (defn- norm-web-tag [tag]
   (case tag
@@ -51,3 +51,12 @@
 
 (defn compile-tree [tree]
   (surface/compile-tree (normalize-web-node tree)))
+
+(defn shortcuts
+  "Keyboard actions the browser sends to the shared application reducer.
+   The browser owns field editing, focus traversal and window lifetime."
+  []
+  (into {} (for [ctx [:global :palette]]
+             [ctx (into {} (for [[chord action] (get (km/list-bindings) ctx)
+                                 :when (not (contains? #{:app/quit :focus/next :focus/prev} action))]
+                             [chord (pr-str (if (vector? action) action [action]))]))])))

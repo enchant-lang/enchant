@@ -672,6 +672,12 @@
       (when (get opts :action) (get opts :action)))))
 
 ;; Portable workspaces use the same declared kinds, facts and paints as the kit.
+(def element-kinds
+  "The Loom look for an unadorned portable Hiccup element. An explicit part owns its look."
+  {:h1 :display :h2 :title :h3 :heading :p :prose :pre :source-block :code :code
+   :button :button :badge :badge :input :text-entry :textarea :source-field
+   :dialog :dialog :hr :divider})
+
 (look/deflook :workspace {:flow :stack :gap :tight :pad :tight :surface :base :grow 1
                           :css "min-height:100vh;box-sizing:border-box"})
 (look/deflook :workspace-pane :is :panel :tag :section {:grow 1 :css "min-width:0"})

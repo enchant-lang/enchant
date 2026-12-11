@@ -46,6 +46,21 @@ test('an owned preview edit preserves the source and survives a concurrent REPL 
     await expect(page.getByText('REPL check', { exact: true })).toBeVisible();
     expect(await source.evaluate(el => [el === window.originalField, el === document.activeElement,
       el.selectionStart, el.selectionEnd, el.scrollTop])).toEqual([true, true, 4, 9, 48]);
+    await repl('(do (ec.ui.keymap/unbind! :global "ctrl-k") (gui/bind-key! :global "ctrl-j" :palette/toggle))');
+    const shortcuts = page.locator('[data-shortcuts]').first();
+    await expect(shortcuts).toHaveAttribute('data-shortcuts', /ctrl-j/);
+    await expect(page.getByText('Ctrl-J', { exact: true })).toBeVisible();
+    await expect(page.getByText('Ctrl-K', { exact: true })).toHaveCount(0);
+    await source.press('Control+k');
+    await expect(page.locator('#palette-input')).toHaveCount(0);
+    await source.press('Control+j');
+    const search = page.locator('#palette-input');
+    await expect(search).toBeFocused();
+    await search.fill('Save Org Document');
+    await expect(page.getByText('Save Org Document', { exact: true })).toBeVisible();
+    await search.press('Escape');
+    await expect(search).toHaveCount(0);
+    await expect(source).toBeFocused();
     await heading.fill('Renamed');
     await heading.press('Enter');
     await expect(source).toHaveValue(original.replace('Before', 'Renamed'));

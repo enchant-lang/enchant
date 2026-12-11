@@ -803,6 +803,19 @@
   (assert! "serialized subtree patches escape plain document text"
            (= [[:replace [0] "&lt;literal&gt;"]] leaf)))
 
+(let [field [:textarea {:key :field :value "text"}]
+      explicit [:textarea {:data-part "text-entry" :key :field :value "text"}]
+      part-of (fn [node] (get-in (layout/portable-node node) [1 :data-part]))]
+  (assert! "bare and explicit fields keep the same Loom part on web and native"
+           (and (= "source-field" (part-of field))
+                (= "text-entry" (part-of explicit))
+                (str/includes? (ec.html/render (:tree (ec.ui.web/compile-tree field))) "data-part=\"source-field\""))))
+
+(let [session (live/create-session (org-studio/app-spec)) before @(:rev session)
+      result (live/eval-code! session "(println \"captured\") (+ 40 2)")]
+  (assert! "a state-independent project REPL evaluation captures output and advances the surface revision"
+           (and (:ok result) (= "captured\n42" (:text result)) (> @(:rev session) before))))
+
 (println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
 (when (pos? @fail-count)
   (throw (str "portable-org-editor-test failed with " @fail-count " failures")))

@@ -24,7 +24,9 @@
 
 (defn- web-projection [session]
   (let [revision @(:rev session) compiled (web/compile-tree (live/render-hiccup session :web))]
-    {:tree (:tree compiled) :css (str (theme/theme->web-css @(:theme session)) "\n" (:css compiled))
+    {:tree (assoc-in (:tree compiled) [1 :data-shortcuts]
+                     (ec.json/encode (web/shortcuts)))
+     :css (str (theme/theme->web-css @(:theme session)) "\n" (:css compiled))
      :theme @(:theme session) :rev revision}))
 
 (defn render-web-frame [session]
@@ -82,10 +84,16 @@
     "    if (el) send('input', el.getAttribute('data-ev-input'), el.value);\n"
     "  });\n"
     "  root.addEventListener('keydown', function(e){\n"
-    "    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); send('click', '[:palette/toggle]', ''); return; }\n"
-    "    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); send('click', '[:history/undo]', ''); return; }\n"
-    "    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); send('click', '[:history/redo]', ''); return; }\n"
-    "    if (e.key === 'Escape') { send('click', '[:palette/close]', ''); return; }\n"
+    "    if (e.defaultPrevented || e.isComposing) return;\n"
+    "    const raw = root.firstElementChild?.dataset.shortcuts;\n"
+    "    if (raw && ws?.readyState === WebSocket.OPEN) {\n"
+    "      const keys = JSON.parse(raw), mod = e.ctrlKey || e.metaKey;\n"
+    "      const name = ({Escape:'esc',' ':'space'})[e.key] || e.key.replace(/^Arrow/,'').toLowerCase();\n"
+    "      const chord = (mod?'ctrl-':'')+(e.altKey?'alt-':'')+(e.shiftKey && (mod || e.altKey || e.key.length !== 1)?'shift-':'')+name;\n"
+    "      const ctx = e.target.closest('[data-key-context]')?.dataset.keyContext;\n"
+    "      const term = keys[ctx]?.[chord] || keys.global[chord];\n"
+    "      if (term) { e.preventDefault(); send('click',term,''); return; }\n"
+    "    }\n"
     "    if (e.key === 'Enter') {\n"
     "      const el = e.target.closest('[data-ev-enter]');\n"
     "      if (el) { e.preventDefault(); send('enter', el.getAttribute('data-ev-enter'), el.value); }\n"

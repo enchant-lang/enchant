@@ -1,6 +1,7 @@
 (ns ^:native ec.ui.live-compat
   (:require [ec.ui.app    :as ui-app]
             [ec.ui.diff   :as diff]
+            [ec.ui.projection :as projection]
             [ec.ui.router :as router]))
 
 ;; ============================================================================
@@ -26,49 +27,8 @@
   "(ns app.live-client (:require [ec.ui.browser :as br]))
    (br/boot! {:mode :server-diff})")
 
-(defn- resolve-priv-asset [rel-path]
-  (let [strip-priv (if (ec.str/starts-with? rel-path "priv/")
-                     (ec.str/subs rel-path 5 (count rel-path))
-                     rel-path)
-        env-priv   (ec.sys/env "ENCHANT_PRIV_DIR")
-        core-p     (ec.sys/env "ENCHANT_CORE")
-        compat-p   (ec.sys/env "ENCHANT_COMPAT_EC")
-        lp-cands   (reduce
-                     (fn [acc lp]
-                       (cond
-                         (ec.str/ends-with? lp "/priv/std")  (conj acc (str (ec.path/dirname lp) "/" strip-priv))
-                         (ec.str/ends-with? lp "/priv/lib")  (conj acc (str (ec.path/dirname lp) "/" strip-priv))
-                         (ec.str/ends-with? lp "/priv/boot") (conj acc (str (ec.path/dirname lp) "/" strip-priv))
-                         (ec.str/ends-with? lp "/priv")      (conj acc (str lp "/" strip-priv))
-                         :else acc))
-                     []
-                     (or (ec.sys/load-paths) []))
-        c0         [rel-path]
-        c1         (if (and (string? env-priv) (not= env-priv ""))
-                     (conj c0 (str env-priv "/" strip-priv))
-                     c0)
-        c2         (if (and (string? core-p) (ec.str/contains? core-p "/priv/"))
-                     (conj c1 (str (ec.str/subs core-p 0 (ec.str/index-of core-p "/priv/")) "/" rel-path))
-                     c1)
-        c3         (if (and (string? compat-p) (ec.str/contains? compat-p "/priv/"))
-                     (conj c2 (str (ec.str/subs compat-p 0 (ec.str/index-of compat-p "/priv/")) "/" rel-path))
-                     c2)
-        cands      (reduce conj c3 lp-cands)]
-    (some (fn [cand] (when (and (string? cand) (ec.fs/exists? cand)) cand)) cands)))
-
-(defn- read-asset-safe [path]
-  (if-let [resolved (resolve-priv-asset path)]
-    (ec.fs/read resolved)
-    ""))
-
-(defn- strip-colon [x]
-  (let [s (str x)]
-    (if (and (> (count s) 0) (= (ec.str/subs s 0 1) ":"))
-      (ec.str/subs s 1 (count s))
-      s)))
-
 (defn- norm-event-key [k]
-  (let [s (strip-colon k)]
+  (let [s (projection/term-name k)]
     (if (ec.str/starts-with? s "on-")
       (ec.str/subs s 3 (count s))
       nil)))
@@ -158,7 +118,7 @@
 (defn- keywordize-keys-deep [x]
   (cond
     (map? x)    (reduce (fn [m [k v]]
-                          (assoc m (if (string? k) (ec.str/to-keyword (strip-colon k)) k)
+                          (assoc m (if (string? k) (ec.str/to-keyword (projection/term-name k)) k)
                                    (keywordize-keys-deep v)))
                         {} (seq x))
     (vector? x) (mapv keywordize-keys-deep x)
@@ -220,8 +180,8 @@
 (defn- resolve-from-val [v elem-val]
   (cond
     (and (vector? v) (= 2 (count v))
-         (= "from" (strip-colon (first v)))
-         (= "value" (strip-colon (second v))))
+         (= "from" (projection/term-name (first v)))
+         (= "value" (projection/term-name (second v))))
     elem-val
 
     (map? v)
@@ -236,14 +196,14 @@
 
 (defn- index-by-str [m]
   (reduce (fn [acc pair]
-            (assoc acc (strip-colon (first pair)) pair))
+            (assoc acc (projection/term-name (first pair)) pair))
           {}
           (vec (or m {}))))
 
 (defn- resolve-existing-key [m raw-k]
-  (let [s   (strip-colon raw-k)
+  (let [s   (projection/term-name raw-k)
         hit (reduce (fn [found pair]
-                      (if (or (some? found) (not= (strip-colon (first pair)) s))
+                      (if (or (some? found) (not= (projection/term-name (first pair)) s))
                         found
                         (first pair)))
                     nil
@@ -255,14 +215,14 @@
     raw-k
     (let [hit (resolve-existing-key locals raw-k)]
       (if (and (string? hit) (not (contains? locals hit)))
-        (ec.str/to-keyword (strip-colon hit))
+        (ec.str/to-keyword (projection/term-name hit))
         hit))))
 
 (defn- apply-assign [locals target v]
   (if (vector? target)
     (if (= (count target) 0)
       locals
-      (let [ks (mapv (fn [seg] (if (string? seg) (ec.str/to-keyword (strip-colon seg)) seg)) target)]
+      (let [ks (mapv (fn [seg] (if (string? seg) (ec.str/to-keyword (projection/term-name seg)) seg)) target)]
         (assoc-in locals ks v)))
     (assoc locals (normalize-assign-key locals target) v)))
 
@@ -279,7 +239,7 @@
     (reduce (fn [acc sub] (apply-event-term intents-idx sub elem-val acc)) st term)
 
     (and (vector? term) (> (count term) 0))
-    (let [op (strip-colon (first term))]
+    (let [op (projection/term-name (first term))]
       (cond
         (= op "assign")
         (let [target (nth term 1)
@@ -287,7 +247,7 @@
           (assoc st :locals (apply-assign (:locals st) target v) :denied nil))
 
         (= op "intent")
-        (let [raw-nm   (strip-colon (nth term 1))
+        (let [raw-nm   (projection/term-name (nth term 1))
               raw-pay  (if (> (count term) 2) (nth term 2) {})
               dec-val  (decode-maybe-json-val elem-val)
               pay0     (resolve-from-val (keywordize-keys-deep raw-pay) dec-val)
@@ -386,7 +346,7 @@
      (ui-app/mount! (merge app-spec opts))
      (do
        (when (and (not (ec.sys/loaded-ns? "live.hiccup"))
-                  (resolve-priv-asset "priv/lib/live/hiccup.bl"))
+                  (ui-app/resolve-priv-asset "priv/lib/live/hiccup.bl"))
          (try (ec.sys/ensure-loaded "live.hiccup") (catch _ nil)))
        (when-let [theme-fn (:theme app-spec)]
          (try (theme-fn) (catch _ nil)))
@@ -402,8 +362,8 @@
              shell-fn     (:shell app-spec)
              title        (or (:title app-spec) "Enchant Live")
              devtools     (:devtools opts)
-             wasm-bytes   (read-asset-safe "priv/assets/enchant-browser.wasm")
-             abi-js       (read-asset-safe "priv/std/ec/ui/wasm_abi.js")
+             wasm-bytes   (ui-app/read-text-safe "priv/assets/enchant-browser.wasm")
+             abi-js       (ui-app/read-text-safe "priv/std/ec/ui/wasm_abi.js")
              live-bundle  (ui-app/build-browser-bundle SERVER-DIFF-CLIENT-SRC)
              core-handler
              (fn [conn]
@@ -507,7 +467,7 @@
                                       is-nav?  (or (= ev-kind :navigate)
                                                    (= ev-kind :popstate)
                                                    (and (vector? term) (> (count term) 0)
-                                                        (= "navigate" (strip-colon (first term)))))
+                                                        (= "navigate" (projection/term-name (first term)))))
                                       next-st  (cond
                                                  (not= mop :live-event) st
 

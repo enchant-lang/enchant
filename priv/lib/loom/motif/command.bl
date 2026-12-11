@@ -128,7 +128,7 @@
         dialog (when (or (not controlled?) (:open? opts))
                  (part/part (if controlled? :command-dialog :dialog)
                    (cond-> {:id id :aria-label label}
-                     controlled? (assoc :key :palette-dialog :open true)
+                     controlled? (assoc :key :palette-dialog :open true :data-mounted-modal "" :data-key-context "palette")
                      (:shortcut opts) (assoc :data-shortcut (str "mod+" (:shortcut opts))))
                    (part/part :palette-body
                      (cond-> {:id (str id "-body") :data-step-at (get step :at "") :data-step-says (get step :says "")}
@@ -143,10 +143,10 @@
                                   :aria-autocomplete "list" :aria-label (if in-step (:says step) label)
                                   :autocomplete "off" :spellcheck "false"
                                   :placeholder (or (:placeholder step) "Type to narrow")}
-                           controlled? (assoc :key :palette-input :id "palette-input" :value (:query opts)
+                           controlled? (assoc :key :palette-input :id "palette-input" :autofocus true :value (:query opts)
                                               :on-input (:on-query opts))
                            (not controlled?) (assoc :data-filter "")))
-                       (if controlled? (kit/button {:key :palette-close :on-click (:on-close opts)} "Esc")
+                       (if controlled? (kit/button {:key :palette-close :data-dismiss "" :on-click (:on-close opts)} "Close")
                          (part/part :kbd "esc")))
                      (part/part :palette-list {:id list-id :aria-label label}
                        (map (fn [g]
@@ -156,8 +156,14 @@
                        (when (or (not controlled?) (empty? (:groups step)))
                          (part/part :palette-none (if controlled? {} {:data-none "" :hidden true}) "Nothing matches. Try fewer letters.")))
                      (part/part :palette-foot
-                       (motif/hints (concat [["↑" "↓" "move"] ["↵" (if in-step "choose" "run")]]
-                                            (if in-step [["⌫" "back"]] [])))
+                       (motif/hints
+                         (if (and controlled? (:hint-for opts))
+                           (keep (fn [[action label]]
+                                   (when-let [chord ((:hint-for opts) action)] [chord label]))
+                                 [[[:palette/move -1] "previous"] [[:palette/move 1] "next"]
+                                  [:palette/run-selected "run"] [:palette/close "close"]])
+                           (concat [["↑" "↓" "move"] ["↵" (if in-step "choose" "run")]]
+                                   (if in-step [["⌫" "back"]] []))))
                        [:span {:data-count "" :aria-live "polite"} ""])
                      (when in-step [:button {:type "button" :hidden true :data-back "" :tabindex "-1" :on-click (:back step)} "Back"])
                      (when-not controlled?
