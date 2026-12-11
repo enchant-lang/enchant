@@ -12,8 +12,8 @@ async function main() {
   const port = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
   const url = 'http://127.0.0.1:' + port;
-  const app = spawn('./bin/ec', ['run', 'examples/continuity/run.ec', '--', '--target', 'web', '--port', String(port)],
-    {stdio: ['ignore', 'ignore', 'inherit']});
+  const app = spawn('./bin/ec', ['task', 'continuity', '--', '--port', String(port)],
+    {detached: true, stdio: ['ignore', 'ignore', 'inherit']});
   const stopped = once(app, 'exit');
   try {
     await until(async () => {
@@ -84,7 +84,8 @@ async function main() {
       assert.deepEqual(errs, []);
     });
   } finally {
-    app.kill();
+    // Stop the task runner and the native web service it started.
+    if (app.exitCode === null && app.signalCode === null) process.kill(-app.pid, 'SIGTERM');
     await stopped;
   }
 }

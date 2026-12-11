@@ -11,6 +11,10 @@
 //!                   once and dotted against K activation rows).
 //!   - Prefix share: the prompt is prefilled once; every rollout reads the same prompt
 //!                   KV cache and only owns its own tail.
+//!   - GPU engine  : `GpuOpts` routes every weight matrix product to a Vulkan compute kernel that
+//!                   Enchant emits itself (`ec.spirv.gemm`), with f32 weights resident in VRAM.
+//!                   The same kernel carries the matrix products of `forward_backward`, so the
+//!                   GPU engine can train (LoRA on the output projection) as well as sample.
 //!   - NPU engine  : `NpuOpts` routes EVERY weight matrix product (q/k/v/o, SwiGLU gate/up/down
 //!                   and the vocabulary projection) to the XDNA 2 tiles through
 //!                   `npu_gemm::GemmSession`. RMSNorm, RoPE, SiLU, the attention softmax over the
@@ -543,6 +547,9 @@ pub struct Model {
     kern: Kern,
     pool: Pool,
     npu: Option<Mutex<NpuState>>,
+    gpu: Option<Mutex<GpuState>>,
+    lora: Mutex<Option<Lora>>,
+    capture: Mutex<Capture>,
     pub npu_build_ms: f64,
     pub ctr: Counters,
 }
@@ -552,12 +559,123 @@ pub struct Model {
 #[derive(Default)]
 pub struct Counters {
     pub npu_macs: AtomicU64,
+    pub gpu_macs: AtomicU64,
     pub cpu_macs: AtomicU64,
     pub npu_ns: AtomicU64,
     pub verified_cells: AtomicU64,
     pub mismatched_cells: AtomicU64,
     pub verify_matmuls_left: AtomicU64,
 }
+
+/// Host-supplied Vulkan entry points, so this file stays free of any GPU dependency.
+#[derive(Clone, Copy)]
+pub struct GpuApi {
+    pub alloc: fn(&[f32]) -> Result<u64, String>,
+    pub free: fn(u64) -> Result<(), String>,
+    pub patch: fn(u64, usize, &[f32]) -> Result<f64, String>,
+    pub dispatch: fn(&[u8], &[u64], u32) -> Result<f64, String>,
+    pub read: fn(u64, usize, &mut [f32]) -> Result<f64, String>,
+}
+#[derive(Clone)]
+pub struct GpuOpts { pub spv: Vec<u8>, pub local_x: usize, pub bt: usize, pub api: GpuApi }
+
+struct GpuBuffer {
+    id: u64,
+    free: fn(u64) -> Result<(), String>,
+}
+
+impl GpuApi {
+    fn buffer(&self, values: &[f32]) -> Result<GpuBuffer, String> {
+        Ok(GpuBuffer { id: (self.alloc)(values)?, free: self.free })
+    }
+}
+
+impl Drop for GpuBuffer {
+    fn drop(&mut self) {
+        let _ = (self.free)(self.id);
+    }
+}
+
+struct GpuState {
+    spv: Vec<u8>, local_x: usize, api: GpuApi,
+    bt: usize, xt: Vec<f32>, yt: Vec<f32>,
+    w: Vec<GpuBuffer>, x: GpuBuffer, y: GpuBuffer, cap: usize,
+    params: HashMap<(usize, usize, usize), GpuBuffer>,
+    dispatches: u64,
+}
+impl GpuState {
+    /// y[b, rows] = x[b, cols] * W^T with W resident in VRAM as `w` (row-major rows x cols).
+    /// Uses the batched kernel layout: xt[g][k][j], y[g][r][j], `bt` batch rows per group.
+    /// Work per dispatch is capped so no single submission can run long enough to trip the
+    /// driver's job timeout.
+    fn gemm(&mut self, w: u64, rows: usize, cols: usize, x: &[f32], b: usize, y: &mut [f32]) -> Result<(), String> {
+        const MAC_CAP: usize = 2_000_000_000;
+        let bt = self.bt;
+        if rows == 0 || cols == 0 || rows.max(cols) > self.cap / bt {
+            return Err("GPU matrix tile exceeds the workspace dimensions".into());
+        }
+        let groups = b.div_ceil(bt);
+        let per = (MAC_CAP / (rows * cols * bt)).min(self.cap / (cols * bt)).min(self.cap / (rows * bt)).max(1);
+        let mut g0 = 0;
+        while g0 < groups {
+            let ng = (groups - g0).min(per);
+            self.xt.clear();
+            self.xt.resize(ng * cols * bt, 0.0);
+            for g in 0..ng {
+                for j in 0..bt {
+                    let i = (g0 + g) * bt + j;
+                    if i >= b { break; }
+                    let xr = &x[i * cols..(i + 1) * cols];
+                    let base = g * cols * bt + j;
+                    for k in 0..cols { self.xt[base + k * bt] = xr[k]; }
+                }
+            }
+            (self.api.patch)(self.x.id, 0, &self.xt)?;
+            let cells = ng * rows;
+            let key = (rows, cols, cells);
+            let p = match self.params.get(&key) {
+                Some(p) => p.id,
+                None => {
+                    let buffer = self.api.buffer(&[rows as f32, cols as f32, cells as f32, 0.0])?;
+                    let id = buffer.id;
+                    self.params.insert(key, buffer);
+                    id
+                }
+            };
+            (self.api.dispatch)(&self.spv, &[w, self.x.id, self.y.id, p], cells.div_ceil(self.local_x) as u32)?;
+            self.yt.resize(ng * rows * bt, 0.0);
+            (self.api.read)(self.y.id, 0, &mut self.yt)?;
+            for g in 0..ng {
+                for j in 0..bt {
+                    let i = (g0 + g) * bt + j;
+                    if i >= b { break; }
+                    let yr = &mut y[i * rows..(i + 1) * rows];
+                    let base = g * rows * bt + j;
+                    for r in 0..rows { yr[r] = self.yt[base + r * bt]; }
+                }
+            }
+            self.dispatches += 1;
+            g0 += ng;
+        }
+        Ok(())
+    }
+}
+
+/// LoRA adapter on the output projection: logits = (E + scale * B A) h.
+/// `a` is [r][d]; `bt` is B transposed, [r][vocab], so it is a GEMM weight as stored.
+struct Lora {
+    r: usize, scale: f32,
+    a: Vec<f32>, bt: Vec<f32>,
+    ga: Vec<f32>, gbt: Vec<f32>, n_pos: u64,
+    ma: Vec<f32>, va: Vec<f32>, mbt: Vec<f32>, vbt: Vec<f32>, t: u64,
+    bt_gpu: Option<GpuBuffer>,
+}
+
+/// Hidden states and sampled actions of the last `rollouts` call, kept for `forward_backward`.
+#[derive(Default)]
+struct Capture { hs: Vec<Vec<f32>>, acts: Vec<Vec<u32>> }
+
+pub struct TrainStats { pub positions: u64, pub loss: f64, pub mean_logp: f64, pub ms: f64, pub gpu_dispatches: u64 }
 
 #[derive(Clone)]
 pub struct NpuOpts { pub pdi: String, pub insts: String, pub m_rows: usize, pub verify_matmuls: u64 }
@@ -585,10 +703,12 @@ pub struct GenOpts {
     pub think: bool,
     pub system: Option<String>,
     pub raw: bool,
+    /// Keep final hidden states and sampled tokens so `forward_backward` can use them.
+    pub capture: bool,
 }
 impl Default for GenOpts {
     fn default() -> Self {
-        GenOpts { temps: vec![0.6], max_tokens: 96, top_k: 20, top_p: 0.95, seed: 1, think: false, system: None, raw: false }
+        GenOpts { temps: vec![0.6], max_tokens: 96, top_k: 20, top_p: 0.95, seed: 1, think: false, system: None, raw: false, capture: false }
     }
 }
 
@@ -603,6 +723,8 @@ pub struct GenOut {
     pub threads: usize,
     pub avx512: bool,
     pub engine: &'static str,
+    pub gpu_macs: u64,
+    pub gpu_dispatches: u64,
     pub npu_macs: u64,
     pub cpu_macs: u64,
     pub npu_ms: f64,
@@ -624,7 +746,9 @@ impl Rng {
 impl Model {
     pub fn load(path: &str) -> Result<Model, String> { Self::load_with(path, None) }
 
-    pub fn load_with(path: &str, npu: Option<NpuOpts>) -> Result<Model, String> {
+    pub fn load_with(path: &str, npu: Option<NpuOpts>) -> Result<Model, String> { Self::load_accel(path, npu, None) }
+
+    pub fn load_accel(path: &str, npu: Option<NpuOpts>, gpu: Option<GpuOpts>) -> Result<Model, String> {
         let t0 = Instant::now();
         let f = File::open(path).map_err(|e| format!("open {}: {}", path, e))?;
         let len = f.metadata().map_err(|e| e.to_string())?.len() as usize;
@@ -740,6 +864,9 @@ impl Model {
             kern: Kern { avx512 },
             pool: Pool::new(threads),
             npu: None,
+            gpu: None,
+            lora: Mutex::new(None),
+            capture: Mutex::new(Capture::default()),
             npu_build_ms: 0.0,
             ctr: Counters::default(),
         };
@@ -749,8 +876,51 @@ impl Model {
             m.attach_npu(&o)?;
             m.npu_build_ms = t1.elapsed().as_secs_f64() * 1000.0;
         }
+        if let Some(o) = gpu {
+            let t1 = Instant::now();
+            m.attach_gpu(o)?;
+            m.npu_build_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        }
         Ok(m)
     }
+
+    fn all_mats(&self) -> Vec<QMat> {
+        let mut all: Vec<QMat> = Vec::new();
+        for l in &self.layers { all.extend_from_slice(&[l.q, l.k, l.v, l.o, l.gate, l.up, l.down]); }
+        all.push(self.embd);
+        all.sort_by_key(|q| q.id);
+        all
+    }
+
+    /// Decode every Q8_0 matrix to f32 and make it resident in VRAM.
+    fn attach_gpu(&mut self, o: GpuOpts) -> Result<(), String> {
+        if !(1..=1024).contains(&o.local_x) || o.bt == 0 {
+            return Err("GPU local-x must be in 1..=1024 and bt must be positive".into());
+        }
+        let cap = 65535usize * o.local_x.min(64);
+        let mut w = Vec::new();
+        for (i, q) in self.all_mats().iter().enumerate() {
+            if q.id != i { return Err("gpu: unexpected matrix layout".into()); }
+            let (rows, cols, rb) = (q.rows, q.cols, q.cols / 32 * Q8_BLOCK);
+            if rows.max(cols) > cap / o.bt {
+                return Err(format!("GPU tile of width {} exceeds workspace for {rows}x{cols} matrix", o.bt));
+            }
+            let mut dense = vec![0f32; rows * cols];
+            let (dp, wp, kern) = (MutPtr(dense.as_mut_ptr()), BytePtr(q.ptr), self.kern);
+            let nch = (self.pool.threads * 8).min(rows).max(1);
+            self.pool.run(nch, &|c| unsafe {
+                for r in (c * rows / nch)..((c + 1) * rows / nch) {
+                    kern.decode_row(wp.get().add(r * rb), cols, dp.get().add(r * cols));
+                }
+            });
+            w.push(o.api.buffer(&dense)?);
+        }
+        let x = o.api.buffer(&vec![0f32; cap])?;
+        let y = o.api.buffer(&vec![0f32; cap])?;
+        self.gpu = Some(Mutex::new(GpuState { spv: o.spv, local_x: o.local_x, api: o.api, bt: o.bt, xt: Vec::new(), yt: Vec::new(), w, x, y, cap, params: HashMap::new(), dispatches: 0 }));
+        Ok(())
+    }
+    pub fn gpu_matrices(&self) -> usize { self.gpu.as_ref().map_or(0, |g| g.lock().unwrap().w.len()) }
 
     /// Re-quantise every Q8_0 matrix to int8 with one scale per output channel and place it in
     /// device-visible 1024x1024 units laid out `[in][out]`, which is what the overlay streams.
@@ -803,7 +973,7 @@ impl Model {
     }
 
     pub fn engine(&self) -> &'static str {
-        if self.npu.is_some() { "npu-xdna2" } else if self.kern.avx512 { "cpu-avx512f" } else { "cpu-scalar" }
+        if self.gpu.is_some() { "gpu-vulkan" } else if self.npu.is_some() { "npu-xdna2" } else if self.kern.avx512 { "cpu-avx512f" } else { "cpu-scalar" }
     }
     pub fn npu_units(&self) -> usize { self.npu.as_ref().map_or(0, |n| n.lock().unwrap().sess.unit_count()) }
     pub fn npu_rows(&self) -> usize { self.npu.as_ref().map_or(0, |n| n.lock().unwrap().sess.m) }
@@ -892,11 +1062,19 @@ impl Model {
     pub fn avx512(&self) -> bool { self.kern.avx512 }
 
     /// y[b, rows] = x[b, cols] * W^T. Each weight row is decoded once for all `b`.
-    fn matmul(&self, w: &QMat, x: &[f32], b: usize, y: &mut [f32]) {
+    fn matmul(&self, w: &QMat, x: &[f32], b: usize, y: &mut [f32]) -> Result<(), String> {
         let (rows, cols) = (w.rows, w.cols);
         debug_assert!(x.len() >= b * cols && y.len() >= b * rows);
+        if let Some(gpu) = &self.gpu {
+            let mut g = gpu.lock().unwrap();
+            let wh = g.w[w.id].id;
+            g.gemm(wh, rows, cols, x, b, y)?;
+            self.ctr.gpu_macs.fetch_add((b * rows * cols) as u64, Ordering::Relaxed);
+            return Ok(());
+        }
         if let Some(npu) = &self.npu {
-            return self.matmul_npu(&mut npu.lock().unwrap(), w, x, b, y);
+            self.matmul_npu(&mut npu.lock().unwrap(), w, x, b, y);
+            return Ok(());
         }
         self.ctr.cpu_macs.fetch_add((b * rows * cols) as u64, Ordering::Relaxed);
         let rb = cols / 32 * Q8_BLOCK;
@@ -920,6 +1098,7 @@ impl Model {
                 }
             }
         });
+        Ok(())
     }
 
     fn rmsnorm(&self, x: &[f32], w: &[f32], out: &mut [f32]) {
@@ -955,7 +1134,7 @@ impl Model {
     fn forward(
         &self, base: Option<&[LayerKv]>, base_len: usize, tails: &mut [Vec<LayerKv>],
         rows: &[(usize, usize, u32)], want: &[usize],
-    ) -> Vec<f32> {
+    ) -> Result<(Vec<f32>, Vec<f32>), String> {
         let (b, d, hd, ff) = (rows.len(), self.d, self.hd, self.ff);
         let (qd, kd) = (self.n_head * hd, self.n_kv * hd);
         let group = self.n_head / self.n_kv;
@@ -976,9 +1155,9 @@ impl Model {
 
         for (l, ly) in self.layers.iter().enumerate() {
             self.rmsnorm(&h, &ly.attn_norm, &mut xn);
-            self.matmul(&ly.q, &xn, b, &mut q);
-            self.matmul(&ly.k, &xn, b, &mut k);
-            self.matmul(&ly.v, &xn, b, &mut v);
+            self.matmul(&ly.q, &xn, b, &mut q)?;
+            self.matmul(&ly.k, &xn, b, &mut k)?;
+            self.matmul(&ly.v, &xn, b, &mut v)?;
             self.rmsnorm(&q, &ly.q_norm, &mut qn);
             self.rmsnorm(&k, &ly.k_norm, &mut kn);
             for (i, &(s, pos, _)) in rows.iter().enumerate() {
@@ -1023,27 +1202,172 @@ impl Model {
                     }
                 });
             }
-            self.matmul(&ly.o, &att, b, &mut o);
+            self.matmul(&ly.o, &att, b, &mut o)?;
             for i in 0..b * d { h[i] += o[i]; }
             self.rmsnorm(&h, &ly.ffn_norm, &mut xn);
-            self.matmul(&ly.gate, &xn, b, &mut g);
-            self.matmul(&ly.up, &xn, b, &mut u);
+            self.matmul(&ly.gate, &xn, b, &mut g)?;
+            self.matmul(&ly.up, &xn, b, &mut u)?;
             for i in 0..b * ff {
                 let x = g[i];
                 g[i] = x / (1.0 + (-x).exp()) * u[i];
             }
-            self.matmul(&ly.down, &g, b, &mut o);
+            self.matmul(&ly.down, &g, b, &mut o)?;
             for i in 0..b * d { h[i] += o[i]; }
         }
-        if want.is_empty() { return Vec::new(); }
+        if want.is_empty() { return Ok((Vec::new(), Vec::new())); }
         let mut hn = vec![0f32; want.len() * d];
         for (j, &i) in want.iter().enumerate() {
             self.rmsnorm(&h[i * d..(i + 1) * d], &self.out_norm, &mut hn[j * d..(j + 1) * d]);
         }
         let mut logits = vec![0f32; want.len() * self.vocab];
-        self.matmul(&self.embd, &hn, want.len(), &mut logits);
-        logits
+        self.matmul(&self.embd, &hn, want.len(), &mut logits)?;
+        self.add_lora(&hn, want.len(), &mut logits);
+        Ok((logits, hn))
     }
+
+    /// logits += scale * B (A h) for each row.
+    fn add_lora(&self, hn: &[f32], n: usize, logits: &mut [f32]) {
+        let guard = self.lora.lock().unwrap();
+        let Some(l) = guard.as_ref() else { return };
+        let (d, v, kern) = (self.d, self.vocab, self.kern);
+        let (lp, hp) = (MutPtr(logits.as_mut_ptr()), MutPtr(hn.as_ptr() as *mut f32));
+        let (ap, bp) = (MutPtr(l.a.as_ptr() as *mut f32), MutPtr(l.bt.as_ptr() as *mut f32));
+        let (r, scale) = (l.r, l.scale);
+        self.pool.run(n, &|j| unsafe {
+            for ri in 0..r {
+                let z = kern.dot1(ap.get().add(ri * d), hp.get().add(j * d), d) * scale;
+                kern.axpy(z, bp.get().add(ri * v), lp.get().add(j * v), v);
+            }
+        });
+        self.ctr.cpu_macs.fetch_add((n * r * (d + v)) as u64, Ordering::Relaxed);
+    }
+
+    /// Create (or reset) the LoRA adapter: A ~ small deterministic noise, B = 0, so the policy starts unchanged.
+    pub fn lora_init(&self, r: usize, scale: f32, seed: u64) -> Result<(), String> {
+        if r == 0 || r % 4 != 0 { return Err("lora rank must be a positive multiple of 4".into()); }
+        let (d, v) = (self.d, self.vocab);
+        let mut rng = Rng(seed | 1);
+        let a: Vec<f32> = (0..r * d).map(|_| (rng.next_f32() - 0.5) * 2.0 / (d as f32).sqrt()).collect();
+        let bt = vec![0f32; r * v];
+        let bt_gpu = match &self.gpu { Some(g) => Some(g.lock().unwrap().api.buffer(&bt)?), None => None };
+        *self.lora.lock().unwrap() = Some(Lora {
+            r, scale, a, bt, ga: vec![0.0; r * d], gbt: vec![0.0; r * v], n_pos: 0,
+            ma: vec![0.0; r * d], va: vec![0.0; r * d], mbt: vec![0.0; r * v], vbt: vec![0.0; r * v], t: 0, bt_gpu,
+        });
+        Ok(())
+    }
+
+    /// GRPO policy gradient for the last captured rollouts: loss = -sum_i adv_i * sum_t log p(tok_t | h_t).
+    /// Accumulates gradients for the LoRA; `optim_step` applies them. The two vocabulary-sized
+    /// matrix products (logits = E h, and B^T g) go through the engine's GEMM, i.e. the GPU kernel
+    /// on the GPU engine.
+    pub fn forward_backward(&self, adv: &[f32]) -> Result<TrainStats, String> {
+        let t0 = Instant::now();
+        let cap = self.capture.lock().unwrap();
+        if cap.acts.len() != adv.len() { return Err(format!("forward_backward: {} advantages for {} captured rollouts", adv.len(), cap.acts.len())); }
+        let mut guard = self.lora.lock().unwrap();
+        let l = guard.as_mut().ok_or("forward_backward: call lora-init! first")?;
+        let (d, v, r) = (self.d, self.vocab, l.r);
+        let d0 = self.gpu.as_ref().map_or(0, |g| g.lock().unwrap().dispatches);
+        let mut pos: Vec<(usize, usize)> = Vec::new();
+        for (i, acts) in cap.acts.iter().enumerate() {
+            if adv[i] != 0.0 { for t in 0..acts.len() { pos.push((i, t)); } }
+        }
+        let chunk = 24usize;
+        let (mut loss, mut logp_sum) = (0f64, 0f64);
+        let mut h = vec![0f32; chunk * d];
+        let mut z = vec![0f32; chunk * r];
+        let mut g = vec![0f32; chunk * v];
+        let mut btg = vec![0f32; chunk * r];
+        for ch in pos.chunks(chunk) {
+            let n = ch.len();
+            for (j, &(i, t)) in ch.iter().enumerate() { h[j * d..(j + 1) * d].copy_from_slice(&cap.hs[i][t * d..(t + 1) * d]); }
+            self.matmul(&self.embd, &h[..n * d], n, &mut g[..n * v])?;
+            for j in 0..n {
+                for ri in 0..r {
+                    let zr = unsafe { self.kern.dot1(l.a.as_ptr().add(ri * d), h.as_ptr().add(j * d), d) };
+                    z[j * r + ri] = zr;
+                    unsafe { self.kern.axpy(zr * l.scale, l.bt.as_ptr().add(ri * v), g.as_mut_ptr().add(j * v), v); }
+                }
+            }
+            // softmax -> g = adv * (p - onehot), in place, one row per pool chunk
+            let gp = MutPtr(g.as_mut_ptr());
+            let stats: Vec<Mutex<f64>> = (0..n).map(|_| Mutex::new(0.0)).collect();
+            let (cap_ref, stats_ref) = (&*cap, &stats);
+            self.pool.run(n, &|j| unsafe {
+                let row = std::slice::from_raw_parts_mut(gp.get().add(j * v), v);
+                let (i, t) = ch[j];
+                let tok = cap_ref.acts[i][t] as usize;
+                let mx = row.iter().fold(f32::NEG_INFINITY, |m, x| m.max(*x));
+                let mut zsum = 0f64;
+                for x in row.iter_mut() { *x = (*x - mx).exp(); zsum += *x as f64; }
+                let lp = ((row[tok] as f64) / zsum).max(1e-30).ln();
+                *stats_ref[j].lock().unwrap() = lp;
+                let a = adv[i] / zsum as f32;
+                for x in row.iter_mut() { *x *= a; }
+                row[tok] -= adv[i];
+            });
+            for (j, &(i, _)) in ch.iter().enumerate() {
+                let lp = *stats[j].lock().unwrap();
+                logp_sum += lp;
+                loss -= adv[i] as f64 * lp;
+            }
+            // B^T g  (r x vocab weight against vocab-wide rows)
+            match (&self.gpu, &l.bt_gpu) {
+                (Some(gpu), Some(bh)) => {
+                    gpu.lock().unwrap().gemm(bh.id, r, v, &g[..n * v], n, &mut btg[..n * r])?;
+                    self.ctr.gpu_macs.fetch_add((n * r * v) as u64, Ordering::Relaxed);
+                }
+                _ => {
+                    for j in 0..n { for ri in 0..r {
+                        btg[j * r + ri] = unsafe { self.kern.dot1(l.bt.as_ptr().add(ri * v), g.as_ptr().add(j * v), v) };
+                    } }
+                    self.ctr.cpu_macs.fetch_add((n * r * v) as u64, Ordering::Relaxed);
+                }
+            }
+            // dA[ri] += scale * btg[j][ri] * h_j ;  dBt[ri] += scale * z[j][ri] * g_j
+            for j in 0..n { for ri in 0..r { unsafe {
+                self.kern.axpy(l.scale * btg[j * r + ri], h.as_ptr().add(j * d), l.ga.as_mut_ptr().add(ri * d), d);
+                self.kern.axpy(l.scale * z[j * r + ri], g.as_ptr().add(j * v), l.gbt.as_mut_ptr().add(ri * v), v);
+            } } }
+            l.n_pos += n as u64;
+        }
+        let np = pos.len().max(1) as f64;
+        Ok(TrainStats {
+            positions: pos.len() as u64, loss: loss / np, mean_logp: logp_sum / np,
+            ms: t0.elapsed().as_secs_f64() * 1000.0,
+            gpu_dispatches: self.gpu.as_ref().map_or(0, |g| g.lock().unwrap().dispatches) - d0,
+        })
+    }
+
+    /// Adam step on the accumulated LoRA gradients; returns (positions used, gradient L2 norm).
+    pub fn optim_step(&self, lr: f32) -> Result<(u64, f64), String> {
+        let mut guard = self.lora.lock().unwrap();
+        let l = guard.as_mut().ok_or("optim_step: call lora-init! first")?;
+        if l.n_pos == 0 { return Ok((0, 0.0)); }
+        let inv = 1.0 / l.n_pos as f32;
+        l.t += 1;
+        let (b1, b2) = (0.9f32, 0.999f32);
+        let (c1, c2) = (1.0 - b1.powi(l.t as i32), 1.0 - b2.powi(l.t as i32));
+        let mut norm = 0f64;
+        let mut adam = |p: &mut [f32], g: &mut [f32], m: &mut [f32], vv: &mut [f32]| {
+            for i in 0..p.len() {
+                let gi = g[i] * inv;
+                norm += (gi as f64) * (gi as f64);
+                m[i] = b1 * m[i] + (1.0 - b1) * gi;
+                vv[i] = b2 * vv[i] + (1.0 - b2) * gi * gi;
+                p[i] -= lr * (m[i] / c1) / ((vv[i] / c2).sqrt() + 1e-8);
+                g[i] = 0.0;
+            }
+        };
+        adam(&mut l.a, &mut l.ga, &mut l.ma, &mut l.va);
+        adam(&mut l.bt, &mut l.gbt, &mut l.mbt, &mut l.vbt);
+        let used = l.n_pos;
+        l.n_pos = 0;
+        if let (Some(gpu), Some(bh)) = (&self.gpu, &l.bt_gpu) { (gpu.lock().unwrap().api.patch)(bh.id, 0, &l.bt)?; }
+        Ok((used, norm.sqrt()))
+    }
+
 
     fn sample(&self, logits: &[f32], temp: f32, top_k: usize, top_p: f32, rng: &mut Rng) -> u32 {
         if temp <= 0.0 || top_k <= 1 {
@@ -1098,10 +1422,11 @@ impl Model {
         let (m0, c0, n0s, v0, x0) = (snap(&self.ctr.npu_macs), snap(&self.ctr.cpu_macs), snap(&self.ctr.npu_ns),
                                      snap(&self.ctr.verified_cells), snap(&self.ctr.mismatched_cells));
         let d0 = self.npu.as_ref().map_or(0, |n| n.lock().unwrap().sess.dispatches);
+        let (g0, gd0) = (snap(&self.ctr.gpu_macs), self.gpu.as_ref().map_or(0, |g| g.lock().unwrap().dispatches));
         let t0 = Instant::now();
         let mut base = vec![vec![LayerKv::default(); self.n_layer]];
         let rows: Vec<(usize, usize, u32)> = ids.iter().enumerate().map(|(p, &t)| (0, p, t)).collect();
-        let first = self.forward(None, 0, &mut base, &rows, &[rows.len() - 1]);
+        let (first, first_h) = self.forward(None, 0, &mut base, &rows, &[rows.len() - 1])?;
         let base = base.pop().unwrap();
         let prefill_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -1110,11 +1435,13 @@ impl Model {
         let mut tails: Vec<Vec<LayerKv>> = (0..kk).map(|_| vec![LayerKv::default(); self.n_layer]).collect();
         let mut rngs: Vec<Rng> = (0..kk).map(|i| Rng(o.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(i as u64 * 0xD1B5_4A32_D192_ED03) | 1)).collect();
         let mut outs: Vec<Vec<u32>> = vec![Vec::new(); kk];
+        let mut cap = Capture { hs: vec![Vec::new(); kk], acts: vec![Vec::new(); kk] };
         let mut finished = vec![false; kk];
         let temp_of = |i: usize| o.temps.get(i).copied().unwrap_or(0.6);
         let mut active: Vec<usize> = Vec::new();
         for i in 0..kk {
             let t = self.sample(&first, temp_of(i), o.top_k, o.top_p, &mut rngs[i]);
+            if o.capture { cap.hs[i].extend_from_slice(&first_h); cap.acts[i].push(t); }
             if self.eos.contains(&t) { finished[i] = true; } else { outs[i].push(t); active.push(i); }
         }
         let mut steps = 0;
@@ -1123,16 +1450,18 @@ impl Model {
             if active.is_empty() { break; }
             let rows: Vec<(usize, usize, u32)> = active.iter().map(|&i| (i, n0 + outs[i].len() - 1, *outs[i].last().unwrap())).collect();
             let want: Vec<usize> = (0..rows.len()).collect();
-            let logits = self.forward(Some(&base), n0, &mut tails, &rows, &want);
+            let (logits, hn) = self.forward(Some(&base), n0, &mut tails, &rows, &want)?;
             steps += 1;
             let mut still = Vec::with_capacity(active.len());
             for (j, &i) in active.iter().enumerate() {
                 let t = self.sample(&logits[j * self.vocab..(j + 1) * self.vocab], temp_of(i), o.top_k, o.top_p, &mut rngs[i]);
+                if o.capture { cap.hs[i].extend_from_slice(&hn[j * self.d..(j + 1) * self.d]); cap.acts[i].push(t); }
                 if self.eos.contains(&t) { finished[i] = true; } else { outs[i].push(t); still.push(i); }
             }
             active = still;
         }
         let decode_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        if o.capture { *self.capture.lock().unwrap() = cap; }
         Ok(GenOut {
             texts: outs.iter().map(|v| self.tok.decode(v)).collect(),
             tokens: outs.iter().map(|v| v.len()).collect(),
@@ -1144,6 +1473,8 @@ impl Model {
             threads: self.pool.threads,
             avx512: self.kern.avx512,
             engine: self.engine(),
+            gpu_macs: snap(&self.ctr.gpu_macs) - g0,
+            gpu_dispatches: self.gpu.as_ref().map_or(0, |g| g.lock().unwrap().dispatches) - gd0,
             npu_macs: snap(&self.ctr.npu_macs) - m0,
             cpu_macs: snap(&self.ctr.cpu_macs) - c0,
             npu_ms: (snap(&self.ctr.npu_ns) - n0s) as f64 / 1e6,
@@ -1161,11 +1492,13 @@ const MAX_COLS: usize = 4096;
 // ---------------------------------------------------------------------------------------
 static MODELS: Mutex<Vec<Arc<Model>>> = Mutex::new(Vec::new());
 
-pub fn load_model(path: &str, npu: Option<NpuOpts>) -> Result<(usize, Arc<Model>), String> {
-    let want_npu = npu.is_some();
+pub fn load_model(path: &str, npu: Option<NpuOpts>, gpu: Option<GpuOpts>) -> Result<(usize, Arc<Model>), String> {
+    let want = if gpu.is_some() { "gpu-vulkan" } else if npu.is_some() { "npu-xdna2" } else { "cpu" };
     let mut reg = MODELS.lock().unwrap();
-    if let Some(i) = reg.iter().position(|m| m.path == path && m.npu.is_some() == want_npu) { return Ok((i, reg[i].clone())); }
-    let m = Arc::new(Model::load_with(path, npu)?);
+    if let Some(i) = reg.iter().position(|m| m.path == path && (m.engine() == want || (want == "cpu" && m.engine().starts_with("cpu")))) {
+        return Ok((i, reg[i].clone()));
+    }
+    let m = Arc::new(Model::load_accel(path, npu, gpu)?);
     reg.push(m.clone());
     Ok((reg.len() - 1, m))
 }
