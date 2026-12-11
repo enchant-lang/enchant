@@ -31,12 +31,12 @@
 (defn ns-list
   "List all namespaces currently loaded in this REPL."
   []
-  (ec.mcp/call "ns-list"))
+  (ec.env/namespaces))
 
 (defn vars
   "List live vars and macros in the current or given namespace."
-  ([] (ec.mcp/call "vars"))
-  ([ns-name] (ec.mcp/call "vars" (str ns-name))))
+  ([] (ec.env/ns-vars))
+  ([ns-name] (ec.env/ns-vars (str ns-name))))
 
 (defn check
   "Fast millisecond syntax + flat bl-ANF static check."

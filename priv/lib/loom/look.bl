@@ -435,47 +435,53 @@
          ":root{" (decls (paint/vars d (get d :mode :dark))) "}\n"
          (join "\n" (map system-css systems)))))
 
+(defn- rule-steps [kinds looks kind facts]
+  (let [steps (apply concat
+               (map (fn [k]
+                      (let [look (get looks k {})
+                            d (depth kinds k)
+                            base (vec (sort-by name (filter keyword? (keys look))))
+                            held (filter (fn [kv]
+                                           (and (vector? (first kv))
+                                                (let [c (parse (first kv))]
+                                                  (and (empty? (:in c)) (nil? (:at c)) (nil? (:screen c)) (= "" (:sub c))
+                                                       (not (:touch c))
+                                                       (every? (fn [s] (contains? facts s)) (:on c))))))
+                                         (seq look))]
+                        (concat
+                          (if (empty? base) [] [[(order-key d none) {:kind k :when [] :sets base}]])
+                          (map (fn [kv] [(order-key d (parse (first kv)))
+                                         {:kind k :when (first kv) :sets (vec (sort-by name (keys (second kv))))}])
+                               held))))
+                    (lineage kinds kind)))]
+    ;; The stylesheet and the inspector sort by the same precedence key.
+    (vec (map second (sort-by first steps)))))
+
 (defn explain
-  "Which rules of a kind's look (and its ancestors') hold for these facts, in
-   the order they apply: [{:kind :when :sets}]. `facts` is a set."
+  "Which rules hold for these facts, in stylesheet cascade order."
   ([kind facts] (explain kind facts {}))
   ([kind facts skin]
-   (let [r (reg)
-         looks (merge-looks (:looks r) skin)]
-     (let [kinds (:kinds r)
-           steps (apply concat
-                   (map (fn [k]
-                          (let [look (get looks k {})
-                                d (depth kinds k)
-                                base (vec (sort-by name (filter keyword? (keys look))))
-                                held (filter (fn [kv]
-                                               (and (vector? (first kv))
-                                                    (let [c (parse (first kv))]
-                                                      (and (empty? (:in c)) (nil? (:at c)) (nil? (:screen c)) (= "" (:sub c))
-                                                           (not (:touch c))
-                                                           (every? (fn [s] (contains? facts s)) (:on c))))))
-                                             (seq look))]
-                            (concat
-                              (if (empty? base) [] [[(order-key d none) {:kind k :when [] :sets base}]])
-                              (map (fn [kv] [(order-key d (parse (first kv)))
-                                             {:kind k :when (first kv) :sets (vec (sort-by name (keys (second kv))))}])
-                                   held))))
-                        (lineage kinds kind)))]
-       ;; the same key the stylesheet is sorted by, so this IS the page's order
-       (vec (map second (sort-by first steps)))))))
+   (let [r (reg)]
+     (rule-steps (:kinds r) (merge-looks (:looks r) skin) kind facts))))
 
 (defn revision "Changes when a kind is declared or redefined." []
   (persistent_term/get generation 0))
 
-(defn resolved
-  "The aspects of a part in its witnessed state, in stylesheet cascade order."
+(defn inspect
+  "The ordered rules and resulting aspects from one snapshot of the registry."
   [kind facts skin]
-  (let [looks (merge-looks (looks) skin)]
-    (reduce (fn [style step]
-              (let [decl (get looks (:kind step))
-                    rule (if (empty? (:when step)) decl (get decl (:when step)))]
-                (merge style (select-keys rule (:sets step)))))
-            {} (explain kind facts skin))))
+  (let [r (reg)
+        looks (merge-looks (:looks r) skin)
+        rules (rule-steps (:kinds r) looks kind facts)]
+    {:rules rules
+     :aspects (reduce (fn [style step]
+                        (let [decl (get looks (:kind step))
+                              rule (if (empty? (:when step)) decl (get decl (:when step)))]
+                          (merge style (select-keys rule (:sets step)))))
+                      {} rules)}))
+
+(defn resolved [kind facts skin]
+  (:aspects (inspect kind facts skin)))
 
 (declare value)
 
@@ -490,20 +496,16 @@
    sets it wins, exactly as in the page. nil when nothing sets it.
 
    Remembered in the asking process's dictionary until a kind is declared
-   (the key carries the registry's generation): the layout check asks it
+   (the entry records the registry's generation): the layout check asks it
    several times for every node of every render, and a viewer's renders all
    happen in its own process."
   ([kind facts aspect] (value kind facts aspect {}))
   ([kind facts aspect skin]
-   (let [k [::value (persistent_term/get generation 0) kind facts aspect skin]
+   (let [k [::resolved kind facts skin]
+         rev (revision)
          hit (erlang/get k)]
-     (if (not (= hit :undefined)) (nth hit 0)
-       (let [looks (merge-looks (:looks (reg)) skin)
-             v (reduce (fn [acc step]
-                         (if (some (fn [a] (= a aspect)) (:sets step))
-                           (let [look (get looks (:kind step))]
-                             (if (= [] (:when step)) (get look aspect) (get (get look (:when step)) aspect)))
-                           acc))
-                       nil (explain kind facts skin))]
-         (erlang/put k [v])
-         v)))))
+     (if (and (vector? hit) (= rev (first hit)))
+       (get (second hit) aspect)
+       (let [style (resolved kind facts skin)]
+         (erlang/put k [rev style])
+         (get style aspect))))))

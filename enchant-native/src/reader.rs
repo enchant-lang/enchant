@@ -143,8 +143,27 @@ impl ReaderArena {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum FormBalance {
+    Empty,
+    Incomplete,
+    Complete,
+    Invalid(String),
+}
+
+/// Ask the language reader without resolving names or evaluating reader forms.
+pub fn check_form_balance(src: &str) -> FormBalance {
+    match Reader::read_all(src.as_bytes(), &mut ReaderArena::new()) {
+        Ok(forms) if forms.is_empty() => FormBalance::Empty,
+        Ok(_) => FormBalance::Complete,
+        Err(err) if err.incomplete => FormBalance::Incomplete,
+        Err(err) => FormBalance::Invalid(err.msg),
+    }
+}
+
 #[derive(Debug)]
 pub struct ReadError {
+    pub incomplete: bool,
     pub offset: u32,
     pub msg: String,
 }
@@ -191,9 +210,14 @@ impl<'a> Reader<'a> {
 
     fn err(&self, msg: impl Into<String>) -> ReadError {
         ReadError {
+            incomplete: false,
             offset: self.pos as u32,
             msg: msg.into(),
         }
+    }
+
+    fn incomplete(&self, msg: impl Into<String>) -> ReadError {
+        ReadError { incomplete: true, ..self.err(msg) }
     }
 
     #[inline]
@@ -331,7 +355,7 @@ impl<'a> Reader<'a> {
         loop {
             self.skip_ws();
             if self.pos >= self.src.len() {
-                return Err(self.err(format!("EOF while expecting {}", ctx)));
+                return Err(self.incomplete(format!("EOF while expecting {}", ctx)));
             }
             if let Some(f) = self.read_form()? {
                 return Ok(f);
@@ -418,7 +442,7 @@ impl<'a> Reader<'a> {
         loop {
             self.skip_ws();
             if self.pos >= self.src.len() {
-                return Err(self.err(format!("unterminated collection, expected '{}'", closer as char)));
+                return Err(self.incomplete(format!("unterminated collection, expected '{}'", closer as char)));
             }
             if self.src[self.pos] == closer {
                 self.pos += 1;
@@ -458,7 +482,7 @@ impl<'a> Reader<'a> {
                 self.pos += 1;
             }
         }
-        Err(self.err("unterminated string literal"))
+        Err(self.incomplete("unterminated string literal"))
     }
 
     fn unescape(&self, raw: &[u8]) -> Vec<u8> {
@@ -519,7 +543,7 @@ impl<'a> Reader<'a> {
                 self.pos += 1;
             }
         }
-        Err(self.err("unterminated regex literal"))
+        Err(self.incomplete("unterminated regex literal"))
     }
 
     fn read_raw_pipe_string(&mut self) -> Result<SliceRef, ReadError> {
@@ -549,7 +573,7 @@ impl<'a> Reader<'a> {
                 self.pos += 1;
             }
         }
-        Err(self.err("unterminated raw #|...| string"))
+        Err(self.incomplete("unterminated raw #|...| string"))
     }
 
     fn read_dispatch(&mut self, start: usize) -> Result<Option<FormId>, ReadError> {
@@ -756,7 +780,7 @@ impl<'a> Reader<'a> {
     fn read_char_literal(&mut self, start: usize) -> Result<FormId, ReadError> {
         self.pos += 1; // skip '\'
         if self.pos >= self.src.len() {
-            return Err(self.err("EOF after \\"));
+            return Err(self.incomplete("EOF after \\"));
         }
         let cstart = self.pos;
         // Consume first UTF-8 scalar

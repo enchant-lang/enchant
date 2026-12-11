@@ -524,7 +524,10 @@
          th-id      @(:theme session)
          th         (theme/get-theme th-id)
          hist       @(:history session)
-         layout-sig {:state    @(:state session)
+         layout-sig {:session  (:view session)
+                     :view     @(:view session)
+                     :view-rev (:view-revision ui)
+                     :state    @(:state session)
                      :theme    th-id
                      :style    st-kw
                      :scrolls  (:scrolls ui)

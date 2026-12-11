@@ -5161,6 +5161,35 @@ impl EvalRuntime {
         Ok(EvalFlow::Val(v))
     }
 
+    pub(crate) fn namespace_names(&self) -> Value {
+        let w = self.world.read().unwrap();
+        let mut set: std::collections::BTreeSet<String> = w.loaded_ns.iter().cloned().collect();
+        for k in w.ns_vars.keys() {
+            set.insert(k.clone());
+        }
+        for k in w.ns_macros.keys() {
+            set.insert(k.clone());
+        }
+        set.insert(self.current_ns.clone());
+        Value::vec(set.into_iter().map(|s| Value::string(&s)).collect())
+    }
+
+    pub(crate) fn namespace_vars(&self, ns: &str) -> Value {
+        let w = self.world.read().unwrap();
+        let mut set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        if let Some(m) = w.ns_vars.get(ns) {
+            for &k in m.keys() {
+                set.insert(atom_name(k));
+            }
+        }
+        if let Some(m) = w.ns_macros.get(ns) {
+            for &k in m.keys() {
+                set.insert(atom_name(k));
+            }
+        }
+        Value::vec(set.into_iter().map(|s| Value::string(&s)).collect())
+    }
+
     /// Fast-path builtin dispatch for `ec_vm::Op::CallBuiltin`.
     pub fn call_symbol_builtin(&mut self, sym: AtomId, args: &[Value]) -> Result<Value, String> {
         if let Some(&op) = fast_op_table().get(&sym) {
@@ -8079,6 +8108,17 @@ impl EvalRuntime {
                 }
                 Ok(Value::vec(vals))
             }
+            "ec.edn/form-status" => {
+                let src = args.first().and_then(Value::as_str_owned)
+                    .ok_or("ec.edn/form-status expects source text")?;
+                use crate::reader::FormBalance;
+                Ok(Value::keyword(match crate::reader::check_form_balance(&src) {
+                    FormBalance::Empty => "empty",
+                    FormBalance::Incomplete => "incomplete",
+                    FormBalance::Complete => "complete",
+                    FormBalance::Invalid(_) => "invalid",
+                }))
+            }
             "ec.edn/read-string" | "read-string" => {
                 let text = crate::host_ec::value_to_string_loose(&args[0]);
                 let mut ra = ReaderArena::new();
@@ -8169,36 +8209,10 @@ impl EvalRuntime {
                 self.set_current_ns(next_ns);
                 Ok(Value::string(&prev))
             }
-            "ec.env/namespaces" => {
-                let w = self.world.read().unwrap();
-                let mut set: std::collections::BTreeSet<String> = w.loaded_ns.iter().cloned().collect();
-                for k in w.ns_vars.keys() {
-                    set.insert(k.clone());
-                }
-                for k in w.ns_macros.keys() {
-                    set.insert(k.clone());
-                }
-                set.insert(self.current_ns.clone());
-                Ok(Value::vec(set.into_iter().map(|s| Value::string(&s)).collect()))
-            }
+            "ec.env/namespaces" => Ok(self.namespace_names()),
             "ec.env/ns-vars" => {
-                let ns = args
-                    .first()
-                    .map(crate::host_ec::value_to_string_loose)
-                    .unwrap_or_else(|| self.current_ns.clone());
-                let w = self.world.read().unwrap();
-                let mut set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-                if let Some(m) = w.ns_vars.get(&ns) {
-                    for &k in m.keys() {
-                        set.insert(atom_name(k));
-                    }
-                }
-                if let Some(m) = w.ns_macros.get(&ns) {
-                    for &k in m.keys() {
-                        set.insert(atom_name(k));
-                    }
-                }
-                Ok(Value::vec(set.into_iter().map(|s| Value::string(&s)).collect()))
+                let ns = args.first().map(crate::host_ec::value_to_string_loose);
+                Ok(self.namespace_vars(ns.as_deref().unwrap_or(&self.current_ns)))
             }
             "ec.env/ns-aliases" => {
                 let ns = args
@@ -8384,7 +8398,7 @@ impl EvalRuntime {
                     "ec.eval/with-condition-hook", "ec.eval/frames", "ec.eval/in-frame",
                     "ec.eval/eval-captured",
                     "ec.idx/ask", "ec.idx/callers", "ec.idx/impact", "ec.idx/symbols", "ec.idx/reload!",
-                    "ec.anf/inspect", "ec.fn/source", "ec.edn/read-string", "ec.edn/read-string-all",
+                    "ec.anf/inspect", "ec.fn/source", "ec.edn/read-string", "ec.edn/read-string-all", "ec.edn/form-status",
                     "ec.json/encode", "ec.json/decode", "ec.io/read-line",
                     "ec.fs/read", "ec.fs/write", "ec.fs/exists?", "ec.fs/ls", "ec.fs/glob",
                     "ec.net/listen-unix", "ec.net/connect-unix", "ec.net/listen-tcp",

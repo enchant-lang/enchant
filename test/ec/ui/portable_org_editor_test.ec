@@ -611,6 +611,55 @@
     (assert! "the declared meter fills a quarter of its track in cells and pixels"
              (and (pos? (width "meter-track")) (= (width "meter-fill") (quot (width "meter-track") 4))))))
 
+(println "=== 9. Inspect and change a running view in its own session ===")
+(let [view (fn [text] (fn [_] (parts/element :test-notice {:key :notice} text)))
+      a (live/create-session {:id :left :target :gui :view (view "first")})
+      b (live/create-session {:id :right :target :gui :view (view "second")})
+      fb (ec.gfx/create 100 32)
+      paint (fn [session] (:text (first (:nodes (gpu-gui/render-frame! session fb 100 32 nil)))))
+      first-a (paint a)
+      first-b (paint b)
+      _ (live/set-view! b (view "replacement"))
+      second-b (paint b)
+      _ (live/eval-code! a "(gui/focus! :notice)")
+      info (:value (live/eval-code! a "(gui/explain :notice)"))]
+  (assert! "desktop cache follows the session and the live view without a state change"
+           (= ["first" "second" "replacement"] [first-a first-b second-b]))
+  (assert! "UI REPL controls address their receiving session and restore the default"
+           (and (= :notice (:focus @(:ui a))) (nil? (:focus @(:ui b)))
+                (= :right (:id (live/current-session)))))
+  (assert! "a keyed node exposes Loom rule provenance and declared aspects at the REPL"
+           (and (= :test-notice (:part info)) (contains? (:facts info) :focus)
+                (= :selected (:surface (:aspects info))) (= 4 (count (:rect info)))
+                (some (fn [step] (= :test-notice (:kind step))) (:rules info)))))
+(let [session (fn [text]
+                (live/create-session {:id :same-window-name :state {:text text} :initial-focus :field
+                  :view (fn [s] (parts/element :text-entry {:key :field :value (:text s) :on-input [:set]}))
+                  :on-event (fn [s [_ value]] (assoc s :text value))}))
+      a (session "first") b (session "second")
+      key! (fn [s ch ctrl?]
+             (tui/handle-input-event! s (:nodes (tui/render-headless s 30 3))
+                                      {:type :key :key :char :ch ch :ctrl? ctrl?}))]
+  (key! a "a" false)
+  (key! b "b" false)
+  (key! b "z" true)
+  (key! a "z" true)
+  (assert! "editors with the same key and session name have separate undo histories"
+           (= ["first" "second"] [(:text @(:state a)) (:text @(:state b))]))
+  (let [targets (mapv #(gui/explain :field %) [:gui :tui :web])]
+    (assert! "the REPL explains one part in pixels, cells and server-rendered HTML"
+             (and (= [:text-entry :text-entry :text-entry] (mapv :part targets))
+                  (not= (:rect (first targets)) (:rect (second targets)))
+                  (nil? (:rect (last targets)))))))
+(let [[a pending] (live/read-requests {} (ec.bytes/from-iolist ["(str \"caf" 195]))
+      [b pending] (live/read-requests pending (ec.bytes/from-iolist [169 "\" ; (\n \"!\")\n42\n(+ "]))
+      [c _] (live/read-requests pending "2 3)\n")]
+  (assert! "UI REPL framing preserves split UTF-8, pipelined forms and a trailing partial request"
+           (= [[] ["(str \"café\" ; (\n \"!\")\n" "42\n"] ["(+ 2 3)\n"]] [a b c])))
+(assert! "all prompts ask the reader about quoted, discarded and invalid forms"
+         (= [:incomplete :complete :empty :invalid]
+            (mapv ec.edn/form-status ["'" "\\(" "#_ (skipped)" "(]"])))
+
 (println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
 (when (pos? @fail-count)
   (throw (str "portable-org-editor-test failed with " @fail-count " failures")))

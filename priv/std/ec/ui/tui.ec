@@ -318,18 +318,19 @@
                     (apply str (mapv (fn [cell] (nth cell 0)) (nth grid y))))
                   (range rows))))
 
+(defn- render-cells [session cols rows]
+  (let [ui @(:ui session)
+        theme-id @(:theme session)
+        nodes (layout/layout-tree (live/render-hiccup session :tui) cols rows
+                                  (assoc layout/tui-metrics :theme theme-id) (:scrolls ui))]
+    {:nodes nodes :grid (paint-nodes nodes cols rows (theme/get-theme theme-id) ui)}))
+
 (defn render-headless
-  "Render `session` into a TUI cell grid & plain-text snapshot without touching stdout."
+  "Render the interactive cell frame as plain text and ANSI without touching stdout."
   [session cols rows]
-  (let [hiccup (live/render-hiccup session :tui)
-        ui     @(:ui session)
-        th     (theme/get-theme @(:theme session))
-        nodes  (layout/layout-tree hiccup cols rows (assoc layout/tui-metrics :theme @(:theme session)) (:scrolls ui))
-        grid   (paint-nodes nodes cols rows th ui)]
-    {:nodes nodes
-     :grid  grid
-     :text  (grid->plain-text grid cols rows)
-     :ansi  (diff-grids nil grid cols rows)}))
+  (let [frame (render-cells session cols rows)
+        grid (:grid frame)]
+    (assoc frame :text (grid->plain-text grid cols rows) :ansi (diff-grids nil grid cols rows))))
 
 ;; ── Raw-TTY Input Parser (Keys + Modifiers + SGR Mouse + Bracketed Paste) ───
 
@@ -496,7 +497,7 @@
 (defonce ^:private EDIT-BURST-CACHE (atom nil))
 
 (defn- resolve-node-text [session fk fnd]
-  (let [ec @EDIT-BURST-CACHE]
+  (let [ec @(or (:edit-burst session) EDIT-BURST-CACHE)]
     (if (and ec
              (= (:sid ec) (:id session))
              (= (:key ec) fk)
@@ -574,12 +575,13 @@
                      ml?                   [:editor :global]
                      in-ed?                [:input :global]
                      :else                 [:global])
+            history (or (:editor-history session) ed/TX-HISTORY)
             action (km/resolve-action ctxs ev)
             apply-editor-tx!
             (fn [res val-s sel0 record?]
               (let [attrs (:attrs fnd)]
                 (when (and record? (:changed? res))
-                  (ed/record-tx! fk val-s sel0 (:text res) (:sel res) (or (:tx-kind res) :edit)))
+                  (ed/record-tx! history fk val-s sel0 (:text res) (:sel res) (or (:tx-kind res) :edit)))
                 (swap! ui-atom
                        (fn [uu]
                          (-> uu
@@ -592,7 +594,7 @@
                                   (conj ev-spec (:text res))
                                   [ev-spec (:text res)])]
                     (live/dispatch! session ev-term)
-                    (reset! EDIT-BURST-CACHE {:sid (:id session)
+                    (reset! (or (:edit-burst session) EDIT-BURST-CACHE) {:sid (:id session)
                                               :key fk
                                               :rev @(:rev session)
                                               :text (:text res)})))
@@ -630,8 +632,8 @@
                                                   (get-in @ui-atom [:cursors fk])
                                                   (count val-s)))
                 tx    (if (= action :editor/undo)
-                        (ed/undo-tx! fk val-s sel0)
-                        (ed/redo-tx! fk val-s sel0))]
+                        (ed/undo-tx! history fk val-s sel0)
+                        (ed/redo-tx! history fk val-s sel0))]
             (if tx
               (apply-editor-tx! tx val-s sel0 false)
               (do (live/dispatch! session [(if (= action :editor/undo) :history/undo :history/redo)])
@@ -691,13 +693,8 @@
                    (when-not @closed?
                      (let [rev @(:rev session)]
                        (when (or force? (not= rev @last-rev))
-                         (let [hiccup (live/render-hiccup session :tui)
-                               ui     @(:ui session)
-                               th     (theme/get-theme @(:theme session))
-                               c      @cols-a
-                               r      @rows-a
-                               nodes  (layout/layout-tree hiccup c r (assoc layout/tui-metrics :theme @(:theme session)) (:scrolls ui))
-                               grid   (paint-nodes nodes c r th ui)
+                         (let [c @cols-a r @rows-a
+                               {:keys [nodes grid]} (render-cells session c r)
                                ansi   (diff-grids (when-not force? @prev-g) grid c r)]
                            (reset! nodes-a nodes)
                            (reset! prev-g grid)

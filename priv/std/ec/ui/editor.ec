@@ -606,58 +606,52 @@
 (defn record-tx!
   "Record a before/after edit transaction for editor key `k`, coalescing rapid typing
    within 600ms into a single undo unit while preserving exact `{:text :sel}`."
-  [k before-text before-sel after-text after-sel kind]
-  (when (and k (not= before-text after-text))
-    (let [now (ec.time/monotonic)]
-      (swap! TX-HISTORY
-             (fn [m]
-               (let [h    (or (get m k) {:undo [] :redo [] :last-ts 0 :last-kind nil})
-                     u    (:undo h)
-                     coal? (and (= kind :type)
-                                (= (:last-kind h) :type)
-                                (<= (- now (or (:last-ts h) 0)) 600)
-                                (seq u))
-                     u'   (if coal?
-                            u
-                            (let [nu (conj u {:text before-text :sel before-sel})]
-                              (if (> (count nu) 128) (subvec nu (- (count nu) 128)) nu)))]
-                 (assoc m k {:undo u' :redo [] :last-ts now :last-kind kind}))))))
-  true)
+  ([k before-text before-sel after-text after-sel kind]
+   (record-tx! TX-HISTORY k before-text before-sel after-text after-sel kind))
+  ([history k before-text before-sel after-text after-sel kind]
+   (when (and k (not= before-text after-text))
+     (let [now (ec.time/monotonic)]
+       (swap! history
+              (fn [m]
+                (let [h    (or (get m k) {:undo [] :redo [] :last-ts 0 :last-kind nil})
+                      u    (:undo h)
+                      coal? (and (= kind :type)
+                                 (= (:last-kind h) :type)
+                                 (<= (- now (or (:last-ts h) 0)) 600)
+                                 (seq u))
+                      u'   (if coal?
+                             u
+                             (let [nu (conj u {:text before-text :sel before-sel})]
+                               (if (> (count nu) 128) (subvec nu (- (count nu) 128)) nu)))]
+                  (assoc m k {:undo u' :redo [] :last-ts now :last-kind kind}))))))
+   true))
+
+(defn- move-tx! [history k from to text sel]
+  (let [taken (atom nil)]
+    (swap! history
+           (fn [m]
+             (let [h (get m k) stack (get h from)]
+               (reset! taken (last stack))
+               (if (seq stack)
+                 (assoc m k (assoc h from (subvec stack 0 (dec (count stack)))
+                                   to (conj (or (get h to) []) {:text text :sel sel})
+                                   :last-ts 0 :last-kind nil))
+                 m))))
+    (when-let [entry @taken]
+      (let [sel (normalize-sel (:text entry) (:sel entry))]
+        (assoc entry :sel sel :cursor (:head sel) :changed? true)))))
 
 (defn undo-tx!
-  "Pop the latest undo transaction for editor key `k`, returning `{:text :sel :changed? true}`
-   or `nil` if empty."
-  [k cur-text cur-sel]
-  (let [h (get @TX-HISTORY k)
-        u (:undo h)]
-    (when (seq u)
-      (let [prev (last u)
-            nu   (subvec u 0 (dec (count u)))
-            nr   (conj (or (:redo h) []) {:text cur-text :sel cur-sel})]
-        (swap! TX-HISTORY assoc k {:undo nu :redo nr :last-ts 0 :last-kind nil})
-        {:text (:text prev)
-         :sel  (normalize-sel (:text prev) (:sel prev))
-         :cursor (:head (normalize-sel (:text prev) (:sel prev)))
-         :changed? true}))))
+  ([k text sel] (undo-tx! TX-HISTORY k text sel))
+  ([history k text sel] (move-tx! history k :undo :redo text sel)))
 
 (defn redo-tx!
-  "Pop the latest redo transaction for editor key `k`, returning `{:text :sel :changed? true}`
-   or `nil` if empty."
-  [k cur-text cur-sel]
-  (let [h (get @TX-HISTORY k)
-        r (:redo h)]
-    (when (seq r)
-      (let [nxt (last r)
-            nr  (subvec r 0 (dec (count r)))
-            nu  (conj (or (:undo h) []) {:text cur-text :sel cur-sel})]
-        (swap! TX-HISTORY assoc k {:undo nu :redo nr :last-ts 0 :last-kind nil})
-        {:text (:text nxt)
-         :sel  (normalize-sel (:text nxt) (:sel nxt))
-         :cursor (:head (normalize-sel (:text nxt) (:sel nxt)))
-         :changed? true}))))
+  ([k text sel] (redo-tx! TX-HISTORY k text sel))
+  ([history k text sel] (move-tx! history k :redo :undo text sel)))
 
-(defn clear-tx! [k]
-  (swap! TX-HISTORY dissoc k))
+(defn clear-tx!
+  ([k] (clear-tx! TX-HISTORY k))
+  ([history k] (swap! history dissoc k)))
 
 ;; ── Bracket / Pair Matching & Auto-Closing (GPUI/Zed style) ─────────────────
 
@@ -716,6 +710,33 @@
     {:text nt
      :sel (collapse-sel np)
      :changed? (not= nt s)}))
+
+(defn edit-text
+  "Literal insertion and cursor movement for the original single-cursor interface."
+  [text cursor ev multiline?]
+  (let [s (str (or text ""))
+        pos (clamp-offset s cursor)
+        k (:key ev) ch (:ch ev) ctrl? (:ctrl? ev)
+        move (fn [to] {:text s :cursor (clamp-offset s to) :changed? false})
+        splice (fn [a b replacement]
+                 (let [r (replace-range s a b replacement)]
+                   {:text (:text r) :cursor (:head (:sel r)) :changed? true}))]
+    (cond
+      (and (= k :char) (string? ch) (not ctrl?)) (splice pos pos ch)
+      (and (= k :enter) multiline?) (splice pos pos "\n")
+      (= k :tab) (if multiline? (splice pos pos "  ") (move pos))
+      (= k :backspace) (if (pos? pos) (splice (dec pos) pos "") (move pos))
+      (= k :delete) (if (< pos (count s)) (splice pos (inc pos) "") (move pos))
+      (= k :left) (move (dec pos))
+      (= k :right) (move (inc pos))
+      (and multiline? (contains? #{:up :down} k))
+      (let [{:keys [line col]} (offset->line-col s pos)]
+        (move (line-col->offset s (+ line (if (= k :up) -1 1)) col)))
+      (or (= k :home) (and ctrl? (= ch "a")))
+      (move (line-col->offset s (:line (offset->line-col s pos)) 0))
+      (or (= k :end) (and ctrl? (= ch "e")))
+      (move (line-col->offset s (:line (offset->line-col s pos)) (count s)))
+      :else (move pos))))
 
 (defn- leading-indent [line]
   (let [n (count line)]

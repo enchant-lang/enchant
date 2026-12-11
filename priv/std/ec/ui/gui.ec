@@ -26,6 +26,8 @@
             [ec.ui.layout         :as layout]
             [ec.ui.repl-client :as repl-client]
             [ec.ui.live           :as live]
+            [loom.look :as look]
+            [loom.systems :as systems]
             [ec.ui.portable       :as portable]
             [ec.ui.tui            :as tui]
             [ec.ui.wayland-client :as wl]))
@@ -37,19 +39,24 @@
 (defn- surface-of [sess]
   (when-let [sa (:surface sess)] @sa))
 
+(defn- primary-target [sess]
+  (or (:kind (surface-of sess)) (:target @(:ui sess)) :gui))
+
 (defn- ensure-nodes
-  "Return the latest laid-out nodes for `sess` (re-laying out cleanly if needed)."
-  [sess]
-  (let [sf  (surface-of sess)
-        ns0 (when-let [na (:nodes-atom sf)] @na)]
-    (if (and (vector? ns0) (seq ns0))
-      ns0
-      (let [ui      @(:ui sess)
-            target  (or (:kind sf) (:target ui) :gui)
-            w       (if-let [wa (:w-atom sf)] @wa (if (= target :tui) 110 1080))
-            h       (if-let [ha (:h-atom sf)] @ha (if (= target :tui) 32 720))
-            metrics (if (= target :tui) layout/tui-metrics (layout/gui-metrics-for (gpu-gui/active-style sess) 1.0 @(:theme sess)))]
-        (layout/layout-tree (live/render-hiccup sess) w h (assoc metrics :theme @(:theme sess)) (:scrolls ui))))))
+  "Inspect the attached target's last frame, or measure its headless projection."
+  ([sess] (ensure-nodes sess (primary-target sess)))
+  ([sess target]
+   (let [sf (get (live/active-surfaces sess) target)
+         nodes (when-let [a (:nodes-atom sf)] @a)]
+     (if (seq nodes) nodes
+       (let [tui? (= target :tui)
+             theme @(:theme sess)
+             scale (if-let [a (:scale-atom sf)] @a 1.0)
+             metrics (if tui? (assoc layout/tui-metrics :theme theme)
+                       (layout/gui-metrics-for (gpu-gui/active-style sess) scale theme))
+             w (if-let [a (:w-atom sf)] @a (if tui? 110 1080))
+             h (if-let [a (:h-atom sf)] @a (if tui? 32 720))]
+         (layout/layout-tree (live/render-hiccup sess target) w h metrics (:scrolls @(:ui sess))))))))
 
 (defn repaint!
   "Force an immediate synchronous repaint of ALL attached surfaces (GUI + TUI + Web)."
@@ -117,11 +124,37 @@
   [k]
   (let [sess (active-session!)
         ns   (ensure-nodes sess)]
-    (some (fn [nd]
-            (when (= (:key nd) k)
-              (select-keys nd [:key :tag :kind :rect :inner :clip :inner-clip
-                               :interactive? :text :value :lines :scroll-y])))
-          ns)))
+    (when-let [nd (tui/find-node-by-key ns k)]
+      (select-keys nd [:key :tag :kind :rect :inner :clip :inner-clip
+                       :interactive? :text :value :lines :scroll-y]))))
+
+(defn- web-part [tree k]
+  (when (layout/element? tree)
+    (let [node (layout/portable-node tree) attrs (layout/attrs-of node)]
+      (if (= k (or (:key attrs) (:id attrs))) {:attrs attrs}
+        (some (fn [child] (web-part child k)) (layout/children-of node))))))
+
+(defn explain
+  "Inspect a keyed part on :gui, :tui or :web. Native targets include the measured
+   rect. Web reports server-declared facts from its Hiccup tree."
+  ([k] (explain k (primary-target (active-session!))))
+  ([k target]
+   (let [sess (active-session!)
+         nd (case target
+              :web (web-part (live/render-hiccup sess :web) k)
+              (if (contains? #{:gui :tui} target)
+                (tui/find-node-by-key (ensure-nodes sess target) k)
+                (throw (str "unknown UI target " target))))]
+     (when-let [id (:data-part (:attrs nd))]
+       (let [part (keyword id)
+             ui @(:ui sess)
+             facts (cond-> (layout/part-facts (:attrs nd))
+                     (and (not= target :web) (= k (:focus ui))) (conj :focus)
+                     (and (not= target :web) (= k (:hover ui))) (conj :hover))
+             sys (systems/by-id @(:theme sess))]
+         (merge (cond-> {:key k :target target :part part :theme (:id sys) :facts facts}
+                  (:rect nd) (assoc :rect (:rect nd)))
+                (look/inspect part facts (:skin sys))))))))
 
 (defn hit
   "Return the topmost interactive node at `(x, y)`."
@@ -298,6 +331,8 @@
   [& paths]
   (let [sess   (active-session!)
         sf     (surface-of sess)
+        active @live/ACTIVE
+        sessions @live/SESSIONS
         tx0    @ed/TX-HISTORY
         clip0  @ed/CLIPBOARD
         km0    @km/KEYMAP
@@ -308,8 +343,8 @@
         (ec.sys/load-file p)
         (swap! loaded conj p)))
     ;; Preserve live session, undo stack, clipboard, and custom keybindings across defonce reloads
-    (reset! live/ACTIVE sess)
-    (swap! live/SESSIONS assoc (:id sess) sess)
+    (reset! live/ACTIVE active)
+    (swap! live/SESSIONS #(merge sessions %))
     (reset! ed/TX-HISTORY tx0)
     (reset! ed/CLIPBOARD clip0)
     (reset! km/KEYMAP km0)
@@ -402,7 +437,7 @@
    ["(gui/screenshot \"/tmp/shot.png\")"
     "(gui/snapshot-tui 110 30)"
     "(gui/surfaces) / (gui/web-start! 4040) / (gui/web-stop!)"
-    "(gui/nodes) / (gui/node :key) / (gui/hit x y) / (gui/tree)"
+    "(gui/nodes) / (gui/node :key) / (gui/explain :key) / (gui/hit x y) / (gui/tree)"
     "(gui/click! :key) / (gui/click-at! x y)"
     "(gui/focus! :key) / (gui/hover! :key) / (gui/scroll! :key delta)"
     "(gui/type! \"text\") / (gui/key! :enter) / (gui/key! :char \"k\" {:ctrl? true})"

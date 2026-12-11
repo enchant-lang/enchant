@@ -4353,6 +4353,10 @@ fn resolve_realm_fs_path(
     Ok(resolved.to_string_lossy().into_owned())
 }
 
+// Installed by the CLI. Embedders can use the runtime without linking the daemon.
+type McpService = fn(&[Value], &crate::macro_eval::EvalRuntime) -> Result<Option<Value>, String>;
+pub(crate) static MCP_SERVICE: OnceLock<McpService> = OnceLock::new();
+
 pub fn dispatch_ec_native(
     name: &str,
     args: &[Value],
@@ -4383,7 +4387,8 @@ pub fn dispatch_ec_native(
         if rt.world.read().unwrap().caps.is_some() {
             return Err(format!(":capability-denied {}", name));
         }
-        return crate::daemon::dispatch_mcp_builtin(args, rt);
+        let service = MCP_SERVICE.get().ok_or("ec.mcp/call requires the Enchant daemon")?;
+        return service(args, rt);
     }
     let self_pid = rt.self_pid;
     let realm_id = rt.realm_id;

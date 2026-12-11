@@ -1212,6 +1212,7 @@ fn emit_cli_error(msg: &str, json_mode: bool, exit_code: i32) -> ! {
 }
 
 fn main() {
+    let _ = host_ec::MCP_SERVICE.set(daemon::dispatch_mcp_builtin);
     os_ec::early_block_signals();
     host_ec::init_allocator_tuning();
     #[cfg(unix)]

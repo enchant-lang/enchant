@@ -3,6 +3,7 @@
 (ns ec.ui.layout
   (:require [clojure.string :as str]
             [ec.surface :as surface]
+            [ec.ui.editor :as editor]
             [loom.look :as look]
             [loom.fact :as fact]
             [ec.ui.theme :as theme]
@@ -151,6 +152,9 @@
     :li         {:layout :row :gap :tight}
     {}))
 
+(defn part-facts [attrs]
+  (set (for [[k v] (fact/read attrs) :when (= v true)] k)))
+
 (defn- loom-ir [attrs metrics]
   (when-let [id (:data-part attrs)]
     (let [kind (keyword id)
@@ -158,7 +162,7 @@
           unit (:unit sys)
           length (fn [v] (if (number? v) (* unit v) v))
           extent (fn [v cells] (if (= :cell (:unit metrics)) (max 1 (int (/ (length v) cells))) (length v)))
-          facts (set (for [[k v] (fact/read attrs) :when (= v true)] k))
+          facts (part-facts attrs)
           cache (:part-looks metrics)
           resolve (fn [held]
                     (let [k [kind held]]
@@ -338,17 +342,7 @@
                 (recur (inc i) cand out)
                 (recur (inc i) w (conj out cur))))))))))
 
-(defn split-lines
-  "Split `text` on `\"\\n\"`, preserving EVERY empty line including trailing newlines
-   (unlike `clojure.string/split` which strips trailing empty strings)."
-  [text]
-  (let [s (str (or text ""))
-        n (count s)]
-    (loop [start 0 out []]
-      (let [idx (str/index-of s "\n" start)]
-        (if (nil? idx)
-          (conj out (subs s start n))
-          (recur (inc idx) (conj out (subs s start idx))))))))
+(def split-lines editor/split-lines)
 
 (defn wrap-text
   "Split text on newlines and word-wrap each line to `max-w` (chars or px)."
@@ -822,96 +816,8 @@
 
 ;; ── Shared Text-Input / Multiline Textarea Cursor & Edit Controller ─────────
 
-(defn clamp-cursor [text pos]
-  (max 0 (min (count (str (or text ""))) (int (or pos 0)))))
+(def clamp-cursor editor/clamp-offset)
+(def cursor->line-col editor/offset->line-col)
+(def line-col->cursor editor/line-col->offset)
 
-(defn cursor->line-col
-  "Convert linear char offset `pos` in `text` to `{:line L :col C}`."
-  [text pos]
-  (let [s   (str (or text ""))
-        p   (clamp-cursor s pos)
-        pre (subs s 0 p)
-        lns (split-lines pre)]
-    {:line (max 0 (dec (count lns)))
-     :col  (if (empty? lns) 0 (count (last lns)))}))
-
-(defn line-col->cursor
-  "Convert `{:line L :col C}` back to linear char offset in `text`."
-  [text line col]
-  (let [s   (str (or text ""))
-        lns (split-lines s)
-        n   (count lns)
-        l   (max 0 (min (dec n) (int line)))]
-    (loop [i 0 off 0]
-      (if (= i l)
-        (+ off (max 0 (min (count (nth lns l)) (int col))))
-        (recur (inc i) (+ off (count (nth lns i)) 1))))))
-
-(defn edit-text
-  "Apply a portable key event to `{:text s :cursor pos}`.
-   Returns `{:text s' :cursor pos' :changed? bool}`."
-  [text cursor ev multiline?]
-  (let [s   (str (or text ""))
-        n   (count s)
-        pos (clamp-cursor s cursor)
-        k   (:key ev)
-        ch  (:ch ev)
-        ctl (:ctrl? ev)]
-    (cond
-      (and (= k :char) (string? ch) (not ctl))
-      {:text (str (subs s 0 pos) ch (subs s pos n))
-       :cursor (+ pos (count ch))
-       :changed? true}
-
-      (and (= k :enter) multiline?)
-      {:text (str (subs s 0 pos) "\n" (subs s pos n))
-       :cursor (+ pos 1)
-       :changed? true}
-
-      (= k :tab)
-      (if multiline?
-        {:text (str (subs s 0 pos) "  " (subs s pos n))
-         :cursor (+ pos 2)
-         :changed? true}
-        {:text s :cursor pos :changed? false})
-
-      (= k :backspace)
-      (if (pos? pos)
-        {:text (str (subs s 0 (dec pos)) (subs s pos n))
-         :cursor (dec pos)
-         :changed? true}
-        {:text s :cursor 0 :changed? false})
-
-      (= k :delete)
-      (if (< pos n)
-        {:text (str (subs s 0 pos) (subs s (inc pos) n))
-         :cursor pos
-         :changed? true}
-        {:text s :cursor pos :changed? false})
-
-      (= k :left)
-      {:text s :cursor (max 0 (dec pos)) :changed? false}
-
-      (= k :right)
-      {:text s :cursor (min n (inc pos)) :changed? false}
-
-      (and (= k :up) multiline?)
-      (let [{:keys [line col]} (cursor->line-col s pos)]
-        {:text s :cursor (line-col->cursor s (max 0 (dec line)) col) :changed? false})
-
-      (and (= k :down) multiline?)
-      (let [{:keys [line col]} (cursor->line-col s pos)]
-        {:text s :cursor (line-col->cursor s (inc line) col) :changed? false})
-
-      (or (= k :home) (and ctl (= ch "a")))
-      (let [{:keys [line]} (cursor->line-col s pos)]
-        {:text s :cursor (line-col->cursor s line 0) :changed? false})
-
-      (or (= k :end) (and ctl (= ch "e")))
-      (let [{:keys [line]} (cursor->line-col s pos)
-            lns (split-lines s)
-            ln  (if (< line (count lns)) (nth lns line) "")]
-        {:text s :cursor (line-col->cursor s line (count ln)) :changed? false})
-
-      :else
-      {:text s :cursor pos :changed? false})))
+(def edit-text editor/edit-text)

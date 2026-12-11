@@ -10,32 +10,6 @@
 ;; as agents over `ec mcp`!
 ;; ============================================================================
 
-(defn- form-balanced? [s]
-  (let [n (count s)]
-    (loop [i 0 depth 0 in-str false esc false in-com false]
-      (if (>= i n)
-        (and (not in-str) (<= depth 0))
-        (let [c (ec.str/subs s i (+ i 1))]
-          (cond
-            in-com
-            (recur (+ i 1) depth false false (not= c "\n"))
-
-            in-str
-            (cond
-              esc         (recur (+ i 1) depth true false false)
-              (= c "\\")  (recur (+ i 1) depth true true false)
-              (= c "\"")  (recur (+ i 1) depth false false false)
-              :else       (recur (+ i 1) depth true false false))
-
-            (= c ";")  (recur (+ i 1) depth false false true)
-            (= c "\"") (recur (+ i 1) depth true false false)
-            (or (= c "(") (= c "[") (= c "{"))
-            (recur (+ i 1) (+ depth 1) false false false)
-            (or (= c ")") (= c "]") (= c "}"))
-            (recur (+ i 1) (- depth 1) false false false)
-            :else
-            (recur (+ i 1) depth false false false)))))))
-
 (defn- print-help! []
   (println "Enchant Smart Realm REPL commands:")
   (println "  :help                    Show this help")
@@ -211,7 +185,7 @@
                        (= mc :handled) (recur "")
                        :else (recur "")))
                    (let [next-buf (if (= buf "") line (str buf "\n" line))]
-                     (if-not (form-balanced? next-buf)
+                     (if (= :incomplete (ec.edn/form-status next-buf))
                        (recur next-buf)
                        (let [res (dispatch! {:op "eval" :code next-buf})
                              final (if (= (:status res) "suspended")

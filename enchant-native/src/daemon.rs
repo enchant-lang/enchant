@@ -160,43 +160,10 @@ pub fn dispatch_mcp_builtin(
     }
     let op = val_to_str(&args[0]);
     match op.as_str() {
-        "ns-list" => {
-            let w = rt.world.read().unwrap();
-            let mut names: Vec<String> = w.ns_vars.keys().cloned().collect();
-            names.sort();
-            return Ok(Some(Value::vec(
-                names.into_iter().map(|s| Value::string(&s)).collect(),
-            )));
-        }
+        "ns-list" => return Ok(Some(rt.namespace_names())),
         "vars" => {
-            let target_ns = args
-                .get(1)
-                .filter(|v| !v.is_nil())
-                .map(val_to_str)
-                .unwrap_or_else(|| rt.current_ns.clone());
-            let w = rt.world.read().unwrap();
-            let mut seen = HashSet::new();
-            let mut out = Vec::new();
-            if let Some(ns_map) = w.ns_vars.get(&target_ns) {
-                for &aid in ns_map.keys() {
-                    let n = atom_name(aid);
-                    if seen.insert(n.clone()) {
-                        out.push(n);
-                    }
-                }
-            }
-            if let Some(ns_m) = w.ns_macros.get(&target_ns) {
-                for &aid in ns_m.keys() {
-                    let n = atom_name(aid);
-                    if seen.insert(n.clone()) {
-                        out.push(n);
-                    }
-                }
-            }
-            out.sort();
-            return Ok(Some(Value::vec(
-                out.into_iter().map(|s| Value::string(&s)).collect(),
-            )));
+            let ns = args.get(1).filter(|v| !v.is_nil()).map(val_to_str);
+            return Ok(Some(rt.namespace_vars(ns.as_deref().unwrap_or(&rt.current_ns))));
         }
         _ => {}
     }

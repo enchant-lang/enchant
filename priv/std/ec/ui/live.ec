@@ -54,6 +54,8 @@
                     :ui ui-atom
                     :rev rev-atom
                     :history hist-atom
+                    :editor-history (atom {})
+                    :edit-burst (atom nil)
                     :listeners listeners
                     :repl-log repl-log
                     :surface (atom nil)
@@ -74,7 +76,8 @@
     (reset! ACTIVE session)
     session))
 
-(defn current-session [] @ACTIVE)
+(defn current-session []
+  (or (ec.proc/pdict-get ::evaluating-session) @ACTIVE))
 
 (defn subscribe!
   "Register a renderer callback `(fn [rev] ...)` invoked immediately on every state/view/REPL change."
@@ -88,17 +91,17 @@
 
 (defn touch!
   "Force an immediate UI repaint (e.g. after redefining a `defn` in the REPL)."
-  ([] (when-let [s @ACTIVE] ((:notify! s))))
-  ([session] ((:notify! session))))
+  ([] (when-let [s (current-session)] (touch! s)))
+  ([session] (swap! (:ui session) update :view-revision (fnil inc 0)) @(:rev session)))
 
 (defn set-view!
   "Replace the active view function live from the REPL and repaint immediately."
-  ([f] (when-let [s @ACTIVE] (set-view! s f)))
+  ([f] (when-let [s (current-session)] (set-view! s f)))
   ([session f] (reset! (:view session) f)))
 
 (defn set-theme!
   "Switch the active Loom theme (`:loom` / `:ledger` / `:reactor`) live."
-  ([th] (when-let [s @ACTIVE] (set-theme! s th)))
+  ([th] (when-let [s (current-session)] (set-theme! s th)))
   ([session th]
    (reset! (:theme session) th)
    (swap! (:state session) assoc :theme th)
@@ -212,25 +215,23 @@
   (let [src (str/trim (str (or code-str "")))]
     (if (empty? src)
       {:ok true :value nil :text "nil"}
-      (let [ns-sym (:ns session)
-            res (try
-                  (let [wrapped (if ns-sym
-                                  (str "(do (in-ns '" (name ns-sym) ") "
-                                       "(try (require '[ec.ui.gui :as gui]) (catch _ nil)) "
-                                       src "\n)")
-                                  (str "(do (try (require '[ec.ui.gui :as gui]) (catch _ nil)) "
-                                       src "\n)"))
-                        form    (read-string wrapped)
-                        val     (eval form)]
-                    {:ok true :value val :text (pr-str val)})
-                  (catch e
-                    {:ok false :error (str e) :text (str e)}))]
-        (swap! (:repl-log session) conj (assoc res :code src))
-        ;; Always touch AND synchronously repaint ALL attached surfaces (GUI + TUI + Web)
-        ;; so every REPL eval updates every live representation BEFORE the prompt returns!
-        ((:notify! session))
-        (ec.ui.live/repaint-all! session true)
-        res))))
+      (let [previous (ec.proc/pdict-get ::evaluating-session)
+            ns-sym (:ns session)]
+        (ec.proc/pdict-put ::evaluating-session session)
+        (try
+          (let [res (try
+                      (let [wrapped (str "(do "
+                                         (when ns-sym (str "(in-ns '" (name ns-sym) ") "))
+                                         "(try (require '[ec.ui.gui :as gui]) (catch _ nil)) "
+                                         src "\n)")
+                            value (eval (read-string wrapped))]
+                        {:ok true :value value :text (pr-str value)})
+                      (catch e {:ok false :error (str e) :text (str e)}))]
+            (swap! (:repl-log session) conj (assoc res :code src))
+            (touch! session)
+            (ec.ui.live/repaint-all! session true)
+            res)
+          (finally (ec.proc/pdict-put ::evaluating-session previous)))))))
 
 (defn dispatch!
   "Dispatch a portable event term through `:on-event` (handling built-in
@@ -279,22 +280,24 @@
     []
     (into [(:listen-fd srv)] (keys @(:clients srv)))))
 
-(defn- balanced-form?
-  "Return true when `s` has balanced (), [], {}, and string quotes (enables multi-line TCP REPL!)."
-  [s]
-  (let [n (count s)]
-    (loop [i 0 depth 0 in-str? false esc? false]
-      (if (>= i n)
-        (and (not in-str?) (<= depth 0))
-        (let [ch (subs s i (inc i))]
-          (cond
-            esc?      (recur (inc i) depth in-str? false)
-            (and in-str? (= ch "\\")) (recur (inc i) depth true true)
-            (= ch "\"") (recur (inc i) depth (not in-str?) false)
-            in-str?   (recur (inc i) depth true false)
-            (or (= ch "(") (= ch "[") (= ch "{")) (recur (inc i) (inc depth) false false)
-            (or (= ch ")") (= ch "]") (= ch "}")) (recur (inc i) (dec depth) false false)
-            :else     (recur (inc i) depth false false)))))))
+(defn read-requests
+  "Frame newline-delimited UI REPL input. Keep partial UTF-8 bytes and unfinished forms."
+  [pending chunk]
+  (let [size (ec.str/byte-size chunk)]
+    (loop [i 0 start 0 tails (or (:tails pending) []) form (or (:form pending) "") requests []]
+      (cond
+        (= i size)
+        [requests {:tails (if (< start size) (conj tails (ec.bytes/part chunk start (- size start))) tails)
+                   :form form}]
+        (= 10 (ec.bytes/at chunk i))
+        (let [end (inc i)
+              line (ec.bytes/from-iolist (conj tails (ec.bytes/part chunk start (- end start))))
+              src (str form (str line))]
+          (case (ec.edn/form-status src)
+            :incomplete (recur end end [] src requests)
+            :empty (recur end end [] "" (conj requests nil))
+            (recur end end [] "" (conj requests src))))
+        :else (recur (inc i) start tails form requests)))))
 
 (defn poll-repl-server!
   "Accept new REPL clients and execute complete (single or multi-line!) expressions,
@@ -307,7 +310,7 @@
                   (ec.tcp/accept (:listen-fd srv))
                   (ec.unix/accept (:listen-fd srv)))]
         (when (and (number? cfd) (>= cfd 0))
-          (swap! (:clients srv) assoc cfd "")
+          (swap! (:clients srv) assoc cfd {})
           (try (ec.unix/write cfd "enchant-ui-repl> ") (catch _ nil))
           (recur))))
     ;; Read & eval complete balanced forms from connected clients
@@ -319,17 +322,13 @@
               (swap! (:clients srv) dissoc cfd))
 
           (some? chunk)
-          (let [s   (str prev-buf (if (string? chunk) chunk (str chunk)))
-                tr  (str/trim s)]
-            (if (and (str/includes? s "\n") (not (empty? tr)) (balanced-form? tr))
-              (do
-                (swap! (:clients srv) assoc cfd "")
-                (let [r   (eval-code! session tr)
-                      out (if (:ok r)
-                            (str "=> " (:text r) "\nenchant-ui-repl> ")
-                            (str "ERR: " (:text r) "\nenchant-ui-repl> "))]
-                  (try (ec.unix/write cfd out) (catch _ nil))))
-              (swap! (:clients srv) assoc cfd s)))
+          (let [[requests pending] (read-requests prev-buf chunk)]
+            (swap! (:clients srv) assoc cfd pending)
+            (doseq [src requests]
+              (let [reply (when src
+                            (let [r (ec.ui.live/eval-code! session src)]
+                              (str (if (:ok r) "=> " "ERR: ") (:text r) "\n")))]
+                (ec.unix/write cfd (str reply "enchant-ui-repl> ")))))
 
           :else nil)))))
 
