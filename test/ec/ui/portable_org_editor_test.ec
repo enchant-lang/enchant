@@ -735,7 +735,21 @@
   (assert! "the Android screen dispatches text and owned commits into the same live document"
            (and (= "* Saved" (:src @(:state session)))
                 (= :ledger (:loom/theme (meta (ec.ui.android/render (:assigns socket)))))
-                (contains? (live/active-surfaces session) :android))))
+                (contains? (live/active-surfaces session) :android)))
+  (require 'ec.android.host)
+  (let [entry {:ns "ec.ui.android" :socket socket}
+        before (:root-count (ec.android/capture-state))
+        mounted (ec.android.host/render-and-push! entry "push")
+        _ (swap! (:state session) assoc :src "* Changed after mount")
+        painted (ec.android.host/render-and-push! mounted "none")
+        after-paint (:root-count (ec.android/capture-state))
+        _ (ec.android.host/render-and-push! painted "pop")
+        capture (ec.android/capture-state)]
+    (assert! "Android repaints an edited document in its mounted surface and delivers navigation transitions"
+             (and (not= (:last-tree mounted) (:last-tree painted))
+                  (= (inc before) after-paint)
+                  (= (inc after-paint) (:root-count capture))
+                  (= "pop" (:last-transition capture))))))
 
 (doseq [module ["shaders" "wayland" "wm" "shell" "gl_shell"]]
   (ec.sys/load-file (str "enchant-native/init/ecwm/" module ".ec")))

@@ -125,6 +125,9 @@
                     :else handler)]
     (first (keep (fn [[id stored]] (when (= stored entry) id)) (seq handles)))))
 
+(def ^:private gpu-root-json
+  (ec.json/encode (:json-map (serialize-tree {:type :gpu_view :props {:fill_width true :fill_height true :system_insets true}}))))
+
 (defn- render-and-push! [entry transition]
   (let [ns-str (:ns entry)
         assigns (or (:assigns (:socket entry)) {})
@@ -132,9 +135,10 @@
                  {:type :column :props {} :children []})
         gl-res (gl-render-if-loaded! tree (:scroll-y @gl-touch-state) (:drafts entry))
         semantic? (vector? tree)
-        native (serialize-tree (if semantic? {:type :gpu_view :props {:fill_width true :fill_height true :system_insets true}} tree))
-        json (ec.json/encode (:json-map native))]
-    (ec.android/set-root! json (or transition "none"))
+        native (when-not semantic? (serialize-tree tree))
+        json (if semantic? gpu-root-json (ec.json/encode (:json-map native)))]
+    (when (or (not= json (:last-json entry)) (not= transition "none"))
+      (ec.android/set-root! json (or transition "none")))
     (assoc entry :handles (if semantic? (semantic-handles (:hits gl-res)) (:handles native))
            :gl-hits (or (:hits gl-res) []) :last-tree tree :last-json json)))
 
