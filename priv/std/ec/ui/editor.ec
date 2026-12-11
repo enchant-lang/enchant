@@ -98,18 +98,21 @@
 (defn has-selection? [sel]
   (not= (:anchor sel) (:head sel)))
 
+(defn- cells [pixels extent]
+  (quot pixels (max 1 extent)))
+
 (defn cell-viewport
   "Visible logical rows for a fixed-cell editor. Rendering and pointer input
    use the same offsets even when the active line scrolls horizontally."
   [node ui cw lh]
   (let [[_ _ w h] (:inner node) k (:key node) value (str (:value node))
-        lines (or (:lines node) (split-lines value)) starts (line-starts lines)
+        lines (if (seq (:lines node)) (:lines node) (split-lines value)) starts (line-starts lines)
         focused? (= k (:focus ui))
         sel (normalize-sel value (or (get-in ui [:selections k]) (get-in ui [:cursors k])))
         {line :line col :col} (offset->line-col value (:head sel))
-        [a b] (sel-range sel) height (max 1 (quot h lh))
+        [a b] (sel-range sel) height (max 1 (cells h lh))
         gutter (if (or (= :input (:kind node)) (get-in node [:attrs :region-mode])) 0 (inc (max 3 (count (str (count lines))))))
-        width (max 1 (- (quot w cw) gutter))
+        width (max 1 (- (cells w cw) gutter))
         scroll (min (max 0 (- (count lines) height)) (max 0 (or (:scroll-y node) 0)))
         top (if (and focused? (get-in ui [:follow-caret? k] true))
               (max (- (inc line) height) (min scroll line)) scroll)]
@@ -126,8 +129,8 @@
 
 (defn cell-offset [node ui cw lh x y]
   (let [[ix iy] (:inner node) {:keys [gutter rows]} (cell-viewport node ui cw lh)
-        r (nth rows (min (dec (count rows)) (quot (max 0 (- y iy)) lh)))
-        col (max 0 (- (quot (max 0 (- x ix)) cw) gutter))]
+        r (nth rows (min (dec (count rows)) (cells (max 0 (- y iy)) lh)))
+        col (max 0 (- (cells (max 0 (- x ix)) cw) gutter))]
     (+ (:start r) (min col (count (:text r))))))
 
 (defn selected-text [text sel]
