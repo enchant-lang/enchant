@@ -86,8 +86,7 @@
 (defn render! [fb st]
   (let [frames (scenes st)]
     (doseq [frame frames]
-      (scene/paint-quads! fb frame)
-      (scene/paint-text! fb frame))
+      (scene/paint-items! fb (:items frame)))
     (vec (mapcat :hits frames))))
 
 (defn web-frame [st]

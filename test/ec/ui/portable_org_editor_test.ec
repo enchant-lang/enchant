@@ -901,6 +901,25 @@
   (assert! "the phone keyboard commits a wrapped heading and keeps multiline entry for prose"
            (and (false? (:multiline? (field "line"))) (true? (:multiline? (field "body"))))))
 
+(let [metrics layout/gui-retro-metrics th (theme/get-theme :loom)
+      _ (loom.look/register! :test-cover {:tag :div} {:surface :selected :line :none})
+      label (layout/layout-tree (parts/element :prose "X") 32 18 metrics)
+      cover (layout/layout-tree (parts/element :test-cover) 32 18 metrics)
+      scene (ec.ui.scene/build-scene (into label cover) th {})
+      ordered (filterv #(contains? #{:text :rrect} (:op %)) (:ops (ec.ui.scene/gl-display-list scene)))
+      fb (ec.gfx/create 32 18)
+      color (theme/rgb->argb (get-in th [:surfaces :selected]))]
+  (gpu-gui/paint-scene-to-fb! fb 32 18 nil scene)
+  (assert! "a later opaque surface covers earlier text in framebuffer paint and OpenGL command order"
+           (and (= [:text :rrect] (mapv :op ordered))
+                (every? #(= color (ec.gfx/read-pixel fb % 6)) (range 8))))
+  (let [node (assoc (last cover) :ir {:depth 2 :scrim true})
+        layers (ec.ui.scene/surface-quads node {:radius 2} th {} 1 [0 0 64 48])]
+    (assert! "native surfaces use the Loom viewport scrim and the skin's declared outer shadow layers"
+             (and (= [0 0 64 48] (:rect (first layers)))
+                  (= (theme/rgba->argb (:scrim th)) (:fill (first layers)))
+                  (some #(pos? (or (:blur %) 0)) layers)))))
+
 (println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
 (when (pos? @fail-count)
   (throw (str "portable-org-editor-test failed with " @fail-count " failures")))

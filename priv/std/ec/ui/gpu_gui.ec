@@ -119,42 +119,10 @@
              [cx cy cw ch] clip
              iclip    (:inner-clip nd)
              [icx icy icw ich] iclip
-             fill-u32   (if (:bg c) (theme/rgb->argb (:bg c)) 0)
-             border-u32 (if (:border c) (theme/rgb->argb (:border c)) 0)
-             bw         (:bw nd)
-             rad        (theme/scale-px (:radius c) sc)
              fg-u32     (theme/rgb->argb (:fg c))
              lh         (:line-h nd)]
 
-         (when (:scrim ir)
-           (ec.gfx/fill-rect fb-id 0 0 w h (theme/rgba->argb (:scrim th))))
-
-         ;; Draw the outer layers from back to front, as in the Loom stylesheet.
-         (doseq [layer (reverse (get (:shadows th) (or (:depth ir) 0) []))
-                 :when (not (:inset? layer))]
-           (let [spread (theme/scale-px (:spread layer) sc)
-                 sx (+ rx (theme/scale-px (:x layer) sc) (- spread))
-                 sy (+ ry (theme/scale-px (:y layer) sc) (- spread))
-                 sw (+ rw (* 2 spread)) sh (+ rh (* 2 spread)) radius (max 0 (+ rad spread))
-                 blur (theme/scale-px (:blur layer) sc) tint (theme/rgba->argb (:color layer))
-                 [cx cy cw ch] (or (:parent-clip nd) clip)]
-             (if (pos? blur)
-               (ec.gfx/drop-shadow fb-id sx sy sw sh radius blur (bit-and 255 (bit-shift-right tint 24)) cx cy cw ch tint)
-               (ec.gfx/rounded-rect fb-id sx sy sw sh radius tint 0 0 cx cy cw ch))))
-
-         (when (:focus-ring? ir)
-           (scene/paint-quads! fb-id {:cpu-quads (scene/ring-quads nd rad (:ring th) sc)}))
-
-         ;; Fill and stroke the clipped surface.
-         (when (or (pos? fill-u32) (and (pos? bw) (pos? border-u32)))
-           (ec.gfx/rounded-rect fb-id rx ry rw rh rad fill-u32 border-u32 bw cx cy cw ch))
-
-         (doseq [layer (reverse (get (:shadows th) (or (:depth ir) 0) []))
-                 :when (:inset? layer)]
-           (let [edge (theme/scale-px (:y layer) sc)
-                 [x y width height] (layout/intersect-rect clip [rx ry rw edge])]
-             (when (pos? height)
-               (ec.gfx/rounded-rect fb-id rx ry rw rh rad 0 (theme/rgba->argb (:color layer)) edge x y width height))))
+         (scene/paint-items! fb-id (scene/surface-quads nd c th ui-state sc [0 0 w h]))
 
          (cond
            (= kind :hr)
@@ -344,11 +312,8 @@
                     (gpu-sh/render-quads-to-fb! gpu-ctx fb-id w h (:clear-argb scene) (:quad-words scene))
                     (catch _ {:gpu? false}))
                   {:gpu? false})]
-    (if (:gpu? gpu-res)
-      (scene/paint-quads! fb-id {:cpu-quads (:cpu-tail scene)})
-      (do (ec.gfx/fill-rect fb-id 0 0 w h (:clear-argb scene))
-          (scene/paint-quads! fb-id scene)))
-    (scene/paint-text! fb-id scene)
+    (when-not (:gpu? gpu-res) (ec.gfx/fill-rect fb-id 0 0 w h (:clear-argb scene)))
+    (scene/paint-items! fb-id (if (:gpu? gpu-res) (:cpu-tail scene) (:items scene)))
     (assoc gpu-res :style :retro)))
 
 (defn render-frame!

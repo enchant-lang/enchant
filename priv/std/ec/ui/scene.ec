@@ -27,7 +27,7 @@
 (defn- packable? [q]
   ;; The packed Vulkan ABI has one rectangle. A clipped stroke or corner
   ;; needs its original shape and its scissor. Materials also sample the frame.
-  (and (nil? (:material q))
+  (and (:rect q) (nil? (:blur q)) (nil? (:material q))
        (or (and (zero? (:radius q)) (zero? (:bw q)))
            (= (:rect q) (layout/intersect-rect (:rect q) (:clip q))))))
 
@@ -58,6 +58,38 @@
                      (let [[_ _ cw ch :as area] (layout/intersect-rect clip slice)]
                        (when (and (pos? cw) (pos? ch)) (assoc quad :clip area)))) slices))))))
 
+(defn- shadow-quad [node radius scale layer]
+  (let [[x y w h :as rect] (:rect node) clip (:clip node)
+        tint (theme/rgba->argb (:color layer))
+        dy (theme/scale-px (:y layer) scale)]
+    (if (:inset? layer)
+      {:rect rect :clip (layout/intersect-rect clip [x y w (max 0 dy)])
+       :fill 0 :border tint :bw dy :radius radius}
+      (let [spread (theme/scale-px (:spread layer) scale)
+            dx (theme/scale-px (:x layer) scale)]
+        {:rect [(+ x dx (- spread)) (+ y dy (- spread)) (+ w (* 2 spread)) (+ h (* 2 spread))]
+         :clip (or (:parent-clip node) clip) :fill tint :border 0 :bw 0
+         :radius (max 0 (+ radius spread)) :blur (theme/scale-px (:blur layer) scale)}))))
+
+(defn surface-quads
+  "The ordered surface around a node's content, including its ancestor-clipped effects."
+  [node colors theme ui scale viewport]
+  (let [ir (:ir node) rect (:rect node) clip (:clip node)
+        radius (theme/scale-px (:radius colors) scale) bw (:bw node)
+        fill (theme/rgb->argb (:bg colors)) border (theme/rgb->argb (:border colors))
+        layers (reverse (get (:shadows theme) (or (:depth ir) 0) []))
+        shadow (fn [layer] (shadow-quad node radius scale layer))
+        mat (when (and (:material ir) (get ui :glass? true)) (material/resolve-material (:material ir)))]
+    (vec (concat
+      (when (:scrim ir)
+        [{:rect viewport :clip viewport :fill (theme/rgba->argb (:scrim theme)) :border 0 :bw 0 :radius 0}])
+      (map shadow (remove :inset? layers))
+      (when (or (pos? fill) (and (pos? bw) (pos? border)))
+        [(cond-> {:rect rect :clip clip :fill fill :border border :bw bw :radius radius}
+           mat (assoc :material (cond-> mat (:blur ui) (assoc :blur (:blur ui)))))])
+      (map shadow (filter :inset? layers))
+      (when (:focus-ring? ir) (ring-quads node radius (:ring theme) scale))))))
+
 (defn- compile-scene
   "Compile laid-out Hiccup nodes into a Retro GPU quad + text scene."
   [nodes th ui-state dpi-scale]
@@ -67,10 +99,10 @@
          fonts      (theme/font-specs (:id th))
          focus-k    (:focus ui-state)
          hover-k    (:hover ui-state)
-         cpu-quads  (atom [])
+         items      (atom [])
          quad! (fn [rect clip fill border bw radius]
-                 (swap! cpu-quads conj {:rect rect :clip clip :fill fill :border border :bw bw :radius radius}))
-         texts      (atom [])]
+                 (swap! items conj {:rect rect :clip clip :fill fill :border border :bw bw :radius radius}))
+         viewport   (:rect (first nodes))]
      (doseq [nd nodes]
        (let [kind     (:kind nd)
              ir       (:ir nd)
@@ -84,23 +116,12 @@
              clip     (:clip nd)
              iclip    (:inner-clip nd)
              [ix iy iw ih] inner
-             fill-u32   (if (:bg c) (theme/rgb->argb (:bg c)) 0)
-             border-u32 (if (:border c) (theme/rgb->argb (:border c)) 0)
-             bw         (:bw nd)
-             rad        (theme/scale-px (:radius c) sc)
              fg-u32     (theme/rgb->argb (:fg c))
              gl-size    (* sc (nth (get fonts (or (:type ir) :body) ["sans" 14]) 1))
              scale      (* isc (layout/text-scale layout/gui-retro-metrics ir))
              lh         (:line-h nd)
              cw         (:char-w nd)]
-         (when (or (pos? fill-u32) (and (pos? bw) (pos? border-u32)))
-           (let [mat (when (and (:material ir) (get ui-state :glass? true))
-                       (material/resolve-material (:material ir)))]
-             (swap! cpu-quads conj
-                    (cond-> {:rect rect :clip clip :fill fill-u32 :border border-u32 :bw bw :radius rad}
-                      mat (assoc :material (cond-> mat (:blur ui-state) (assoc :blur (:blur ui-state))))))))
-         (when (:focus-ring? ir)
-           (swap! cpu-quads into (ring-quads nd rad (:ring th) sc)))
+         (swap! items into (surface-quads nd c th ui-state sc viewport))
          (cond
            (= kind :hr)
            (let [[rx ry rw _] rect
@@ -115,7 +136,7 @@
                (when (< i (count lines))
                  (let [ln (nth lines i)]
                    (when (not (empty? ln))
-                     (swap! texts conj {:x ix :y (+ iy (* i lh) y-off) :text ln
+                     (swap! items conj {:x ix :y (+ iy (* i lh) y-off) :text ln
                                         :argb fg-u32 :size gl-size :scale scale :clip iclip})))
                  (recur (inc i)))))
 
@@ -129,7 +150,7 @@
              (when (< a b)
                (quad! [(+ ix (* a cw)) iy (* (- b a) cw) lh] iclip (color :selection) 0 0 0))
              (when (seq shown)
-               (swap! texts conj {:x ix :y (+ iy y-off) :text shown
+               (swap! items conj {:x ix :y (+ iy y-off) :text shown
                                   :argb (if placeholder? (color :placeholder) fg-u32)
                                   :size gl-size :scale isc :clip iclip}))
              (when (some? caret)
@@ -145,7 +166,7 @@
                    (quad! [ix py iw lh] iclip (color :active-line) 0 0 0))
                  (when (< a b)
                    (quad! [(+ text-x (* a cw)) py (* (- b a) cw) lh] iclip (color :selection) 0 0 0))
-                 (swap! texts conj {:x ix :y (+ py y-off) :text (:number r)
+                 (swap! items conj {:x ix :y (+ py y-off) :text (:number r)
                                     :argb (color (if (some? caret) :active-gutter :gutter)) :size gl-size :scale isc :clip iclip}
                                    {:x text-x :y (+ py y-off) :text (:text r) :argb fg-u32 :size gl-size :scale isc :clip iclip})
                  (when (some? caret)
@@ -153,32 +174,36 @@
 
            :else nil)))
      {:clear-argb clear-argb
-      :cpu-quads  @cpu-quads
-      :texts      @texts}))
+      :items @items
+      :cpu-quads (filterv :rect @items)
+      :texts (filterv :text @items)}))
 
 (defn build-scene
   ([nodes th ui] (build-scene nodes th ui 1.0))
   ([nodes th ui scale]
    (let [scene (compile-scene nodes th ui scale)
-         quads (:cpu-quads scene)
-         cut (count (take-while packable? quads))]
-     (assoc scene :quad-words (quad-words (subvec quads 0 cut)) :cpu-tail (subvec quads cut)))))
+         items (:items scene)
+         cut (count (take-while packable? items))]
+     (assoc scene :quad-words (quad-words (subvec items 0 cut)) :cpu-tail (subvec items cut)))))
 
-(defn paint-quads! [fb scene]
-  (doseq [q (:cpu-quads scene)]
-    (let [[x y w h] (:rect q) [cx cy cw ch] (:clip q)]
-      (if (and (:material q) (= (:clip q) (:rect q)))
-        (ec.gfx/shader fb :frosted-glass x y w h
-                       {:blur (int (:blur (:material q))) :radius (:radius q)
-                        :bg (bit-or (bit-shift-left (int (* 255 (:glass (:material q)))) 24)
-                                    (bit-and (:fill q) 0xffffff))
-                        :border (:border q)})
-        (ec.gfx/rounded-rect fb x y w h (:radius q) (:fill q) (:border q) (:bw q) cx cy cw ch)))))
+(defn- paint-item! [fb item]
+  (let [[cx cy cw ch] (:clip item) [x y w h] (:rect item)]
+    (cond
+      (:text item) (ec.gfx/draw-text-clipped fb (:x item) (:y item) (:text item) (:argb item) (:scale item) cx cy cw ch)
+      (pos? (or (:blur item) 0))
+      (ec.gfx/drop-shadow fb x y w h (:radius item) (:blur item)
+                          (bit-and 255 (bit-shift-right (:fill item) 24)) cx cy cw ch (:fill item))
+      (and (:material item) (= (:clip item) (:rect item)))
+      (ec.gfx/shader fb :frosted-glass x y w h
+                     {:blur (int (:blur (:material item))) :radius (:radius item)
+                      :bg (bit-or (bit-shift-left (int (* 255 (:glass (:material item)))) 24)
+                                  (bit-and (:fill item) 0xffffff))
+                      :border (:border item)})
+      :else (ec.gfx/rounded-rect fb x y w h (:radius item) (:fill item) (:border item) (:bw item) cx cy cw ch))))
 
-(defn paint-text! [fb scene]
-  (doseq [t (:texts scene)]
-    (let [[cx cy cw ch] (:clip t)]
-      (ec.gfx/draw-text-clipped fb (:x t) (:y t) (:text t) (:argb t) (:scale t) cx cy cw ch))))
+(defn paint-items! [fb items] (doseq [item items] (paint-item! fb item)))
+(defn paint-quads! [fb scene] (paint-items! fb (:cpu-quads scene)))
+(defn paint-text! [fb scene] (paint-items! fb (:texts scene)))
 
 (defn project
   ([tree rect theme-id ui] (project tree rect theme-id ui (layout/gui-metrics-for :retro 1 theme-id)))
@@ -196,22 +221,35 @@
      (cond-> (assoc (compile-scene nodes (theme/get-theme theme-id) ui 1.0) :hits (vec hits) :bounds (:rect (first nodes)))
        (:inspect? ui) (assoc :nodes nodes)))))
 
+(defn- gl-quads [item]
+  (let [[x y w h] (:rect item) rgba (gl/argb->rgba-f32 (:fill item)) mat (:material item)
+        quad (merge (select-keys mat [:glass :specular])
+               {:op :rrect :x x :y y :w w :h h :radius (:radius item)
+                :bg (if mat (assoc rgba 3 (:glass mat)) rgba)
+                :border (gl/argb->rgba-f32 (:border item)) :border-w (:bw item)})
+        blur (:blur item)]
+    (if (pos? (or blur 0))
+      ;; Sample a soft edge with the rounded fills provided by the GL display list.
+      (let [steps (min 8 (max 1 (int blur)))
+            opacity (- 1 (ec.math/pow (- 1 (nth rgba 3)) (/ 1.0 steps)))]
+        (mapv (fn [i]
+                (let [r (* blur (- (/ (+ i 0.5) steps) 0.5))]
+                  (assoc quad :x (- x r) :y (- y r) :w (+ w (* 2 r)) :h (+ h (* 2 r))
+                              :radius (max 0 (+ (:radius item) r)) :bg (assoc rgba 3 opacity))))
+              (reverse (range steps))))
+      [quad])))
+
 (defn gl-display-list [scene]
-  (let [clipped (fn [item op]
-                  (let [[x y w h] (:clip item)]
-                    [{:op :clip :x x :y y :w w :h h} op {:op :unclip}]))
-        quads (mapcat (fn [q]
-                        (let [[x y w h] (:rect q)]
-                          (clipped q (merge (select-keys (:material q) [:glass :specular]) {:op :rrect :x x :y y :w w :h h :radius (:radius q)
-                                      :bg (let [rgba (gl/argb->rgba-f32 (:fill q))]
-                                            (if-let [mat (:material q)] (assoc rgba 3 (:glass mat)) rgba))
-                                      :border (gl/argb->rgba-f32 (:border q)) :border-w (:bw q)}))))
-                      (:cpu-quads scene))
-        texts (mapcat (fn [t]
-                        (clipped t {:op :text :x (:x t) :y (+ (:y t) (/ (- (* 8 (:scale t)) (:size t)) 2)) :size (:size t)
-                                    :color (gl/argb->rgba-f32 (:argb t)) :text (:text t)}))
-                      (:texts scene))]
-    {:ops (into (vec quads) texts) :hits (:hits scene)}))
+  (let [ops (mapcat (fn [item]
+                      (let [[x y w h] (:clip item)
+                            primitives (if (:text item)
+                                         [{:op :text :x (:x item)
+                                           :y (+ (:y item) (/ (- (* 8 (:scale item)) (:size item)) 2))
+                                           :size (:size item) :color (gl/argb->rgba-f32 (:argb item)) :text (:text item)}]
+                                         (gl-quads item))]
+                        (concat [{:op :clip :x x :y y :w w :h h}] primitives [{:op :unclip}])))
+                    (or (:items scene) (concat (:cpu-quads scene) (:texts scene))))]
+    {:ops (vec ops) :hits (:hits scene)}))
 
 (defn gl-frame [tree width height theme-id ui]
   (let [metrics (assoc (layout/gui-metrics-for :modern 1 theme-id) :measure-text gl/measure-text)
