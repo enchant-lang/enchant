@@ -520,7 +520,10 @@
             (try (ec.eval/eval-captured ns-name code) (catch e {:ok false :error (str e)})))]
     [st r]))
 
+(defn- eval-off? [] (= "1" (ec.sys/env "ENCHANT_EDIT_NO_EVAL")))
+
 (defn- eval-selection [st]
+  (if (eval-off?) (warn st "Evaluation is off here: this page is shared over the network. Use the terminal editor to run code.")
   (let [t (tree st) id (sel-node st) code (span-text st (:sel st))
         nm (sx/def-name t (sx/top-level t id))
         [st r] (eval-text st code)]
@@ -528,9 +531,10 @@
                              :text (if (:ok r) (str (:out r) (pr-str (:value r))) (str (:out r) (:error r)))})
       (:ok r) (update :hist (fn [h] (hist/mark-live h (:src st) :eval (if nm [nm] []))))
       true (say (if (:ok r) "Evaluated. The result is in the card." "Evaluation failed: the error is in the card.")
-                (if (:ok r) :done :warn)))))
+                (if (:ok r) :done :warn))))))
 
 (defn- eval-file [st]
+  (if (eval-off?) (warn st "Evaluation is off here: this page is shared over the network. Use the terminal editor to run code.")
   (let [t (tree st)
         forms (remove (fn [id] (= "ns" (sx/head-text t id))) (sx/forms t 0))
         [st r] (reduce (fn [[st last] id]
@@ -542,7 +546,7 @@
                          :text (if (:ok r) (str (:out r) (pr-str (:value r))) (str (:out r) (:error r)))})
         (cond-> (:ok r) (update :hist (fn [h] (hist/mark-live h (:src st) :eval (keep :name (:rows (:views st)))))))
         (say (if (:ok r) (str "Loaded " (count forms) " forms into the running image.") "Loading stopped at an error: it is in the card.")
-             (if (:ok r) :done :warn)))))
+             (if (:ok r) :done :warn))))))
 
 (defn save [st]
   (if-let [p (:path st)]

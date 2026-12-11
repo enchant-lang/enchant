@@ -14,7 +14,9 @@ KIT=${DOSSIER_KIT:-$HOME/.claude/skills/bl-org-dossier/kit}
 BL=${BL:-/etc/profiles/per-user/othman/bin/bl}
 CADDY=${CADDY:-/nix/store/95hr3qbmspavzzkwmbc7bf6bmlxi1ncd-caddy-2.11.7/bin/caddy}
 
-(cd "$ROOT" && exec ./bin/ec run examples/enchant_edit.ec -- --target web --port "$EDIT_PORT" --file "$FILE") &
+# Shared over the network: loopback is reachable by other local users, so the
+# page edits the one file but never runs code.
+(cd "$ROOT" && ENCHANT_EDIT_NO_EVAL=1 exec ./bin/ec run examples/enchant_edit.ec -- --target web --port "$EDIT_PORT" --file "$FILE") &
 (cd "$KIT" && PORT=$DOC_PORT HOST=127.0.0.1 exec "$BL" serve serve.bl -- "$HERE/review.ec.org") &
 
 # The editor starts in about two seconds; the review (a cold Beam VM) takes
