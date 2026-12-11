@@ -418,10 +418,7 @@
         (ec.gfx/fill-rect fb sx by seg-w 3 (:accent pal))))
 
     ;; 3. Pure-Enchant Noctalia Bar, Control Center & Harness Copilot Overlay
-    (let [h1 (shell/render-bar! fb st)
-          h2 (shell/render-control-center! fb st)
-          h3 (shell/render-copilot! fb st)]
-      (swap! state-atom assoc :hits (vec (concat h1 h2 h3))))
+    (swap! state-atom assoc :hits (shell/render! fb st))
 
     ;; 4. First-Party Post-Process Night-Light Shader
     (sh/render-post-process! fb vw vh th cfg)

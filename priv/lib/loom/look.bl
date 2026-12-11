@@ -435,7 +435,7 @@
          ":root{" (decls (paint/vars d (get d :mode :dark))) "}\n"
          (join "\n" (map system-css systems)))))
 
-(defn- rule-steps [kinds looks kind facts]
+(defn- rule-steps [kinds looks kind facts viewport-width]
   (let [steps (apply concat
                (map (fn [k]
                       (let [look (get looks k {})
@@ -444,7 +444,7 @@
                             held (filter (fn [kv]
                                            (and (vector? (first kv))
                                                 (let [c (parse (first kv))]
-                                                  (and (empty? (:in c)) (nil? (:at c)) (nil? (:screen c)) (= "" (:sub c))
+                                                  (and (empty? (:in c)) (nil? (:at c)) (or (nil? (:screen c)) (and viewport-width (>= viewport-width (:screen c)))) (= "" (:sub c))
                                                        (not (:touch c))
                                                        (every? (fn [s] (contains? facts s)) (:on c))))))
                                          (seq look))]
@@ -462,23 +462,24 @@
   ([kind facts] (explain kind facts {}))
   ([kind facts skin]
    (let [r (reg)]
-     (rule-steps (:kinds r) (merge-looks (:looks r) skin) kind facts))))
+     (rule-steps (:kinds r) (merge-looks (:looks r) skin) kind facts nil))))
 
 (defn revision "Changes when a kind is declared or redefined." []
   (persistent_term/get generation 0))
 
 (defn inspect
   "The ordered rules and resulting aspects from one snapshot of the registry."
-  [kind facts skin]
+  ([kind facts skin] (inspect kind facts skin nil))
+  ([kind facts skin viewport-width]
   (let [r (reg)
         looks (merge-looks (:looks r) skin)
-        rules (rule-steps (:kinds r) looks kind facts)]
+        rules (rule-steps (:kinds r) looks kind facts viewport-width)]
     {:rules rules
      :aspects (reduce (fn [style step]
                         (let [decl (get looks (:kind step))
                               rule (if (empty? (:when step)) decl (get decl (:when step)))]
                           (merge style (select-keys rule (:sets step)))))
-                      {} rules)}))
+                      {} rules)})))
 
 (defn resolved [kind facts skin]
   (:aspects (inspect kind facts skin)))

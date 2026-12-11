@@ -5,6 +5,12 @@
 (defn length [s] (count (points s)))
 (defn slice [s from to]
   (unicode/characters_to_binary (to-list (subvec (points s) from to))))
+(defn splice-text
+  "Replace a half-open codepoint range. Projection hosts keep their own layout and history."
+  [s from to replacement]
+  (let [p (points s)]
+    (str (unicode/characters_to_binary (to-list (subvec p 0 from))) replacement
+         (unicode/characters_to_binary (to-list (subvec p to))))))
 (defn identifier? [id]
   (and (string? id) (<= 1 (length id) 128) (some? (re-matches #"[A-Za-z0-9_./:-]+" id))))
 (defn- fields? [m ks] (and (map? m) (= (set (keys m)) (set ks))))
@@ -94,7 +100,7 @@
     (when (and (contains? op :expected) (not= (:expected op) (slice (:text b) from to)))
       (r/fail "changed-source"))
     (let [mapping [{:kind "replace" :block (:id b) :from from :to to :inserted (length text)}]
-          next (assoc b :text (str (slice (:text b) 0 from) text (slice (:text b) to (length (:text b))))
+          next (assoc b :text (splice-text (:text b) from to text)
                         :marks (mapped-marks (:marks b) mapping))]
       (result doc i (inc i) [next] mapping))))
 

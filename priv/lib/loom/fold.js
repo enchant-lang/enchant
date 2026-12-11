@@ -973,6 +973,7 @@
     const initialsOf = (s) => String(s || "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
     const editableRegion = (el, model, live) => {
       let m = model || {};
+      let editSend = null;
       const box = el.querySelector("[data-edit-runs]");
       const menu = el.querySelector("[data-edit-menu]");
       const head = el.querySelector("[data-edit-menu-head]");
@@ -1158,10 +1159,11 @@
         waiting = v; showError(null); elsewhere = false;
         el.setAttribute("data-saving", "");
         setStatus([{ text: "Keeping…" }], true);
-        live.dispatch(m.send, { value: v });
+        live.dispatch(editSend || m.send, { value: v });
+        editSend = null;
         return true;
       };
-      const putBack = () => { closeMenu(); showError(null); elsewhere = false; draw(m.runs); };
+      const putBack = () => { editSend = null; closeMenu(); showError(null); elsewhere = false; draw(m.runs); };
 
       const onKey = (e) => {
         if (menu && !menu.hidden) {
@@ -1205,6 +1207,7 @@
         doc.execCommand("insertText", false, prose() ? text : text.replace(/\s*\n\s*/g, " "));
       };
       const onInput = () => {
+        if (editSend == null) editSend = m.send;
         // typing ends choosing an atom again: the words go on from the caret
         if (replacing) { replacing.removeAttribute("data-chosen"); replacing = null; }
         showError(null); settle(); look();

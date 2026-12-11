@@ -1,167 +1,88 @@
-(ns ec.ui.diff)
+(ns ec.ui.diff (:require [live.diff :as live]))
 
-;; ============================================================================
-;; ec.ui.diff — Isomorphic Keyed Hiccup Structural Tree Differ (0 lines Rust)
-;;
-;; Runs identically on Native Servers AND inside `enchant-browser.wasm`!
-;; Computes minimal keyed patch ops (`[:text :set-attr :remove-attr :replace
-;; :insert :remove :move]`) with O(1) subtree equality & `:ec/memo` short-circuit.
-;; ============================================================================
+;; The sequential DOM syscall transport places a key at its current index.
+;; Live's batch transport reconciles a set of anchored moves together.
+(defn- attrs [node]
+  (when (and (vector? node) (map? (get node 1))) (get node 1)))
 
-(defn- element? [n]
-  (and (vector? n) (> (count n) 0) (keyword? (first n))))
-
-(defn- tag-of [n]
-  (first n))
-
-(defn- has-attrs? [n]
-  (and (> (count n) 1) (map? (nth n 1))))
-
-(defn- attrs-of [n]
-  (if (has-attrs? n) (nth n 1) {}))
-
-(defn- splice-children [cs]
-  (reduce (fn [acc c]
-            (cond
-              (nil? c) acc
-              (and (vector? c) (not (keyword? (first c))) (not (map? (first c))))
-              (into acc (splice-children c))
-              (and (list? c) (not (empty? c)))
-              (into acc (splice-children (vec c)))
-              :else (conj acc c)))
-          []
-          cs))
-
-(defn- children-of [n]
-  (let [start (if (has-attrs? n) 2 1)]
-    (if (>= start (count n))
-      []
-      (splice-children (subvec n start)))))
-
-(defn- node-key [n]
-  (when (element? n)
-    (let [a (attrs-of n)]
-      (or (:key a) (:data-key a)))))
-
-(defn- attr-name [k]
-  (let [s (str k)]
-    (if (and (> (count s) 0) (= (ec.str/subs s 0 1) ":"))
-      (ec.str/subs s 1 (count s))
-      s)))
-
-(defn- diff-attrs [path old-a new-a]
-  (let [ops1 (reduce (fn [acc pair]
-                       (let [k (first pair)
-                             v (second pair)]
-                         (if (or (= k :key) (= k :ec/memo) (= k :live/memo))
-                           acc
-                           (if (= (get old-a k) v)
-                             acc
-                             (conj acc [:set-attr path (attr-name k) (str v)])))))
-                     []
-                     (vec new-a))]
-    (reduce (fn [acc pair]
-              (let [k (first pair)]
-                (if (or (= k :key) (= k :ec/memo) (= k :live/memo) (contains? new-a k))
-                  acc
-                  (conj acc [:remove-attr path (attr-name k)]))))
-            ops1
-            (vec old-a))))
+(defn- node-key [node]
+  (let [a (attrs node)] (or (:data-key a) (get a "data-key") (live/node-key node))))
 
 (declare diff-at)
 
-(defn- all-keyed? [cs]
-  (and (> (count cs) 0)
-       (reduce (fn [ok c] (and ok (some? (node-key c)))) true cs)))
+(defn- sibling-ids [children]
+  ;; Keys survive moves. Anonymous siblings retain their relative order.
+  (loop [cs (seq children) ordinal 0 ids []]
+    (if (empty? cs) ids
+      (if-let [k (node-key (first cs))]
+        (recur (next cs) ordinal (conj ids [:key (str k)]))
+        (recur (next cs) (inc ordinal) (conj ids [:slot ordinal]))))))
 
-(defn- diff-keyed-children [path old-cs new-cs]
-  (let [old-by-k (reduce (fn [m c] (assoc m (str (node-key c)) c)) {} old-cs)
-        new-by-k (reduce (fn [m c] (assoc m (str (node-key c)) c)) {} new-cs)
-        ;; 1. Remove departed keys
-        rem-ops  (reduce (fn [acc c]
-                           (let [k (str (node-key c))]
-                             (if (contains? new-by-k k)
-                               acc
-                               (conj acc [:remove path k]))))
-                         []
-                         old-cs)
-        ;; 2. Insert new keys or move/diff surviving keys
-        old-idx  (reduce (fn [m i] (assoc m (str (node-key (nth old-cs i))) i))
-                         {}
-                         (range (count old-cs)))]
-    (reduce (fn [acc i]
-              (let [nc (nth new-cs i)
-                    k  (str (node-key nc))
-                    oc (get old-by-k k)]
-                (if (nil? oc)
-                  (conj acc [:insert path i k nc])
-                  (let [acc2 (if (not= (get old-idx k) i)
-                               (conj acc [:move path k i])
-                               acc)]
-                    (into acc2 (diff-at (conj path i) oc nc))))))
-            rem-ops
-            (range (count new-cs)))))
+(defn- place [order from to id]
+  (let [rest (if (nil? from) order
+               (into (subvec order 0 from) (subvec order (inc from))))]
+    (into (conj (subvec rest 0 to) id) (subvec rest to))))
 
-(defn- diff-indexed-children [path old-cs new-cs]
-  (let [no (count old-cs)
-        nn (count new-cs)
-        mn (if (< no nn) no nn)]
-    (if (not= no nn)
-      ;; For unkeyed structural length changes, replace parent's changed tail cleanly
-      nil
-      (reduce (fn [acc i]
-                (into acc (diff-at (conj path i) (nth old-cs i) (nth new-cs i))))
-              []
-              (range mn)))))
-
-(defn diff-at
-  "Diff two Hiccup nodes at `path` (vector of child indices). Returns vector of patch ops."
-  [path old-n new-n]
-  (cond
-    (= old-n new-n)
-    []
-
-    (and (element? old-n) (element? new-n))
-    (let [oa (attrs-of old-n)
-          na (attrs-of new-n)
-          om (or (:ec/memo oa) (:live/memo oa))
-          nm (or (:ec/memo na) (:live/memo na))]
-      (cond
-        ;; Memoized region short-circuit!
-        (and (some? om) (= om nm))
-        []
-
-        ;; Tag changed -> full subtree replace
-        (not= (tag-of old-n) (tag-of new-n))
-        [[:replace path new-n]]
-
-        :else
-        (let [a-ops  (diff-attrs path oa na)
-              old-cs (children-of old-n)
-              new-cs (children-of new-n)]
+(defn- reconcile [path old-cs new-cs]
+  (let [old-ids (sibling-ids old-cs) ids (sibling-ids new-cs)
+        old (reduce (fn [m i] (assoc m (nth old-ids i) (nth old-cs i))) {} (range (count old-ids)))
+        wanted (reduce (fn [m id] (assoc m id true)) {} ids)
+        removed (reduce (fn [ops i]
+                          (let [[kind k :as id] (nth old-ids i)]
+                            (cond (contains? wanted id) ops
+                                  (= kind :key) (conj ops [:remove path k])
+                                  :else (conj ops [:replace (conj path i) ""]))))
+                        [] (reverse (range (count old-ids))))]
+    (loop [i 0 order (vec (filter #(contains? wanted %) old-ids)) ops removed]
+      (if (= i (count ids)) ops
+        (let [[kind k :as id] (nth ids i) child (nth new-cs i)
+              at (get order i)]
           (cond
-            (and (= (count old-cs) 1) (= (count new-cs) 1)
-                 (not (element? (first old-cs))) (not (element? (first new-cs))))
-            (if (= (str (first old-cs)) (str (first new-cs)))
-              a-ops
-              (conj a-ops [:text path (str (first new-cs))]))
-
-            (and (all-keyed? old-cs) (all-keyed? new-cs))
-            (into a-ops (diff-keyed-children path old-cs new-cs))
-
+            (= id at) (recur (inc i) order (into ops (diff-at (conj path i) (get old id) child)))
+            (not (contains? old id))
+            (recur (inc i) (place order nil i id) (conj ops [:insert path i (if (= kind :key) k "") child]))
             :else
-            (let [c-ops (diff-indexed-children path old-cs new-cs)]
-              (if (nil? c-ops)
-                [[:replace path new-n]]
-                (into a-ops c-ops)))))))
+            (let [pos (loop [j i] (if (= id (nth order j)) j (recur (inc j))))]
+              (if (= kind :key)
+                (recur i (place order pos i id) (conj ops [:move path k i]))
+                ;; The next anonymous sibling is behind one or more keyed nodes.
+                (recur i (place order i pos at) (conj ops [:move path (second at) pos]))))))))))
 
-    (and (not (element? old-n)) (not (element? new-n)))
-    [[:text path (str new-n)]]
+(defn- diff-children [path old-cs new-cs]
+  ;; A singleton text child can be empty (the HTML parser then emits no
+  ;; text node). Address its owning element so both shapes have one path.
+  (if (and (= 1 (count old-cs) (count new-cs))
+           (not (vector? (first old-cs))) (not (vector? (first new-cs))))
+    (if (= (first old-cs) (first new-cs)) [] [[:text path (str (first new-cs))]])
+    (reconcile path old-cs new-cs)))
 
-    :else
-    [[:replace path new-n]]))
+(defn- region-id [raw]
+  (let [spec (ec.json/decode raw)] {:kind (get spec "kind") :id (get spec "id")}))
+
+(defn diff-at [path old-node new-node]
+  (let [a (attrs old-node) b (attrs new-node)
+        old-region (or (:data-live-region a) (get a "data-live-region"))
+        new-region (or (:data-live-region b) (get b "data-live-region"))]
+    (cond
+      (= old-node new-node) []
+      (not= (node-key old-node) (node-key new-node)) [[:replace path new-node]]
+      (and old-region new-region (= (first old-node) (first new-node))
+           (live/same-region? (region-id old-region)
+                              (region-id new-region)))
+      ;; The registered driver owns every descendant of this node.
+      (live/diff path [(first old-node) a] [(first new-node) b] diff-children)
+      (or old-region new-region) [[:replace path new-node]]
+      (and (:ec/memo a) (= (:ec/memo a) (:ec/memo b)) (= (first old-node) (first new-node))) []
+      :else (live/diff path old-node new-node diff-children))))
 
 (defn diff
   "Compute minimal keyed DOM patch ops transforming Hiccup `old-tree` into `new-tree`."
   [old-tree new-tree]
   (diff-at [] old-tree new-tree))
+
+(defn wire-ops [ops render-html]
+  (mapv (fn [op]
+          (case (first op)
+            :replace (assoc op 2 (render-html (nth op 2)))
+            :insert (assoc op 4 (render-html (nth op 4)))
+            op)) ops))

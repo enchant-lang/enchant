@@ -1902,14 +1902,22 @@ pub fn save_ecimg_with_options(
 // Fast Linear-Pass Binary Deserializer (`ECIMG002`)
 // ============================================================================
 
+// Environments can hold boxed closures whose own environments occur later
+// in the image. Record table offsets before resolving either side.
+struct ImageEntry<T> {
+    offset: Option<usize>,
+    value: Option<Arc<T>>,
+}
+
 struct ImgReader<'a> {
     data: &'a [u8],
     pos: usize,
     atom_remap: Vec<AtomId>,
     shape_remap: Vec<ShapeId>,
     atom_cells: Vec<Value>,
-    env_frames: Vec<Arc<EnvFrame>>,
-    boxed_fns: Vec<Arc<UserFn>>,
+    env_frames: Vec<ImageEntry<EnvFrame>>,
+    boxed_fns: Vec<ImageEntry<UserFn>>,
+    indexing: bool,
 }
 
 impl<'a> ImgReader<'a> {
@@ -2082,11 +2090,7 @@ impl<'a> ImgReader<'a> {
             }
             TAG_BOXED_CLOSURE => {
                 let id = self.varu32()? as usize;
-                let uf = self
-                    .boxed_fns
-                    .get(id)
-                    .ok_or_else(|| format!("ecimg: bad boxed fn id {}", id))?;
-                Value::boxed_closure(uf.clone())
+                if self.indexing { Value::nil() } else { Value::boxed_closure(self.boxed_fn(id)?) }
             }
             TAG_ATOM_CELL => {
                 let id = self.varu32()? as usize;
@@ -2143,6 +2147,41 @@ impl<'a> ImgReader<'a> {
         })
     }
 
+    fn read_env(&mut self) -> Result<EnvFrame, String> {
+        let parent_id = self.varu32()?;
+        let parent = self.env_ref(parent_id)?;
+        let n = self.varu32()? as usize;
+        let mut slots = Vec::with_capacity(n);
+        for _ in 0..n {
+            slots.push((self.atom_id()?, self.read_val()?));
+        }
+        Ok(EnvFrame { slots, parent })
+    }
+
+    fn env_ref(&mut self, plus_one: u32) -> Result<Option<Arc<EnvFrame>>, String> {
+        if plus_one == 0 || self.indexing { return Ok(None); }
+        let id = (plus_one - 1) as usize;
+        let entry = self.env_frames.get_mut(id).ok_or("ecimg: bad env ref")?;
+        if let Some(value) = &entry.value { return Ok(Some(value.clone())); }
+        let offset = entry.offset.take().ok_or("ecimg: cyclic env ref")?;
+        let resume = std::mem::replace(&mut self.pos, offset);
+        let env = Arc::new(self.read_env()?);
+        self.pos = resume;
+        self.env_frames[id].value = Some(env.clone());
+        Ok(Some(env))
+    }
+
+    fn boxed_fn(&mut self, id: usize) -> Result<Arc<UserFn>, String> {
+        let entry = self.boxed_fns.get_mut(id).ok_or("ecimg: bad boxed fn ref")?;
+        if let Some(value) = &entry.value { return Ok(value.clone()); }
+        let offset = entry.offset.take().ok_or("ecimg: cyclic boxed fn ref")?;
+        let resume = std::mem::replace(&mut self.pos, offset);
+        let value = Arc::new(self.read_user_fn()?);
+        self.pos = resume;
+        self.boxed_fns[id].value = Some(value.clone());
+        Ok(value)
+    }
+
     fn read_user_fn(&mut self) -> Result<UserFn, String> {
         let name_plus = self.varu32()?;
         let name = if name_plus == 0 {
@@ -2160,17 +2199,7 @@ impl<'a> ImgReader<'a> {
         let def_ns = self.str_slice()?.to_string();
         let is_macro = self.u8()? != 0;
         let env_plus = self.varu32()?;
-        let env = if env_plus == 0 {
-            None
-        } else {
-            let eid = (env_plus - 1) as usize;
-            Some(
-                self.env_frames
-                    .get(eid)
-                    .ok_or_else(|| format!("ecimg: bad env id {}", eid))?
-                    .clone(),
-            )
-        };
+        let env = self.env_ref(env_plus)?;
         let n_clauses = self.varu32()? as usize;
         let mut clauses = Vec::with_capacity(n_clauses);
         for _ in 0..n_clauses {
@@ -2359,6 +2388,7 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         atom_cells: Vec::new(),
         env_frames: Vec::new(),
         boxed_fns: Vec::new(),
+        indexing: true,
     };
 
     // 1. Packed contiguous UTF-8 Atom table (zero String allocations!)
@@ -2408,36 +2438,22 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         r.atom_cells.push(atom_alloc(Value::nil(), 0));
     }
 
-    // 4. EnvFrames
+    // When there are no boxed closures, env parents are already topologically
+    // ordered and the original single-pass path is sufficient.
+    r.indexing = n_boxed != 0;
     r.env_frames.reserve(n_envs);
     for _ in 0..n_envs {
-        let p_plus = r.varu32()?;
-        let parent = if p_plus == 0 {
-            None
-        } else {
-            Some(
-                r.env_frames
-                    .get((p_plus - 1) as usize)
-                    .ok_or("ecimg: bad parent env ref")?
-                    .clone(),
-            )
-        };
-        let n_slots = r.varu32()? as usize;
-        let mut slots = Vec::with_capacity(n_slots);
-        for _ in 0..n_slots {
-            let aid = r.atom_id()?;
-            let val = r.read_val()?;
-            slots.push((aid, val));
-        }
-        r.env_frames.push(Arc::new(EnvFrame { slots, parent }));
+        let pos = r.pos;
+        let env = r.read_env()?;
+        r.env_frames.push(ImageEntry { offset: Some(pos), value: if r.indexing { None } else { Some(Arc::new(env)) } });
     }
-
-    // 5. Boxed UserFns
     r.boxed_fns.reserve(n_boxed);
     for _ in 0..n_boxed {
-        let uf = r.read_user_fn()?;
-        r.boxed_fns.push(Arc::new(uf));
+        let pos = r.pos;
+        r.read_user_fn()?;
+        r.boxed_fns.push(ImageEntry { offset: Some(pos), value: None });
     }
+    r.indexing = false;
 
     // 6. Named UserFns + BytecodeChunks
     let mut user_fns = Vec::with_capacity(n_user_fns);
@@ -2693,6 +2709,18 @@ mod shake_make_closure_tests {
             .eval_source(b"(shake.demo/add-offset 32 10)")
             .expect("eval shaken closure");
         assert_eq!(res.as_int(), Some(42));
+    }
+
+    #[test]
+    fn image_restores_a_local_function_captured_by_another_function() {
+        let mut rt = EvalRuntime::new(false);
+        rt.eval_source(b"(ns capture.demo) (def run (let [n 40 f (fn [x] (+ n x))] (fn [x] (f x))))")
+            .expect("create a boxed closure inside a captured environment");
+        let opts = ImageOptions { compile_bytecode: false, strip_bytecode_ast: false,
+            shake: false, optimize_ast: false, ..ImageOptions::default() };
+        let (image, _) = save_ecimg_with_options(&mut rt, &opts).expect("save captured functions");
+        let mut restored = load_ecimg(&image).expect("resolve forward function references");
+        assert_eq!(restored.eval_source(b"(capture.demo/run 2)").unwrap().as_int(), Some(42));
     }
 
     #[test]

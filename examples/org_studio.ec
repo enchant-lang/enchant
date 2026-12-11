@@ -15,10 +15,13 @@
 ;;   (defn brand-title [] "Enchant Live!")
 (ns org-studio
   (:require [clojure.string  :as str]
+            [ec.ui.org :as org]
             [ec.ui.keymap    :as km]
             [ec.ui.layout    :as layout]
             [ec.ui.live      :as live]
             [loom.motif    :as motifs]
+            [loom.motif.command :as command]
+            [loom.edit :as edit]
             [loom.parts     :as p]
             [ec.ui.portable  :as portable]))
 
@@ -59,147 +62,30 @@
 
 ;; ── Pure-Enchant Org-Mode Parser ────────────────────────────────────────────
 
-(defn- count-leading-stars [s]
-  (let [n (count s)]
-    (loop [i 0]
-      (if (and (< i n) (= (subs s i (inc i)) "*"))
-        (recur (inc i))
-        i))))
-
-(defn parse-org
-  "Parse an Org-mode string into `{:meta {...} :blocks [...] :headings [...] :stats {...}}`."
-  [src]
+(defn parse-org [src]
   (let [lines (layout/split-lines src)
-        n     (count lines)]
-    (loop [i 0 meta {} blocks [] headings [] cur-sec nil todos 0 dones 0 checks-done 0 checks-tot 0]
-      (if (>= i n)
-        {:meta meta
-         :blocks blocks
-         :headings headings
-         :stats {:lines n
-                 :words (count (remove str/blank? (str/split (str (or src "")) " ")))
-                 :headings (count headings)
-                 :todos todos
-                 :dones dones
-                 :checks-done checks-done
-                 :checks-total checks-tot}}
-        (let [ln  (nth lines i)
-              tr  (str/trim ln)
-              low (str/lower-case tr)]
-          (cond
-            (empty? tr)
-            (recur (inc i) meta blocks headings cur-sec todos dones checks-done checks-tot)
+        doc (org/preview lines) blocks (:blocks doc)
+        headings (filterv #(= :heading (:type %)) blocks)
+        checks (filter #(= :check (:type %)) blocks)]
+    (assoc doc :headings headings
+           :stats {:lines (count lines) :words (count (remove str/blank? (str/split (str src) " ")))
+                   :headings (count headings) :todos (count (filter #(= "TODO" (:todo %)) headings))
+                   :dones (count (filter #(= "DONE" (:todo %)) headings))
+                   :checks-done (count (filter :checked? checks)) :checks-total (count checks)})))
 
-            (str/starts-with? low "#+title:")
-            (recur (inc i) (assoc meta :title (str/trim (subs tr 8)))
-                   blocks headings cur-sec todos dones checks-done checks-tot)
+(defn- toggle-row [src i kind expected]
+  (let [lines (layout/split-lines src) row (get (org/rows lines) i)]
+    (if (and (= kind (:role row)) (or (nil? expected) (= expected (:source row))))
+      (str/join "\n" (assoc lines i (org/toggle row))) src)))
 
-            (str/starts-with? low "#+author:")
-            (recur (inc i) (assoc meta :author (str/trim (subs tr 9)))
-                   blocks headings cur-sec todos dones checks-done checks-tot)
-
-            (str/starts-with? low "#+begin_src")
-            (let [lang (let [r (str/trim (subs tr 11))] (if (empty? r) "text" r))
-                  end-res (loop [j (inc i) acc []]
-                            (if (>= j n)
-                              [j acc]
-                              (if (str/starts-with? (str/lower-case (str/trim (nth lines j))) "#+end_src")
-                                [(inc j) acc]
-                                (recur (inc j) (conj acc (nth lines j))))))]
-              (recur (first end-res) meta
-                     (conj blocks {:type :src :line i :section cur-sec :lang lang
-                                   :code (str/join "\n" (second end-res))})
-                     headings cur-sec todos dones checks-done checks-tot))
-
-            (str/starts-with? low "#+begin_quote")
-            (let [end-res (loop [j (inc i) acc []]
-                            (if (>= j n)
-                              [j acc]
-                              (if (str/starts-with? (str/lower-case (str/trim (nth lines j))) "#+end_quote")
-                                [(inc j) acc]
-                                (recur (inc j) (conj acc (nth lines j))))))]
-              (recur (first end-res) meta
-                     (conj blocks {:type :quote :line i :section cur-sec
-                                   :text (str/join "\n" (second end-res))})
-                     headings cur-sec todos dones checks-done checks-tot))
-
-            (str/starts-with? tr "-----")
-            (recur (inc i) meta (conj blocks {:type :hr :line i :section cur-sec})
-                   headings cur-sec todos dones checks-done checks-tot)
-
-            (and (str/starts-with? ln "*")
-                 (let [st (count-leading-stars ln)]
-                   (and (< st (count ln)) (= (subs ln st (inc st)) " "))))
-            (let [lvl  (count-leading-stars ln)
-                  rest (str/trim (subs ln (inc lvl)))
-                  todo (cond
-                         (str/starts-with? rest "TODO ") "TODO"
-                         (str/starts-with? rest "DONE ") "DONE"
-                         :else nil)
-                  ttl  (if todo (str/trim (subs rest 5)) rest)
-                  h    {:type :heading :line i :level lvl :todo todo :title ttl :section i}]
-              (recur (inc i) meta (conj blocks h) (conj headings h) i
-                     (if (= todo "TODO") (inc todos) todos)
-                     (if (= todo "DONE") (inc dones) dones)
-                     checks-done checks-tot))
-
-            (or (str/starts-with? tr "- [ ] ")
-                (str/starts-with? tr "- [X] ")
-                (str/starts-with? tr "- [x] "))
-            (let [done? (not (str/starts-with? tr "- [ ] "))
-                  txt   (subs tr 6)]
-              (recur (inc i) meta
-                     (conj blocks {:type :check :line i :section cur-sec :checked? done? :text txt})
-                     headings cur-sec todos dones
-                     (if done? (inc checks-done) checks-done)
-                     (inc checks-tot)))
-
-            (or (str/starts-with? tr "- ") (str/starts-with? tr "+ "))
-            (recur (inc i) meta
-                   (conj blocks {:type :bullet :line i :section cur-sec :text (subs tr 2)})
-                   headings cur-sec todos dones checks-done checks-tot)
-
-            :else
-            (recur (inc i) meta
-                   (conj blocks {:type :para :line i :section cur-sec :text tr})
-                   headings cur-sec todos dones checks-done checks-tot)))))))
-
-;; ── Bidirectional Source Mutations (Preview Clicks -> Exact Org Source Edits) ─
-
-(defn toggle-todo-line
-  "Cycle `TODO` <-> `DONE` on line `line-idx` directly inside the Org source."
-  [src line-idx]
-  (let [lines (layout/split-lines src)]
-    (if (and (>= line-idx 0) (< line-idx (count lines)))
-      (let [ln   (nth lines line-idx)
-            lvl  (count-leading-stars ln)
-            rest (if (< lvl (count ln)) (str/trim (subs ln lvl)) "")
-            stars (apply str (repeat (max 1 lvl) "*"))
-            nxt  (cond
-                   (str/starts-with? rest "TODO ") (str stars " DONE " (subs rest 5))
-                   (str/starts-with? rest "DONE ") (str stars " TODO " (subs rest 5))
-                   :else (str stars " TODO " rest))]
-        (str/join "\n" (assoc lines line-idx nxt)))
-      src)))
-
-(defn toggle-check-line
-  "Toggle `- [ ]` <-> `- [X]` on line `line-idx` directly inside the Org source."
-  [src line-idx]
-  (let [lines (layout/split-lines src)]
-    (if (and (>= line-idx 0) (< line-idx (count lines)))
-      (let [ln  (nth lines line-idx)
-            nxt (cond
-                  (str/includes? ln "- [ ] ") (str/replace ln "- [ ] " "- [X] ")
-                  (str/includes? ln "- [X] ") (str/replace ln "- [X] " "- [ ] ")
-                  (str/includes? ln "- [x] ") (str/replace ln "- [x] " "- [ ] ")
-                  :else ln)]
-        (str/join "\n" (assoc lines line-idx nxt)))
-      src)))
+(defn toggle-todo-line [src i] (toggle-row src i :heading nil))
+(defn toggle-check-line [src i] (toggle-row src i :check nil))
 
 (defn mark-all-todos-done [src]
-  (-> (str (or src ""))
-      (str/replace "* TODO " "* DONE ")
-      (str/replace "- [ ] " "- [X] ")))
+  (str/join "\n" (map (fn [r]
+                        (if (or (= "TODO" (:todo r)) (and (= :check (:role r)) (not (:checked? r))))
+                          (org/toggle r) (:source r)))
+                      (org/rows (layout/split-lines src)))))
 
 ;; ── Live REPL-Addressable State & Overridable View Helpers ──────────────────
 
@@ -255,11 +141,12 @@
 
 ;; ── Pure Event Reducer ──────────────────────────────────────────────────────
 
-(defn on-event [state ev]
+(defn- reduce-event [state ev]
   (let [tag (if (vector? ev) (first ev) ev)
         arg (when (and (vector? ev) (> (count ev) 1)) (second ev))]
     (case tag
-      :editor/set    (assoc state :src (str (or arg "")) :save-msg nil)
+      :editor/set    (let [source (str (or arg ""))]
+                       (if (= source (:src state)) state (assoc state :src source :save-msg nil :edit-error nil)))
       :editor/append (assoc state :src (str (:src state) arg) :save-msg nil :palette/open? false)
       :editor/goto-line
       (let [line-idx arg
@@ -268,8 +155,8 @@
                :active-line line-idx
                :folded (disj folded line-idx)))
 
-      :org/toggle-todo  (assoc state :src (toggle-todo-line (:src state) arg) :save-msg nil)
-      :org/toggle-check (assoc state :src (toggle-check-line (:src state) arg) :save-msg nil)
+      :org/toggle-todo  (assoc state :src (toggle-row (:src state) arg :heading (get ev 2)) :save-msg nil)
+      :org/toggle-check (assoc state :src (toggle-row (:src state) arg :check (get ev 2)) :save-msg nil)
       :org/toggle-fold
       (let [f (or (:folded state) #{})]
         (assoc state :folded (if (contains? f arg) (disj f arg) (conj f arg))))
@@ -304,7 +191,7 @@
                        (try {:ok true :text (pr-str (eval (read-string (str "(do " code "\n)"))))}
                             (catch e {:ok false :text (str e)})))]
         (let [latest (if sess @(:state sess) state)]
-          (assoc-in latest [:block-results line-idx] res)))
+          (assoc-in latest [:block-results line-idx] (assoc res :source-code code))))
 
       :filter/set  (assoc state :filter (or arg :all) :palette/open? false)
       :mode/set    (assoc state :mode arg :palette/open? false)
@@ -374,7 +261,14 @@
                      (and (not folded-out?) flt-ok?)))
                  blocks))))
 
-(defn- render-org-block [b folded block-results]
+(defn- editable-words [block basis]
+  (let [{:keys [line value]} (org/edit-span block)
+        heading? (= :heading (:role block))]
+    (edit/editable {:id (str "org-words-" line)
+                    :error (:edit-error block) :as (if heading? :line :prose) :label (if heading? "Heading" "Paragraph")
+                    :value value :on-save [:org/replace-words line basis]})))
+
+(defn- render-org-block [b folded block-results basis]
   (case (:type b)
     :heading
     (let [line (:line b)
@@ -382,18 +276,18 @@
           folded? (contains? folded line)]
       (p/element :inline {:key (keyword (str "h-" line))}
         (p/fold-toggle {:key (keyword (str "fold-" line)) :open? (not folded?)
-                        :on-click [:org/toggle-fold line]})
+                        :on-click [:org/toggle-fold line {:basis basis}]})
         (when todo
           (p/task-action {:key (keyword (str "todo-" line)) :done? (= todo "DONE")
-                     :on-click [:org/toggle-todo line]} todo))
+                     :on-click [:org/toggle-todo line (:source b) {:basis basis}]} todo))
         (p/heading-text (:level b)
-                   (str (:title b) (when folded? " …")))))
+                   (editable-words b basis))))
 
     :check
     (p/check {:key (keyword (str "chk-" (:line b)))
               :checked? (:checked? b)
               :label (:text b)
-              :on-click [:org/toggle-check (:line b)]})
+              :on-click [:org/toggle-check (:line b) (:source b) {:basis basis}]})
 
     :bullet
     (p/element :prose (str "• " (:text b)))
@@ -401,9 +295,10 @@
     :src
     (p/code-block {:lang (:lang b)
                    :run-key (keyword (str "run-" (:line b)))
-                   :on-run (when (= (:lang b) "enchant")
-                             [:org/eval-block (:line b) (:code b)])
-                   :result (get block-results (:line b))}
+                   :on-run (when (:executable? b)
+                             [:org/eval-block (:line b) (:code b) {:basis basis}])
+                   :result (let [result (get block-results (:line b))]
+                             (when (= (:source-code result) (:code b)) result))}
                   (:code b))
 
     :quote
@@ -413,9 +308,24 @@
     (p/divider)
 
     :para
-    (p/element :prose (:text b))
+    (if (= :body (:role b))
+      (p/element :document-paragraph (editable-words b basis))
+      (p/element :prose (:text b)))
 
     nil))
+
+(defn on-event [state ev]
+  (let [edit? (and (vector? ev) (= :org/replace-words (first ev)))
+        basis (when (vector? ev) (if edit? (get ev 2) (:basis (last ev))))]
+    (if (and basis (not= basis (org/basis (:src state))))
+      (assoc state :save-msg "The document changed. Choose the action in the current preview."
+                   :edit-error (when edit? (second ev)))
+      (if edit?
+        (let [payload (get ev 3) value (or (:value payload) (get payload "value"))]
+          (if (string? value)
+            (assoc state :src (org/replace-words (:src state) (second ev) value)
+                         :save-msg nil :edit-error nil) state))
+        (reduce-event state ev)))))
 
 (defn view
   "Pure portable Hiccup view of the Org-Mode Studio.
@@ -428,6 +338,7 @@
         done-wk  (+ (:dones stats) (:checks-done stats))
         dirty?   (not= (:src state) (:saved-src state))
         target-s (str/upper-case (name (or (:ui/target state) :tui)))
+        basis (org/basis (:src state))
         vis-blks (visible-blocks (:blocks parsed) (:folded state) (:filter state))
 
         ;; Left Pane: Interactive Org Editor
@@ -485,7 +396,8 @@
                 (if (empty? vis-blks)
                   [(p/element :hint
                     "No items match the current filter.")]
-                  (mapv (fn [b] (render-org-block b (:folded state) (:block-results state)))
+                  (mapv (fn [b] (render-org-block (cond-> b (= (:line b) (:edit-error state)) (assoc :edit-error "The source changed. Review this edit before keeping it."))
+                                                   (:folded state) (:block-results state) basis))
                         vis-blks))))]
 
     ;; Root Application Shell
@@ -514,14 +426,14 @@
                        :on-pick (fn [v] [:style/set v])})
          (motifs/history-bar {:cursor (:history/cursor state) :count (:history/count state)})
          (p/toolbar-action {:key :btn-cmd :on-click [:palette/toggle]}
-                   "Cmds")))
+                   "Commands")))
 
      ;; 2. Heading Outline Strip (Loom Browse Motif)
      (motifs/outline-strip {} (:headings parsed))
 
      ;; 3. Command Palette Overlay (Loom Command Motif, Ctrl-K)
-     (motifs/command-palette
-       {:open?    (:palette/open? state)
+     (command/palette
+       {:label "Command Palette" :open? (:palette/open? state)
         :query    (:palette/query state)
         :cursor   (:palette/cursor state)
         :commands (commands-list)

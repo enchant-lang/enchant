@@ -200,69 +200,21 @@
                              (get-in th [:editor :caret-text]) (get-in th [:editor :caret]) true false)))))
 
           (= kind :textarea)
-          (let [val-s   (str (or (:value nd) ""))
-                lines   (or (:lines nd) [""])
-                sel     (when focused?
-                          (ed/normalize-sel val-s (or (get-in ui-state [:selections k])
-                                                      (get cursors k)
-                                                      (count val-s))))
-                cur     (if sel (:head sel) (layout/clamp-cursor val-s (or (get cursors k) (count val-s))))
-                [s0 s1] (if (and sel (ed/has-selection? sel)) (ed/sel-range sel) [0 0])
-                sel-bg  (get-in th [:editor :selection])
-                lc      (layout/cursor->line-col val-s cur)
-                cur-ln  (:line lc)
-                cur-col (:col lc)
-                sy0     (or (:scroll-y nd) 0)
-                ;; Keep cursor vertically visible
-                sy      (cond
-                          (< cur-ln sy0) cur-ln
-                          (>= cur-ln (+ sy0 (max 1 ih))) (- cur-ln (max 1 ih) -1)
-                          :else sy0)
-                gutter-w 4
-                text-x  (+ ix gutter-w)
-                text-w  (max 1 (- iw gutter-w))
-                line-starts (loop [i 0 off 0 acc []]
-                              (if (>= i (count lines))
-                                acc
-                                (recur (inc i) (+ off (count (nth lines i)) 1) (conj acc off))))]
-            (loop [row 0]
-              (when (< row ih)
-                (let [li (+ sy row)
-                      py (+ iy row)]
-                  (when (< li (count lines))
-                    (let [lnum  (str (inc li))
-                          pad-l (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum " ")
-                          ln-s  (nth lines li)
-                          ln-off (nth line-starts li 0)
-                          ln-end (+ ln-off (count ln-s))
-                          hscr  (if (and focused? (= li cur-ln))
-                                  (max 0 (- cur-col (max 0 (- text-w 2))))
-                                  0)
-                          vis   (if (< hscr (count ln-s)) (subs ln-s hscr) "")]
-                      (draw-text-line! grid-t cols rows ix py pad-l iclip
-                                       (if (and focused? (= li cur-ln))
-                                         (get-in th [:editor :active-gutter])
-                                         (get-in th [:editor :gutter]))
-                                       (:bg c) false true)
-                      (draw-text-line! grid-t cols rows text-x py vis iclip
-                                       (:fg c) (:bg c) false false)
-                      ;; Selection highlight across characters on this line
-                      (when (and focused? (> s1 s0) (< ln-off s1) (>= ln-end s0))
-                        (let [ls0 (max 0 (- s0 ln-off))
-                              ls1 (min (count ln-s) (- s1 ln-off))]
-                          (loop [ci (max ls0 hscr)]
-                            (when (and (< ci ls1) (< (- ci hscr) text-w))
-                              (let [px (+ text-x (- ci hscr))
-                                    ch-at (subs ln-s ci (inc ci))]
-                                (put-cell! grid-t cols rows px py ch-at (:fg c) sel-bg false false))
-                              (recur (inc ci))))))
-                      (when (and focused? (= li cur-ln))
-                        (let [cx-pos (+ text-x (- cur-col hscr))
-                              ch-at  (if (< cur-col (count ln-s)) (subs ln-s cur-col (inc cur-col)) " ")]
-                          (when (and (>= cx-pos text-x) (< cx-pos (+ text-x text-w)))
-                            (put-cell! grid-t cols rows cx-pos py ch-at
-                                       (get-in th [:editor :caret-text]) (get-in th [:editor :caret]) true false))))))
-                  (recur (inc row))))))
+          (let [{:keys [gutter] :as view} (ed/cell-viewport nd ui-state 1 1)
+                text-x (+ ix gutter)]
+            (doseq [[i r] (map-indexed vector (:rows view))]
+              (let [py (+ iy i) txt (:text r) caret (:caret r) [a b] (:selection r)]
+                (draw-text-line! grid-t cols rows ix py (:number r) iclip
+                                 (get-in th [:editor (if (some? caret) :active-gutter :gutter)])
+                                 (:bg c) false true)
+                (draw-text-line! grid-t cols rows text-x py txt iclip (:fg c) (:bg c) false false)
+                (doseq [j (range a b)]
+                  (put-cell! grid-t cols rows (+ text-x j) py (subs txt j (inc j))
+                             (:fg c) (get-in th [:editor :selection]) false false))
+                (when (some? caret)
+                  (put-cell! grid-t cols rows (+ text-x caret) py
+                             (if (< caret (count txt)) (subs txt caret (inc caret)) " ")
+                             (get-in th [:editor :caret-text]) (get-in th [:editor :caret]) true false)))))
 
           :else nil)))
     (mapv deref grid-t)))
@@ -522,14 +474,10 @@
                   kind (:kind nd)
                   attrs (:attrs nd)]
               (when k
-                (swap! ui-atom assoc :focus k))
+                (live/focus! session k))
               (cond
                 (= kind :textarea)
-                (let [[ix iy _ _] (:inner nd)
-                      sy (or (:scroll-y nd) 0)
-                      ln (+ sy (max 0 (- my iy)))
-                      col (max 0 (- mx ix 4))
-                      pos (layout/line-col->cursor (:value nd) ln col)]
+                (let [pos (ed/cell-offset nd @ui-atom 1 1 mx my)]
                   (swap! ui-atom
                          (fn [u]
                            (-> u
@@ -600,6 +548,12 @@
                                               :text (:text res)})))
                 :ok))]
         (cond
+          (and (get-in fnd [:attrs :region-mode]) (= k :esc))
+          (do (live/finish-edit! session fk false) :ok)
+          (and (get-in fnd [:attrs :region-mode]) (= k :enter)
+               (or (not ml?) ctl? (:meta? ev)))
+          (do (live/finish-edit! session fk true) :ok)
+
           ;; Quit (Ctrl-Q always quits; Ctrl-C / Ctrl-D quit in TUI or outside text inputs so Ctrl-C copies & Ctrl-D duplicates in GUI!)
           (or (= action :app/quit)
               (and ctl? (or (= ch "c") (= ch "d")) (or (not gui?) (not in-ed?))))
@@ -608,22 +562,22 @@
           ;; Global / Palette Keymap Actions (live-customizable via `ec.ui.keymap/bind!`!)
           (= action :palette/toggle)
           (do (live/dispatch! session [:palette/toggle])
-              (swap! ui-atom assoc :focus :palette-input)
+              (live/focus! session :palette-input)
               :ok)
 
           (= action :palette/run-selected)
           (do (live/dispatch! session [:palette/run-selected])
-              (swap! ui-atom assoc :focus :org-editor)
+              (live/focus! session :org-editor)
               :ok)
 
           (= action :palette/close)
           (do (live/dispatch! session [:palette/close]) :ok)
 
           (= action :focus/next)
-          (do (swap! ui-atom assoc :focus (layout/next-focus nodes fk 1)) :ok)
+          (do (live/focus! session (layout/next-focus nodes fk 1)) :ok)
 
           (= action :focus/prev)
-          (do (swap! ui-atom assoc :focus (layout/next-focus nodes fk -1)) :ok)
+          (do (live/focus! session (layout/next-focus nodes fk -1)) :ok)
 
           ;; Coalesced Per-Editor Undo / Redo (falls back to global history when stack empty!)
           (and ml? (or (= action :editor/undo) (= action :editor/redo)))
@@ -647,7 +601,7 @@
 
           ;; Tab cycles focus outside multiline editors
           (and (= k :tab) (not ml?))
-          (do (swap! ui-atom assoc :focus (layout/next-focus nodes fk 1)) :ok)
+          (do (live/focus! session (layout/next-focus nodes fk 1)) :ok)
 
           ;; Focused text input / textarea (powered by GPUI-inspired `ec.ui.editor`!)
           in-ed?

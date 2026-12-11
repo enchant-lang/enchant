@@ -58,7 +58,7 @@
   (when-let [resolved (resolve-priv-asset path)]
     (ec.fs/read resolved)))
 
-(defn- read-text-safe [path]
+(defn read-text-safe [path]
   (if-let [resolved (resolve-priv-asset path)]
     (ec.fs/read resolved)
     ""))
@@ -235,6 +235,9 @@
        (read-text-safe "priv/std/ec/dbsp.ec") "\n\n"
        (read-text-safe "priv/std/ec/image.ec") "\n\n"
        (read-text-safe "priv/std/ec/ui/router.ec") "\n\n"
+       "(ns interop)\n(defn ->json [value] (ec.json/encode value))\n"
+       (read-text-safe "priv/lib/live/hiccup.bl") "\n\n"
+       (read-text-safe "priv/lib/live/diff.bl") "\n\n"
        (read-text-safe "priv/std/ec/ui/diff.ec") "\n\n"
        (read-text-safe "priv/std/ec/ui/dom.ec") "\n\n"
        (read-text-safe "priv/std/ec/ui/browser.ec") "\n\n"

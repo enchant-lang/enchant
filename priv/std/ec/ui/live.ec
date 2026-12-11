@@ -9,7 +9,7 @@
 ;;     TUI, and Web WebSockets) to repaint on the spot.
 ;;   - Supports pure time-travel undo/redo snapshots over `:state`.
 (ns ec.ui.live
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str] [ec.ui.region :as region]))
 
 (defonce SESSIONS (atom {}))
 (defonce ACTIVE (atom nil))
@@ -92,7 +92,11 @@
 (defn touch!
   "Force an immediate UI repaint (e.g. after redefining a `defn` in the REPL)."
   ([] (when-let [s (current-session)] (touch! s)))
-  ([session] (swap! (:ui session) update :view-revision (fnil inc 0)) @(:rev session)))
+  ([session]
+   (let [before @(:rev session)]
+     (swap! (:ui session) update :view-revision (fnil inc 0))
+     (when (= before @(:rev session)) ((:notify! session)))
+     @(:rev session))))
 
 (defn set-view!
   "Replace the active view function live from the REPL and repaint immediately."
@@ -203,7 +207,8 @@
                          :ui/target (or target-override (:target ui))
                          :history/cursor (:cursor h)
                          :history/count (count (:stack h)))]
-     (vfn enriched))))
+     (let [tree (vfn enriched)]
+       (if (contains? #{:gui :tui} (:ui/target enriched)) (region/project tree (:drafts ui)) tree)))))
 
 (defn eval-code!
   "Evaluate an Enchant expression string live in-process (inside the session's `:ns`
@@ -233,11 +238,36 @@
             res)
           (finally (ec.proc/pdict-put ::evaluating-session previous)))))))
 
+(declare dispatch!)
+
+(defn finish-edit! [session id keep?]
+  (when-let [draft (get-in @(:ui session) [:drafts id])]
+    (let [{:keys [term initial value maximum]} draft]
+      (when (or (not keep?) (nil? maximum) (<= (count value) maximum))
+        (swap! (:ui session) update :drafts dissoc id)
+        (when (and keep? (not= initial value))
+          (dispatch! session (conj (if (vector? term) term [term]) {:value value})))
+        (touch! session)
+        true))))
+
+(defn focus! [session key]
+  (let [ui (:ui session) old (:focus @ui)]
+    (when (and (not= old key)
+               (or (nil? (get-in @ui [:drafts old])) (finish-edit! session old true)))
+      (swap! ui assoc :focus key))))
+
 (defn dispatch!
   "Dispatch a portable event term through `:on-event` (handling built-in
    `:history/undo`, `:history/redo`, and `:repl/eval-code` automatically)."
   [session ev]
   (cond
+    (and (vector? ev) (= :region/input (first ev)))
+    (let [[_ id term initial maximum value] ev]
+      (swap! (:ui session) update-in [:drafts id]
+             (fn [draft] (assoc (or draft {:term term :initial initial :maximum maximum}) :value value)))
+      (touch! session)
+      @(:state session))
+
     (= ev [:history/undo])
     (do (undo! session) @(:state session))
 
@@ -255,7 +285,10 @@
           nxt (efn cur ev)]
       (when (and (some? nxt) (not= nxt cur))
         (record-history! session nxt)
-        (reset! (:state session) nxt))
+        (let [before @(:rev session)]
+          (reset! (:state session) nxt)
+          ;; The dispatch may originate in a different native actor from the watch.
+          (when (= before @(:rev session)) ((:notify! session)))))
       @(:state session))))
 
 ;; ── Non-Blocking Live REPL Socket Server (TCP or Unix, polled via ec.pty/poll) ─

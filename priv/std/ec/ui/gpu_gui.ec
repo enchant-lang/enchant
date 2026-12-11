@@ -5,6 +5,7 @@
             [loom.look :as look]
             [clojure.string       :as str]
             [ec.ui.editor         :as ed]
+            [ec.ui.scene :as scene]
             [ec.ui.gpu-shader     :as gpu-sh]
             [ec.ui.layout         :as layout]
             [ec.ui.live           :as live]
@@ -19,161 +20,10 @@
 
 ;; ── Retro Scene Packing (Vulkan SPIR-V Quad Buffer + 8x8 Text List) ─────────
 
-(defn- clamp-u32 [v]
-  (max 0 (int v)))
-
-(defn- pack-quad!
-  [quads-a [x y w h] [cx cy cw ch] fill-argb border-argb bw radius]
-  (let [x0 (max x cx)
-        y0 (max y cy)
-        x1 (min (+ x w) (+ cx cw))
-        y1 (min (+ y h) (+ cy ch))
-        rw (- x1 x0)
-        rh (- y1 y0)]
-    (when (and (pos? rw) (pos? rh) (or (pos? fill-argb) (and (pos? bw) (pos? border-argb))))
-      (let [r-clamped (min (max 0 (int radius)) (quot rw 2) (quot rh 2))]
-        (swap! quads-a into
-               [(clamp-u32 x0) (clamp-u32 y0) (clamp-u32 rw) (clamp-u32 rh)
-                (clamp-u32 fill-argb) (clamp-u32 border-argb)
-                (clamp-u32 bw) (clamp-u32 r-clamped)])))))
-
 (defn- sc-px [v sc]
   (if (zero? v) 0 (max 1 (int (+ 0.5 (* (double v) sc))))))
 
-(defn build-scene
-  "Compile laid-out Hiccup nodes into a Retro GPU quad + text scene."
-  ([nodes th ui-state] (build-scene nodes th ui-state 1.0))
-  ([nodes th ui-state dpi-scale]
-   (let [sc         (max 1.0 (double (or dpi-scale 1.0)))
-         isc        (max 1 (int (+ 0.5 sc)))
-         clear-argb (theme/rgb->argb (get-in th [:surfaces :base]))
-         focus-k    (:focus ui-state)
-         hover-k    (:hover ui-state)
-         cursors    (or (:cursors ui-state) {})
-         quads-t    (atom [])
-         cpu-quads  (atom [])
-         texts      (atom [])]
-     (doseq [nd nodes]
-       (let [kind     (:kind nd)
-             ir       (:ir nd)
-             attrs    (:attrs nd)
-             k        (:key nd)
-             focused? (and (some? k) (= k focus-k))
-             hovered? (and (some? k) (= k hover-k))
-             c        (theme/resolve-node-colors th ir focused? hovered?)
-             rect     (:rect nd)
-             inner    (:inner nd)
-             clip     (:clip nd)
-             iclip    (:inner-clip nd)
-             [ix iy iw ih] inner
-             fill-u32   (if (:bg c) (theme/rgb->argb (:bg c)) 0)
-             border-u32 (if (:border c) (theme/rgb->argb (:border c)) 0)
-             bw         (if (or (pos? (:bw nd)) focused?) (sc-px (max 1 (:border-w c)) sc) 0)
-             rad        (sc-px (:radius c) sc)
-             fg-u32     (theme/rgb->argb (:fg c))
-             scale      (* isc (layout/text-scale layout/gui-retro-metrics ir))
-             lh         (:line-h nd)
-             cw         (:char-w nd)]
-         (when (or (pos? fill-u32) (and (pos? bw) (pos? border-u32)))
-           (pack-quad! quads-t rect clip fill-u32 border-u32 bw rad)
-           (swap! cpu-quads conj {:rect rect :clip clip :fill fill-u32
-                                  :border border-u32 :bw bw :radius rad}))
-         (cond
-           (= kind :hr)
-           (let [[rx ry rw _] rect
-                 lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))
-                 hh   (sc-px 1 sc)]
-             (pack-quad! quads-t [rx ry rw hh] clip lcol 0 0 0)
-             (swap! cpu-quads conj {:rect [rx ry rw hh] :clip clip :fill lcol :border 0 :bw 0 :radius 0}))
-
-           (or (= kind :text) (= kind :leaf))
-           (let [lines (or (:lines nd) [])
-                 y-off (quot (max 0 (- lh (* 8 scale))) 2)]
-             (loop [i 0]
-               (when (< i (count lines))
-                 (let [ln (nth lines i)]
-                   (when (not (empty? ln))
-                     (swap! texts conj {:x ix :y (+ iy (* i lh) y-off) :text ln
-                                        :argb fg-u32 :scale scale :clip iclip})))
-                 (recur (inc i)))))
-
-           (= kind :input)
-           (let [val-s    (str (or (:value nd) ""))
-                 ph       (str (or (:placeholder nd) ""))
-                 empty-v? (empty? val-s)
-                 shown    (if (and empty-v? (not focused?)) ph val-s)
-                 t-argb   (if (and empty-v? (not focused?))
-                            (theme/rgb->argb (get-in th [:editor :placeholder]))
-                            fg-u32)
-                 cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
-                 vis-cols (max 1 (quot iw (max 1 cw)))
-                 hscroll  (max 0 (- cur (max 0 (- vis-cols 2))))
-                 vis      (if (< hscroll (count shown)) (subs shown hscroll) "")
-                 y-off    (quot (max 0 (- lh (* 8 isc))) 2)]
-             (when (not (empty? vis))
-               (swap! texts conj {:x ix :y (+ iy y-off) :text vis :argb t-argb :scale isc :clip iclip}))
-             (when focused?
-               (let [cx-px (+ ix (* (- cur hscroll) cw))
-                     cw-c  (sc-px 2 sc)
-                     caret (theme/rgb->argb (get-in th [:editor :caret]))]
-                 (pack-quad! quads-t [cx-px iy cw-c lh] iclip caret 0 0 0)
-                 (swap! cpu-quads conj {:rect [cx-px iy cw-c lh] :clip iclip :fill caret :border 0 :bw 0 :radius 0}))))
-
-           (= kind :textarea)
-           (let [val-s    (str (or (:value nd) ""))
-                 lines    (or (:lines nd) [""])
-                 cur      (layout/clamp-cursor val-s (or (get cursors k) (count val-s)))
-                 lc       (layout/cursor->line-col val-s cur)
-                 cur-ln   (:line lc)
-                 cur-col  (:col lc)
-                 vis-rows (max 1 (quot ih (max 1 lh)))
-                 sy0      (or (:scroll-y nd) 0)
-                 sy       (cond
-                            (< cur-ln sy0) cur-ln
-                            (>= cur-ln (+ sy0 vis-rows)) (- cur-ln vis-rows -1)
-                            :else sy0)
-                 gutter-px (* 4 cw)
-                 text-x    (+ ix gutter-px)
-                 text-w    (max cw (- iw gutter-px))
-                 vis-cols  (max 1 (quot text-w cw))
-                 y-off     (quot (max 0 (- lh (* 8 isc))) 2)
-                 ln-fg     (theme/rgb->argb (get-in th [:editor :gutter]))
-                 act-fg    (theme/rgb->argb (get-in th [:editor :active-gutter]))
-                 hl-bg     (theme/rgb->argb (get-in th [:editor :active-line]))]
-             (loop [row 0]
-               (when (< row vis-rows)
-                 (let [li (+ sy row)
-                       py (+ iy (* row lh))]
-                   (when (< li (count lines))
-                     (let [ln-s (nth lines li)
-                           lnum (str (inc li))
-                           pad-l (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum)
-                           act? (and focused? (= li cur-ln))
-                           hscr (if act? (max 0 (- cur-col (max 0 (- vis-cols 2)))) 0)
-                           vis0 (if (< hscr (count ln-s)) (subs ln-s hscr) "")
-                           ovf? (> (count vis0) vis-cols)
-                           vis  (if ovf? (str (subs vis0 0 (max 0 (dec vis-cols))) ">") vis0)]
-                       (when act?
-                         (pack-quad! quads-t [ix py iw lh] iclip hl-bg 0 0 0)
-                         (swap! cpu-quads conj {:rect [ix py iw lh] :clip iclip :fill hl-bg :border 0 :bw 0 :radius 0}))
-                       (swap! texts conj {:x ix :y (+ py y-off) :text pad-l
-                                          :argb (if act? act-fg ln-fg) :scale isc :clip iclip})
-                       (when (not (empty? vis))
-                         (swap! texts conj {:x text-x :y (+ py y-off) :text vis
-                                            :argb fg-u32 :scale isc :clip iclip}))
-                       (when act?
-                         (let [cx-px (+ text-x (* (- cur-col hscr) cw))
-                               cw-c  (sc-px 2 sc)
-                               caret (theme/rgb->argb (get-in th [:editor :caret]))]
-                           (pack-quad! quads-t [cx-px py cw-c lh] iclip caret 0 0 0)
-                           (swap! cpu-quads conj {:rect [cx-px py cw-c lh] :clip iclip :fill caret :border 0 :bw 0 :radius 0})))))
-                   (recur (inc row))))))
-
-           :else nil)))
-     {:clear-argb clear-argb
-      :quad-words @quads-t
-      :cpu-quads  @cpu-quads
-      :texts      @texts})))
+(def build-scene scene/build-scene)
 
 ;; ── Modern (shadcn) Antialiased TrueType + Vector SDF Painter ───────────────
 
@@ -234,7 +84,7 @@
     :ctx/undo        (tui/handle-input-event! session nodes {:type :key :key :char :ch "z" :ctrl? true})
     :ctx/redo        (tui/handle-input-event! session nodes {:type :key :key :char :ch "y" :ctrl? true})
     :ctx/palette     (do (live/dispatch! session [:palette/toggle])
-                         (swap! (:ui session) assoc :focus :palette-input))
+                         (live/focus! session :palette-input))
     :ctx/save        (live/dispatch! session [:file/save])
     :ctx/theme       (live/dispatch! session [:theme/cycle])
     :ctx/mode        (live/dispatch! session [:mode/cycle])
@@ -372,7 +222,7 @@
            ;; ── GPUI `DocLayout` Soft-Wrapped Org-Modern Mixed-Pitch Editor ─
            (= kind :textarea)
            (let [val-s     (str (or (:value nd) ""))
-                 gutter-px (textarea-gutter-px sc)
+                 gutter-px (if (:region-mode attrs) 0 (textarea-gutter-px sc))
                  text-x    (+ ix gutter-px)
                  text-w    (max (sc-px 40 sc) (- iw gutter-px))
                  dlay      (ed/build-doc-layout val-s {:text-w text-w
@@ -409,7 +259,7 @@
                                               :scroll-px scroll-px
                                               :vis-rows vis-rows}))
              ;; Subtle vertical gutter hairline
-             (ec.gfx/fill-rect fb-id (+ ix gutter-px (- (sc-px 7 sc))) iy (sc-px 1 sc) ih sep-col)
+             (when (pos? gutter-px) (ec.gfx/fill-rect fb-id (+ ix gutter-px (- (sc-px 7 sc))) iy (sc-px 1 sc) ih sep-col))
              ;; 1. Paint per-row backgrounds, code-block tints, quote bars, active line highlight & gutter
              (doseq [vr vrows]
                (let [ry (+ iy (- (:y vr) scroll-px))
@@ -502,13 +352,8 @@
                   {:gpu? false})]
     (when-not (:gpu? gpu-res)
       (ec.gfx/fill-rect fb-id 0 0 w h (:clear-argb scene))
-      (doseq [q (:cpu-quads scene)]
-        (let [[x y rw rh] (:rect q)
-              [cx cy cw ch] (:clip q)]
-          (ec.gfx/rounded-rect fb-id x y rw rh (:radius q) (:fill q) (:border q) (:bw q) cx cy cw ch))))
-    (doseq [t (:texts scene)]
-      (let [[cx cy cw ch] (:clip t)]
-        (ec.gfx/draw-text-clipped fb-id (:x t) (:y t) (:text t) (:argb t) (:scale t) cx cy cw ch)))
+      (scene/paint-quads! fb-id scene))
+    (scene/paint-text! fb-id scene)
     (assoc gpu-res :style :retro)))
 
 (defn render-frame!
@@ -524,7 +369,7 @@
          th-id      @(:theme session)
          th         (theme/get-theme th-id)
          hist       @(:history session)
-         layout-sig {:session  (:view session)
+         layout-sig {:drafts (:drafts ui) :session  (:view session)
                      :view     @(:view session)
                      :view-rev (:view-revision ui)
                      :state    @(:state session)
@@ -580,7 +425,7 @@
     (if (and cached (= (:kind cached) :textarea) (= (:text (:layout cached)) val-s))
       cached
       (let [[ix iy iw ih] (:inner nd)
-            gpx    (textarea-gutter-px sc)
+            gpx    (if (get-in nd [:attrs :region-mode]) 0 (textarea-gutter-px sc))
             text-x (+ ix gpx)
             text-w (max (sc-px 40 sc) (- iw gpx))
             dlay   (ed/build-doc-layout val-s {:text-w text-w :scale sc
@@ -630,7 +475,7 @@
                 k    (when nd (:key nd))
                 kind (when nd (:kind nd))]
             (when (or (= kind :textarea) (= kind :input))
-              (swap! ui-atom assoc :focus k)
+              (live/focus! session k)
               ;; Keep existing selection if right-clicking inside it; else move caret to click point
               (let [val-s (str (or (:value nd) ""))
                     sel0  (ed/normalize-sel val-s (or (get-in @ui-atom [:selections k])
@@ -735,7 +580,7 @@
                   attrs (:attrs nd)
                   clicks (or (:clicks ev) 1)
                   shift? (boolean (:shift? ev))]
-              (when k (swap! ui-atom assoc :focus k))
+              (when k (live/focus! session k))
               (cond
                 (= kind :textarea)
                 (let [val-s (str (or (:value nd) ""))
@@ -743,14 +588,7 @@
                                 (get-in @ui-atom [:cursors k])
                                 (count val-s))
                       nsel  (if (= (active-style session) :retro)
-                              (let [[ix iy _ _] (:inner nd)
-                                    cw (max 1 (:char-w nd))
-                                    lh (max 1 (:line-h nd))
-                                    sy (or (:scroll-y nd) 0)
-                                    ln (+ sy (quot (max 0 (- my iy)) lh))
-                                    col (quot (max 0 (- mx ix (* 4 cw))) cw)
-                                    pos (layout/line-col->cursor val-s ln col)]
-                                (ed/collapse-sel pos))
+                              (ed/collapse-sel (ed/cell-offset nd @ui-atom (:char-w nd) (:line-h nd) mx my))
                               (let [ec (resolve-textarea-cache session nd sc)
                                     lx (- mx (:text-x ec))
                                     ly (+ (- my (:iy ec)) (:scroll-px ec))]

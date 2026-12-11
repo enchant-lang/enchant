@@ -93,30 +93,45 @@
 
 (def ^:private gl-touch-state (atom {:down-y nil :last-y nil :vel-y 0.0 :scroll-y 0.0 :dragged? false}))
 
+(defn gl-frame!
+  "Submit either an android.ui tree or a semantic Loom view to the same native surface."
+  [tree width height scroll-y]
+  (if (vector? tree)
+    (do (require 'ec.ui.scene)
+        (loom.gl/submit! (ec.ui.scene/gl-frame tree (int width) (int height) :loom
+                                               {:document-scroll (int scroll-y)})))
+    (loom.gl/render! tree width height scroll-y)))
+
 (defn- gl-render-if-loaded! [tree scroll-y]
-  (try
-    (when (erlang/function_exported :loom.gl :render! 4)
-      (let [m (try (ec.gl/metrics) (catch _ {:width 360.0 :height 780.0}))
-            vw (double (or (:width m) 360.0))
-            vh (double (or (:height m) 780.0))]
-        (erlang/apply :loom.gl :render! (list tree vw vh (double (or scroll-y 0.0))))))
-    (catch _ nil)))
+  (when (or (vector? tree) (erlang/function_exported :loom.gl :render! 4))
+    (let [m (ec.gl/metrics)]
+      (gl-frame! tree (or (:width m) 360) (or (:height m) 780) (or scroll-y 0)))))
+
+(defn- semantic-handles [hits]
+  (let [reg (atom {:next 1 :map {}})]
+    (doseq [hit hits term [(:on-change hit) (:on-submit hit)]]
+      (when term (register-handle! reg [(ec.proc/self) term])))
+    (:map @reg)))
+
+(defn- callback-id [handles handler semantic?]
+  (let [entry (cond (nil? handler) nil
+                    semantic? [(ec.proc/self) handler]
+                    (tuple? handler) (vec (erlang/tuple_to_list handler))
+                    :else handler)]
+    (first (keep (fn [[id stored]] (when (= stored entry) id)) (seq handles)))))
 
 (defn- render-and-push! [entry transition]
   (let [ns-str (:ns entry)
         assigns (or (:assigns (:socket entry)) {})
         tree (or (call-screen ns-str :render (list assigns))
-                 {:type :column :props {} :children (list)})
-        {:keys [json-map handles]} (serialize-tree tree)
-        json (ec.json/encode json-map)
-        sy (:scroll-y @gl-touch-state)
-        gl-res (gl-render-if-loaded! tree sy)]
+                 {:type :column :props {} :children []})
+        gl-res (gl-render-if-loaded! tree (:scroll-y @gl-touch-state))
+        semantic? (vector? tree)
+        native (serialize-tree (if semantic? {:type :gpu_view :props {:fill_width true :fill_height true}} tree))
+        json (ec.json/encode (:json-map native))]
     (ec.android/set-root! json (or transition "none"))
-    (assoc entry
-           :handles handles
-           :gl-hits (or (:hits gl-res) [])
-           :last-tree tree
-           :last-json json)))
+    (assoc entry :handles (if semantic? (semantic-handles (:hits gl-res)) (:handles native))
+           :gl-hits (or (:hits gl-res) []) :last-tree tree :last-json json)))
 
 (defn- mount-entry! [ns-str params]
   (let [me (ec.proc/self)
@@ -248,19 +263,20 @@
                         (nil? hit) stack
 
                         (:input? hit)
-                        (let [ch-h (first (keep (fn [[id [p tg]]] (when (= tg :query-change) id)) (seq (:handles top))))
-                              sb-h (first (keep (fn [[id [p tg]]] (when (= tg :submit-query) id)) (seq (:handles top))))]
+                        (let [ch-h (callback-id (:handles top) (:on-change hit) (vector? (:last-tree top)))
+                              sb-h (callback-id (:handles top) (:on-submit hit) (vector? (:last-tree top)))]
                           (try
                             (ec.android/ui-call "show_keyboard"
                               (ec.json/encode {"change_handle" (or ch-h 0)
                                                "submit_handle" (or sb-h 0)
-                                               "text" ""}))
+                                               "text" (or (:value hit) "")}))
                             (catch _ nil))
                           stack)
 
                         (some? (:on-tap hit))
                         (let [ot (:on-tap hit)
                               tag (cond
+                                    (:action hit) (:action hit)
                                     (and (tuple? ot) (>= (erlang/tuple_size ot) 2)) (elem ot 1)
                                     (and (vector? ot) (>= (count ot) 2)) (nth ot 1)
                                     :else ot)]

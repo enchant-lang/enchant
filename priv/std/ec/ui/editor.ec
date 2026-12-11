@@ -14,6 +14,8 @@
 ;;     caret placement and hit-testing can never desync.
 (ns ec.ui.editor
   (:require [clojure.string :as str]
+            [ec.ui.org :as org]
+            [live.edit.model :as model]
             [ec.ui.theme :as theme]
             [loom.look :as look]
             [loom.parts :as parts]
@@ -94,6 +96,38 @@
 
 (defn has-selection? [sel]
   (not= (:anchor sel) (:head sel)))
+
+(defn cell-viewport
+  "Visible logical rows for a fixed-cell editor. Rendering and pointer input
+   use the same offsets even when the active line scrolls horizontally."
+  [node ui cw lh]
+  (let [[_ _ w h] (:inner node) k (:key node) value (str (:value node))
+        lines (or (:lines node) (split-lines value)) starts (line-starts lines)
+        focused? (= k (:focus ui))
+        sel (normalize-sel value (or (get-in ui [:selections k]) (get-in ui [:cursors k])))
+        {line :line col :col} (offset->line-col value (:head sel))
+        [a b] (sel-range sel) height (max 1 (quot h lh))
+        gutter (if (get-in node [:attrs :region-mode]) 0 (inc (max 3 (count (str (count lines))))))
+        width (max 1 (- (quot w cw) gutter))
+        scroll (min (max 0 (- (count lines) height)) (max 0 (or (:scroll-y node) 0)))
+        top (if (and focused? (get-in ui [:follow-caret? k] true))
+              (max (- (inc line) height) (min scroll line)) scroll)]
+    {:gutter gutter
+     :rows (mapv (fn [i]
+                   (let [s (nth lines i) active? (and focused? (= i line))
+                         left (if active? (max 0 (- col (max 0 (- width 2)))) 0)
+                         end (min (count s) (+ left width)) start (+ (nth starts i) left)
+                         n (- end left) label (str (inc i))]
+                     {:number (if (zero? gutter) "" (str (apply str (repeat (- gutter 1 (count label)) " ")) label))
+                      :start start :text (subs s left end) :caret (when active? (- col left))
+                      :selection (if focused? [(max 0 (min n (- a start))) (max 0 (min n (- b start)))] [0 0])}))
+                 (range top (min (count lines) (+ top height))))}))
+
+(defn cell-offset [node ui cw lh x y]
+  (let [[ix iy] (:inner node) {:keys [gutter rows]} (cell-viewport node ui cw lh)
+        r (nth rows (min (dec (count rows)) (quot (max 0 (- y iy)) lh)))
+        col (max 0 (- (quot (max 0 (- x ix)) cw) gutter))]
+    (+ (:start r) (min col (count (:text r))))))
 
 (defn selected-text [text sel]
   (let [[s e] (sel-range sel)
@@ -303,61 +337,8 @@
 (defn- sc-px [v sc]
   (if (zero? v) 0 (max 1 (int (+ 0.5 (* (double v) sc))))))
 
-(defn classify-org-lines
-  "Classify every line of an Org-mode document for `org-modern` mixed-pitch
-   rendering: variable-pitch sans for prose/headings/lists/quotes, monospace
-   for `#+begin_src` code blocks, `#+...` directives, tables, and drawers."
-  [lines]
-  (let [n (count lines)]
-    (loop [i 0 in-src? false in-q? false out []]
-      (if (>= i n)
-        out
-        (let [ln  (str (or (nth lines i) ""))
-              tr  (str/trim ln)
-              trl (str/lower-case tr)]
-          (cond
-            in-src?
-            (if (str/starts-with? trl "#+end_src")
-              (recur (inc i) false false (conj out {:role :src-delim :level 0}))
-              (recur (inc i) true  false (conj out {:role :src :level 0})))
-
-            in-q?
-            (if (str/starts-with? trl "#+end_quote")
-              (recur (inc i) false false (conj out {:role :quote-delim :level 0}))
-              (recur (inc i) false true  (conj out {:role :quote :level 0})))
-
-            (str/starts-with? trl "#+begin_src")
-            (recur (inc i) true false (conj out {:role :src-delim :level 0}))
-
-            (str/starts-with? trl "#+begin_quote")
-            (recur (inc i) false true (conj out {:role :quote-delim :level 0}))
-
-            (str/starts-with? tr "#+")
-            (recur (inc i) false false (conj out {:role :meta :level 0}))
-
-            (str/starts-with? tr "|")
-            (recur (inc i) false false (conj out {:role :table :level 0}))
-
-            (and (str/starts-with? tr ":") (str/ends-with? tr ":") (> (count tr) 2))
-            (recur (inc i) false false (conj out {:role :drawer :level 0}))
-
-            (str/starts-with? tr "* ")
-            (recur (inc i) false false (conj out {:role :heading :level 1}))
-
-            (str/starts-with? tr "** ")
-            (recur (inc i) false false (conj out {:role :heading :level 2}))
-
-            (str/starts-with? tr "*** ")
-            (recur (inc i) false false (conj out {:role :heading :level 3}))
-
-            (or (str/starts-with? tr "- [ ] ") (str/starts-with? tr "- [X] ") (str/starts-with? tr "- [x] "))
-            (recur (inc i) false false (conj out {:role :check :level 0}))
-
-            (or (str/starts-with? tr "- ") (str/starts-with? tr "+ "))
-            (recur (inc i) false false (conj out {:role :bullet :level 0}))
-
-            :else
-            (recur (inc i) false false (conj out {:role :body :level 0}))))))))
+(defn classify-org-lines [lines]
+  (mapv (fn [r] {:role (:role r) :level (or (:level r) 0)}) (org/rows lines)))
 
 (defn- line-style [kind scale system fonts]
   (let [look (look/resolved kind #{} (:skin system))
@@ -705,7 +686,7 @@
         a   (max 0 (min n (int start)))
         b   (max a (min n (int end)))
         rep (str (or replacement ""))
-        nt  (str (subs s 0 a) rep (subs s b n))
+        nt  (model/splice-text s a b rep)
         np  (+ a (count rep))]
     {:text nt
      :sel (collapse-sel np)

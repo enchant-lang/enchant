@@ -660,6 +660,52 @@
          (= [:incomplete :complete :empty :invalid]
             (mapv ec.edn/form-status ["'" "\\(" "#_ (skipped)" "(]"])))
 
+(println "=== 10. Checked source projections and owned editor regions ===")
+(let [src "* TODO  Plan 🪶  :work:\r\n  - [ ] literal - [ ] text\r\n#+begin_src ec\r\n* TODO example\r\n#+end_src\r\n"
+      state {:src src} basis (ec.ui.org/basis src)
+      event [:org/replace-words 0 basis {:value "Revised"}]
+      changed (org-studio/on-event state event)
+      moved (str "New line\n" src)]
+  (assert! "in-place title replaces only the captured codepoints"
+           (= (:src changed) (str/replace src "Plan 🪶" "Revised")))
+  (assert! "an old projection cannot update a shifted source range"
+           (= moved (:src (org-studio/on-event {:src moved} event))))
+  (assert! "completing tasks preserves CRLF and literal markers in code and labels"
+           (= (str/replace (str/replace src "TODO  Plan" "DONE  Plan") "  - [ ] literal" "  - [X] literal")
+              (org-studio/mark-all-todos-done src))))
+
+(let [id "org-words-0" src "* TODO Original :tag:"
+      session (live/create-session (assoc (org-studio/app-spec) :state-atom (atom (assoc @org-studio/STATE :src src :mode :preview))))
+      nodes (fn [] (:nodes (tui/render-headless session 100 30)))
+      press (fn [key text]
+              (tui/handle-input-event! session (nodes) {:type :key :key key :ch text}))]
+  (live/focus! session id)
+  (press :char "!")
+  (assert! "preview typing is a local draft until the part commits"
+           (and (= src (:src @(:state session))) (= "Original!" (get-in @(:ui session) [:drafts id :value]))))
+  (press :esc nil)
+  (assert! "Escape discards the draft" (nil? (get-in @(:ui session) [:drafts id])))
+  (press :char "!")
+  (press :enter nil)
+  (assert! "the terminal commits the same region term as the registered browser driver"
+           (= "* TODO Original! :tag:" (:src @(:state session)))))
+
+(let [node {:key :source :inner [0 0 10 2] :value "a\nb\n1234567890"}
+      ui {:focus :source :selections {:source {:anchor 6 :head 14}}}
+      view (ed/cell-viewport node ui 1 1) row (last (:rows view))]
+  (assert! "horizontally scrolled pointer coordinates and paint share a source offset"
+           (= (:start row) (ed/cell-offset node ui 1 1 (:gutter view) 1))))
+
+(let [old [:div [:i {:data-key "a"}] [:b] [:i {:data-key "z"}]]
+      new [:div [:b] [:i {:data-key "z"}] [:em "new"] [:i {:data-key "a"}]]
+      ops (ec.ui.diff/diff old new)]
+  (assert! "mixed keyed and anonymous children move without replacing their parent"
+           (and (some #(= :move (first %)) ops) (some #(= :insert (first %)) ops)
+                (not-any? #(= [:replace []] (subvec % 0 2)) ops))))
+
+(let [layer (gui/gl-frame 390 844)]
+  (assert! "the live REPL projects the current view to native GL commands with hit targets"
+           (and (seq (:hits layer)) (some #(= :rrect (:op %)) (:ops layer)))))
 (println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
 (when (pos? @fail-count)
   (throw (str "portable-org-editor-test failed with " @fail-count " failures")))

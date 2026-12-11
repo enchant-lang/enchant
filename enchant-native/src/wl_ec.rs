@@ -95,8 +95,6 @@ extern "C" {
     fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
     #[cfg(not(target_os = "android"))]
     fn memfd_create(name: *const i8, flags: u32) -> i32;
-    fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
-    fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
     #[cfg(not(target_os = "android"))]
     fn __errno_location() -> *mut i32;
     #[cfg(target_os = "android")]
@@ -108,6 +106,29 @@ fn errno() -> i32 {
     { unsafe { *__errno_location() } }
     #[cfg(target_os = "android")]
     { unsafe { *__errno() } }
+}
+
+#[cfg(target_os = "android")]
+#[link(name = "android")]
+extern "C" {
+    fn ASharedMemory_create(name: *const i8, size: usize) -> i32;
+}
+
+fn shared_fd(name: &std::ffi::CStr, size: usize) -> Result<i32, String> {
+    #[cfg(target_os = "android")]
+    let fd = unsafe { ASharedMemory_create(name.as_ptr().cast(), size) };
+    #[cfg(not(target_os = "android"))]
+    let fd = unsafe { memfd_create(name.as_ptr().cast(), MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(format!("Wayland shared memory allocation failed: errno={}", errno()));
+    }
+    #[cfg(not(target_os = "android"))]
+    if unsafe { ftruncate(fd, size as i64) } != 0 {
+        let e = errno();
+        unsafe { close(fd) };
+        return Err(format!("Wayland shared memory resize failed: errno={e}"));
+    }
+    Ok(fd)
 }
 
 const fn cmsg_align(len: usize) -> usize {
@@ -1498,20 +1519,9 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             if args.len() != 1 {
                 return Err("ec.wl/create-shm expects (size)".into());
             }
-            let size = as_i64(&args[0], "ec.wl/create-shm")? as usize;
-            if size == 0 {
-                return Err("ec.wl/create-shm: size must be > 0".into());
-            }
-            let name = CString::new("ec-wl-shm").unwrap();
-            let fd = unsafe { memfd_create(name.as_ptr(), MFD_CLOEXEC) };
-            if fd < 0 {
-                return Err(format!("ec.wl/create-shm memfd_create failed: errno={}", errno()));
-            }
-            if unsafe { ftruncate(fd, size as i64) } != 0 {
-                let e = errno();
-                unsafe { close(fd) };
-                return Err(format!("ec.wl/create-shm ftruncate failed: errno={e}"));
-            }
+            let size = usize::try_from(as_i64(&args[0], "ec.wl/create-shm")?)
+                .ok().filter(|n| *n > 0).ok_or("ec.wl/create-shm: size must be > 0")?;
+            let fd = shared_fd(c"ec-wl-shm", size)?;
             let ptr = unsafe {
                 mmap(
                     std::ptr::null_mut(),
@@ -1852,23 +1862,22 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         }
 
         "ec.wl/keymap-fd" => {
-            let name = CString::new("ecwm-xkb").unwrap();
-            #[cfg(not(target_os = "android"))]
-            let fd = unsafe { memfd_create(name.as_ptr() as *const i8, MFD_CLOEXEC) };
-            #[cfg(target_os = "android")]
-            let fd: i32 = { let _ = &name; -1 };
-            if fd < 0 {
-                return Err(format!("ec.wl/keymap-fd failed: errno={}", errno()));
+            let data = XKB_KEYMAP_US.as_bytes();
+            let size = data.len() + 1; // newly allocated shared memory supplies the trailing NUL
+            let fd = shared_fd(c"ecwm-xkb", size)?;
+            let ptr = unsafe { mmap(std::ptr::null_mut(), size, PROT_WRITE, MAP_SHARED, fd, 0) };
+            if ptr as isize == -1 {
+                let e = errno();
+                unsafe { close(fd) };
+                return Err(format!("ec.wl/keymap-fd mmap failed: errno={e}"));
             }
-            let mut data = XKB_KEYMAP_US.as_bytes().to_vec();
-            data.push(0); // NUL terminator required by wl_keyboard.keymap
             unsafe {
-                write(fd, data.as_ptr() as *const core::ffi::c_void, data.len());
-                lseek(fd, 0, 0);
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast(), data.len());
+                munmap(ptr, size);
             }
             Ok(Some(mk_map(vec![
                 ("fd", Value::int(fd as i64)),
-                ("size", Value::int(data.len() as i64)),
+                ("size", Value::int(size as i64)),
             ])))
         }
 

@@ -167,7 +167,7 @@
           resolve (fn [held]
                     (let [k [kind held]]
                       (or (get @cache k)
-                          (let [v (look/resolved kind held (:skin sys))] (swap! cache assoc k v) v))))
+                          (let [v (:aspects (look/inspect kind held (:skin sys) (:viewport-width metrics)))] (swap! cache assoc k v) v))))
           style (resolve facts)
           hover (when (= :pointer (:cursor style)) (resolve (conj facts :hover)))
           focus (when (or hover (= (:surface style) :field)) (resolve (conj facts :focus)))
@@ -444,13 +444,13 @@
 
         is-ta?
         (let [val-s (str (or (:value attrs) (collect-inline-text raw-kids) ""))
-              rows  (max 3 (or (:rows attrs) 8))]
+              rows  (max (if (:region-mode attrs) 1 3) (or (:rows attrs) 8))]
           {:kind :textarea :path path :key (or (:key attrs) (:id attrs) path)
            :tag tag :attrs attrs :ir ir :value val-s
            :pad pad :bw bw :gap 0 :children []
            :pref-w (+ pl pr (* 2 bw) (* 24 cw))
            :pref-h (+ pt pb (* 2 bw) (* rows lh))
-           :grow (if (pos? grow-v) grow-v 1)})
+           :grow (if (:region-mode attrs) 0 (if (pos? grow-v) grow-v 1))})
 
         is-inp?
         (let [val-s (str (or (:value attrs) ""))
@@ -735,13 +735,14 @@
                   fy     (+ ry (quot (max 0 (- rh mh)) 4))]
               (arrange-node! fl fx fy mw mh root-rect metrics scroll-map root-rect out-atom))))))))
 
-(defn- with-loom-looks [metrics]
-  (assoc metrics :part-looks (atom {})))
+(defn- with-loom-looks [metrics vw]
+  (assoc metrics :part-looks (atom {})
+         :viewport-width (if (= :cell (:unit metrics)) (* 8 vw) (/ vw (or (:scale metrics) 1)))))
 
 (defn layout-popover
   "Place a content-sized tree at a pointer, flipping at the viewport edges."
   [tree [x y] vw vh metrics]
-  (let [metrics (with-loom-looks metrics)
+  (let [metrics (with-loom-looks metrics vw)
         node (norm-node tree metrics [] 0)
         w (min vw (:pref-w node))
         h (min vh (measure-wrapped-h node w metrics))
@@ -751,16 +752,24 @@
     (arrange-node! node (anchor x w vw) (anchor y h vh) w h viewport metrics {} viewport out)
     @out))
 
+(defn layout-in
+  "Lay out a tree inside a rectangle in surface coordinates."
+  ([hiccup rect metrics scroll-map] (layout-in hiccup rect metrics scroll-map nil))
+  ([hiccup rect metrics scroll-map document-scroll]
+   (let [[x y w h] rect metrics (with-loom-looks metrics w)
+         norm (norm-node hiccup metrics [] 0) out (atom [])
+         natural (when (or (nil? h) (some? document-scroll)) (measure-wrapped-h norm w metrics))
+         viewport-h (or h natural)
+         height (max viewport-h (or natural 0))
+         top (- y (min (- height viewport-h) (max 0 (or document-scroll 0))))
+         clip [x y w viewport-h]]
+     (arrange-node! norm x top w height clip metrics (or scroll-map {}) clip out)
+     @out)))
+
 (defn layout-tree
-  "Lay out a Hiccup tree into a flat pre-order vector of positioned render nodes."
   ([hiccup vw vh metrics] (layout-tree hiccup vw vh metrics {}))
   ([hiccup vw vh metrics scroll-map]
-   (let [metrics (with-loom-looks metrics)
-         norm (norm-node hiccup metrics [] 0)
-         out  (atom [])
-         rr   [0 0 vw vh]]
-     (arrange-node! norm 0 0 vw vh rr metrics (or scroll-map {}) rr out)
-     @out)))
+   (layout-in hiccup [0 0 vw vh] metrics scroll-map)))
 
 ;; ── Hit-Testing & Focus Traversal ───────────────────────────────────────────
 

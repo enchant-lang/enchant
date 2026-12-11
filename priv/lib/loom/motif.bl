@@ -180,32 +180,11 @@
    :css "position:fixed;inset:0 0 auto;z-index:50;box-shadow:0 0 0 100vmax var(--scrim)"})
 
 (defn command-palette [opts]
-  (when (:open? opts)
-    (let [items (filter-commands (:commands opts) (:query opts))
-          cursor (max 0 (min (dec (count items)) (get opts :cursor 0)))
-          start (max 0 (- cursor 7))]
-      (part/part :command-dialog {:key :palette-dialog :open true :aria-label "Command Palette"}
-        (part/part :spread (part/part :heading "Command Palette")
-                   (p/button {:key :palette-close :on-click (:on-close opts)} "Esc"))
-        (part/part :text-entry {:key :palette-input :id "palette-input" :aria-label "Search commands"
-                           :placeholder "Type a command or search..." :value (or (:query opts) "")
-                           :on-input (or (:on-query opts) [:palette/query])})
-        (if (empty? items)
-          (part/part :hint "No results found.")
-          (into (part/part :group)
-                (map-indexed
-                  (fn [i cmd]
-                    (let [term (:term cmd)
-                          key-hint (or (:keys cmd) (when-let [hint (:hint-for opts)] (hint term)))]
-                      (p/button {:key (keyword (str "cmd-" (name (:key cmd))))
-                                 :weight (if (= (+ start i) cursor) :soft :plain)
-                                 :on-click (if-let [run (:on-run opts)] (run cmd) term)}
-                                (str (:label cmd) (when (:hint cmd) (str "  ·  " (:hint cmd)))
-                                     (when (and key-hint (not= key-hint (:hint cmd))) (str "   [" key-hint "]"))))))
-                  (take 8 (drop start items)))))))))
+  (require 'loom.motif.command)
+  (loom.motif.command/palette opts))
 
 (defn split-peek [opts left right]
-  (part/part :split-panes
+  (part/part :split-panes {:key (get opts :key :split-panes)}
     (when (not= :preview (:mode opts)) left)
     (when (not= :edit (:mode opts)) right)))
 
@@ -244,22 +223,9 @@
 
 (look/deflook :context-menu :is :surface :role "menu"
   {:surface :overlay :flow :stack :gap 0 :pad 1 :w 55 :depth 3 :radius :control})
-(look/deflook :menu-action :is :pressable :tag :button :role "menuitem"
-  {:flow :row :align :center :justify :between :pad [1 2] :type :body :radius :control
-   :surface :overlay :line :none
-   [:on :hover] {:surface :hover}})
-
 (defn context-menu [items]
-  (into (part/part :context-menu)
-        (map-indexed
-          (fn [i it]
-            (if (:sep? it)
-              (part/part :divider {:data-menu-index i})
-              (part/part :menu-action {:key (:id it) :type "button" :on-click (:action it)
-                                       :data-menu-index i}
-                         (part/part :row-title (:label it))
-                         (when (:kbd it) (part/part :caption (:kbd it))))))
-          items)))
+  (require 'loom.motif.command)
+  (into (part/part :context-menu) (loom.motif.command/menu-items items)))
 
 (defn editor-menu-items [target-kind]
   (let [ml? (= target-kind :textarea)
@@ -287,3 +253,17 @@
        {:sep? true}
        {:id :undo  :label "Undo"             :kbd "Ctrl-Z" :action :ctx/undo}
        {:id :redo  :label "Redo"             :kbd "Ctrl-Y" :action :ctx/redo}])))
+
+(defn action-strip
+  "A wrapping strip of labels and commands. Each command carries its dispatch term."
+  [controls]
+  (into (p/element :shell-strip)
+        (map (fn [{:keys [label action selected?]}]
+               (if action
+                 (p/element :shell-action {:key (pr-str action) :on-click action
+                                           :aria-pressed (if selected? "true" "false") :facts {:active (boolean selected?)}} label)
+                 (p/element :caption label))) controls)))
+
+(defn control-panel [title groups]
+  (into (p/element :shell-panel (p/element :heading title))
+        (map action-strip groups)))

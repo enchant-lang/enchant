@@ -139,19 +139,6 @@
       (f node))
     (ec.html/render node)))
 
-(defn- prerender-ops [ops]
-  (mapv (fn [op]
-          (let [kind (first op)]
-            (cond
-              (= kind :replace)
-              [:replace (nth op 1) (render-hiccup-html (nth op 2))]
-
-              (= kind :insert)
-              [:insert (nth op 1) (nth op 2) (nth op 3) (render-hiccup-html (nth op 4))]
-
-              :else op)))
-        ops))
-
 (defn- decode-param-val [v]
   (if (string? v)
     (try (ec.http/url-decode v) (catch _ v))
@@ -549,7 +536,7 @@
                                                                    :path   (:path next-st)
                                                                    :query  (:query next-st)})
                                           raw-ops  (diff/diff (:tree st) (:tree rendered))
-                                          wire-ops (prerender-ops raw-ops)
+                                          wire-ops (diff/wire-ops raw-ops render-hiccup-html)
                                           new-css  (if (not= (:style rendered) (:style st)) (:style rendered) nil)
                                           st2      (assoc next-st
                                                           :tree     (:tree rendered)

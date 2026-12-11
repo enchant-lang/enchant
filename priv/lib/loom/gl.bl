@@ -276,7 +276,7 @@
               tcol (if (= val-s "") [(nth col 0) (nth col 1) (nth col 2) 0.50] col)
               ty (+ iy (max 0.0 (/ (- ih (* sz 1.18)) 2.0)))]
           (emit-bg-and-hits! ops-atom hits-atom p x y w h)
-          (swap! hits-atom conj {:x x :y y :w w :h h :input? true :on-change (get p :on_change) :on-submit (get p :on_submit)})
+          (swap! hits-atom conj {:x x :y y :w w :h h :input? true :value val-s :on-change (get p :on_change) :on-submit (get p :on_submit)})
           (swap! ops-atom conj {:op :text :x ix :y ty :size sz :weight :normal :color tcol :text shown}))
 
         (= t "box")
@@ -389,10 +389,13 @@
                    (>= py (:y r)) (< py (+ (:y r) (:h r)))))
             (reverse hits))))
 
+(defn submit!
+  "Submit a compiled display list. Compilation and submission are separately observable."
+  [scene]
+  (assoc scene :submitted (ec.gl/submit! (:ops scene))))
+
 (defn render!
   "Compile `tree` for `[vw vh]` and submit the display list straight to `gl_ec.rs`."
   ([tree vw vh] (render! tree vw vh 0.0))
   ([tree vw vh scroll-y]
-   (let [{:keys [ops hits]} (compile-tree tree vw vh scroll-y)
-         submitted (try (ec.gl/submit! ops) (catch _ (count ops)))]
-     {:ops ops :hits hits :submitted submitted})))
+   (submit! (compile-tree tree vw vh scroll-y))))

@@ -27,6 +27,7 @@
             [ec.ui.repl-client :as repl-client]
             [ec.ui.live           :as live]
             [loom.look :as look]
+            [ec.ui.scene :as scene]
             [loom.systems :as systems]
             [ec.ui.portable       :as portable]
             [ec.ui.tui            :as tui]
@@ -57,6 +58,12 @@
              w (if-let [a (:w-atom sf)] @a (if tui? 110 1080))
              h (if-let [a (:h-atom sf)] @a (if tui? 32 720))]
          (layout/layout-tree (live/render-hiccup sess target) w h metrics (:scrolls @(:ui sess))))))))
+
+(defn gl-frame
+  "Project the live view to a phone/Wayland GL display list and hit regions in logical pixels."
+  [width height]
+  (let [s (active-session!)]
+    (scene/gl-frame (live/render-hiccup s :gui) width height @(:theme s) @(:ui s))))
 
 (defn repaint!
   "Force an immediate synchronous repaint of ALL attached surfaces (GUI + TUI + Web)."
@@ -207,7 +214,7 @@
   "Move keyboard focus to the node with `:key`."
   [k]
   (let [sess (active-session!)]
-    (swap! (:ui sess) assoc :focus k)
+    (live/focus! sess k)
     (repaint!)
     {:ok true :focus k}))
 
@@ -312,7 +319,10 @@
   ["priv/lib/loom/parts.bl"
    "priv/lib/loom/motif.bl"
    "priv/std/ec/ui/theme.ec"
+   "priv/std/ec/ui/org.ec"
    "priv/std/ec/ui/layout.ec"
+   "priv/std/ec/ui/region.ec"
+   "priv/std/ec/ui/scene.ec"
    "priv/std/ec/ui/editor.ec"
    "priv/std/ec/ui/keymap.ec"
    "priv/std/ec/ui/parts.ec"

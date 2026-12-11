@@ -13,6 +13,8 @@
   (:require [clojure.string :as str]
             [ec.surface    :as surface]
             [ec.ui.gpu-gui :as gpu-gui]
+            [ec.ui.app :as app]
+            [ec.ui.diff :as diff]
             [ec.ui.layout  :as layout]
             [ec.ui.live    :as live]
             [ec.ui.theme   :as theme]
@@ -49,11 +51,13 @@
                         (and (= raw-tag :stack) (nil? l)) [:stack]
                         (and (= raw-tag :scroll) (nil? l)) [:stack {:grow true}]
                         :else l))
-          a1        (-> (dissoc attrs :paint :flow :dir :surface :tone :ink :line :border
+          a1        (-> (dissoc attrs :key :paint :flow :dir :surface :tone :ink :line :border
                                 :gap :pad :grow :align :justify :width :w :height :h
                                 :max-w :scroll :on-click :on-input :on-keydown.enter :value)
                         (cond->
                           base-look (assoc :look base-look)
+                          (:live/region attrs) (dissoc :live/region)
+                          (:live/region attrs) (assoc :data-live-region (ec.json/encode (:live/region attrs)))
                           k-str (assoc :data-key k-str :id (or (:id attrs) (str "ec-" k-str)))
                           (= raw-tag :scroll) (assoc :data-ec-scroll "1")
                           (:on-click attrs) (assoc :data-ev-click (pr-str (:on-click attrs)))
@@ -66,19 +70,26 @@
       (into [tag a1] kids'))
     :else (str node)))
 
-(defn render-web-frame
-  "Render `session` into `{:html s :css s :rev n :theme kw}` for SSR & live WS push."
-  [session]
-  (let [raw-tree (live/render-hiccup session :web)
-        web-tree (normalize-web-node raw-tree)
-        compiled (surface/compile-tree web-tree)
-        th-css   (theme/theme->web-css @(:theme session))
-        full-css (str th-css "\n" (or (:css compiled) ""))
-        html     (ec.html/render (:tree compiled))]
-    {:html  html
-     :css   full-css
-     :rev   @(:rev session)
-     :theme @(:theme session)}))
+(defn- web-projection [session]
+  (let [revision @(:rev session) compiled (surface/compile-tree (normalize-web-node (live/render-hiccup session :web)))]
+    {:tree (:tree compiled) :css (str (theme/theme->web-css @(:theme session)) "\n" (:css compiled))
+     :theme @(:theme session) :rev revision}))
+
+(defn render-web-frame [session]
+  (let [f (web-projection session)]
+    (assoc (dissoc f :tree) :html (ec.html/render (:tree f)))))
+
+(defn- patch-client [session st rev]
+  (let [old (:frame st) next (web-projection session)
+        packet (cond
+                 (= old next) nil
+                 old (cond-> {:rev (:rev next)
+                              :ops (diff/wire-ops (diff/diff (:tree old) (:tree next)) ec.html/render)}
+                       (not= (:css old) (:css next)) (assoc :css (:css next)))
+                 (= rev (:rev next)) {:rev rev}
+                 :else {:rev (:rev next) :html (ec.html/render (:tree next)) :css (:css next)})
+        st (assoc st :frame next)]
+    (if packet [:push :text (ec.json/encode packet) st] [:ok st])))
 
 (def ^:private web-client-js
   (str
@@ -89,27 +100,21 @@
     "  let ws = null;\n"
     "  function connect(){\n"
     "    ws = new WebSocket(proto + location.host + '/__ec/portable-ws');\n"
+    "    window.Live.ws = ws;\n"
+    "    ws.onopen = () => ws.send(JSON.stringify({kind:'sync',rev:Number(root.dataset.rev)}));\n"
     "    ws.onmessage = function(ev){\n"
     "      try {\n"
     "        const msg = JSON.parse(ev.data);\n"
     "        if (msg.css != null) styleEl.textContent = msg.css;\n"
-    "        if (msg.html != null) {\n"
-    "          const act = document.activeElement;\n"
-    "          const aid = act && act.id;\n"
-    "          const s0 = act && typeof act.selectionStart === 'number' ? act.selectionStart : null;\n"
-    "          const s1 = act && typeof act.selectionEnd === 'number' ? act.selectionEnd : null;\n"
-    "          const st = act ? act.scrollTop : 0;\n"
-    "          root.innerHTML = msg.html;\n"
-    "          if (aid) {\n"
-    "            const el = document.getElementById(aid);\n"
-    "            if (el) {\n"
-    "              el.focus();\n"
-    "              if (s0 != null && el.setSelectionRange) { try { el.setSelectionRange(s0, s1); } catch(_){} }\n"
-    "              el.scrollTop = st;\n"
-    "            }\n"
-    "          }\n"
+    "        if (msg.html != null) root.innerHTML = msg.html;\n"
+    "        const codes = {text:1,'set-attr':2,'remove-attr':3,replace:4,insert:5,remove:6,move:7};\n"
+    "        for (const [op,path,x,y,z] of msg.ops || []) {\n"
+    "          const insert = op === 'insert', move = op === 'move';\n"
+    "          if (!window.EnchantDOMPatch(root,codes[op],insert ? x : move ? y : 0,path.join('.'),insert ? y : x,insert ? z : y)) throw Error('DOM path missing');\n"
     "        }\n"
-    "      } catch(e) { console.error(e); }\n"
+    "        window.Live.syncRegions(root);\n"
+    "        root.dataset.rev = msg.rev;\n"
+    "      } catch(e) { console.error(e); ws.send(JSON.stringify({kind:'sync',rev:-1})); }\n"
     "    };\n"
     "    ws.onclose = function(){ setTimeout(connect, 500); };\n"
     "  }\n"
@@ -147,21 +152,23 @@
          "<title>" title "</title>"
          "<style id=\"ec-live-style\">" (:css frame) "</style>"
          "</head><body>"
-         "<div id=\"ec-live-root\">" (:html frame) "</div>"
-         "<script>" web-client-js "</script>"
+         "<div id=\"ec-live-root\" data-rev=\"" (:rev frame) "\">" (:html frame) "</div>"
+         "<script data-patches-only src=\"/__ec/wasm_abi.js\"></script><script src=\"/__ec/loom-fold.js\"></script><script>" web-client-js "</script>"
          "</body></html>")))
 
 (defn- handle-web-event! [session msg]
   (let [kind (or (get msg "kind") (:kind msg))
         tstr (or (get msg "term") (:term msg))
         val  (or (get msg "value") (:value msg) "")]
-    (when (and (string? tstr) (not (str/blank? tstr)))
-      (let [term (try (read-string tstr) (catch _ nil))]
-        (when term
-          (let [ev (if (= kind "input")
-                     (if (vector? term) (conj term val) [term val])
-                     term)]
-            (live/dispatch! session ev)))))))
+    (if (= kind "region")
+      (let [term (if (vector? tstr) tstr [tstr]) tag (first term)]
+        (when (string? tag)
+          (live/dispatch! session (conj (assoc term 0 (keyword tag)) val))))
+      (when (and (string? tstr) (not (str/blank? tstr)))
+        (when-let [term (try (read-string tstr) (catch _ nil))]
+          (live/dispatch! session (if (= kind "input")
+                                    (if (vector? term) (conj term val) [term val])
+                                    term)))))))
 
 (defonce ^:private web-topic-seq (atom 0))
 
@@ -176,15 +183,20 @@
   (let [host  (or (:host opts) "127.0.0.1")
         port  (or (:port opts) 4040)
         topic (str "ec.ui.portable/" (name (:id session)) "/" (swap! web-topic-seq inc))
-        push! (fn [_rev]
-                (let [f (render-web-frame session)]
-                  (ec.pubsub/broadcast topic [:ec.ui/frame (ec.json/encode f)])))
+        fold-js (app/read-text-safe "priv/lib/loom/fold.js")
+        abi (app/read-text-safe "priv/std/ec/ui/wasm_abi.js")
+        push! (fn [rev] (ec.pubsub/broadcast topic [:ec.ui/frame rev]))
         _     (live/subscribe! session :web-ws push!)
         handler
         (fn [conn]
           (let [p (:path conn)
                 m (or (:method conn) "GET")]
             (cond
+              (= p "/__ec/loom-fold.js")
+              {:status 200 :headers {"content-type" "text/javascript"} :resp-body fold-js}
+              (= p "/__ec/wasm_abi.js")
+              {:status 200 :headers {"content-type" "text/javascript"} :resp-body abi}
+
               (= p "/__ec/portable-ws")
               (ec.ws/upgrade
                 conn
@@ -195,15 +207,18 @@
                      {:pid pid :topic topic}))
                  :handle-in
                  (fn [[payload kind] ws-st]
-                   (when (= kind :text)
-                     (let [msg (try (ec.json/decode payload) (catch _ nil))]
-                       (when (map? msg)
-                         (handle-web-event! session msg))))
-                   [:ok ws-st])
+                   (let [msg (when (= kind :text) (try (ec.json/decode payload) (catch _ nil)))]
+                     (if (= "sync" (get msg "kind"))
+                       (patch-client session (dissoc ws-st :frame) (get msg "rev"))
+                       (let [before @(:rev session)]
+                         (when (map? msg) (handle-web-event! session msg))
+                         (if (= before @(:rev session)) [:ok ws-st]
+                           (patch-client session ws-st @(:rev session)))))))
                  :handle-info
                  (fn [msg ws-st]
-                   (if (and (vector? msg) (= (first msg) :ec.ui/frame))
-                     [:push :text (second msg) ws-st]
+                   (if (and (:frame ws-st) (vector? msg) (= (first msg) :ec.ui/frame)
+                            (> (second msg) (get-in ws-st [:frame :rev])))
+                     (patch-client session ws-st (second msg))
                      [:ok ws-st]))
                  :terminate
                  (fn [_ ws-st]

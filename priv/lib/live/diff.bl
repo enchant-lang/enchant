@@ -353,11 +353,15 @@
 
 ;; ── the diff ────────────────────────────────────────────────────────
 
+(defn same-region? [a b]
+  (= (select-keys a [:kind :id]) (select-keys b [:kind :id])))
+
 (defn diff
   "Structural diff of two hiccup nodes at `path` (default root []), a vector
    of patch ops. Applying them to `old` reconstructs `new` exactly."
   ([old new] (diff [] old new))
-  ([path old new]
+  ([path old new] (diff path old new nil))
+  ([path old new ordered-children]
    (cond
      ;; O(1) pointer/bit identity short-circuit (single VM Op::Identical instruction)
      (identical? old new) []
@@ -382,8 +386,7 @@
      ;; semantic projection and reconciles against pending browser input.
      ;; The reference semantics still reconstruct the complete target tree.
      (or (:live/region (attrs-of old)) (:live/region (attrs-of new)))
-       [[(if (= (select-keys (:live/region (attrs-of old)) [:kind :id])
-                (select-keys (:live/region (attrs-of new)) [:kind :id])) :region :replace)
+       [[(if (same-region? (:live/region (attrs-of old)) (:live/region (attrs-of new))) :region :replace)
          path (wire new)]]
      ;; same tag: diff attrs, then children. `into []` REALIZES the op seq:
      ;; `concat`/`mapcat` are lazy, and a lazy seq that reaches the wire
@@ -403,14 +406,14 @@
              ;; warn only where keys would actually help: an UNKEYED list of
              ;; several element children whose length changed — the exact case
              ;; that reconciles positionally when it wanted to move nodes.
-             _ (when (and (not keyed)
+             _ (when (and (nil? ordered-children) (not keyed)
                           (not= (count oc) (count nc))
                           (> (max (count oc) (count nc)) 1)
                           (element? old))
                  (warn-keyless! (tag-of old) (count oc) (count nc)))
-             child-ops (if keyed
-                         (keyed-child-ops path oc nc diff)
-                         (positional-child-ops path oc nc diff))]
+             child-ops (cond ordered-children (ordered-children path oc nc)
+                             keyed (keyed-child-ops path oc nc diff)
+                             :else (positional-child-ops path oc nc diff))]
          (into (if (erlang/=:= (attrs-of old) (attrs-of new)) []
                  (if (= (attrs-of old) (attrs-of new)) []
                    (attr-ops path (tag-of old) (attrs-of old) (attrs-of new))))
