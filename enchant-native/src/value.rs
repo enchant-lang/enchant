@@ -1215,6 +1215,10 @@ impl Value {
         Self::alloc(HeapPayload::BigInt(b))
     }
 
+    pub fn bigint_explicit(b: BigInt) -> Self {
+        Self::alloc(HeapPayload::BigInt(b))
+    }
+
     pub fn ratio(r: Ratio) -> Self {
         if r.is_integer() {
             return Self::bigint(r.num);
@@ -2795,8 +2799,12 @@ impl Hash for Value {
                     (Arc::as_ptr(arc) as *const () as usize).hash(state);
                 }
                 HeapPayload::BigInt(b) => {
-                    10u8.hash(state);
-                    b.hash(state);
+                    if let Some(i) = b.to_i64() {
+                        Value::int(i).hash(state);
+                    } else {
+                        10u8.hash(state);
+                        b.hash(state);
+                    }
                 }
                 HeapPayload::Ratio(r) => {
                     12u8.hash(state);

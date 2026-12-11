@@ -1025,6 +1025,147 @@ impl Decimal {
         };
         Ok(Self::new(scaled_num, scale as i32))
     }
+
+    /// Round a BigDecimal to `precision` significant digits using Java/Clojure RoundingMode.
+    pub fn round_to(&self, precision: usize, mode: &str) -> Result<Self, String> {
+        if precision == 0 || self.unscaled.is_zero() {
+            return Ok(self.clone());
+        }
+        let neg = self.unscaled.neg;
+        let abs = self.unscaled.abs();
+        let digits = format!("{}", abs);
+        if digits.len() <= precision {
+            return Ok(self.clone());
+        }
+        let drop = (digits.len() - precision) as u32;
+        let divisor = BigInt::pow10(drop);
+        let (q, rem) = abs.div_rem(&divisor)?;
+        let round_up = Self::should_round_up(neg, &q, &rem, &divisor, mode)?;
+        let mut final_abs = if round_up { q.add(&BigInt::one()) } else { q };
+        let mut new_scale = self.scale - (drop as i32);
+        // Handle carry overflow (e.g. 9.999 -> 10.00): trim one digit if precision exceeded
+        let final_digits = format!("{}", final_abs);
+        if final_digits.len() > precision {
+            let (q2, _) = final_abs.div_rem_u32(10);
+            final_abs = q2;
+            new_scale -= 1;
+        }
+        let signed = if neg && !final_abs.is_zero() {
+            final_abs.negate()
+        } else {
+            final_abs
+        };
+        Ok(Self::new(signed, new_scale))
+    }
+
+    /// Decimal division with MathContext precision and rounding mode.
+    pub fn div_with_context(
+        &self,
+        other: &Self,
+        precision: usize,
+        mode: &str,
+    ) -> Result<Self, String> {
+        if other.unscaled.is_zero() {
+            return Err("ArithmeticException: Divide by zero".into());
+        }
+        if precision == 0 {
+            return self.div_exact(other);
+        }
+        if self.unscaled.is_zero() {
+            return Ok(Self::new(BigInt::zero(), (self.scale - other.scale).max(0)));
+        }
+        let neg = self.unscaled.neg != other.unscaled.neg;
+        let a_abs = self.unscaled.abs();
+        let b_abs = other.unscaled.abs();
+        let a_len = format!("{}", a_abs).len() as i32;
+        let b_len = format!("{}", b_abs).len() as i32;
+        // Choose shift so quotient has at least `precision` digits (and at most `precision + 1`)
+        let shift = (precision as i32) - (a_len - b_len) + 1;
+        let (num, den, mut scale) = if shift >= 0 {
+            (
+                a_abs.mul(&BigInt::pow10(shift as u32)),
+                b_abs,
+                self.scale - other.scale + shift,
+            )
+        } else {
+            (
+                a_abs,
+                b_abs.mul(&BigInt::pow10((-shift) as u32)),
+                self.scale - other.scale + shift,
+            )
+        };
+        let (mut q, rem) = num.div_rem(&den)?;
+        let q_len = format!("{}", q).len();
+        if q_len > precision {
+            let extra = (q_len - precision) as u32;
+            let p10 = BigInt::pow10(extra);
+            let (q2, rem2) = q.div_rem(&p10)?;
+            let combined_rem = rem2.mul(&den).add(&rem);
+            let combined_den = p10.mul(&den);
+            let round_up = Self::should_round_up(neg, &q2, &combined_rem, &combined_den, mode)?;
+            q = if round_up { q2.add(&BigInt::one()) } else { q2 };
+            scale -= extra as i32;
+            if format!("{}", q).len() > precision {
+                let (q3, _) = q.div_rem_u32(10);
+                q = q3;
+                scale -= 1;
+            }
+        } else {
+            let round_up = Self::should_round_up(neg, &q, &rem, &den, mode)?;
+            if round_up {
+                q = q.add(&BigInt::one());
+                if format!("{}", q).len() > precision {
+                    let (q3, _) = q.div_rem_u32(10);
+                    q = q3;
+                    scale -= 1;
+                }
+            }
+        }
+        let signed = if neg && !q.is_zero() { q.negate() } else { q };
+        Ok(Self::new(signed, scale))
+    }
+
+    fn should_round_up(
+        neg: bool,
+        q: &BigInt,
+        rem: &BigInt,
+        divisor: &BigInt,
+        mode: &str,
+    ) -> Result<bool, String> {
+        if rem.is_zero() {
+            return Ok(false);
+        }
+        match mode {
+            "UNNECESSARY" => Err("ArithmeticException: Rounding necessary".into()),
+            "UP" => Ok(true),
+            "DOWN" => Ok(false),
+            "CEILING" => Ok(!neg),
+            "FLOOR" => Ok(neg),
+            "HALF_UP" => {
+                let twice = rem.add(rem);
+                Ok(twice.cmp(divisor) != Ordering::Less)
+            }
+            "HALF_DOWN" => {
+                let twice = rem.add(rem);
+                Ok(twice.cmp(divisor) == Ordering::Greater)
+            }
+            "HALF_EVEN" => {
+                let twice = rem.add(rem);
+                match twice.cmp(divisor) {
+                    Ordering::Greater => Ok(true),
+                    Ordering::Less => Ok(false),
+                    Ordering::Equal => {
+                        let (_, bit) = q.div_rem_u32(2);
+                        Ok(bit != 0)
+                    }
+                }
+            }
+            _ => {
+                let twice = rem.add(rem);
+                Ok(twice.cmp(divisor) != Ordering::Less)
+            }
+        }
+    }
 }
 
 impl fmt::Display for Decimal {

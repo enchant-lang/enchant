@@ -59,7 +59,7 @@ mod linux_xdna {
     const O_RDWR: c_int = 2;
 
     extern "C" {
-        fn open(path: *const c_char, oflag: c_int) -> c_int;
+        fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
         fn close(fd: c_int) -> c_int;
         fn ioctl(fd: c_int, req: c_ulong, ...) -> c_int;
         fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
@@ -213,7 +213,19 @@ mod linux_xdna {
     pub fn available() -> bool {
         let path = CString::new("/dev/accel/accel0").unwrap();
         let fd = unsafe { open(path.as_ptr(), O_RDWR) };
-        if fd >= 0 { unsafe { close(fd); } true } else { false }
+        if fd < 0 { return false; }
+        let ok = unsafe {
+            let mut meta = AieMeta::default();
+            let mut gi = GetInfo {
+                param: DRM_AMDXDNA_QUERY_AIE_METADATA,
+                buffer_size: std::mem::size_of::<AieMeta>() as u32,
+                buffer: &mut meta as *mut _ as u64,
+            };
+            let r = ioctl(fd, DRM_IOCTL_AMDXDNA_GET_INFO, &mut gi) == 0;
+            close(fd);
+            r
+        };
+        ok
     }
 
     pub fn probe() -> Value {

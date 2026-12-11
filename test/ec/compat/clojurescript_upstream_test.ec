@@ -25,14 +25,14 @@
     :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojurescript/other_functions_test.cljs"
     :ns "cljs.other-functions-test"
-    :xfail #{"test-fnil" "test-juxt" "test-every-pred" "test-some-fn" "test-max-min-key" "test-update-vals" "test-update-keys"}}
+    :xfail #{}}
    {:path "test/fixtures/clojure-compat/clojurescript/recur_test.cljs"
     :ns "cljs.recur-test"
     :xfail #{"cljs-2085-test"}}
   ])
 
 (let [summary (runner/run-upstream-batch! specs)]
-  (assert (>= (:passed summary) 14)
+  (assert (>= (:passed summary) 21)
           (str "expected passing deftests, got: " (pr-str summary))))
 
 :ok
