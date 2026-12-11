@@ -4,7 +4,7 @@
 ;;   - `check-form-balance`: S-expression delimiter balance checker (strings, escapes, comments)
 ;;   - `bencode-encode` / `bencode-decode`: pure-Enchant bencode with DoS depth/size caps
 ;;   - `banner-view` / `help-view` / `vars-view`: Loom TUI views via `ec.surface.targets/print-tui!`
-(ns ec.repl
+(ns ^:native ec.repl
   (:require [clojure.string :as str]
             [ec.surface.targets :as tui]))
 

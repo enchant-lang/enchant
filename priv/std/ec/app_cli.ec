@@ -4,7 +4,7 @@
 ;;
 ;; Build:
 ;;   ec image build --standalone priv/std/ec/app_cli.ec --root=ec.app-cli/main -o ec-mini
-(ns ec.app-cli
+(ns ^:native ec.app-cli
   (:require [ec.cli :as cli]
             [ec.repl :as repl]
             [ec.verify :as verify]

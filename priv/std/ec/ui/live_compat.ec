@@ -1,4 +1,4 @@
-(ns ec.ui.live-compat
+(ns ^:native ec.ui.live-compat
   (:require [ec.ui.app    :as ui-app]
             [ec.ui.diff   :as diff]
             [ec.ui.router :as router]))

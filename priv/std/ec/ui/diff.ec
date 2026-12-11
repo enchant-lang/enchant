@@ -1,4 +1,4 @@
-(ns ec.ui.diff (:require [live.diff :as live]))
+(ns ^:native ec.ui.diff (:require [live.diff :as live]))
 
 ;; The sequential DOM syscall transport places a key at its current index.
 ;; Live's batch transport reconciles a set of anchored moves together.

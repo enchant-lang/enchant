@@ -1,4 +1,4 @@
-(ns ec.ui.dom)
+(ns ^:native ec.ui.dom)
 
 ;; ============================================================================
 ;; ec.ui.dom — Zero-JS Pure-Enchant Browser DOM Patch Driver

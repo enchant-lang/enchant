@@ -1,4 +1,4 @@
-(ns ec.gpu.sidecar
+(ns ^:native ec.gpu.sidecar
   (:require [ec.actor      :as actor]
             [ec.gpu.mirror :as gm]
             [ec.mesh       :as mesh]))

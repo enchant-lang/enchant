@@ -11,23 +11,7 @@ use std::path::Path;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const EMBEDDED_CLOJURE_STRING_BL: &str = r#"(ns clojure.string)
-(defn join
-  ([coll] (ec.str/join coll))
-  ([sep coll] (ec.str/join sep coll)))
-(defn replace [s match replacement]
-  (String/replace (str s) (str match) (str replacement)))
-(defn split [s sep]
-  (String/split (str s) (str sep)))
-(defn split-lines [s]
-  (String/split (str s) "\n"))
-(defn upper-case [s] (String/upcase (str s)))
-(defn lower-case [s] (String/downcase (str s)))
-(defn trim [s] (String/trim (str s)))
-(defn starts-with? [s prefix] (String/starts_with? (str s) (str prefix)))
-(defn includes? [s sub] (String/contains? (str s) (str sub)))
-(defn blank? [s] (or (nil? s) (= "" (String/trim (str s)))))
-"#;
+const EMBEDDED_CLOJURE_STRING: &str = include_str!("../../priv/enchant/clojure/string.ec");
 const EMBEDDED_SURFACE_BL: &str = include_str!("../../priv/lib/ec/surface.bl");
 const EMBEDDED_TARGETS_BL: &str = include_str!("../../priv/lib/ec/surface/targets.bl");
 const EMBEDDED_CLI_EC: &str = include_str!("../../priv/std/ec/cli.ec");
@@ -53,7 +37,7 @@ fn cli_cache_key() -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for chunk in [
         VERSION.as_bytes(),
-        EMBEDDED_CLOJURE_STRING_BL.as_bytes(),
+        EMBEDDED_CLOJURE_STRING.as_bytes(),
         EMBEDDED_SURFACE_BL.as_bytes(),
         EMBEDDED_TARGETS_BL.as_bytes(),
         EMBEDDED_CLI_EC.as_bytes(),
@@ -84,7 +68,7 @@ fn boot_cli_rt() -> Result<EvalRuntime, String> {
     }
     let mut rt = EvalRuntime::new(true);
     rt.boot_standard_env(Path::new(""))?;
-    rt.eval_source(EMBEDDED_CLOJURE_STRING_BL.as_bytes())?;
+    rt.eval_source(EMBEDDED_CLOJURE_STRING.as_bytes())?;
     rt.eval_source(EMBEDDED_SURFACE_BL.as_bytes())?;
     rt.eval_source(EMBEDDED_TARGETS_BL.as_bytes())?;
     rt.eval_source(EMBEDDED_CLI_EC.as_bytes())?;

@@ -1,4 +1,4 @@
-(ns ec.dist.gpu-cluster
+(ns ^:native ec.dist.gpu-cluster
   (:require [ec.cluster       :as cl]
             [ec.cluster-debug :as cdbg]
             [ec.gpu.diff      :as gdiff]

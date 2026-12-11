@@ -10,7 +10,7 @@
 ;;   1. Include `(ec.harness/pending-fds)` in your `ec.pty/poll` extra-fds list.
 ;;   2. For each ready fd in `(ec.harness/pending-fds)`, call `(ec.harness/drain-fd! fd)`.
 
-(ns ec.harness)
+(ns ^:native ec.harness)
 
 (def *pending-fds* (atom {}))
 

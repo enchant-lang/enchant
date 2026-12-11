@@ -1,6 +1,6 @@
 ;; Native projection of an owned editor region. Its value and commit term come
 ;; from the same Loom model consumed by the browser's registered driver.
-(ns ec.ui.region
+(ns ^:native ec.ui.region
   (:require [ec.ui.layout :as layout]))
 
 (defn input-draft [draft ev]

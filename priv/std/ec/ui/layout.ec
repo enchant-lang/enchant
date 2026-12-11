@@ -1,6 +1,6 @@
 ;; Resolve Loom declarations and CLI surface looks to measured boxes.
 ;; The terminal measures in cells and the framebuffer in physical pixels.
-(ns ec.ui.layout
+(ns ^:native ec.ui.layout
   (:require [clojure.string :as str]
             [ec.surface :as surface]
             [ec.ui.editor :as editor]

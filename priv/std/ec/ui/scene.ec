@@ -1,5 +1,5 @@
 ;; A measured Loom tree and its hit targets can be projected without a window.
-(ns ec.ui.scene
+(ns ^:native ec.ui.scene
   (:require [ec.ui.layout :as layout]
             [ec.ui.theme :as theme]
             [ec.ui.editor :as ed]

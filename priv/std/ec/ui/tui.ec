@@ -4,7 +4,7 @@
 ;; `ec.ui.layout` (cell metrics) into a 2D cell grid with frame-to-frame ANSI
 ;; diffing, SGR mouse hit-testing, focus traversal, multiline text editing, and
 ;; live REPL socket polling (immediate repaint on every REPL eval!).
-(ns ec.ui.tui
+(ns ^:native ec.ui.tui
   (:require [clojure.string :as str]
             [ec.ui.editor :as ed]
             [ec.ui.keymap :as km]

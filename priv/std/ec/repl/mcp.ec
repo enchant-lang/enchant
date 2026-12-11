@@ -1,4 +1,4 @@
-(ns ec)
+(ns ^:native ec)
 
 (defn help
   "Return a quick-reference map of Enchant REPL functions available in the `ec` namespace."

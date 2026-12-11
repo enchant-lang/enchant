@@ -1,4 +1,4 @@
-(ns ec.repl.terminal
+(ns ^:native ec.repl.terminal
   (:require [ec.realm.host :as realm-host]))
 
 ;; ============================================================================

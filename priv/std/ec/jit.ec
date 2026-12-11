@@ -1,4 +1,4 @@
-(ns ec.jit
+(ns ^:native ec.jit
   (:require [ec.auto-tier :as at]
             [ec.pgo       :as pgo]
             [ec.tune      :as tune]))

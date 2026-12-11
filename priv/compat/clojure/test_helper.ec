@@ -1,6 +1,6 @@
 ;; Enchant-native stub for `clojure.test-helper` used by upstream Clojure tests.
 
-(ns clojure.test-helper)
+(ns ^:native clojure.test-helper)
 
 (defn platform-newlines [s]
   (str s))

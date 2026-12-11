@@ -1,5 +1,5 @@
 ;; Shared projection from Loom controls into browser markup and event attributes.
-(ns ec.ui.web (:require [ec.surface :as surface] [ec.ui.layout :as layout]))
+(ns ^:native ec.ui.web (:require [ec.surface :as surface] [ec.ui.layout :as layout]))
 
 (defn- norm-web-tag [tag]
   (case tag

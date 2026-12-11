@@ -7,7 +7,7 @@
 ;;   - xdg_surface + xdg_toplevel (title, configure/resize, close)
 ;;   - wl_pointer (motion, button press/release, scroll axis)
 ;;   - wl_keyboard (evdev keycode + Shift/Ctrl modifiers -> portable key events)
-(ns ec.ui.wayland-client
+(ns ^:native ec.ui.wayland-client
   (:require [clojure.string :as str]))
 
 ;; ── Minimal US Evdev Keycode -> Key Event Table ─────────────────────────────

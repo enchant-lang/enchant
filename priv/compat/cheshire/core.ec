@@ -1,5 +1,5 @@
 ;; cheshire.core drop-in compatibility shim over native zero-dep `ec.json/*`.
-(ns cheshire.core)
+(ns ^:native cheshire.core)
 
 (defn generate-string
   "Encode an Enchant value as JSON string."

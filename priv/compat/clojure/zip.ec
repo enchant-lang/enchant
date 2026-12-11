@@ -1,8 +1,7 @@
 ;; Pure-Enchant `clojure.zip` implementation.
 ;; Functional hierarchical zipper with navigation, editing, and enumeration.
 
-(ns clojure.zip
-  (:refer-clojure :exclude [replace remove next]))
+(ns clojure.zip)
 
 (defn zipper
   "Creates a new zipper structure.

@@ -1,6 +1,6 @@
 ;; Enchant-native adapter for `sci.test-utils`.
 
-(ns sci.test-utils
+(ns ^:native sci.test-utils
   (:require [clojure.test :as t]
             [sci.core :as sci]))
 

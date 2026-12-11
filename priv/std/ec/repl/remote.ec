@@ -1,5 +1,5 @@
 ;; Shared client for the namespace prompt and the portable UI prompt.
-(ns ec.repl.remote)
+(ns ^:native ec.repl.remote)
 
 (defn- read-chunk [sock timeout-ms]
   (let [r (ec.net/recv sock 0 timeout-ms)]

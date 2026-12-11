@@ -1,4 +1,4 @@
-(ns ec.ui.router)
+(ns ^:native ec.ui.router)
 
 ;; ============================================================================
 ;; ec.ui.router — Pure-Enchant Isomorphic URL Parser & Route Pattern Matcher

@@ -1,6 +1,6 @@
 ;; Pure-Enchant `clojure.java.shell` implementation backed by `ec.sys/exec`.
 
-(ns clojure.java.shell)
+(ns ^:native clojure.java.shell)
 
 (def ^:dynamic *sh-dir* nil)
 (def ^:dynamic *sh-env* nil)

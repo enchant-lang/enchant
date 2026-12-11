@@ -39,18 +39,12 @@ use crate::cli::json_escape as json_esc;
 fn boot_runtime_for_file(file: &Path, core_path: &Path, silent: bool) -> Result<EvalRuntime, String> {
     let mut rt = EvalRuntime::new(silent);
     if let Some(priv_dir) = core_path.parent().and_then(|p| p.parent()) {
-        rt.add_load_path(priv_dir.join("compat"));
-        rt.add_load_path(priv_dir.join("build"));
-        rt.add_load_path(priv_dir.join("lib"));
-        rt.add_load_path(priv_dir.join("std"));
+        rt.add_builtin_paths(priv_dir, true);
         rt.add_load_path(priv_dir.join("boot"));
     }
     let local_priv = Path::new("priv");
     if local_priv.is_dir() {
-        rt.add_load_path(local_priv.join("compat"));
-        rt.add_load_path(local_priv.join("build"));
-        rt.add_load_path(local_priv.join("lib"));
-        rt.add_load_path(local_priv.join("std"));
+        rt.add_builtin_paths(local_priv, true);
         rt.add_load_path(local_priv.join("boot"));
     }
     if let Some(parent) = file.parent() {

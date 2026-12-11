@@ -1,4 +1,4 @@
-(ns ec.ws-hub)
+(ns ^:native ec.ws-hub)
 
 ;; ============================================================================
 ;; ec.ws-hub — Self-Hosted Stackless WebSocket / PubSub Room Hub

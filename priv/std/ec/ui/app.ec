@@ -1,4 +1,4 @@
-(ns ec.ui.app
+(ns ^:native ec.ui.app
   (:require [ec.actor     :as actor]
             [ec.dbsp      :as dbsp]
             [ec.image     :as img]

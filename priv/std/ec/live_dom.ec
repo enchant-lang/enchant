@@ -1,4 +1,4 @@
-(ns ec.live-dom
+(ns ^:native ec.live-dom
   (:require [ec.dbsp   :as dbsp]
             [ec.image  :as img]
             [ec.lens   :as lens]

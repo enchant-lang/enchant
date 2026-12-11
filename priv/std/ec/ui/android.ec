@@ -1,5 +1,5 @@
 ;; Android screen protocol for an existing portable app session.
-(ns ec.ui.android
+(ns ^:native ec.ui.android
   (:require [ec.ui.live :as live] [ec.ui.scene] [ec.ui.region]))
 
 (defn mount [params _socket-env socket]

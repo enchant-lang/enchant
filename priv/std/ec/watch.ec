@@ -1,7 +1,7 @@
 ;; priv/std/ec/watch.ec — Pure-Enchant DBSP Incremental Workspace Watcher & Loom Reporter.
 ;; Uses `ec.tasks/scan-tree-stat` (Linux dirfd/getdents64/statx) + `ec.incremental-verify`
 ;; (DBSP Z-Set delta engine) to verify ONLY changed `.ec` files in O(|Δ|) microseconds.
-(ns ec.watch
+(ns ^:native ec.watch
   (:require [ec.tasks :as tasks]
             [ec.incremental-verify :as incv]
             [ec.surface.targets :as tui]))

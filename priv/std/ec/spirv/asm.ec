@@ -1,4 +1,4 @@
-(ns ec.spirv.asm
+(ns ^:native ec.spirv.asm
   (:require [ec.spirv :as spirv]))
 
 ;; ============================================================================

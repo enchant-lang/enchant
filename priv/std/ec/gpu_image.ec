@@ -1,4 +1,4 @@
-(ns ec.gpu-image
+(ns ^:native ec.gpu-image
   (:require [ec.gpu.mirror :as gm]))
 
 ;; Backwards-compatible facade -> canonical `ec.gpu.mirror` namespace.

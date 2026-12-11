@@ -2,6 +2,7 @@
 
 (deftest target-is-a-declaration-not-a-namespace-prefix
   (doseq [[text target] [["(ns ordinary)" :beam]
+                         ["(ns ^:native ordinary)" :native]
                          ["(ns js.helper) (defn answer [] 42)" :beam]
                          ["(ns ^:js browser.native)" :javascript]
                          ["(ns ^{:interop :javascript} browser.native)" :javascript]

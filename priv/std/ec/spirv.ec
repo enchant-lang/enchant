@@ -1,4 +1,4 @@
-(ns ec.spirv)
+(ns ^:native ec.spirv)
 
 ;; ============================================================================
 ;; ec.spirv — 100% Pure Enchant Cross-Vendor SPIR-V 1.3 Compute Binary Emitter

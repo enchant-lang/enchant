@@ -591,10 +591,9 @@ fn install_app(cfg: &InstallArgs, target_str: &str) -> Result<(), String> {
     rt.boot_standard_env(&core_p)?;
     {
         let mut w = rt.world.write().unwrap();
-        // Auto-discover priv/{std,lib,compat} alongside core.bl (works in repo and prefix installs).
+        // Auto-discover native library roots alongside core.bl (works in repo and prefix installs).
         if let Some(priv_dir) = core_p.parent().and_then(|p| p.parent()) {
-            for sub in ["std", "lib", "compat"] {
-                let d = priv_dir.join(sub);
+            for d in crate::macro_eval::builtin_paths(priv_dir, false) {
                 if d.is_dir() && !w.load_paths.contains(&d) {
                     w.load_paths.push(d);
                 }

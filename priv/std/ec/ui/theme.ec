@@ -1,5 +1,5 @@
 ;; Target encodings of the roles published by Loom.
-(ns ec.ui.theme
+(ns ^:native ec.ui.theme
   (:require [clojure.string :as str]
             [loom.look :as look]
             [loom.paint :as paint]

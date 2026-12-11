@@ -1,4 +1,4 @@
-(ns ec.cluster
+(ns ^:native ec.cluster
   (:require [ec.actor :as actor]
             [ec.choreography :as chor]
             [ec.image :as img]

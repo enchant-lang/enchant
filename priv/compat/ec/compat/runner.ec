@@ -3,7 +3,7 @@
 ;; with explicit :xfail / :skip manifests so regressions fail immediately
 ;; while known gaps remain tracked and ratchetable.
 
-(ns ec.compat.runner
+(ns ^:native ec.compat.runner
   (:require [clojure.test :as t]))
 
 (defn run-upstream-file!

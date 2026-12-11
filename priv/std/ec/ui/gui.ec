@@ -18,7 +18,7 @@
 ;;   (gui/mode! :split)                  ;; switch layout mode live
 ;;   (gui/set-view! (fn [s] ...))        ;; hot-swap root view fn live
 ;;   (gui/stats)                         ;; window size, GPU info, focus, rev
-(ns ec.ui.gui
+(ns ^:native ec.ui.gui
   (:require [clojure.string       :as str]
             [ec.ui.editor         :as ed]
             [ec.ui.gpu-gui        :as gpu-gui]

@@ -1,4 +1,4 @@
-(ns ec.pgo)
+(ns ^:native ec.pgo)
 
 ;; ============================================================================
 ;; ec.pgo — Self-Hosted Proof-Guided Speculative Specialization Strategist

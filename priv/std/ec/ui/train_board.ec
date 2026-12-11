@@ -1,4 +1,4 @@
-(ns ec.ui.train-board
+(ns ^:native ec.ui.train-board
   (:require [ec.gpu.diff :as gdiff]
             [ec.lens     :as lens]
             [ec.ui.app   :as ui-app]))

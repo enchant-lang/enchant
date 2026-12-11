@@ -18,12 +18,20 @@ use crate::value::{
     numeric_neg, numeric_partial_cmp, numeric_sub, AtomId, HeapPayload, LazyState, Value,
 };
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use std::time::{Duration, Instant};
 
+
+/// Built-in source roots in lookup order. The native providers share public
+/// namespaces with BEAM adapters, which stay in the compatibility tier.
+pub fn builtin_paths(priv_dir: &Path, include_build: bool) -> impl DoubleEndedIterator<Item = PathBuf> + '_ {
+    ["std", "lib", "build", "enchant", "compat"].into_iter()
+        .filter(move |tier| include_build || *tier != "build")
+        .map(|tier| priv_dir.join(tier))
+}
 
 static HICCUP_SRC_MAP: std::sync::OnceLock<std::sync::RwLock<HashMap<u64, Arc<str>>>> = std::sync::OnceLock::new();
 
@@ -1028,6 +1036,12 @@ impl EvalRuntime {
         }
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+
+    pub fn add_builtin_paths(&self, priv_dir: &Path, include_build: bool) {
+        for path in builtin_paths(priv_dir, include_build).rev() {
+            self.add_load_path(path);
+        }
     }
 
     pub fn add_load_path(&self, p: PathBuf) {

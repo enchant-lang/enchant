@@ -1,4 +1,4 @@
-(ns ec.realm-policy)
+(ns ^:native ec.realm-policy)
 
 ;; ============================================================================
 ;; ec.realm-policy — Proof-Directed AARA Heap Budget -> Hardware MPK Realm

@@ -1,4 +1,4 @@
-(ns ec.auto-tier)
+(ns ^:native ec.auto-tier)
 
 ;; ============================================================================
 ;; ec.auto-tier — Self-Hosted Adaptive JIT Policy & Telemetry Advisor

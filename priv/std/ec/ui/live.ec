@@ -8,7 +8,7 @@
 ;;     immediately bumps `:rev` and notifies every attached renderer (GPU GUI,
 ;;     TUI, and Web WebSockets) to repaint on the spot.
 ;;   - Supports pure time-travel undo/redo snapshots over `:state`.
-(ns ec.ui.live
+(ns ^:native ec.ui.live
   (:require [clojure.string :as str] [ec.ui.region :as region]))
 
 (defonce SESSIONS (atom {}))

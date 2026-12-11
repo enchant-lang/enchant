@@ -1,4 +1,4 @@
-(ns ec.gpu-diff
+(ns ^:native ec.gpu-diff
   (:require [ec.gpu.diff :as gd]))
 
 ;; Backwards-compatible facade -> canonical `ec.gpu.diff` namespace.

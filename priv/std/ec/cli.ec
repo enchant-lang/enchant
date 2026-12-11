@@ -5,7 +5,7 @@
 ;;   - Loom Hiccup views rendered via `ec.surface.targets/render-tui` (TTY + NO_COLOR aware)
 ;;   - Deterministic machine-readable JSON schema via `ec.json/encode`
 ;;   - Levenshtein typo suggestions & generated roff manual page (`ec(1)`)
-(ns ec.cli
+(ns ^:native ec.cli
   (:require [clojure.string :as str]
             [ec.surface.targets :as tui]))
 

@@ -1,4 +1,4 @@
-(ns ec.repl.inspector)
+(ns ^:native ec.repl.inspector)
 
 ;; ============================================================================
 ;; ec.repl.inspector — Moldable Smalltalk-Style Live Object Inspector

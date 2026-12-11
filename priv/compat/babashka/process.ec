@@ -1,5 +1,5 @@
 ;; babashka.process drop-in compatibility shim over native Enchant `ec.sys/cmd` & `ec.sys/shell`.
-(ns babashka.process
+(ns ^:native babashka.process
   (:require [clojure.string :as str]))
 
 (defn- split-cmd-args [args]

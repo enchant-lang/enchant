@@ -1,4 +1,4 @@
-(ns ec.living-workspace
+(ns ^:native ec.living-workspace
   (:require [ec.image :as img]
             [ec.smt :as smt]
             [ec.verify-rules :as rules]

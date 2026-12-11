@@ -1,4 +1,4 @@
-(ns ec.realm.host
+(ns ^:native ec.realm.host
   (:require [ec.repl.core :as repl]
             [ec.repl.debugger :as dbg]
             [ec.repl.inspector :as insp]))

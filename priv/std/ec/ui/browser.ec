@@ -1,4 +1,4 @@
-(ns ec.ui.browser
+(ns ^:native ec.ui.browser
   (:require [ec.dbsp      :as dbsp]
             [ec.image     :as img]
             [ec.lens      :as lens]

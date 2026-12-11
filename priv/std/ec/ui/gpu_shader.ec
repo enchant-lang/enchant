@@ -11,7 +11,7 @@
 ;;
 ;; Each GPU thread renders 1 pixel `(px, py)` across all quads with exact
 ;; integer SDF rounded corners + border stroke!
-(ns ec.ui.gpu-shader
+(ns ^:native ec.ui.gpu-shader
   (:require [ec.spirv :as spirv]))
 
 ;; ── Minimal SSA Builder for Clean, Readable SPIR-V 1.3 ──────────────────────

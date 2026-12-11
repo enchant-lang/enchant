@@ -87,9 +87,6 @@ fi
 
 echo "==> 1. Compiling Enchant (.ec.org) -> app.ecimg..."
 (cd "$ENCHANT_ROOT" && "$ENCHANT_BIN" image "$WORK/cfg/entry.ec" \
-  -I priv/std \
-  -I priv/lib \
-  -I priv/compat \
   -I "$WORK/cfg" \
   -I examples \
   -I research/enchant-phone/src \

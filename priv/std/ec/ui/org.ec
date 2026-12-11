@@ -1,5 +1,5 @@
 ;; Source partitions are the same ones used by Omega and the literate loader.
-(ns ec.ui.org
+(ns ^:native ec.ui.org
   (:require [bl.doc.spans :as spans]
             [live.edit.model :as model]
             [clojure.string :as str]))

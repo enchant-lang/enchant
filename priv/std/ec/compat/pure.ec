@@ -2,7 +2,7 @@
 ;; Provides only the pure-functional stdlib & host adapters needed by
 ;; core.bl + loom.tone + loom.paint + loom.look + loom.part + loom.palette + loom.zellij-bar.
 
-(ns ec.core)
+(ns ^:native ec.core)
 
 (defn seq-map [f xs] (map f xs))
 (defn seq-filter [f xs] (filter f xs))

@@ -1,4 +1,4 @@
-(ns ec.replay)
+(ns ^:native ec.replay)
 
 ;; ============================================================================
 ;; ec.replay — Self-Hosted Deterministic Flight-Recorder Replay & Shrinker

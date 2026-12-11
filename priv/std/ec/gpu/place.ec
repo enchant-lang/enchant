@@ -1,4 +1,4 @@
-(ns ec.gpu.place
+(ns ^:native ec.gpu.place
   (:require [ec.simd  :as buf]
             [ec.spirv :as spirv]))
 

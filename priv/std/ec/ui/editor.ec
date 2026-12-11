@@ -12,7 +12,7 @@
 ;;   - `mouse-down` / `mouse-drag` / `mouse-up`: click, drag-select, double-click word,
 ;;     triple-click line — sharing the EXACT cached `DocLayout` with the renderer so
 ;;     caret placement and hit-testing can never desync.
-(ns ec.ui.editor
+(ns ^:native ec.ui.editor
   (:require [clojure.string :as str]
             [ec.ui.org :as org]
             [ec.ui.keymap :as km]

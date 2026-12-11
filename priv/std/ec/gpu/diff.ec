@@ -1,4 +1,4 @@
-(ns ec.gpu.diff
+(ns ^:native ec.gpu.diff
   (:require [ec.spirv :as spirv]))
 
 ;; ============================================================================

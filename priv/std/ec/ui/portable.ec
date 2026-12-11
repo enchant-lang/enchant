@@ -9,7 +9,7 @@
 ;; Every target shares the exact same `ec.ui.live` session, so ANY REPL eval
 ;; (in-process, TCP/Unix REPL socket, HTTP `POST /repl`, or in-app REPL bar)
 ;; updates ALL attached UIs immediately with zero hot-reload or restart!
-(ns ec.ui.portable
+(ns ^:native ec.ui.portable
   (:require [clojure.string :as str]
             [ec.ui.web :as web]
             [ec.ui.gpu-gui :as gpu-gui]

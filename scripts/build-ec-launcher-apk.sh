@@ -70,9 +70,6 @@ mkdir -p "$OUT_PROJ/app/src/main/assets" \
          "$OUT_PROJ/app/src/main/java/org/enchant/launcher"
 
 (cd "$ENCHANT_ROOT" && "$ENCHANT_BIN" image "$TMP_DIR/entry.ec" \
-  -I priv/std \
-  -I priv/lib \
-  -I priv/compat \
   -I "$TMP_DIR" \
   -I research/enchant-phone/src \
   -o "$OUT_PROJ/app/src/main/assets/app.ecimg" \

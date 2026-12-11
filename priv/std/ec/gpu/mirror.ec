@@ -1,4 +1,4 @@
-(ns ec.gpu.mirror
+(ns ^:native ec.gpu.mirror
   (:require [ec.image :as img]
             [ec.spirv :as spirv]))
 

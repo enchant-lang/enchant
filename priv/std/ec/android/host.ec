@@ -8,7 +8,7 @@
 ;; Also provides `android.debug` (a tiny loopback TCP eval/reload server for
 ;; `adb forward`, replacing EPMD / Erlang Distribution in debug builds).
 
-(ns ec.android.host)
+(ns ^:native ec.android.host)
 
 ;; ── Tree-to-Compose-JSON serializer with callback handle registry ───────────
 

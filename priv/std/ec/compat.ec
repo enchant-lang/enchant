@@ -13,7 +13,7 @@
 ;; 1. Core Enchant Extensions (loaded into root/core namespace)
 ;; ============================================================================
 
-(ns ec.core)
+(ns ^:native ec.core)
 
 (defn seq-map [f xs] (map f xs))
 (defn seq-filter [f xs] (filter f xs))

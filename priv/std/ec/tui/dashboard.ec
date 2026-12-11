@@ -3,7 +3,7 @@
 ;; Shared terminal progress/status dashboard widget for `ec test`, `ec tasks`,
 ;; `ec watch`, `ec gate`, and `ectop`. Powered by `ec.surface.targets/render-tui-iolist`
 ;; and `ec.sys/write-iolist` for zero-copy single-syscall terminal flushes.
-(ns ec.tui.dashboard
+(ns ^:native ec.tui.dashboard
   (:require [clojure.string :as str]
             [ec.surface.targets :as tui]))
 

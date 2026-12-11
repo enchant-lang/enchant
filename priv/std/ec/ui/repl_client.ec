@@ -1,4 +1,4 @@
-(ns ec.ui.repl-client
+(ns ^:native ec.ui.repl-client
   (:require [ec.repl.remote :as remote]))
 
 (defn eval!

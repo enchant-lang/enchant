@@ -1,4 +1,4 @@
-(ns ec.workbench)
+(ns ^:native ec.workbench)
 
 ;; ============================================================================
 ;; ec.workbench — Practical Self-Hosted Helpers for Living Enchant Development

@@ -52,10 +52,7 @@ impl ReplState {
             let mut rt = EvalRuntime::new(capture_output);
             if let Some(priv_dir) = cfg.core_path.parent().and_then(|p| p.parent()) {
                 if priv_dir.is_dir() {
-                    rt.add_load_path(priv_dir.join("compat"));
-                    rt.add_load_path(priv_dir.join("build"));
-                    rt.add_load_path(priv_dir.join("lib"));
-                    rt.add_load_path(priv_dir.join("std"));
+                    rt.add_builtin_paths(priv_dir, true);
                     rt.add_load_path(priv_dir.join("boot"));
                 }
             }

@@ -1,7 +1,7 @@
 ;; Enchant-native `clojure.test` compatibility layer.
 ;; Pure Enchant implementation backed by atoms (no external runtime dependencies).
 
-(ns clojure.test)
+(ns ^:native clojure.test)
 
 (def ^:private registry (atom {}))
 (def ^:private fixtures (atom {}))

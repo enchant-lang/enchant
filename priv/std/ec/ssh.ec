@@ -12,7 +12,7 @@
 ;; Exposes OTP-compatible `:ssh` / `:ssh_connection` adapters so `ph.pipe` and
 ;; `ph.link` run unmodified on `enchant-native` (desktop & Android).
 
-(ns ec.ssh)
+(ns ^:native ec.ssh)
 
 ;; ── Wire encoding / decoding helpers ────────────────────────────────────────
 

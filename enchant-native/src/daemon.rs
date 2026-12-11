@@ -1318,18 +1318,13 @@ pub fn run_pure_enchant_entry(
     let mut rt = crate::macro_eval::EvalRuntime::new(false);
     if let Some(priv_dir) = core_path.parent().and_then(|p| p.parent()) {
         if priv_dir.is_dir() {
-            rt.add_load_path(priv_dir.join("compat"));
-            rt.add_load_path(priv_dir.join("build"));
-            rt.add_load_path(priv_dir.join("lib"));
-            rt.add_load_path(priv_dir.join("std"));
+            rt.add_builtin_paths(priv_dir, true);
             rt.add_load_path(priv_dir.join("boot"));
         }
     }
     let root_priv = root.join("priv");
     if root_priv.is_dir() {
-        rt.add_load_path(root_priv.join("compat"));
-        rt.add_load_path(root_priv.join("lib"));
-        rt.add_load_path(root_priv.join("std"));
+        rt.add_builtin_paths(&root_priv, false);
         rt.add_load_path(root_priv.join("boot"));
     }
     for p in extra_paths.iter().rev() {

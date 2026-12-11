@@ -1,7 +1,7 @@
 ;; Enchant-native adapter for `sci.core`, routing SCI tests directly into
 ;; Enchant's native evaluator (`ec.sys/eval-string`).
 
-(ns sci.core)
+(ns ^:native sci.core)
 
 (defn eval-string
   ([code] (eval-string code {}))
