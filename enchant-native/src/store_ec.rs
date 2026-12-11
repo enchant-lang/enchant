@@ -884,6 +884,16 @@ impl EcStore {
     where
         F: FnMut(&[u8], &[u8]) -> Result<bool, String>,
     {
+        let empty = match (lo, hi) {
+            (Bound::Included(a), Bound::Included(b)) => a > b,
+            (Bound::Included(a), Bound::Excluded(b))
+            | (Bound::Excluded(a), Bound::Included(b))
+            | (Bound::Excluded(a), Bound::Excluded(b)) => a >= b,
+            _ => false,
+        };
+        if empty {
+            return Ok(());
+        }
         let st = self.state.read().unwrap();
         if reverse {
             st.visit_reverse(lo, hi, f)
@@ -956,6 +966,35 @@ impl EcStore {
             Ok(true)
         });
         cnt
+    }
+
+    pub fn count_range_inclusive(
+        &self,
+        lo: Option<&[u8]>,
+        hi: Option<&[u8]>,
+        limit: Option<usize>,
+    ) -> (usize, bool) {
+        let start = match lo {
+            Some(b) => Bound::Included(b),
+            None => Bound::Unbounded,
+        };
+        let end = match hi {
+            Some(b) => Bound::Included(b),
+            None => Bound::Unbounded,
+        };
+        let mut cnt = 0usize;
+        let mut capped = false;
+        let _ = self.visit_range(start, end, false, |_k, _v| {
+            if let Some(n) = limit {
+                if cnt >= n {
+                    capped = true;
+                    return Ok(false);
+                }
+            }
+            cnt += 1;
+            Ok(true)
+        });
+        (cnt, capped)
     }
 
     pub fn sync(&self) -> Result<(), String> {
@@ -1545,6 +1584,39 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             };
             let lim = args.get(3).and_then(|v| v.as_int()).map(|n| n.max(0) as usize);
             Value::int(store.count_range(lo.as_deref(), hi.as_deref(), lim) as i64)
+        }
+        "ec.store/count-range-capped" => {
+            let id = args[0].as_ref_id().ok_or("ec.store/count-range-capped expects store handle")?;
+            let store = reg()
+                .stores
+                .read()
+                .unwrap()
+                .get(&id)
+                .cloned()
+                .ok_or("unknown store handle")?;
+            let lo = if args.get(1).map(|v| v.is_nil()).unwrap_or(true) {
+                None
+            } else {
+                Some(value_bytes(&args[1]))
+            };
+            let hi = if args.get(2).map(|v| v.is_nil()).unwrap_or(true) {
+                None
+            } else {
+                Some(value_bytes(&args[2]))
+            };
+            let lim = args.get(3).and_then(|v| v.as_int()).map(|n| n.max(0) as usize);
+            let (cnt, capped) = store.count_range_inclusive(lo.as_deref(), hi.as_deref(), lim);
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("count"), Value::int(cnt as i64));
+            m = m.map_assoc(Value::keyword("capped"), Value::bool(capped));
+            m
+        }
+        "ec.store/alive?" => {
+            let alive = args[0]
+                .as_ref_id()
+                .map(|id| reg().stores.read().unwrap().contains_key(&id))
+                .unwrap_or(false);
+            Value::bool(alive)
         }
         "ec.store/sync!" => {
             let id = args[0].as_ref_id().ok_or("ec.store/sync! expects store handle")?;

@@ -107,11 +107,14 @@
 (extend-protocol datom.store/Count
  MapStore
  (-count-range [store lo hi limit]
-  (let [snapshot (deref (:state store))
-        entries (subseq snapshot lo hi)]
-   (loop [rows (seq entries) n 0]
+  (let [snapshot (deref (:state store))]
+   (loop [rows (seq snapshot) n 0]
     (cond
-     (>= n limit) {:count n :capped true}
      (nil? rows) {:count n :capped false}
-     (= (+ n 1) limit) {:count limit :capped true}
-     :else (recur (next rows) (+ n 1)))))))
+     :else
+     (let [k (first (first rows))]
+      (cond
+       (and (some? lo) (erlang/< k lo)) (recur (next rows) n)
+       (and (some? hi) (erlang/> k hi)) {:count n :capped false}
+       (>= n limit) {:count limit :capped true}
+       :else (recur (next rows) (+ n 1)))))))))

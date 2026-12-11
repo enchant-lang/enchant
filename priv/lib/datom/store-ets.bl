@@ -135,7 +135,10 @@
           bound (if descending? hi lo)
           start (if after (step after)
                   (if (seq (ets/lookup table bound)) bound (step bound)))
-          inside? (fn [k] (and (not (end-of-table? k)) (<= lo k hi)))]
+          inside? (fn [k]
+                    (and (not (end-of-table? k))
+                         (or (nil? lo) (not (erlang/< k lo)))
+                         (or (nil? hi) (not (erlang/> k hi)))))]
       (loop [k start out [] last nil bytes 0]
         (if (or (= limit (count out)) (not (inside? k)))
           {:datoms out :last last :bytes bytes :end? (not (inside? k))}
