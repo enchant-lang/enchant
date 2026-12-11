@@ -49,6 +49,13 @@ dependencies = [
 
 
 class BumpVersionTest(unittest.TestCase):
+    def test_version_workflow_is_parseable(self) -> None:
+        import yaml
+
+        workflow = SCRIPT_PATH.parents[1] / ".github/workflows/bump-version.yml"
+        parsed = yaml.safe_load(workflow.read_text())
+        self.assertIn("bump", parsed["jobs"])
+
     def test_cargo_toml_read_and_update(self) -> None:
         self.assertEqual(bump_version.read_cargo_toml_version(SAMPLE_CARGO_TOML), (0, 51, 0))
         updated = bump_version.update_cargo_toml_version(SAMPLE_CARGO_TOML, "0.52.0")

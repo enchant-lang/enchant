@@ -144,7 +144,15 @@
       (let [resp (ec.http/request {:method "GET" :url (str base "/ping/" i)})]
         (assert-eq! (str "HTTP pool req " i) (:status resp) 200))
       (recur (+ i 1))))
-  (let [st (ec.http/pool-stats)]
+  ;; A client can read the final response before the worker returns from its
+  ;; handler and increments the completion counter.
+  (let [deadline (+ (ec.time/mono :millisecond) 2000)
+        st (loop []
+             (let [stats (ec.http/pool-stats)]
+               (if (or (>= (- (:completed stats) before-done) 12)
+                       (>= (ec.time/mono :millisecond) deadline))
+                 stats
+                 (do (ec.proc/sleep 1) (recur)))))]
     (ec.http/stop! (:id srv))
     (assert-true! "HTTP pool workers bounded" (and (>= (:workers st) 16) (<= (:workers st) 64)))
     (assert-true! "HTTP pool completed >= 12" (>= (- (:completed st) before-done) 12))
