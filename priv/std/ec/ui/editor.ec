@@ -13,7 +13,11 @@
 ;;     triple-click line — sharing the EXACT cached `DocLayout` with the renderer so
 ;;     caret placement and hit-testing can never desync.
 (ns ec.ui.editor
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [ec.ui.theme :as theme]
+            [loom.look :as look]
+            [loom.parts :as parts]
+            [loom.systems :as systems]))
 
 ;; ── Lossless Line Splitting & Line Offset Indexing ──────────────────────────
 
@@ -355,40 +359,15 @@
             :else
             (recur (inc i) false false (conj out {:role :body :level 0}))))))))
 
-(defn org-line-style
-  "Return `{:font fk :px px :lh lh :ink ink-k :code-bg? bool :qbar? bool}`
-   for an Org-mode line classification at HiDPI `sc`."
-  [cls sc]
-  (let [role (:role cls)
-        lvl  (:level cls)]
-    (case role
-      :heading
-      (let [px0 (case lvl 1 16 2 15 14)
-            lh0 (case lvl 1 25 2 23 22)]
-        {:font "sans-bold" :px (sc-px px0 sc) :lh (sc-px lh0 sc) :ink :text :code-bg? false :qbar? false})
+(defn- line-style [kind scale system fonts]
+  (let [look (look/resolved kind #{} (:skin system))
+        [font px lh] (get fonts (:type look) (:body fonts))]
+    {:font font :px (sc-px px scale) :lh (sc-px lh scale)
+     :ink (:ink look) :surface (:surface look) :line-l (:line-l look)
+     :code-bg? (some? (:surface look)) :qbar? (some? (:line-l look))}))
 
-      :src
-      {:font "mono" :px (sc-px 13 sc) :lh (sc-px 20 sc) :ink :text :code-bg? true :qbar? false}
-
-      :src-delim
-      {:font "mono" :px (sc-px 12 sc) :lh (sc-px 19 sc) :ink :text-3 :code-bg? true :qbar? false}
-
-      :quote-delim
-      {:font "mono" :px (sc-px 12 sc) :lh (sc-px 19 sc) :ink :text-3 :code-bg? false :qbar? false}
-
-      :quote
-      {:font "sans" :px (sc-px 14 sc) :lh (sc-px 21 sc) :ink :text-2 :code-bg? false :qbar? true}
-
-      :meta
-      {:font "mono" :px (sc-px 12 sc) :lh (sc-px 19 sc) :ink :text-3 :code-bg? false :qbar? false}
-
-      :table
-      {:font "mono" :px (sc-px 13 sc) :lh (sc-px 20 sc) :ink :text-2 :code-bg? false :qbar? false}
-
-      :drawer
-      {:font "mono" :px (sc-px 12 sc) :lh (sc-px 19 sc) :ink :text-3 :code-bg? false :qbar? false}
-
-      {:font "sans" :px (sc-px 14 sc) :lh (sc-px 21 sc) :ink :text :code-bg? false :qbar? false})))
+(defn org-line-style [cls scale]
+  (line-style (parts/source-line-kind cls) scale (systems/by-id :loom) (theme/font-specs :loom)))
 
 ;; ── Soft-Wrapping & Unified `DocLayout` ─────────────────────────────────────
 
@@ -426,7 +405,7 @@
 (defn build-doc-layout
   "Build a complete GPUI-style `DocLayout` for `text` at `text-w` pixels and HiDPI `sc`.
    Supports soft-wrapping + mixed-pitch `:org` mode (or uniform `:mono`/`:sans`)."
-  [text {:keys [text-w scale syntax wrap?]}]
+  [text {:keys [text-w scale syntax wrap? theme-id]}]
   (let [sc       (max 1.0 (double (or scale 1.0)))
         s        (str (or text ""))
         lines    (split-lines s)
@@ -436,8 +415,10 @@
         classes  (when org? (classify-org-lines lines))
         tw       (max (sc-px 40 sc) (int (or text-w 400)))
         qpad     (sc-px 6 sc)
-        default-st {:font "mono" :px (sc-px 13 sc) :lh (sc-px 20 sc)
-                    :ink :text :code-bg? false :qbar? false}]
+        system (systems/by-id theme-id)
+        fonts (theme/font-specs theme-id)
+        kinds (if org? (mapv parts/source-line-kind classes) [])
+        styles (into {} (for [kind (conj (set kinds) :code)] [kind (line-style kind sc system fonts)]))]
     (loop [li 0 y 0 vrows []]
       (if (>= li (count lines))
         {:text s
@@ -451,7 +432,7 @@
         (let [ln     (nth lines li)
               d0     (nth starts li)
               cls    (when org? (nth classes li))
-              st     (if org? (org-line-style cls sc) default-st)
+              st     (get styles (if org? (nth kinds li) :code))
               fk     (:font st)
               px     (:px st)
               lh     (:lh st)
@@ -481,6 +462,8 @@
                                        :font      fk
                                        :px        px
                                        :ink       (:ink st)
+                                       :surface   (:surface st)
+                                       :line-l    (:line-l st)
                                        :code-bg?  (:code-bg? st)
                                        :qbar?     (:qbar? st)
                                        :x-pad     xpad

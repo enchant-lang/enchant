@@ -57,7 +57,7 @@
    [:at 720] {:pad [9 6 :section]}})
 
 (look/deflook :bar "The strip across the top: where you are, and what is global." :tag :header
-  {:flow :row :gap :related :align :center :justify :between :css "flex-wrap:wrap"})
+  {:flow :wrap :gap :related :align :center :justify :between})
 
 (look/deflook :section "A part of a page with one subject." :tag :section :region true
   {:flow :stack :gap :related :css "min-width:0"})
@@ -68,7 +68,7 @@
 
 (look/deflook :stack "Groups down the page." {:flow :stack :gap :group :css "min-width:0"})
 (look/deflook :cluster "Siblings in a row that wraps." {:flow :wrap :gap :related :align :center})
-(look/deflook :spread "Two ends of a row." {:flow :row :gap :related :align :center :justify :between :css "flex-wrap:wrap"})
+(look/deflook :spread "Two ends of a row." {:flow :wrap :gap :related :align :center :justify :between})
 (look/deflook :grid "Equal columns that fit."
   {:flow :grid :gap :related :css "grid-template-columns:repeat(auto-fit,minmax(calc(var(--u)*56),1fr))"})
 (look/deflook :scroll "Something wider than its place, scrolled in place rather than breaking the page."
@@ -562,9 +562,9 @@
 
 (look/deflook :meter "A value as a length, on a scale shared with its neighbours."
   {:flow :row :gap :tight :align :center :css "min-width:0"})
-(look/deflook :meter-track {:h 2 :radius :pill :surface :sunken :css "flex:1;min-width:calc(var(--u)*16);position:relative;overflow:hidden"})
+(look/deflook :meter-track {:h 2 :min-w 16 :radius :pill :surface :sunken :css "flex:1;position:relative;overflow:hidden"})
 (look/deflook :meter-fill
-  {:tone [:accent :solid] :css "position:absolute;inset:0 auto 0 0;width:calc(var(--pct,0)*1%);background:var(--bg);border-radius:inherit;transition:width .3s var(--m-ease)"})
+  {:h 2 :radius :pill :paint :own :css "position:absolute;inset:0 auto 0 0;width:calc(var(--pct,0)*1%);transition:width .3s var(--m-ease)"})
 
 ;; ── bars on one scale ───────────────────────────────────────────────
 
@@ -576,7 +576,7 @@
   (let [hi (get opts :max 100) lo (get opts :min 0) v (get opts :value 0)
         pct (if (= hi lo) 0 (quot (* 100 (- (max lo (min hi v)) lo)) (- hi lo)))]
     (part/part :meter {:role "meter" :aria-label (get opts :label "") :aria-valuemin (str lo) :aria-valuemax (str hi) :aria-valuenow (str v)}
-      (part/part :meter-track {:style (str "--pct:" pct)} (part/part :meter-fill))
+      (part/part :meter-track {:style (str "--pct:" pct)} (part/part :meter-fill {:paint [(get opts :tone :accent) :solid] :data-width-percent pct}))
       (part/part :figure (get opts :shown (str v))))))
 
 

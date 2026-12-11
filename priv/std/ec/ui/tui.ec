@@ -161,35 +161,6 @@
                              (apply str (repeat (max 0 rw) "─"))
                              clip (or (:border c) (get-in th [:lines :subtle])) (:bg c) false true))
 
-          (= kind :progress)
-          (let [attrs  (:attrs nd)
-                v      (max 0 (or (:value attrs) 0))
-                mx     (max 1 (or (:max attrs) 100))
-                w-bar  (max 6 (or (:width attrs) 8))
-                fill   (int (+ 0.5 (* (min 1.0 (/ (* 1.0 v) mx)) w-bar)))
-                cap    (:caption attrs)
-                ps     (theme/resolve-paint th (or (:tone attrs) :success) :soft)
-                bar-s  (str "[" (apply str (repeat fill "█")) (apply str (repeat (max 0 (- w-bar fill)) "░")) "]"
-                            (when cap (str " " cap)))]
-            (draw-text-line! grid-t cols rows ix iy bar-s clip (:fg ps) (:bg ps) false false))
-
-          (= kind :checkbox)
-          (let [attrs (:attrs nd)
-                chk?  (boolean (:checked? attrs))
-                ps    (theme/resolve-paint th (if chk? :success :neutral) (if chk? :soft :plain))
-                s     (str (if chk? "[x] " "[ ] ") (or (:text nd) ""))]
-            (draw-text-line! grid-t cols rows ix iy s clip (:fg ps) (:bg ps) false false))
-
-          (= kind :disclosure)
-          (let [attrs (:attrs nd)
-                s     (if (:open? attrs) " ▾ " " ▸ ")]
-            (draw-text-line! grid-t cols rows ix iy s clip (:fg c) (:bg c) false false))
-
-          (= kind :icon)
-          (let [nm (or (:name (:attrs nd)) :dot)
-                s  (case nm :check "✓" :chevron-down "▾" :chevron-right "▸" :play "▶" :plus "+" :close "×" "•")]
-            (draw-text-line! grid-t cols rows ix iy s clip (:fg c) (:bg c) false false))
-
           (or (= kind :text) (= kind :leaf))
           (let [lines (or (:lines nd) [])]
             (loop [i 0]
@@ -209,7 +180,7 @@
                                                     (get cursors k)
                                                     (count val-s))))
                 cur   (if sel (:head sel) (layout/clamp-cursor val-s (or (get cursors k) (count val-s))))
-                [s0 s1] (if (and sel (ed/sel-non-empty? sel)) (ed/sel-range sel) [0 0])
+                [s0 s1] (if (and sel (ed/has-selection? sel)) (ed/sel-range sel) [0 0])
                 hscroll (max 0 (- cur (max 0 (- iw 2))))
                 vis   (if (< hscroll (count shown)) (subs shown hscroll) "")
                 sel-bg (get-in th [:surfaces :selected])]
@@ -236,7 +207,7 @@
                                                       (get cursors k)
                                                       (count val-s))))
                 cur     (if sel (:head sel) (layout/clamp-cursor val-s (or (get cursors k) (count val-s))))
-                [s0 s1] (if (and sel (ed/sel-non-empty? sel)) (ed/sel-range sel) [0 0])
+                [s0 s1] (if (and sel (ed/has-selection? sel)) (ed/sel-range sel) [0 0])
                 sel-bg  (get-in th [:surfaces :selected])
                 lc      (layout/cursor->line-col val-s cur)
                 cur-ln  (:line lc)
@@ -353,7 +324,7 @@
   (let [hiccup (live/render-hiccup session :tui)
         ui     @(:ui session)
         th     (theme/get-theme @(:theme session))
-        nodes  (layout/layout-tree hiccup cols rows layout/tui-metrics (:scrolls ui))
+        nodes  (layout/layout-tree hiccup cols rows (assoc layout/tui-metrics :theme @(:theme session)) (:scrolls ui))
         grid   (paint-nodes nodes cols rows th ui)]
     {:nodes nodes
      :grid  grid
@@ -725,7 +696,7 @@
                                th     (theme/get-theme @(:theme session))
                                c      @cols-a
                                r      @rows-a
-                               nodes  (layout/layout-tree hiccup c r layout/tui-metrics (:scrolls ui))
+                               nodes  (layout/layout-tree hiccup c r (assoc layout/tui-metrics :theme @(:theme session)) (:scrolls ui))
                                grid   (paint-nodes nodes c r th ui)
                                ansi   (diff-grids (when-not force? @prev-g) grid c r)]
                            (reset! nodes-a nodes)

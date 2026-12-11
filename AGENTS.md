@@ -17,7 +17,7 @@ language **Enchant** in new code, crates, documentation, and tooling rather than
 
 When working on **any** Enchant project (`.ec` / `.ec.org`)—libraries, scripts,
 servers, CLI tools, or UI apps—**always develop interactively inside the living
-realm REPL** via `ec mcp` (the persistent `repl` tool) or `ec repl` / `ec realm
+realm REPL** via `ec mcp` (the project realm tools) or `ec repl` / `ec realm
 serve` rather than running blind edit-file → batch-test → restart loops:
 
 1. **Develop inside the live Enchant project realm REPL:** Start by exploring
@@ -53,7 +53,7 @@ window is running with `--repl-port <port>` (typically `7888`), **apply `.ec`
 edits live through the running REPL rather than asking the user to restart**:
 
 - **Push live changes:** eval `(gui/reload!)` (all core `ec.ui.*` modules) or
-  `(gui/reload! "path/to/file.ec")` via `ec mcp`'s `repl` tool (`port: 7888` or
+  `(gui/reload! "path/to/file.ec")` via `ec mcp --legacy`'s `repl` tool (`port: 7888` or
   `(ec/remote 7888 '(gui/reload!))`) — preserves live state, selection, undo
   history, keymap, and Wayland connection, then repaints all attached surfaces
   (GUI / TUI / Web) immediately.

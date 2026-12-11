@@ -46,7 +46,7 @@ All Enchant development (libraries, scripts, servers, CLIs, and portable UI apps
 .IP \(bu 2
 Develop ALL Enchant code (.ec / .ec.org — libraries, scripts, servers, CLIs, and UI apps) interactively inside the living REPL rather than blind edit \-> batch\-test \-> restart loops.
 .IP \(bu 2
-Use `ec mcp`'s single persistent `repl` tool (or `ec repl`) and compose Enchant functions directly: `(ec/help)`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/vars [ns])`, `(ec/check file)`, `(ec/verify file true)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/trace)`, and `(ec/remote port expr)`.
+Use `ec mcp` for the living project realm. With `ec mcp \-\-legacy`, compose Enchant functions in the standalone persistent `repl` tool: `(ec/help)`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/vars [ns])`, `(ec/check file)`, `(ec/verify file true)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/trace)`, and `(ec/remote port expr)`.
 .IP \(bu 2
 Discover live before editing (Smalltalk style): inspect live namespaces, vars, values, callers, and proofs inside the persistent REPL.
 .IP \(bu 2
@@ -818,8 +818,11 @@ Examples:
 .RE
 .TP
 .B ec mcp [OPTIONS]
-Exposes a single persistent `repl` MCP tool over newline\-delimited JSON\-RPC 2.0 stdio so AI coding agents write and compose Enchant directly instead of juggling single\-purpose tools. Pre\-loads the `ec` helper namespace (`(ec/help)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/radar file)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/probe file)`, `(ec/load path)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/remote port expr)`) and supports `port` for evaluating directly inside a running app's `\-\-repl\-port` (e.g. `(gui/reload!)`).
+The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass \-\-legacy for the standalone server with a single persistent `repl` tool. That tool pre\-loads the `ec` helper namespace (`(ec/help)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/radar file)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/probe file)`, `(ec/load path)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/remote port expr)`) and supports `port` for evaluating directly inside a running app's `\-\-repl\-port` (e.g. `(gui/reload!)`).
 .RS
+.TP
+.B \-\-legacy
+Use the standalone persistent repl tool
 .TP
 .B \-\-index <FILE>
 Path to .ecidx code index

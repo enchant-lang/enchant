@@ -464,6 +464,19 @@
        ;; the same key the stylesheet is sorted by, so this IS the page's order
        (vec (map second (sort-by first steps)))))))
 
+(defn revision "Changes when a kind is declared or redefined." []
+  (persistent_term/get generation 0))
+
+(defn resolved
+  "The aspects of a part in its witnessed state, in stylesheet cascade order."
+  [kind facts skin]
+  (let [looks (merge-looks (looks) skin)]
+    (reduce (fn [style step]
+              (let [decl (get looks (:kind step))
+                    rule (if (empty? (:when step)) decl (get decl (:when step)))]
+                (merge style (select-keys rule (:sets step)))))
+            {} (explain kind facts skin))))
+
 (declare value)
 
 (defn gap-of

@@ -1,17 +1,9 @@
-;; Enchant Portable UI — Dual-Style GPU GUI Renderer (`ec.ui.gpu-gui`).
-;;
-;; Renders the EXACT SAME Hiccup + `:look` + Loom Parts/Motifs + semantic
-;; primitives (`:progress`, `:checkbox`, `:disclosure`, `:icon`, `:dialog`)
-;; in TWO live-selectable rendering styles:
-;;   - `:modern` (default, shadcn/ui-inspired):
-;;       * Antialiased FreeType 2 TrueType typography (Adwaita/Open Sans + JetBrains Mono)
-;;       * Crisp 1px hairlines, shadcn Zinc dark/light contrast, translucent focus rings, elevation shadows
-;;       * Real smooth pill progress tracks, high-contrast rounded checkboxes + SDF checkmarks, vector chevrons
-;;   - `:retro` (8x8 pixel-art heritage):
-;;       * Pure-Enchant SPIR-V 1.3 Vulkan compute shader (`ec.ui.gpu-shader`)
-;;       * Crisp 8x8 bitmap font & classic ASCII-style controls
+;; Wayland framebuffer targets for laid-out Loom parts. Modern uses FreeType
+;; and clipped drawing primitives. Retro submits quads and bitmap text.
 (ns ec.ui.gpu-gui
-  (:require [clojure.string       :as str]
+  (:require [loom.motif :as motif]
+            [loom.look :as look]
+            [clojure.string       :as str]
             [ec.ui.editor         :as ed]
             [ec.ui.gpu-shader     :as gpu-sh]
             [ec.ui.layout         :as layout]
@@ -44,15 +36,6 @@
                [(clamp-u32 x0) (clamp-u32 y0) (clamp-u32 rw) (clamp-u32 rh)
                 (clamp-u32 fill-argb) (clamp-u32 border-argb)
                 (clamp-u32 bw) (clamp-u32 r-clamped)])))))
-
-(defn- retro-progress-str [attrs]
-  (let [v     (max 0 (or (:value attrs) 0))
-        mx    (max 1 (or (:max attrs) 100))
-        width (max 6 (or (:width attrs) 8))
-        fill  (int (+ 0.5 (* (min 1.0 (/ (* 1.0 v) mx)) width)))
-        cap   (:caption attrs)]
-    (str "[" (apply str (repeat fill "#")) (apply str (repeat (max 0 (- width fill)) "-")) "]"
-         (when cap (str " " cap)))))
 
 (defn- sc-px [v sc]
   (if (zero? v) 0 (max 1 (int (+ 0.5 (* (double v) sc))))))
@@ -91,8 +74,7 @@
              scale      (* isc (layout/text-scale layout/gui-retro-metrics ir))
              lh         (:line-h nd)
              cw         (:char-w nd)]
-         (when (and (not (contains? #{:progress :checkbox :disclosure :icon} kind))
-                    (or (pos? fill-u32) (and (pos? bw) (pos? border-u32))))
+         (when (or (pos? fill-u32) (and (pos? bw) (pos? border-u32)))
            (pack-quad! quads-t rect clip fill-u32 border-u32 bw rad)
            (swap! cpu-quads conj {:rect rect :clip clip :fill fill-u32
                                   :border border-u32 :bw bw :radius rad}))
@@ -103,47 +85,6 @@
                  hh   (sc-px 1 sc)]
              (pack-quad! quads-t [rx ry rw hh] clip lcol 0 0 0)
              (swap! cpu-quads conj {:rect [rx ry rw hh] :clip clip :fill lcol :border 0 :bw 0 :radius 0}))
-
-           (= kind :progress)
-           (let [s   (retro-progress-str attrs)
-                 ps  (theme/resolve-paint th (or (:tone attrs) :success) :soft)
-                 bg  (theme/rgb->argb (:bg ps))
-                 fg  (theme/rgb->argb (:fg ps))
-                 bd  (theme/rgb->argb (:border ps))
-                 [rx ry rw rh] rect
-                 pbw (sc-px 1 sc)
-                 pr  (sc-px 4 sc)]
-             (pack-quad! quads-t [rx ry rw rh] clip bg bd pbw pr)
-             (swap! cpu-quads conj {:rect [rx ry rw rh] :clip clip :fill bg :border bd :bw pbw :radius pr})
-             (swap! texts conj {:x (+ rx (sc-px 4 sc)) :y (+ ry (quot (max 0 (- rh (* 8 isc))) 2)) :text s
-                                :argb fg :scale isc :clip clip}))
-
-           (= kind :checkbox)
-           (let [chk? (boolean (:checked? attrs))
-                 ps   (theme/resolve-paint th (if chk? :success :neutral) (if chk? :soft :plain))
-                 bg   (if (:bg ps) (theme/rgb->argb (:bg ps)) 0)
-                 fg   (theme/rgb->argb (:fg ps))
-                 bd   (theme/rgb->argb (or (:border ps) (get-in th [:lines :subtle])))
-                 [rx ry rw rh] rect
-                 txt  (str (if chk? "[x] " "[ ] ") (:text nd))
-                 pbw  (sc-px 1 sc)
-                 pr   (sc-px 4 sc)]
-             (pack-quad! quads-t [rx ry rw rh] clip bg bd pbw pr)
-             (swap! cpu-quads conj {:rect [rx ry rw rh] :clip clip :fill bg :border bd :bw pbw :radius pr})
-             (swap! texts conj {:x (+ rx (sc-px 6 sc)) :y (+ ry (quot (max 0 (- rh (* 8 isc))) 2)) :text txt
-                                :argb fg :scale isc :clip clip}))
-
-           (= kind :disclosure)
-           (let [[rx ry rw rh] rect
-                 bd  (theme/rgb->argb (get-in th [:lines :subtle]))
-                 ch  (if (:open? attrs) "v" ">")
-                 pbw (sc-px 1 sc)
-                 pr  (sc-px 4 sc)]
-             (pack-quad! quads-t [rx ry rw rh] clip 0 bd pbw pr)
-             (swap! cpu-quads conj {:rect [rx ry rw rh] :clip clip :fill 0 :border bd :bw pbw :radius pr})
-             (swap! texts conj {:x (+ rx (quot (max 0 (- rw (* 8 isc))) 2))
-                                :y (+ ry (quot (max 0 (- rh (* 8 isc))) 2))
-                                :text ch :argb fg-u32 :scale isc :clip clip}))
 
            (or (= kind :text) (= kind :leaf))
            (let [lines (or (:lines nd) [])
@@ -251,57 +192,23 @@
 
 ;; ── Floating shadcn Context Menu (Right-Click Popover) ──────────────────────
 
-(defn build-context-menu-items [target-kind]
-  (let [ml? (= target-kind :textarea)
-        ed? (or ml? (= target-kind :input))]
-    (if ed?
-      (vec (remove nil?
-                   [{:id :cut      :label "Cut"              :kbd "Ctrl-X" :action :ctx/cut}
-                    {:id :copy     :label "Copy"             :kbd "Ctrl-C" :action :ctx/copy}
-                    {:id :paste    :label "Paste"            :kbd "Ctrl-V" :action :ctx/paste}
-                    {:sep? true}
-                    {:id :sel-all  :label "Select All"       :kbd "Ctrl-A" :action :ctx/select-all}
-                    (when ml? {:id :sel-line :label "Select Line"    :kbd "Ctrl-L" :action :ctx/select-line})
-                    (when ml? {:id :dup      :label "Duplicate Line" :kbd "Ctrl-D" :action :ctx/duplicate})
-                    (when ml? {:id :comment  :label "Toggle Comment" :kbd "Ctrl-/" :action :ctx/comment})
-                    {:sep? true}
-                    {:id :undo     :label "Undo"             :kbd "Ctrl-Z" :action :ctx/undo}
-                    {:id :redo     :label "Redo"             :kbd "Ctrl-Y" :action :ctx/redo}
-                    {:sep? true}
-                    {:id :cmd      :label "Command Palette…" :kbd "Ctrl-K" :action :ctx/palette}]))
-      [{:id :cmd   :label "Command Palette…" :kbd "Ctrl-K" :action :ctx/palette}
-       {:id :save  :label "Save Document"    :kbd "Ctrl-S" :action :ctx/save}
-       {:sep? true}
-       {:id :theme :label "Cycle Theme"      :kbd "Ctrl-T" :action :ctx/theme}
-       {:id :mode  :label "Cycle Layout"     :kbd "Ctrl-P" :action :ctx/mode}
-       {:sep? true}
-       {:id :undo  :label "Undo"             :kbd "Ctrl-Z" :action :ctx/undo}
-       {:id :redo  :label "Redo"             :kbd "Ctrl-Y" :action :ctx/redo}])))
+(def build-context-menu-items motif/editor-menu-items)
+(defonce MENU-CACHE (atom nil))
 
-(defn context-menu-layout
-  "Compute pixel geometry for a floating shadcn `ContextMenu` clamped inside `[w h]`."
-  [menu w h sc]
-  (let [items  (or (:items menu) [])
-        pad    (sc-px 5 sc)
-        mw     (sc-px 220 sc)
-        item-h (sc-px 28 sc)
-        sep-h  (sc-px 9 sc)
-        inner-h (reduce (fn [acc it] (+ acc (if (:sep? it) sep-h item-h))) 0 items)
-        mh     (+ (* 2 pad) inner-h)
-        margin (sc-px 8 sc)
-        x0     (int (or (:x menu) 0))
-        y0     (int (or (:y menu) 0))
-        mx     (max margin (min (- w mw margin) (if (> (+ x0 mw margin) w) (- x0 mw) x0)))
-        my     (max margin (min (- h mh margin) (if (> (+ y0 mh margin) h) (- y0 mh) y0)))
-        rows   (loop [i 0 cy (+ my pad) out []]
-                 (if (>= i (count items))
-                   out
-                   (let [it (nth items i)
-                         rh (if (:sep? it) sep-h item-h)]
-                     (recur (inc i)
-                            (+ cy rh)
-                            (conj out {:idx i :item it :rect [(+ mx pad) cy (- mw (* 2 pad)) rh]})))))]
-    {:rect [mx my mw mh] :rows rows}))
+(defn context-menu-layout [menu w h sc]
+  (let [items (:items menu)
+        sig [(:x menu) (:y menu) items (:theme menu) w h sc (look/revision)]
+        cached @MENU-CACHE]
+    (if (= sig (:sig cached)) (:layout cached)
+      (let [metrics (layout/gui-metrics-for :modern sc (:theme menu))
+            nodes (layout/layout-popover (motif/context-menu items) [(:x menu) (:y menu)] w h metrics)
+            rows (vec (keep (fn [node]
+                              (when-let [i (:data-menu-index (:attrs node))]
+                                {:idx i :item (nth items i) :rect (:rect node)}))
+                            nodes))
+            result {:rect (:rect (first nodes)) :rows rows :nodes nodes}]
+        (reset! MENU-CACHE {:sig sig :layout result})
+        result))))
 
 (defonce LAYOUT-CACHE (atom nil))
 (defonce FRAME-CACHE (atom nil))
@@ -311,61 +218,9 @@
   "Clear cached Hiccup/layout and incremental overlay frame state (called on live reload)."
   []
   (swap! CACHE-EPOCH inc)
+  (reset! MENU-CACHE nil)
   (reset! LAYOUT-CACHE nil)
   (reset! FRAME-CACHE nil))
-
-(defn- paint-context-menu-rows!
-  "Fast incremental painter for ContextMenu interior rows (<1ms).
-   Clears strictly inside the menu padding (clear of rounded corners/border/shadow)
-   and repaints separators, hovered item highlight, labels, and shortcut hints."
-  [fb-id w h menu th sc]
-  (let [{:keys [rect rows]} (context-menu-layout menu w h sc)
-        [mx my mw mh] rect
-        pad     (sc-px 5 sc)
-        bg      (theme/rgb->argb (get-in th [:surfaces :overlay]))
-        hov-bg  (theme/rgb->argb (get-in th [:surfaces :hover]))
-        hov-bd  (theme/rgb->argb (get-in th [:lines :normal]))
-        sep-col (theme/rgb->argb (get-in th [:lines :subtle]))
-        fg      (theme/rgb->argb (get-in th [:inks :text]))
-        kbd-fg  (theme/rgb->argb (get-in th [:inks :text-3]))
-        kbd-hov (theme/rgb->argb (get-in th [:inks :text-2]))
-        lpx     (sc-px 13 sc)
-        kpx     (sc-px 11 sc)
-        l-fm    (ed/font-metrics "sans" lpx)
-        k-fm    (ed/font-metrics "mono" kpx)
-        hidx    (:hover-idx menu)]
-    ;; Clear strictly inside the padded row region (zero corner/shadow bleed!)
-    (ec.gfx/fill-rect fb-id (+ mx pad) (+ my pad)
-                      (max 1 (- mw (* 2 pad))) (max 1 (- mh (* 2 pad))) bg)
-    (doseq [r rows]
-      (let [it (:item r)
-            [rx ry rw rh] (:rect r)]
-        (if (:sep? it)
-          (ec.gfx/fill-rect fb-id (+ rx (sc-px 2 sc)) (+ ry (quot rh 2))
-                            (max 1 (- rw (sc-px 4 sc))) (sc-px 1 sc) sep-col)
-          (let [hov? (and (some? hidx) (= (:idx r) hidx))]
-            (when hov?
-              (ec.gfx/rounded-rect fb-id rx ry rw rh (sc-px 5 sc) hov-bg hov-bd (sc-px 1 sc) mx my mw mh))
-            (let [ty (+ ry (quot (max 0 (- rh (or (:h l-fm) lpx))) 2))]
-              (ec.gfx/draw-text-aa fb-id (+ rx (sc-px 9 sc)) ty (:label it) fg "sans" lpx mx my mw mh))
-            (when-let [ks (:kbd it)]
-              (let [kw (:w (try (ec.gfx/measure-text ks "mono" kpx) (catch _ {:w (* (count ks) (sc-px 6 sc))})))
-                    ky (+ ry (quot (max 0 (- rh (or (:h k-fm) kpx))) 2))]
-                (ec.gfx/draw-text-aa fb-id (- (+ rx rw) kw (sc-px 9 sc)) ky ks
-                                     (if hov? kbd-hov kbd-fg) "mono" kpx mx my mw mh)))))))))
-
-(defn- paint-context-menu! [fb-id w h menu th sc]
-  (let [{:keys [rect]} (context-menu-layout menu w h sc)
-        [mx my mw mh] rect
-        light?  (= (:mode th) :light)
-        rad     (sc-px 8 sc)
-        bg      (theme/rgb->argb (get-in th [:surfaces :overlay]))
-        bd      (theme/rgb->argb (get-in th [:lines :normal]))]
-    ;; Soft shadcn popover drop shadow + crisp 1px bordered panel
-    (ec.gfx/drop-shadow fb-id mx (+ my (sc-px 6 sc)) mw mh rad
-                        (sc-px 18 sc) (if light? 38 135) 0 0 w h)
-    (ec.gfx/rounded-rect fb-id mx my mw mh rad bg bd (sc-px 1 sc) 0 0 w h)
-    (paint-context-menu-rows! fb-id w h menu th sc)))
 
 (defn- run-context-menu-action! [session nodes act]
   (case act
@@ -397,7 +252,7 @@
    (paint-modern-to-fb! fb-id w h nodes th ui-state gpu-ctx scale nil))
   ([fb-id w h nodes th ui-state gpu-ctx scale editor-cache-a]
    (let [sc         (max 1.0 (double (or scale 1.0)))
-         metrics    (layout/gui-metrics-for :modern sc)
+         metrics    (layout/gui-metrics-for :modern sc (:id th))
          clear-argb (theme/rgb->argb (get-in th [:surfaces :base]))
          focus-k    (:focus ui-state)
          hover-k    (:hover ui-state)
@@ -412,8 +267,8 @@
          thumb-argb (theme/rgb->argb (get-in th [:inks :text-3]) (if light? 95 115))
          gpu-res    {:gpu? (boolean (and gpu-ctx (:available gpu-ctx)))}
          texts-log  (atom [])]
-     ;; Direct 2ms flat clear avoids a ~35ms empty-quad Vulkan readback round-trip
-     (ec.gfx/fill-rect fb-id 0 0 w h clear-argb)
+     ;; An incremental overlay pass keeps the underlying framebuffer.
+     (when-not (:overlay? ui-state) (ec.gfx/fill-rect fb-id 0 0 w h clear-argb))
      (doseq [nd nodes]
        (let [kind     (:kind nd)
              tag      (:tag nd)
@@ -438,118 +293,32 @@
              fg-u32     (theme/rgb->argb (:fg c))
              lh         (:line-h nd)]
 
-         ;; 1. Floating :dialog scrim + soft shadcn CommandDialog drop shadow
-         (when (= tag :dialog)
+         ;; Composite the modal scrim behind the elevated surface.
+         (when (:floating? ir)
            (ec.gfx/fill-rect fb-id 0 0 w h (if light? 0x44000000 0x99000000))
            (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 8 sc)) rw rh (max (sc-px 10 sc) rad)
                                (sc-px 28 sc) (if light? 48 150) 0 0 w h))
 
-         ;; 2. Subtle shadcn card / active-tab elevation shadow on light theme
-         (when (and light? (or (contains? #{:section :header} tag)
-                               (and (= (:data-part attrs) "tab-trigger")
-                                    (= (:surface ir) :selected))))
-           (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 1 sc)) rw rh (max (sc-px 6 sc) rad)
-                               (sc-px 6 sc) 16 cx cy cw ch))
+         (when (and light? (pos? (or (:depth ir) 0)))
+           (ec.gfx/drop-shadow fb-id rx (+ ry (sc-px 1 sc)) rw rh rad (sc-px 6 sc) 16 cx cy cw ch))
 
-         ;; 2b. Subtle shadcn translucent outer focus ring (ring-2 ring-ring/25)
-         (when (and focused? (contains? #{:input :textarea :button} tag))
+         ;; The part declares its focus ring.
+         (when (and focused? (get ir :focus-ring? (:clickable? ir)))
            (let [rg-w   (sc-px 2 sc)
                  rg-col (theme/rgb->argb (get-in th [:lines :focus]) (if light? 44 58))]
              (ec.gfx/rounded-rect fb-id (- rx rg-w) (- ry rg-w)
                                   (+ rw (* 2 rg-w)) (+ rh (* 2 rg-w))
                                   (+ rad rg-w) 0 rg-col rg-w 0 0 w h)))
 
-         ;; 3. Antialiased SDF rounded surface quad
-         (when (and (not (contains? #{:progress :checkbox :disclosure :icon} kind))
-                    (or (pos? fill-u32) (and (pos? bw) (pos? border-u32))))
+         ;; Fill and stroke the clipped surface.
+         (when (or (pos? fill-u32) (and (pos? bw) (pos? border-u32)))
            (ec.gfx/rounded-rect fb-id rx ry rw rh rad fill-u32 border-u32 bw cx cy cw ch))
 
-         ;; 3b. Sleek org-modern left bar for blockquotes
-         (when (= (:data-part attrs) "blockquote")
-           (let [bar-col (theme/rgb->argb (get-in th [:lines :strong]))
-                 bar-w   (sc-px 2 sc)
-                 pad-y   (sc-px 4 sc)]
-             (ec.gfx/rounded-rect fb-id (+ rx (sc-px 1 sc)) (+ ry pad-y)
-                                  bar-w (max 2 (- rh (* 2 pad-y))) 1
-                                  bar-col 0 0 cx cy cw ch)))
-
-         ;; 4. Content & Semantic Modern (shadcn) Primitives
          (cond
            (= kind :hr)
            (let [lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))]
              (ec.gfx/fill-rect fb-id rx ry rw (sc-px 1 sc) lcol))
 
-           ;; ── Smooth shadcn Pill Progress Bar ─────────────────────────────
-           (= kind :progress)
-           (let [v      (max 0 (or (:value attrs) 0))
-                 mx     (max 1 (or (:max attrs) 100))
-                 ratio  (min 1.0 (/ (* 1.0 v) mx))
-                 bar-w  (sc-px (or (:bar-w attrs) 84) sc)
-                 bar-h  (sc-px 6 sc)
-                 bar-r  (max 3 (quot bar-h 2))
-                 bar-y  (+ ry (quot (max 0 (- rh bar-h)) 2))
-                 fill-w (max (if (pos? v) (sc-px 6 sc) 0) (int (+ 0.5 (* ratio bar-w))))
-                 track  (theme/rgb->argb (get-in th [:surfaces :hover]))
-                 ps     (theme/resolve-paint th (or (:tone attrs) :accent) :solid)
-                 fcol   (theme/rgb->argb (:bg ps))
-                 cap    (str (or (:caption attrs) ""))]
-             (ec.gfx/rounded-rect fb-id rx bar-y bar-w bar-h bar-r track 0 0 cx cy cw ch)
-             (when (pos? fill-w)
-               (ec.gfx/rounded-rect fb-id rx bar-y fill-w bar-h bar-r fcol 0 0 cx cy cw ch))
-             (when (not (empty? cap))
-               (let [cap-fg (theme/rgb->argb (get-in th [:inks :text-3]))
-                     [fk px _] (layout/font-spec-for metrics {:type :mono-label})
-                     tm     (try (ec.gfx/measure-text "0/0" fk px) (catch _ {:h px}))
-                     ty     (+ ry (quot (max 0 (- rh (or (:h tm) px))) 2))]
-                 (ec.gfx/draw-text-aa fb-id (+ rx bar-w (sc-px 8 sc)) ty cap cap-fg fk px cx cy cw ch)
-                 (swap! texts-log conj {:text cap}))))
-
-           ;; ── Crisp shadcn Rounded Checkbox + SDF Checkmark ───────────────
-           (= kind :checkbox)
-           (let [chk?  (boolean (:checked? attrs))
-                 box   (sc-px 16 sc)
-                 bx    ix
-                 by    (+ iy (quot (max 0 (- ih box)) 2))
-                 ps    (theme/resolve-paint th (or (:tone attrs) :accent) :solid)
-                 bg    (if chk? (theme/rgb->argb (:bg ps)) (theme/rgb->argb (get-in th [:surfaces :field])))
-                 bd    (if chk? (theme/rgb->argb (:border ps)) (theme/rgb->argb (get-in th [:lines :strong])))
-                 ck-fg (theme/rgb->argb (:fg ps))
-                 lbl   (str (or (:text nd) ""))
-                 l-fg  (theme/rgb->argb (get-in th [:inks (if chk? :text-3 :text)]))
-                 [fk px _] (layout/font-spec-for metrics {:type :body})
-                 tm    (try (ec.gfx/measure-text "Ag" fk px) (catch _ {:h px}))
-                 ty    (+ iy (quot (max 0 (- ih (or (:h tm) px))) 2))
-                 ip    (sc-px 2 sc)]
-             (when hovered?
-               (ec.gfx/rounded-rect fb-id rx ry rw rh (sc-px 6 sc)
-                                    (theme/rgb->argb (get-in th [:surfaces :hover])) 0 0 cx cy cw ch))
-             (ec.gfx/rounded-rect fb-id bx by box box (sc-px 4 sc) bg bd (sc-px 1 sc) cx cy cw ch)
-             (when chk?
-               (ec.gfx/draw-icon fb-id "check" (+ bx ip) (+ by ip) (- box (* 2 ip)) ck-fg cx cy cw ch))
-             (when (not (empty? lbl))
-               (ec.gfx/draw-text-aa fb-id (+ bx box (sc-px 9 sc)) ty lbl l-fg fk px cx cy cw ch)
-               (swap! texts-log conj {:text lbl})))
-
-           ;; ── Real Antialiased Vector Disclosure Chevron ──────────────────
-           (= kind :disclosure)
-           (let [open? (boolean (:open? attrs))
-                 isz   (sc-px 14 sc)
-                 ix0   (+ rx (quot (max 0 (- rw isz)) 2))
-                 iy0   (+ ry (quot (max 0 (- rh isz)) 2))
-                 ic    (theme/rgb->argb (get-in th [:inks (if hovered? :text :text-3)]))]
-             (when hovered?
-               (ec.gfx/rounded-rect fb-id rx ry rw rh (sc-px 5 sc)
-                                    (theme/rgb->argb (get-in th [:surfaces :hover])) 0 0 cx cy cw ch))
-             (ec.gfx/draw-icon fb-id (if open? "chevron-down" "chevron-right") ix0 iy0 isz ic cx cy cw ch))
-
-           ;; ── Standalone SDF Vector Icon ──────────────────────────────────
-           (= kind :icon)
-           (let [nm  (name (or (:name attrs) :dot))
-                 sz  (sc-px (or (:size attrs) 14) sc)
-                 ic  (theme/rgb->argb (or (get-in th [:inks (:tone attrs)]) (get-in th [:inks :text-2])))]
-             (ec.gfx/draw-icon fb-id nm rx ry sz ic cx cy cw ch))
-
-           ;; ── Antialiased TrueType Text Leaf ──────────────────────────────
            (or (= kind :text) (= kind :leaf))
            (let [lines (or (:lines nd) [])
                  [fk px _] (layout/font-spec-for metrics ir)
@@ -608,6 +377,7 @@
                  text-w    (max (sc-px 40 sc) (- iw gutter-px))
                  dlay      (ed/build-doc-layout val-s {:text-w text-w
                                                        :scale sc
+                                                       :theme-id (:id th)
                                                        :syntax (:syntax attrs)
                                                        :wrap? true})
                  sel       (ed/normalize-sel val-s (or (get selections k) (get cursors k) (count val-s)))
@@ -627,9 +397,7 @@
                  ln-fg     (theme/rgb->argb (get-in th [:inks :text-3]))
                  act-fg    (theme/rgb->argb (get-in th [:inks :text]))
                  hl-bg     (theme/rgb->argb (get-in th [:surfaces :inset]))
-                 code-bg   (theme/rgb->argb (get-in th [:surfaces :sunken]))
                  sep-col   (theme/rgb->argb (get-in th [:lines :subtle]))
-                 qbar-col  (theme/rgb->argb (get-in th [:lines :strong]))
                  vrows     (:vrows dlay)]
              ;; Cache GPUI `last_layout` so mouse/keyboard use the EXACT same coordinates!
              (when editor-cache-a
@@ -650,12 +418,12 @@
                    (let [li   (:line vr)
                          act? (and focused? (= li cur-ln))]
                      (when (and (:code-bg? vr) (not act?))
-                       (ec.gfx/fill-rect fb-id (- text-x (sc-px 4 sc)) ry (+ text-w (sc-px 4 sc)) rh code-bg))
+                       (ec.gfx/fill-rect fb-id (- text-x (sc-px 4 sc)) ry (+ text-w (sc-px 4 sc)) rh (theme/rgb->argb (get-in th [:surfaces (:surface vr)]))))
                      (when act?
                        (ec.gfx/rounded-rect fb-id ix ry iw rh (sc-px 4 sc) hl-bg 0 0 icx icy icw ich))
                      (when (:qbar? vr)
                        (ec.gfx/fill-rect fb-id (- text-x (sc-px 2 sc)) (+ ry (sc-px 2 sc))
-                                         (sc-px 2 sc) (max 2 (- rh (sc-px 4 sc))) qbar-col))
+                                         (sc-px 2 sc) (max 2 (- rh (sc-px 4 sc))) (theme/rgb->argb (get-in th [:lines (:line-l vr)]))))
                      (when (:first-v? vr)
                        (let [lnum  (str (inc li))
                              pad-l (str (apply str (repeat (max 0 (- 3 (count lnum))) " ")) lnum)
@@ -720,9 +488,6 @@
                    (ec.gfx/rounded-rect fb-id sb-x th-y sb-w th-h sb-r thumb-argb 0 0 cx cy cw ch)))))
 
            :else nil)))
-     ;; Paint floating shadcn ContextMenu topmost when open
-     (when-let [menu (:context-menu ui-state)]
-       (paint-context-menu! fb-id w h menu th sc))
      {:gpu (assoc gpu-res :style :modern :scale sc :quads (count nodes))
       :texts @texts-log})))
 
@@ -769,50 +534,37 @@
                      :w        w
                      :h        h
                      :scale    sc
-                     :epoch    @CACHE-EPOCH}
+                     :epoch    @CACHE-EPOCH
+                     :looks    (look/revision)}
          lc         @LAYOUT-CACHE
          nodes      (if (and lc (= (:sig lc) layout-sig))
                       (:nodes lc)
-                      (let [metrics (layout/gui-metrics-for st-kw sc)
+                      (let [metrics (layout/gui-metrics-for st-kw sc th-id)
                             hiccup  (live/render-hiccup session :gui)
                             ns-out  (layout/layout-tree hiccup w h metrics (:scrolls ui))]
                         (reset! LAYOUT-CACHE {:sig layout-sig :nodes ns-out})
                         ns-out))]
-     (if (= st-kw :retro)
-       (let [scene (build-scene nodes th ui sc)
-             gres  (paint-scene-to-fb! fb-id w h gpu-ctx scene)]
-         (reset! FRAME-CACHE nil)
-         {:nodes nodes :scene scene :gpu gres :style :retro :scale sc})
-       (let [cm       (:context-menu ui)
-             caret?   (if (:live-blink? ui) (not= false (:caret-on? ui true)) true)
-             base-sig {:fb-id      fb-id
-                       :layout-sig layout-sig
-                       :focus      (:focus ui)
-                       :hover      (:hover ui)
-                       :cursors    (:cursors ui)
-                       :selections (:selections ui)
-                       :caret-on?  caret?
-                       :cm-geom    (when cm [(:x cm) (:y cm) (:items cm)])}
-             fc       @FRAME-CACHE]
-         (if (and cm fc (= (:base-sig fc) base-sig))
-           ;; Incremental ContextMenu hover fast-path (~1-2ms, 0 layout, 0 background redraw!)
-           (do
-             (paint-context-menu-rows! fb-id w h cm th sc)
-             {:nodes nodes
-              :scene (:scene fc)
-              :gpu   (:gpu fc)
-              :style :modern
-              :scale sc
-              :fast-path :context-menu-rows})
-           (let [ec-a  (when-let [sf (when-let [sa (:surface session)] @sa)] (:editor-cache sf))
-                 mres  (paint-modern-to-fb! fb-id w h nodes th ui gpu-ctx sc ec-a)
-                 scene {:texts (:texts mres) :cpu-quads nodes}]
-             (reset! FRAME-CACHE {:base-sig base-sig :scene scene :gpu (:gpu mres)})
-             {:nodes nodes
-              :scene scene
-              :gpu   (:gpu mres)
-              :style :modern
-              :scale sc})))))))
+     (let [menu (:context-menu ui)
+           menu-nodes (when menu (:nodes (context-menu-layout menu w h sc)))
+           hover-id (:id (get (:items menu) (:hover-idx menu)))
+           overlay-ui {:overlay? true :hover hover-id}]
+       (if (= st-kw :retro)
+         (let [all-nodes (into nodes menu-nodes)
+               scene (build-scene all-nodes th (if menu (assoc ui :hover hover-id) ui) sc)
+               gpu (paint-scene-to-fb! fb-id w h gpu-ctx scene)]
+           (reset! FRAME-CACHE nil)
+           {:nodes nodes :scene scene :gpu gpu :style :retro :scale sc})
+         (let [sig [fb-id layout-sig (dissoc ui :context-menu) (dissoc menu :hover-idx)]
+               cached @FRAME-CACHE
+               reuse? (and menu (= sig (:sig cached)))
+               base (if reuse? (:base cached)
+                      (let [sf (when-let [sa (:surface session)] @sa)]
+                        (paint-modern-to-fb! fb-id w h nodes th ui gpu-ctx sc (:editor-cache sf))))]
+           (when menu
+             (paint-modern-to-fb! fb-id w h menu-nodes th overlay-ui gpu-ctx sc nil))
+           (reset! FRAME-CACHE {:sig sig :base base})
+           {:nodes nodes :scene {:texts (:texts base) :cpu-quads nodes}
+            :gpu (:gpu base) :style :modern :scale sc}))))))
 
 ;; ── Pixel-Space Mouse/Key Adapter (GPUI Click / Drag / Multi-Click) ─────────
 
@@ -829,7 +581,7 @@
             text-x (+ ix gpx)
             text-w (max (sc-px 40 sc) (- iw gpx))
             dlay   (ed/build-doc-layout val-s {:text-w text-w :scale sc
-                                               :syntax (:syntax (:attrs nd)) :wrap? true})]
+                                               :theme-id @(:theme session) :syntax (:syntax (:attrs nd)) :wrap? true})]
         {:kind :textarea :layout dlay :text-x text-x :iy iy :ih ih :scroll-px 0}))))
 
 (defn sync-cursor!
@@ -889,7 +641,7 @@
                                                    (+ (- my (:iy ec)) (:scroll-px ec))))
                             (let [ec (when-let [ca (:editor-cache sf)] (get @ca k))
                                   sh (or (:shaped ec)
-                                         (let [m (layout/gui-metrics-for :modern sc)
+                                         (let [m (layout/gui-metrics-for :modern sc @(:theme session))
                                                [f p _] (layout/font-spec-for m (:ir nd))]
                                            (ed/shape-line val-s f p)))]
                               (ed/closest-index-for-x sh (+ (- mx (or (:ix ec) (first (:inner nd)))) (or (:hpx ec) 0)))))]
@@ -902,7 +654,7 @@
             (reset! wl/CURSOR-OVERRIDE :default)
             (when wlc (wl/set-cursor-shape! wlc :default))
             (swap! ui-atom assoc :context-menu
-                   {:x mx :y my :target-key k :target-kind kind :hover-idx nil
+                   {:x mx :y my :theme @(:theme session) :target-key k :target-kind kind :hover-idx nil
                     :items (build-context-menu-items kind)}))
 
           (= act :right-up) nil
@@ -940,7 +692,7 @@
                     (let [val-s (str (or (:value fnd) ""))
                           ec    (when-let [ca (:editor-cache sf)] (get @ca fk))
                           sh    (or (:shaped ec)
-                                    (let [m (layout/gui-metrics-for :modern sc)
+                                    (let [m (layout/gui-metrics-for :modern sc @(:theme session))
                                           [f p _] (layout/font-spec-for m (:ir fnd))]
                                       (ed/shape-line val-s f p)))
                           lx    (+ (- mx (or (:ix ec) (first (:inner fnd)))) (or (:hpx ec) 0))
@@ -1018,7 +770,7 @@
                                 (layout/clamp-cursor val-s (quot (max 0 (- mx ix)) cw)))
                               (let [ec (when-let [ca (:editor-cache sf)] (get @ca k))
                                     sh (or (:shaped ec)
-                                           (let [m (layout/gui-metrics-for :modern sc)
+                                           (let [m (layout/gui-metrics-for :modern sc @(:theme session))
                                                  [f p _] (layout/font-spec-for m (:ir nd))]
                                              (ed/shape-line val-s f p)))
                                     lx (+ (- mx (or (:ix ec) ix)) (or (:hpx ec) 0))]

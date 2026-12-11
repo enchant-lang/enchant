@@ -18,7 +18,10 @@
 (ns loom.parts
   (:require [loom.token :as t]
             [loom.box :as b]
-            [loom.ui :as ui]))
+            [loom.ui :as ui]
+            [loom.look :as look]
+            [loom.kit :as kit]
+            [loom.part :as part]))
 
 (defn- opts-of [args] (if (and (seq args) (map? (first args))) (first args) {}))
 (defn- body-of [args] (if (and (seq args) (map? (first args))) (rest args) args))
@@ -667,3 +670,96 @@
         [:span {:class (t/sx {:font-size (t/text :sm) :color (t/color :muted)})}
          (get opts :body)])
       (when (get opts :action) (get opts :action)))))
+
+;; Portable workspaces use the same declared kinds, facts and paints as the kit.
+(look/deflook :workspace {:flow :stack :gap :tight :pad :tight :surface :base :grow 1
+                          :css "min-height:100vh;box-sizing:border-box"})
+(look/deflook :workspace-pane :is :panel :tag :section {:grow 1 :css "min-width:0"})
+(look/deflook :split-panes {:flow :row :gap :related :grow 1})
+(look/deflook :scroll-pane :is :scroll {:flow :stack :gap :tight :grow 1 :css "overflow:auto;min-height:0"})
+(look/deflook :document-quote :is :prose :tag :blockquote {:surface :sunken :pad :tight :radius :control})
+(look/deflook :source-field :is :input :tag :textarea {:grow 1 :type :data :pad :related :css "width:100%;resize:none"})
+(look/deflook :source-block :tag :pre {:type :data :surface :sunken :pad :tight})
+(look/deflook :fold-toggle :is :button :tag :button {:pad 0 :ink :text-3})
+(look/deflook :check-label :is :button :tag :button :role "checkbox"
+  {:paint :own :type :body [:on :checked] {:ink :text-2}})
+
+(def element part/part)
+(def badge kit/badge)
+(def divider kit/divider)
+
+(def button kit/button)
+
+(look/deflook :document-title :is :title :tag :h2 {:grow 1})
+(look/deflook :document-heading :is :heading :tag :h3 {:grow 1})
+(look/deflook :document-subheading :is :prose :tag :p {:grow 1})
+
+(defn heading-text [level text]
+  (element (case level 1 :document-title 2 :document-heading :document-subheading) text))
+
+(defn toolbar-action [opts label]
+  (button (assoc (dissoc opts :primary?) :tone (if (:primary? opts) :accent :neutral)
+                 :weight (if (:primary? opts) :solid :plain)) label))
+
+(defn task-action [opts label]
+  (button (assoc (dissoc opts :done?) :tone (if (:done? opts) :success :warning)) label))
+
+(defn unsaved-mark []
+  (badge {:aria-label "Unsaved changes" :tone :warning} "*"))
+
+(defn check [opts]
+  (let [checked? (boolean (:checked? opts))]
+    (element :check-label
+      (assoc (dissoc opts :checked? :label) :type "button" :aria-label (:label opts)
+             :facts {:checked checked?} :paint [(if checked? :success :neutral) :plain])
+      (str (if checked? "[x] " "[ ] ") (:label opts)))))
+
+(defn fold-toggle [opts]
+  (element :fold-toggle (assoc (dissoc opts :open?) :facts {:expanded (boolean (:open? opts))}
+                               :type "button" :aria-label (if (:open? opts) "Collapse" "Expand"))
+           (if (:open? opts) "▾" "▸")))
+
+(defn meter [opts]
+  (let [caption (get opts :caption "")
+        node (kit/bar {:value (max 0 (get opts :value 0)) :max (max 1 (get opts :max 100))
+                       :tone (get opts :tone :accent) :shown caption :label (or (:label opts) caption)})]
+    (assoc node 1 (merge (second node) (select-keys opts [:key])))))
+
+(defn segmented [opts]
+  (into (element :tabs {:aria-label (name (or (:key opts) :choices))})
+        (mapv (fn [[v label]]
+                (element :tab {:type "button" :key (keyword (str (name (or (:key opts) :seg)) "-" (name v)))
+                               :facts {:selected (= v (:value opts))}
+                               :on-click (when-let [pick (:on-pick opts)] (pick v))}
+                         label))
+              (:options opts))))
+
+(defn code-block [opts code]
+  (element :card
+    (element :spread
+      (badge {:tone :neutral} (get opts :lang "text"))
+      (when (:on-run opts)
+        (button {:key (get opts :run-key :run-code) :tone :accent :weight :solid :on-click (:on-run opts)}
+                "Eval Live")))
+    (element :source-block code)
+    (when-let [result (:result opts)]
+      (element :inline (badge {:tone (if (:ok result) :success :danger)} (if (:ok result) "=>" "ERR"))
+                       (element :code (str (:text result)))))))
+
+;; Source text and its preview share the same typographic roles.
+(look/deflook :source-code :is :code {:surface :sunken :ink :text})
+(look/deflook :source-delimiter :is :source-code {:ink :text-3})
+(look/deflook :source-meta :is :code {:ink :text-3})
+(look/deflook :source-quote :is :prose {:line-l :strong})
+
+(defn source-line-kind [{:keys [role level]}]
+  (case role
+    :heading (if (= level 1) :title :heading)
+    :src :source-code
+    :src-delim :source-delimiter
+    :quote :source-quote
+    :quote-delim :source-meta
+    :drawer :source-meta
+    :meta :source-meta
+    :table :code
+    :prose))

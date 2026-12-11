@@ -2113,28 +2113,6 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             Ok(Some(Value::bool(true)))
         }
 
-        "ec.gfx/draw-icon" => {
-            if args.len() != 10 {
-                return Err("ec.gfx/draw-icon expects (fb kind x y size argb cx cy cw ch)".into());
-            }
-            let fid = as_i64(&args[0], "ec.gfx/draw-icon")?;
-            let kind = as_str(&args[1], "ec.gfx/draw-icon")?;
-            let x = as_i64(&args[2], "ec.gfx/draw-icon")? as i32;
-            let y = as_i64(&args[3], "ec.gfx/draw-icon")? as i32;
-            let size = as_i64(&args[4], "ec.gfx/draw-icon")? as i32;
-            let argb = as_i64(&args[5], "ec.gfx/draw-icon")? as u32;
-            let cx = as_i64(&args[6], "ec.gfx/draw-icon")? as i32;
-            let cy = as_i64(&args[7], "ec.gfx/draw-icon")? as i32;
-            let cw = as_i64(&args[8], "ec.gfx/draw-icon")? as i32;
-            let ch = as_i64(&args[9], "ec.gfx/draw-icon")? as i32;
-            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
-                crate::ft_font::draw_icon_sdf(
-                    &mut fb.pixels, fb.w, fb.h, &kind, x, y, size, argb, cx, cy, cw, ch,
-                );
-            }
-            Ok(Some(Value::bool(true)))
-        }
-
         "ec.gfx/drop-shadow" => {
             if args.len() != 12 {
                 return Err("ec.gfx/drop-shadow expects (fb x y w h radius blur alpha cx cy cw ch)".into());

@@ -452,10 +452,11 @@
    {:name "mcp"
     :group :servers
     :summary "Run Model Context Protocol (MCP) JSON-RPC server over stdio"
-    :description "Exposes a single persistent `repl` MCP tool over newline-delimited JSON-RPC 2.0 stdio so AI coding agents write and compose Enchant directly instead of juggling single-purpose tools. Pre-loads the `ec` helper namespace (`(ec/help)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/radar file)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/probe file)`, `(ec/load path)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/remote port expr)`) and supports `port` for evaluating directly inside a running app's `--repl-port` (e.g. `(gui/reload!)`)."
+    :description "The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass --legacy for the standalone server with a single persistent `repl` tool. That tool pre-loads the `ec` helper namespace (`(ec/help)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/radar file)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/probe file)`, `(ec/load path)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/remote port expr)`) and supports `port` for evaluating directly inside a running app's `--repl-port` (e.g. `(gui/reload!)`)."
     :usage "{cli} mcp [OPTIONS]"
     :supports-json false
-    :options [{:short nil :long "--index"     :arg "FILE" :description "Path to .ecidx code index"}
+    :options [{:short nil :long "--legacy" :arg nil :description "Use the standalone persistent repl tool"}
+              {:short nil :long "--index"     :arg "FILE" :description "Path to .ecidx code index"}
               {:short nil :long "--root"      :arg "DIR"  :description "Workspace root directory"}
               {:short nil :long "--self-test" :arg nil    :description "Run built-in MCP stdio self-test and exit"}]
     :subcommands []
@@ -524,7 +525,7 @@
 
 (def repl-first-workflow
   ["Develop ALL Enchant code (.ec / .ec.org — libraries, scripts, servers, CLIs, and UI apps) interactively inside the living REPL rather than blind edit -> batch-test -> restart loops."
-   "Use `ec mcp`'s single persistent `repl` tool (or `ec repl`) and compose Enchant functions directly: `(ec/help)`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/vars [ns])`, `(ec/check file)`, `(ec/verify file true)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/trace)`, and `(ec/remote port expr)`."
+   "Use `ec mcp` for the living project realm. With `ec mcp --legacy`, compose Enchant functions in the standalone persistent `repl` tool: `(ec/help)`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/vars [ns])`, `(ec/check file)`, `(ec/verify file true)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/trace)`, and `(ec/remote port expr)`."
    "Discover live before editing (Smalltalk style): inspect live namespaces, vars, values, callers, and proofs inside the persistent REPL."
    "Reload `.ec` changes live with ZERO process restart (`(ec/load path)`, `ec.sys/load-file`, or `(gui/reload!)` in live UI apps); only native Rust `enchant-native` rebuilds require restarting."
    "For live UI apps (`ec.ui.*` running with `--repl-port <port>`): pass `port: 7888` to `repl` or call `(ec/remote 7888 '(gui/reload!))` / `(ec/remote 7888 '(gui/stats))` / `(ec/remote 7888 '(gui/screenshot \"/tmp/ui.png\"))`."

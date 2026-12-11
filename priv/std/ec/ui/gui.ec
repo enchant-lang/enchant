@@ -24,6 +24,7 @@
             [ec.ui.gpu-gui        :as gpu-gui]
             [ec.ui.keymap         :as km]
             [ec.ui.layout         :as layout]
+            [ec.ui.repl-client :as repl-client]
             [ec.ui.live           :as live]
             [ec.ui.portable       :as portable]
             [ec.ui.tui            :as tui]
@@ -47,8 +48,8 @@
             target  (or (:kind sf) (:target ui) :gui)
             w       (if-let [wa (:w-atom sf)] @wa (if (= target :tui) 110 1080))
             h       (if-let [ha (:h-atom sf)] @ha (if (= target :tui) 32 720))
-            metrics (if (= target :tui) layout/tui-metrics layout/gui-metrics)]
-        (layout/layout-tree (live/render-hiccup sess) w h metrics (:scrolls ui))))))
+            metrics (if (= target :tui) layout/tui-metrics (layout/gui-metrics-for (gpu-gui/active-style sess) 1.0 @(:theme sess)))]
+        (layout/layout-tree (live/render-hiccup sess) w h (assoc metrics :theme @(:theme sess)) (:scrolls ui))))))
 
 (defn repaint!
   "Force an immediate synchronous repaint of ALL attached surfaces (GUI + TUI + Web)."
@@ -275,7 +276,9 @@
       {:ok false :error "active surface does not support dynamic scale"})))
 
 (def ^:private core-ui-files
-  ["priv/std/ec/ui/theme.ec"
+  ["priv/lib/loom/parts.bl"
+   "priv/lib/loom/motif.bl"
+   "priv/std/ec/ui/theme.ec"
    "priv/std/ec/ui/layout.ec"
    "priv/std/ec/ui/editor.ec"
    "priv/std/ec/ui/keymap.ec"
@@ -411,30 +414,4 @@
 
 ;; ── Remote TCP REPL Client Helper (e.g. from Enchant MCP `enchant_probe`) ───
 
-(defn remote-eval
-  "Send one Enchant expression string to a live UI REPL server on `host`:`port`
-   (default `127.0.0.1`:`7888`) and return its response string."
-  ([code] (remote-eval "127.0.0.1" 7888 code))
-  ([port code] (remote-eval "127.0.0.1" port code))
-  ([host port code]
-   (let [fd (ec.tcp/connect host (int port))]
-     (try
-       ;; Drain initial prompt
-       (ec.pty/poll [] [fd] 150)
-       (ec.unix/read fd 1024)
-       ;; Send expression as a single line (newlines collapsed to spaces unless inside strings)
-       (let [wire (str (str/replace (str code) "\n" " ") "\n")]
-         (ec.unix/write fd wire))
-       ;; Collect until prompt returns or timeout
-       (loop [acc "" tries 0]
-         (if (or (str/ends-with? acc "enchant-ui-repl> ") (>= tries 40))
-           (let [trimmed (str/trim (str/replace acc "enchant-ui-repl> " ""))]
-             trimmed)
-           (do
-             (ec.pty/poll [] [fd] 100)
-             (let [chunk (ec.unix/read fd 16384)]
-               (if (and (string? chunk) (not (empty? chunk)))
-                 (recur (str acc chunk) tries)
-                 (recur acc (inc tries)))))))
-       (finally
-         (try (ec.unix/close fd) (catch _ nil)))))))
+(def remote-eval repl-client/eval!)

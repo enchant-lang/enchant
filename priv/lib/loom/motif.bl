@@ -36,7 +36,9 @@
 (ns loom.motif
   (:require [loom.look :as look]
             [loom.part :as part]
-            [loom.kit :as kit]))
+            [loom.kit :as kit]
+            [loom.parts :as p]
+            [clojure.string :as str]))
 
 ;; the kinds below derive from the kit's, which must exist first
 (def ^:private kit-sheet kit/sheet)
@@ -160,3 +162,128 @@
    [:touch] {:css "display:none"}})
 (look/deflook :motif-hint "One key, or a few, and what they do." :tag :span
   {:flow :inline :gap 1 :align :center})
+
+(defn filter-commands
+  "Subsequence/substring filter for command palette items."
+  [commands query]
+  (let [q (str/lower-case (str/trim (str (or query ""))))]
+    (if (empty? q)
+      (vec commands)
+      (vec (filter (fn [c]
+                     (or (str/includes? (str/lower-case (str (:label c))) q)
+                         (str/includes? (str/lower-case (str (or (:hint c) ""))) q)
+                         (str/includes? (str/lower-case (str (or (:group c) ""))) q)))
+                   commands)))))
+
+(look/deflook :command-dialog :is :dialog :tag :dialog
+  {:flow :stack :gap :tight :pad :related :max-w 135
+   :css "position:fixed;inset:0 0 auto;z-index:50;box-shadow:0 0 0 100vmax var(--scrim)"})
+
+(defn command-palette [opts]
+  (when (:open? opts)
+    (let [items (filter-commands (:commands opts) (:query opts))
+          cursor (max 0 (min (dec (count items)) (get opts :cursor 0)))
+          start (max 0 (- cursor 7))]
+      (part/part :command-dialog {:key :palette-dialog :open true :aria-label "Command Palette"}
+        (part/part :spread (part/part :heading "Command Palette")
+                   (p/button {:key :palette-close :on-click (:on-close opts)} "Esc"))
+        (part/part :input {:key :palette-input :id "palette-input" :aria-label "Search commands"
+                           :placeholder "Type a command or search..." :value (or (:query opts) "")
+                           :on-input (or (:on-query opts) [:palette/query])})
+        (if (empty? items)
+          (part/part :hint "No results found.")
+          (into (part/part :group)
+                (map-indexed
+                  (fn [i cmd]
+                    (let [term (:term cmd)
+                          key-hint (or (:keys cmd) (when-let [hint (:hint-for opts)] (hint term)))]
+                      (p/button {:key (keyword (str "cmd-" (name (:key cmd))))
+                                 :weight (if (= (+ start i) cursor) :soft :plain)
+                                 :on-click (if-let [run (:on-run opts)] (run cmd) term)}
+                                (str (:label cmd) (when (:hint cmd) (str "  ·  " (:hint cmd)))
+                                     (when (and key-hint (not= key-hint (:hint cmd))) (str "   [" key-hint "]"))))))
+                  (take 8 (drop start items)))))))))
+
+(defn split-peek [opts left right]
+  (part/part :split-panes
+    (when (not= :preview (:mode opts)) left)
+    (when (not= :edit (:mode opts)) right)))
+
+(defn outline-strip [opts headings]
+  (when (seq headings)
+    (into (part/part :cluster (part/part :caption "OUTLINE"))
+          (map (fn [h]
+                 (p/button {:key (keyword (str "out-" (:line h)))
+                            :tone (case (:todo h) "TODO" :warning "DONE" :success :neutral)
+                            :on-click (if-let [pick (:on-pick opts)] (pick h) [:editor/goto-line (:line h)])}
+                           (str (apply str (repeat (min 3 (:level h)) "*")) " " (:title h))))
+               (take 6 headings)))))
+
+(defn repl-bar [opts]
+  (part/part :inline (p/badge "REPL")
+    (part/part :input {:key :repl-input :id "repl-input" :aria-label "REPL expression"
+                       :value (or (:expr opts) "") :placeholder "(gui/theme! :ledger)"
+                       :on-input [:repl/set-expr] :on-keydown.enter [:repl/eval]})
+    (p/button {:key :repl-run :tone :accent :weight :solid :on-click [:repl/eval]} "Eval")
+    (when-let [r (:last-result opts)]
+      (let [s (str (:text r))]
+        (p/badge {:tone (if (:ok r) :success :danger)}
+                 (str (if (:ok r) "=> " "ERR: ") (if (> (count s) 42) (str (subs s 0 39) "...") s)))))))
+
+(defn history-bar [opts]
+  (let [idx (or (:cursor opts) 0)]
+    (part/part :cluster
+      (p/button {:key :hist-undo :facts {:disabled (<= idx 0)} :on-click [:history/undo]} "Undo")
+      (p/button {:key :hist-redo :facts {:disabled (>= idx (dec (or (:count opts) 1)))} :on-click [:history/redo]} "Redo"))))
+
+(defn icon [opts]
+  (let [id (get opts :name :dot)
+        glyphs (merge icons {:chevron-down "▾" :chevron-right "▸" :close "×" :play "▶" :dot "•"})]
+    (part/part :glyph (assoc (dissoc opts :name :tone :size) :aria-hidden "true")
+               (get glyphs id "•"))))
+
+(look/deflook :context-menu :is :surface :role "menu"
+  {:surface :overlay :flow :stack :gap 0 :pad 1 :w 55 :depth 3 :radius :control})
+(look/deflook :menu-action :is :pressable :tag :button :role "menuitem"
+  {:flow :row :align :center :justify :between :pad [1 2] :type :body :radius :control
+   :surface :overlay :line :none
+   [:on :hover] {:surface :hover}})
+
+(defn context-menu [items]
+  (into (part/part :context-menu)
+        (map-indexed
+          (fn [i it]
+            (if (:sep? it)
+              (part/part :divider {:data-menu-index i})
+              (part/part :menu-action {:key (:id it) :type "button" :on-click (:action it)
+                                       :data-menu-index i}
+                         (part/part :row-title (:label it))
+                         (when (:kbd it) (part/part :caption (:kbd it))))))
+          items)))
+
+(defn editor-menu-items [target-kind]
+  (let [ml? (= target-kind :textarea)
+        ed? (or ml? (= target-kind :input))]
+    (if ed?
+      (vec (remove nil?
+                   [{:id :cut      :label "Cut"              :kbd "Ctrl-X" :action :ctx/cut}
+                    {:id :copy     :label "Copy"             :kbd "Ctrl-C" :action :ctx/copy}
+                    {:id :paste    :label "Paste"            :kbd "Ctrl-V" :action :ctx/paste}
+                    {:sep? true}
+                    {:id :sel-all  :label "Select All"       :kbd "Ctrl-A" :action :ctx/select-all}
+                    (when ml? {:id :sel-line :label "Select Line"    :kbd "Ctrl-L" :action :ctx/select-line})
+                    (when ml? {:id :dup      :label "Duplicate Line" :kbd "Ctrl-D" :action :ctx/duplicate})
+                    (when ml? {:id :comment  :label "Toggle Comment" :kbd "Ctrl-/" :action :ctx/comment})
+                    {:sep? true}
+                    {:id :undo     :label "Undo"             :kbd "Ctrl-Z" :action :ctx/undo}
+                    {:id :redo     :label "Redo"             :kbd "Ctrl-Y" :action :ctx/redo}
+                    {:sep? true}
+                    {:id :cmd      :label "Command Palette…" :kbd "Ctrl-K" :action :ctx/palette}]))
+      [{:id :cmd   :label "Command Palette…" :kbd "Ctrl-K" :action :ctx/palette}
+       {:id :save  :label "Save Document"    :kbd "Ctrl-S" :action :ctx/save}
+       {:sep? true}
+       {:id :theme :label "Cycle Theme"      :kbd "Ctrl-T" :action :ctx/theme}
+       {:id :mode  :label "Cycle Layout"     :kbd "Ctrl-P" :action :ctx/mode}
+       {:sep? true}
+       {:id :undo  :label "Undo"             :kbd "Ctrl-Z" :action :ctx/undo}
+       {:id :redo  :label "Redo"             :kbd "Ctrl-Y" :action :ctx/redo}])))

@@ -23,13 +23,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const EPOLL_CLOEXEC: i32 = 0x80000;
 const EPOLL_CTL_ADD: i32 = 1;
@@ -74,109 +74,7 @@ impl Drop for ActiveDaemonGuard {
     }
 }
 
-const EMBEDDED_MCP_EC_NS: &str = r#"
-(ns ec)
-
-(defn help
-  "Return a quick-reference map of Enchant REPL functions available in the `ec` namespace."
-  []
-  {:workflow "REPL-first interactive Enchant development — write and compose Enchant directly in the living REPL."
-   :functions
-   {:ec/help    "(ec/help) — this reference"
-    :ec/load    "(ec/load path) — load or live-reload an .ec/.ec.org file into this REPL"
-    :ec/ns-list "(ec/ns-list) — list all loaded namespaces"
-    :ec/vars    "(ec/vars) or (ec/vars \"ns\") — list live vars & macros in a namespace"
-    :ec/check   "(ec/check file) — millisecond syntax + flat ANF static check"
-    :ec/verify  "(ec/verify file) or (ec/verify file true) — static or deep IC3/PDR + AARA + QTT formal verification"
-    :ec/ask     "(ec/ask query [k] [pure?]) — semantic + BM25 + ANF code search"
-    :ec/impact  "(ec/impact \"ns/fn\") — transitive reverse call-graph impact"
-    :ec/radar   "(ec/radar file [threshold]) — near-duplicate clone & overlap radar"
-    :ec/hover   "(ec/hover file line col) — proof-carrying hover at 1-based line:col"
-    :ec/edit    "(ec/edit file action sym code [dry-run?]) — AST-aware edit (replace-defn|insert-after-defn|add-example) with syntax+verify gate"
-    :ec/probe   "(ec/probe file [expr]) — isolated fresh-runtime probe with timing, purity & FBIP stats"
-    :ec/trace   "(ec/trace) — snapshot lock-free Flight Recorder ring buffer"
-    :ec/health  "(ec/health) — code index & memory health stats"
-    :ec/remote  "(ec/remote port expr) or (ec/remote host port expr) — eval in a running app's --repl-port / socket-repl"}
-   :live-ui
-   "Pass port=7888 to `repl` or call (ec/remote 7888 '(gui/reload!)) / (ec/remote 7888 '(gui/stats)) / (ec/remote 7888 '(gui/screenshot \"/tmp/ui.png\")) — never ask the user to restart a running Enchant process for .ec edits."})
-
-(defn load
-  "Load or live-reload an .ec / .ec.org file into the persistent REPL."
-  [path]
-  (ec.sys/load-file (str path)))
-
-(defn ns-list
-  "List all namespaces currently loaded in this REPL."
-  []
-  (ec.mcp/call "ns-list"))
-
-(defn vars
-  "List live vars and macros in the current or given namespace."
-  ([] (ec.mcp/call "vars"))
-  ([ns-name] (ec.mcp/call "vars" (str ns-name))))
-
-(defn check
-  "Fast millisecond syntax + flat bl-ANF static check."
-  [file]
-  (ec.mcp/call "check" (str file)))
-
-(defn verify
-  "Formal verification (purity, Perceus borrows, leaks). Pass deep?=true for IC3/PDR, AARA, QTT & concolic witnesses."
-  ([file] (ec.mcp/call "verify" (str file) false))
-  ([file deep?] (ec.mcp/call "verify" (str file) (if deep? true false))))
-
-(defn ask
-  "ANF-TriHybrid semantic + BM25 + structural code search."
-  ([query] (ec.mcp/call "ask" (str query) 5 false))
-  ([query k] (ec.mcp/call "ask" (str query) k false))
-  ([query k pure?] (ec.mcp/call "ask" (str query) k (if pure? true false))))
-
-(defn impact
-  "Exact transitive reverse call-graph impact for a qualified symbol."
-  [target]
-  (ec.mcp/call "impact" (str target)))
-
-(defn radar
-  "Live overlap and near-duplicate clone radar for an edited file."
-  ([file] (ec.mcp/call "radar" (str file) 0.72))
-  ([file threshold] (ec.mcp/call "radar" (str file) threshold)))
-
-(defn hover
-  "Proof-carrying hover for a symbol at 1-based file:line:col."
-  [file line col]
-  (ec.mcp/call "hover" (str file) line col))
-
-(defn edit
-  "AST-aware structural edit (replace-defn | insert-after-defn | add-example) with pre-commit syntax & verify gate."
-  ([file action symbol code]
-   (ec.mcp/call "edit" (str file) (str action) (str symbol) (str code) false))
-  ([file action symbol code dry-run?]
-   (ec.mcp/call "edit" (str file) (str action) (str symbol) (str code) (if dry-run? true false))))
-
-(defn probe
-  "Evaluate an Enchant file (and optional expr) in an isolated runtime with timing, purity & FBIP stats."
-  ([file] (ec.mcp/call "probe" (str file)))
-  ([file expr] (ec.mcp/call "probe" (str file) expr)))
-
-(defn trace
-  "Snapshot the lock-free 16B Flight Recorder ring buffer."
-  []
-  (ec.mcp/call "trace"))
-
-(defn health
-  "Return index and runtime memory stats."
-  []
-  (ec.mcp/call "health"))
-
-(defn remote
-  "Evaluate an Enchant string or quoted form inside a running app's socket REPL (e.g. --repl-port 7888)."
-  ([port expr]
-   (ec.mcp/call "remote" "127.0.0.1" port expr))
-  ([host port expr]
-   (ec.mcp/call "remote" (str host) port expr)))
-
-(ns user)
-"#;
+const EMBEDDED_MCP_EC_NS: &str = include_str!("../../priv/std/ec/repl/mcp.ec");
 
 fn val_to_str(v: &Value) -> String {
     if let Some(s) = v.as_str_owned() {
@@ -220,186 +118,6 @@ fn decode_json_keywordized(json: &str) -> Result<Value, String> {
     Ok(keywordize_json_value(v))
 }
 
-fn collapse_single_line_enchant(code: &str) -> String {
-    let mut out = String::with_capacity(code.len());
-    let mut in_str = false;
-    let mut esc = false;
-    let mut in_comment = false;
-    for ch in code.chars() {
-        if in_comment {
-            if ch == '\n' {
-                in_comment = false;
-                out.push(' ');
-            }
-            continue;
-        }
-        if in_str {
-            if esc {
-                out.push(ch);
-                esc = false;
-            } else if ch == '\\' {
-                out.push(ch);
-                esc = true;
-            } else if ch == '"' {
-                out.push(ch);
-                in_str = false;
-            } else if ch == '\n' {
-                out.push_str("\\n");
-            } else if ch == '\r' {
-                out.push_str("\\r");
-            } else {
-                out.push(ch);
-            }
-        } else {
-            match ch {
-                '"' => {
-                    in_str = true;
-                    out.push(ch);
-                }
-                ';' => {
-                    in_comment = true;
-                }
-                '\n' | '\r' => {
-                    out.push(' ');
-                }
-                _ => out.push(ch),
-            }
-        }
-    }
-    out
-}
-
-fn strip_socket_prompt<'a>(s: &'a str, is_ui_repl: bool) -> Option<&'a str> {
-    if is_ui_repl {
-        s.strip_suffix("enchant-ui-repl> ")
-    } else if let Some(body) = s.strip_suffix("=> ") {
-        // Strip trailing `<ns>` prefix on the prompt line
-        match body.rfind('\n') {
-            Some(nl) => {
-                let prompt_ns = &body[nl + 1..];
-                if !prompt_ns.is_empty() && !prompt_ns.contains(' ') {
-                    Some(&body[..=nl])
-                } else {
-                    None
-                }
-            }
-            None => {
-                if !body.is_empty() && !body.contains(' ') {
-                    Some("")
-                } else {
-                    None
-                }
-            }
-        }
-    } else {
-        None
-    }
-}
-
-fn eval_remote_socket_repl(host: &str, port: u16, code: &str) -> Result<String, String> {
-    let addr = format!("{}:{}", host, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {}:{}: {}", host, port, e))?
-        .next()
-        .ok_or_else(|| format!("no address for {}:{}", host, port))?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
-        .map_err(|e| format!("connect {}:{}: {}", host, port, e))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(120)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-
-    // Drain initial banner/prompt
-    let mut banner = String::new();
-    let mut buf = [0u8; 4096];
-    for _ in 0..4 {
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                banner.push_str(&String::from_utf8_lossy(&buf[..n]));
-                if banner.ends_with("enchant-ui-repl> ") || banner.ends_with("=> ") {
-                    break;
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    let is_ui_repl = banner.contains("enchant-ui-repl>");
-
-    let wire = if is_ui_repl {
-        format!("{}\n", collapse_single_line_enchant(code).trim())
-    } else {
-        format!("{}\n", code.trim_end())
-    };
-    stream
-        .write_all(wire.as_bytes())
-        .map_err(|e| format!("write {}:{}: {}", host, port, e))?;
-    let _ = stream.flush();
-
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-    let mut acc = String::new();
-    for _ in 0..75 {
-        if let Some(stripped) = strip_socket_prompt(&acc, is_ui_repl) {
-            return Ok(stripped.trim().to_string());
-        }
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                acc.push_str(&String::from_utf8_lossy(&buf[..n]));
-                if let Some(stripped) = strip_socket_prompt(&acc, is_ui_repl) {
-                    return Ok(stripped.trim().to_string());
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
-                if !acc.is_empty() && strip_socket_prompt(&acc, is_ui_repl).is_some() {
-                    break;
-                }
-            }
-            Err(e) => return Err(format!("read {}:{}: {}", host, port, e)),
-        }
-    }
-    if let Some(stripped) = strip_socket_prompt(&acc, is_ui_repl) {
-        Ok(stripped.trim().to_string())
-    } else {
-        Ok(acc.trim().to_string())
-    }
-}
-
-fn try_parse_remote_edn(raw: &str) -> Value {
-    let mut trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("=> ") {
-        trimmed = rest.trim();
-    }
-    if trimmed.is_empty() {
-        return Value::nil();
-    }
-    let bytes = trimmed.as_bytes();
-    let mut ra = ReaderArena::new();
-    if let Ok(forms) = Reader::read_all(bytes, &mut ra) {
-        if forms.len() == 1 {
-            let v = EvalRuntime::form_to_value(bytes, &ra, forms[0]);
-            // Return structured EDN literals directly; keep bare symbols (e.g. "error") as raw string.
-            if v.is_nil()
-                || v.as_bool().is_some()
-                || v.as_int().is_some()
-                || v.as_float().is_some()
-                || v.as_atom().is_some()
-                || v.as_str_owned().is_some()
-                || matches!(
-                    v.as_heap().map(|h| &h.payload),
-                    Some(
-                        HeapPayload::Vec(_)
-                            | HeapPayload::ChampMap(_)
-                            | HeapPayload::ShapeMap { .. }
-                            | HeapPayload::Set(_)
-                    )
-                )
-            {
-                return v;
-            }
-        }
-    }
-    Value::string(trimmed)
-}
-
 fn boot_mcp_repl(repo_root: &Path) -> Result<ReplState, String> {
     let core_path = std::env::var_os("ENCHANT_CORE_BL")
         .map(PathBuf::from)
@@ -424,6 +142,7 @@ fn boot_mcp_repl(repo_root: &Path) -> Result<ReplState, String> {
     if let Some(env_bl) = crate::discover_env_bl(repo_root) {
         crate::apply_env_bl(&mut st.rt, &env_bl);
     }
+    st.rt.eval_source(include_bytes!("../../priv/std/ec/repl/remote.ec"))?;
     let (res, _, _) = st.eval_code(EMBEDDED_MCP_EC_NS, None);
     res.map_err(|e| format!("boot ec MCP helper namespace failed: {}", e))?;
     st.rt.set_current_ns("user".to_string());
@@ -478,23 +197,6 @@ pub fn dispatch_mcp_builtin(
             return Ok(Some(Value::vec(
                 out.into_iter().map(|s| Value::string(&s)).collect(),
             )));
-        }
-        "remote" => {
-            if args.len() < 4 {
-                return Err("ec/remote expects host, port, and expr".into());
-            }
-            let host = val_to_str(&args[1]);
-            let port = args[2]
-                .as_int()
-                .ok_or_else(|| "ec/remote port must be an integer".to_string())?
-                as u16;
-            let code = if let Some(s) = args[3].as_str_owned() {
-                s
-            } else {
-                pr_str_val(&args[3])
-            };
-            let raw = eval_remote_socket_repl(&host, port, &code)?;
-            return Ok(Some(try_parse_remote_edn(&raw)));
         }
         _ => {}
     }
@@ -889,7 +591,7 @@ impl DaemonState {
         )
     }
 
-    fn eval_mcp_repl(&self, code: &str, ns: Option<&str>, reset: bool) -> String {
+    fn eval_mcp_repl(&self, code: &str, ns: Option<&str>, reset: bool, port: Option<i64>) -> String {
         let t0 = Instant::now();
         let _guard = ActiveDaemonGuard::enter(self);
         MCP_REPL.with(|cell| {
@@ -912,6 +614,17 @@ impl DaemonState {
                 }
             }
             let (_, ref mut repl) = slot.as_mut().unwrap();
+            if let Some(p) = port {
+                let request = format!("(ec.repl.remote/request \"127.0.0.1\" {} {})",
+                                      p, pr_str_val(&Value::string(code)));
+                let result = repl.rt.eval_source(request.as_bytes());
+                let (ok, key, value) = match result {
+                    Ok(v) => (true, "value", val_to_str(&v)),
+                    Err(e) => (false, "error", e),
+                };
+                return format!("{{\"ok\":{},\"port\":{},\"{}\":\"{}\",\"ms\":{:.2}}}",
+                               ok, p, key, json_esc(&value), t0.elapsed().as_secs_f64() * 1000.0);
+            }
             let (res, out, active_ns) = repl.eval_code(code, ns);
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             match res {
@@ -1029,25 +742,7 @@ impl DaemonState {
                             .map_get(&Value::string("reset"))
                             .as_bool()
                             .unwrap_or(false);
-                        if let Some(p) = port {
-                            let t0 = Instant::now();
-                            match eval_remote_socket_repl("127.0.0.1", p as u16, &code) {
-                                Ok(val) => format!(
-                                    "{{\"ok\":true,\"port\":{},\"value\":\"{}\",\"ms\":{:.2}}}",
-                                    p,
-                                    json_esc(&val),
-                                    t0.elapsed().as_secs_f64() * 1000.0
-                                ),
-                                Err(e) => format!(
-                                    "{{\"ok\":false,\"port\":{},\"error\":\"{}\",\"ms\":{:.2}}}",
-                                    p,
-                                    json_esc(&e),
-                                    t0.elapsed().as_secs_f64() * 1000.0
-                                ),
-                            }
-                        } else {
-                            self.eval_mcp_repl(&code, ns.as_deref(), reset)
-                        }
+                        self.eval_mcp_repl(&code, ns.as_deref(), reset && port.is_none(), port)
                     }
                     other => format!(
                         "{{\"ok\":false,\"error\":\"unknown tool '{}'; use the single `repl` tool with Enchant expressions like (ec/help), (ec/check file), (ec/verify file true), (ec/ask query), (ec/edit ...), or pass port=7888 for (gui/reload!)\"}}",

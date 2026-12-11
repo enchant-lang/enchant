@@ -1,7 +1,7 @@
 ;; examples/org_studio.ec — Minimal Portable Org-Mode Editor with Live Preview.
 ;;
-;; Written ONCE in pure Enchant Hiccup + Loom Parts & Motifs (`ec.ui.parts` /
-;; `ec.ui.motifs`), freely movable across:
+;; Written ONCE in pure Enchant Hiccup + Loom Parts & Motifs (`loom.parts` /
+;; `loom.motif`), freely movable across:
 ;;   ./bin/ec run examples/org_studio.ec -- --target gui --repl-port 7888
 ;;   ./bin/ec run examples/org_studio.ec -- --target tui --repl-port 7888
 ;;   ./bin/ec run examples/org_studio.ec -- --target web --port 4040 --repl-port 7888
@@ -15,10 +15,11 @@
 ;;   (defn brand-title [] "Enchant Live!")
 (ns org-studio
   (:require [clojure.string  :as str]
+            [ec.ui.keymap    :as km]
             [ec.ui.layout    :as layout]
             [ec.ui.live      :as live]
-            [ec.ui.motifs    :as motifs]
-            [ec.ui.parts     :as p]
+            [loom.motif    :as motifs]
+            [loom.parts     :as p]
             [ec.ui.portable  :as portable]))
 
 ;; ── Sample Org-Mode Documents ───────────────────────────────────────────────
@@ -245,7 +246,7 @@
    {:key :th-loom    :group "Theme"  :label "Theme: Loom (Dark)"        :hint "Zinc dark"        :term [:theme/set :loom]}
    {:key :th-ledger  :group "Theme"  :label "Theme: Ledger (Light)"     :hint "Zinc light"       :term [:theme/set :ledger]}
    {:key :th-reactor :group "Theme"  :label "Theme: Reactor (Cyber)"    :hint "Neon phosphor"    :term [:theme/set :reactor]}
-   {:key :st-modern  :group "Style"  :label "Style: Modern"             :hint "shadcn + TrueType" :term [:style/set :modern]}
+   {:key :st-modern  :group "Style"  :label "Style: Modern"             :hint "Loom + TrueType" :term [:style/set :modern]}
    {:key :st-retro   :group "Style"  :label "Style: Retro (8x8 Pixel)"  :hint "Bitmap + SPIR-V"  :term [:style/set :retro]}
    {:key :done-all   :group "Org"    :label "Mark All TODOs Done"       :hint "Complete all"     :term [:org/done-all]}
    {:key :unfold-all :group "Org"    :label "Expand All Folded Sections" :hint "Unfold headings" :term [:org/unfold-all]}
@@ -376,24 +377,17 @@
 (defn- render-org-block [b folded block-results]
   (case (:type b)
     :heading
-    (let [lvl     (:level b)
-          ty      (case lvl 1 :title 2 :heading :body)
-          todo    (:todo b)
-          folded? (contains? (or folded #{}) (:line b))
-          tone    (cond (= todo "TODO") :warning (= todo "DONE") :success :else :accent)]
-      [:row {:key (keyword (str "h-" (:line b)))
-             :look [:row :align-center {:gap :tight :pad [:hair :none]}]}
-       (p/disclosure {:key (keyword (str "fold-" (:line b)))
-                      :open? (not folded?)
-                      :on-click [:org/toggle-fold (:line b)]})
-       (when todo
-         (p/button {:key (keyword (str "todo-" (:line b)))
-                    :tone tone :weight :soft
-                    :on-click [:org/toggle-todo (:line b)]}
-                   todo))
-       [:span {:look {:type ty :ink :text :grow true}}
-        (str (:title b)
-             (when folded? " …"))]])
+    (let [line (:line b)
+          todo (:todo b)
+          folded? (contains? folded line)]
+      (p/element :inline {:key (keyword (str "h-" line))}
+        (p/fold-toggle {:key (keyword (str "fold-" line)) :open? (not folded?)
+                        :on-click [:org/toggle-fold line]})
+        (when todo
+          (p/task-action {:key (keyword (str "todo-" line)) :done? (= todo "DONE")
+                     :on-click [:org/toggle-todo line]} todo))
+        (p/heading-text (:level b)
+                   (str (:title b) (when folded? " …")))))
 
     :check
     (p/check {:key (keyword (str "chk-" (:line b)))
@@ -402,9 +396,7 @@
               :on-click [:org/toggle-check (:line b)]})
 
     :bullet
-    [:row {:look [:row {:gap :tight}]}
-     [:span {:look {:ink :accent :inline true}} "*"]
-     [:span {:look {:type :body :ink :text :grow true}} (:text b)]]
+    (p/element :prose (str "• " (:text b)))
 
     :src
     (p/code-block {:lang (:lang b)
@@ -415,15 +407,13 @@
                   (:code b))
 
     :quote
-    [:div {:data-part "blockquote"
-           :look [:stack {:surface :sunken :border :subtle :radius :control :pad [:tight :related]}]}
-     [:span {:look {:type :body :ink :text-2}} (:text b)]]
+    (p/element :document-quote (:text b))
 
     :hr
     (p/divider)
 
     :para
-    [:p {:look {:type :body :ink :text-2}} (:text b)]
+    (p/element :prose (:text b))
 
     nil))
 
@@ -442,75 +432,74 @@
 
         ;; Left Pane: Interactive Org Editor
         editor-pane
-        (p/panel {:key :editor-panel}
-          (p/spread
-            (p/cluster {:gap :tight}
-              (p/badge {:tone :neutral :weight :outline} "ORG")
-              [:span {:look {:type :heading :ink :text :inline true}}
-               (or (:file-path state) "Source")]
+        (p/element :workspace-pane {:key :editor-panel}
+          (p/element :spread
+            (p/element :cluster
+              (p/badge "ORG")
+              (p/element :heading
+               (or (:file-path state) "Source"))
               (when dirty?
-                (p/badge {:tone :warning :weight :soft} "*")))
-            (p/cluster {:gap :hair}
-              (p/button {:key :btn-h1 :variant :outline
+                (p/unsaved-mark)))
+            (p/element :cluster
+              (p/toolbar-action {:key :btn-h1
                          :on-click [:editor/append "\n* New Heading\n"]} "+*")
-              (p/button {:key :btn-todo :variant :outline
+              (p/toolbar-action {:key :btn-todo
                          :on-click [:editor/append "\n* TODO Task\n- [ ] Step 1\n"]} "+TODO")
-              (p/button {:key :btn-src :variant :outline
+              (p/toolbar-action {:key :btn-src
                          :on-click [:editor/append "\n#+begin_src enchant\n(+ 1 2)\n#+end_src\n"]} "+Src")
-              (p/button {:key :btn-save :variant (if dirty? :primary :outline)
+              (p/toolbar-action {:key :btn-save :primary? dirty?
                          :on-click [:file/save]} "Save")))
-          [:textarea {:key :org-editor
+          (p/element :source-field {:key :org-editor
                       :id "org-editor"
                       :syntax :org
                       :value (:src state)
                       :rows 14
-                      :on-input [:editor/set]}]
-          (p/spread
-            [:span {:look {:type :mono-label :ink :text-3 :inline true}}
+                      :on-input [:editor/set]})
+          (p/element :spread
+            (p/element :caption
              (or (:save-msg state)
-                 (str (:lines stats) "L | " (:words stats) "W | " (:headings stats) "H"))]
-            [:span {:look {:type :mono-label :ink :text-3 :inline true}}
-             "Ctrl-K Cmds | Ctrl-S Save | Ctrl-Z Undo"]))
+                 (str (:lines stats) "L | " (:words stats) "W | " (:headings stats) "H")))
+            (p/element :caption
+             "Ctrl-K Cmds | Ctrl-S Save | Ctrl-Z Undo")))
 
         ;; Right Pane: Live Rendered Org Preview (folding, filter, clickable TODOs/checks & Eval Live!)
         preview-pane
-        (p/panel {:key :preview-panel}
-          (p/spread
-            (p/cluster {:gap :tight}
-              (p/badge {:tone :neutral :weight :outline} "PREVIEW")
-              [:span {:look {:type :heading :ink :text :inline true}}
-               (or (:title meta-doc) "Untitled")])
-            (p/cluster {:gap :tight}
+        (p/element :workspace-pane {:key :preview-panel}
+          (p/element :spread
+            (p/element :cluster
+              (p/badge "PREVIEW")
+              (p/element :heading
+               (or (:title meta-doc) "Untitled")))
+            (p/element :cluster
               (p/segmented {:key :flt
                             :value (or (:filter state) :all)
                             :options [[:all "All"] [:todo "TODO"] [:done "DONE"]]
                             :on-pick (fn [v] [:filter/set v])})
               (when (pos? tot-work)
-                (p/progress {:value done-wk :max tot-work :width 8 :bar-w 48 :tone :accent
+                (p/meter {:value done-wk :max tot-work
                              :caption (str done-wk "/" tot-work)}))))
           (when (:author meta-doc)
-            [:span {:look {:type :small :ink :text-3}} (:author meta-doc)])
+            (p/element :meta (:author meta-doc)))
           (p/divider)
-          (into (p/scroll-pane {:key :preview-scroll})
+          (into (p/element :scroll-pane {:key :preview-scroll})
                 (if (empty? vis-blks)
-                  [[:span {:look {:type :small :ink :text-3 :pad :tight}}
-                    "No items match the current filter."]]
+                  [(p/element :hint
+                    "No items match the current filter.")]
                   (mapv (fn [b] (render-org-block b (:folded state) (:block-results state)))
                         vis-blks))))]
 
     ;; Root Application Shell
-    [:div {:key :app-root
-           :look [:stack {:gap :tight :pad :tight :surface :base :grow true}]}
+    (p/element :workspace {:key :app-root}
      ;; 1. Top Loom Bar
-     (p/bar
-       (p/cluster {:gap :tight}
-         (p/badge {:tone :neutral :weight :soft} target-s)
-         [:span {:look {:type :heading :ink :text :inline true}} (brand-title)]
+     (p/element :bar
+       (p/element :cluster
+         (p/badge target-s)
+         (p/element :heading (brand-title))
          (p/segmented {:key :doc
                        :value (:doc-id state)
                        :options [[:welcome "Welcome"] [:tasks "Tasks"]]
                        :on-pick (fn [v] [:doc/load v])}))
-       (p/cluster {:gap :tight}
+       (p/element :cluster
          (p/segmented {:key :mode
                        :value (:mode state)
                        :options [[:split "Split"] [:edit "Edit"] [:preview "Preview"]]
@@ -524,7 +513,7 @@
                        :options [[:modern "Modern"] [:retro "Retro"]]
                        :on-pick (fn [v] [:style/set v])})
          (motifs/history-bar {:cursor (:history/cursor state) :count (:history/count state)})
-         (p/button {:key :btn-cmd :variant :outline :on-click [:palette/toggle]}
+         (p/toolbar-action {:key :btn-cmd :on-click [:palette/toggle]}
                    "Cmds")))
 
      ;; 2. Heading Outline Strip (Loom Browse Motif)
@@ -536,6 +525,7 @@
         :query    (:palette/query state)
         :cursor   (:palette/cursor state)
         :commands (commands-list)
+        :hint-for  (fn [term] (or (km/hint-for term) (km/hint-for (first term))))
         :on-query [:palette/query]
         :on-close [:palette/close]})
 
@@ -543,7 +533,7 @@
      (motifs/split-peek {:mode (:mode state)} editor-pane preview-pane)
 
      ;; 5. Live In-App Enchant REPL Strip (immediate eval -> instant UI update!)
-     (motifs/repl-bar {:expr (:repl/expr state) :last-result (:repl/last state)})]))
+     (motifs/repl-bar {:expr (:repl/expr state) :last-result (:repl/last state)}))))
 
 ;; ── App Specification & CLI Entry Point ─────────────────────────────────────
 

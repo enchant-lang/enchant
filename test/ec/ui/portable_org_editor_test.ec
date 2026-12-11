@@ -10,6 +10,9 @@
 ;;   6. 100% REPL-driven immediate updates (eval -> instant UI change across all 3!)
 (ns portable-org-editor-test
   (:require [clojure.string       :as str]
+            [loom.look            :as look]
+            [loom.parts           :as parts]
+            [ec.surface.targets   :as targets]
             [ec.ui.editor         :as ed]
             [ec.ui.gpu-gui        :as gpu-gui]
             [ec.ui.gpu-shader     :as gpu-sh]
@@ -367,7 +370,7 @@
   (assert! "Web SSR renders complete HTML document with Loom CSS & title"
            (and (str/includes? doc "<!doctype html>")
                 (str/includes? doc "Enchant Org Studio")
-                (str/includes? doc "--ec-base:")))
+                (str/includes? doc "--s-base:")))
   (assert! "Web SSR wires portable data-ev-click and data-ev-input handlers"
            (and (str/includes? doc "data-ev-click=")
                 (str/includes? doc "data-ev-input=")
@@ -573,6 +576,33 @@
                 (pos? @tui-rp)
                 (str/includes? w-doc "WEB")
                 (str/includes? t-txt "TUI"))))
+
+(println "=== 8. Loom declarations across live surfaces ===")
+(look/deflook :test-notice :tag :span {:surface :base :ink :text})
+(let [view (fn [_] (parts/element :test-notice {:key :notice :on-click [:open]} "Ready"))
+      sess (live/create-session {:id :look-test :view view})
+      frame (portable/render-web-frame sess)
+      before (tui/render-headless sess 12 2)
+      ;; Re-declare only the look, keeping the view, component and adapters live.
+      _ (look/register! :test-notice {:tag :span} {:surface :selected :ink :text-3})
+      after (tui/render-headless sess 12 2)
+      web (portable/render-web-frame sess)
+      nodes (layout/layout-tree (view {}) 100 24 layout/gui-retro-metrics)
+      scene (gpu-gui/build-scene nodes (theme/get-theme :loom) {})]
+  (assert! "a Loom look edit repaints terminal cells and the GPU quad"
+           (and (not= (get-in before [:grid 0 0 2]) (get-in after [:grid 0 0 2]))
+                (= (theme/rgb->argb (get-in after [:grid 0 0 2]))
+                   (get-in scene [:cpu-quads 0 :fill]))))
+  (assert! "the same edit replaces the stylesheet and preserves SSR event markup"
+           (and (not= (:css frame) (:css web)) (= (:html frame) (:html web))
+                (str/includes? (:html web) "data-ev-click=")))
+  (assert! "an ordinary Loom tree also renders through the original CLI target"
+           (= "Ready" (targets/render-tui (view {}) {:color? false}))))
+(doseq [metrics [layout/tui-metrics layout/gui-modern-metrics]]
+  (let [nodes (layout/layout-tree (parts/meter {:value 1 :max 4 :caption "1/4"}) 160 50 metrics)
+        width (fn [id] (some (fn [n] (when (= id (:data-part (:attrs n))) (nth (:rect n) 2))) nodes))]
+    (assert! "the declared meter fills a quarter of its track in cells and pixels"
+             (and (pos? (width "meter-track")) (= (width "meter-fill") (quot (width "meter-track") 4))))))
 
 (println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
 (when (pos? @fail-count)

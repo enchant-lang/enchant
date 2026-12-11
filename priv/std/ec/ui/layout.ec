@@ -1,16 +1,14 @@
-;; Enchant Portable UI — Shared Hiccup + Loom Surface IR Flexbox Layout Engine
-;; & Portable Interaction / Focus / Text-Editor Controller (`ec.ui.layout`).
-;;
-;; Parameterized by target `metrics` so the EXACT SAME Hiccup + `:look` +
-;; semantic UI primitives (`:progress`, `:checkbox`, `:disclosure`,
-;; `:icon`, `:dialog`) lay out cleanly across:
-;;   - Interactive TUI        (`tui-metrics`, `:unit :cell`)
-;;   - Modern (shadcn) GUI    (`gui-modern-metrics`, `:unit :px`, proportional FreeType)
-;;   - Retro Pixel Art GUI    (`gui-retro-metrics`, `:unit :px`, 8x8 bitmap)
-;;   - Web                    (native CSS via `ec.surface/compile-tree`)
+;; Resolve Loom declarations and CLI surface looks to measured boxes.
+;; The terminal measures in cells and the framebuffer in physical pixels.
 (ns ec.ui.layout
   (:require [clojure.string :as str]
-            [ec.surface :as surface]))
+            [ec.surface :as surface]
+            [loom.look :as look]
+            [loom.fact :as fact]
+            [ec.ui.theme :as theme]
+            [loom.parts :as parts]
+            [loom.motif :as motif]
+            [loom.systems :as systems]))
 
 ;; ── Default Target Metrics ──────────────────────────────────────────────────
 
@@ -44,14 +42,7 @@
    :line-h 21
    :space {:none 0 :hair 3 :tight 6 :related 10 :group 14 :section 22}
    :pad   {:none 0 :hair 4 :tight 7 :related 11 :group 15 :section 20}
-   :font-spec {:display    ["sans-bold" 22 28]
-               :title      ["sans-bold" 19 25]
-               :heading    ["sans-bold" 15 22]
-               :label      ["sans-bold" 13 20]
-               :body       ["sans"      14 21]
-               :small      ["sans"      12 18]
-               :mono       ["mono"      13 20]
-               :mono-label ["mono-bold" 11 16]}
+   :font-spec (theme/font-specs :loom)
    :type-scale {:display 2 :title 2 :heading 1 :body 1 :small 1 :mono 1 :mono-label 1}
    :border-size 1})
 
@@ -87,8 +78,11 @@
 
 (defn gui-metrics-for
   ([style-kw] (gui-metrics-for style-kw 1.0))
-  ([style-kw scale]
-   (scale-metrics (if (= style-kw :retro) gui-retro-metrics gui-modern-metrics) scale)))
+  ([style-kw scale] (gui-metrics-for style-kw scale :loom))
+  ([style-kw scale theme-id]
+   (scale-metrics (assoc (if (= style-kw :retro) gui-retro-metrics
+                          (assoc gui-modern-metrics :font-spec (theme/font-specs theme-id)))
+                         :theme theme-id) scale)))
 
 ;; ── Hiccup + Loom IR Normalization ──────────────────────────────────────────
 
@@ -148,10 +142,6 @@
     :button     {:layout :row :align :center :surface :surface :border :subtle
                  :pad [:hair :related] :radius :control :inline true :clickable? true}
     :badge      {:layout :row :align :center :radius :pill :pad [:hair :tight] :inline true}
-    :progress   {:inline true :type :mono-label}
-    :checkbox   {:inline true :type :body :clickable? true :pad [:hair :tight] :radius :control}
-    :disclosure {:inline true :clickable? true :radius :control}
-    :icon       {:inline true}
     :input      {:surface :field :border :normal :pad [:tight :related] :radius :control :type :mono}
     :textarea   {:surface :field :border :subtle :pad :related :radius :control :type :mono :scroll? true :grow true}
     :hr         {:hr? true :border :subtle}
@@ -161,39 +151,80 @@
     :li         {:layout :row :gap :tight}
     {}))
 
+(defn- loom-ir [attrs metrics]
+  (when-let [id (:data-part attrs)]
+    (let [kind (keyword id)
+          sys (systems/by-id (:theme metrics))
+          unit (:unit sys)
+          length (fn [v] (if (number? v) (* unit v) v))
+          extent (fn [v cells] (if (= :cell (:unit metrics)) (max 1 (int (/ (length v) cells))) (length v)))
+          facts (set (for [[k v] (fact/read attrs) :when (= v true)] k))
+          cache (:part-looks metrics)
+          resolve (fn [held]
+                    (let [k [kind held]]
+                      (or (get @cache k)
+                          (let [v (look/resolved kind held (:skin sys))] (swap! cache assoc k v) v))))
+          style (resolve facts)
+          hover (when (= :pointer (:cursor style)) (resolve (conj facts :hover)))
+          focus (when (or hover (= (:surface style) :field)) (resolve (conj facts :focus)))
+          flow (:flow style)
+          pad (:pad style)]
+      (cond-> (select-keys style [:align :justify :grow :ink :radius :surface :depth :cursor :type])
+        focus (assoc :focus-ring? (:ring focus))
+        (:surface hover) (assoc :hover-surface (:surface hover))
+        (vector? (:paint style)) (assoc :paint (:paint style))
+        flow (assoc :layout (if (contains? #{:inline :row :wrap} flow) :row :stack))
+        (= flow :inline) (assoc :inline true)
+        (= flow :wrap) (assoc :wrap true)
+        (= (:cursor style) :pointer) (assoc :clickable? true)
+        (:line style) (assoc :border (:line style))
+        (:gap style) (assoc :gap (length (:gap style)))
+        pad (assoc :pad (if (vector? pad) (mapv length pad) (length pad)))
+        (= (:type style) :data) (assoc :type :mono)
+        (vector? (:tone style)) (assoc :paint (:tone style))
+        (number? (:w style)) (assoc :width (extent (:w style) 8))
+        (number? (:h style)) (assoc :height (extent (:h style) 16))
+        (number? (:min-w style)) (assoc :min-width (extent (:min-w style) 8))
+        (number? (:max-w style)) (assoc :max-w (extent (:max-w style) 8))))))
+
 (defn resolve-ir
   "Normalize Hiccup node attrs (both `ec.surface` `:look` and Loom `:paint`/`:flow`/`:surface`)
    into a canonical IR map with nesting-depth `step-down-surface`."
-  [tag attrs surf-depth]
-  (let [base    (tag-defaults tag)
-        look-ir (surface/parse-look (:look attrs))
-        loom-ir (cond-> {}
-                  (:flow attrs)       (assoc :layout (if (= (:flow attrs) :wrap) :row (:flow attrs)))
-                  (:dir attrs)        (assoc :layout (if (= (:dir attrs) :row) :row :stack))
-                  (:paint attrs)      (assoc :paint (:paint attrs))
-                  (:data-paint attrs) (assoc :paint (parse-data-paint (:data-paint attrs)))
-                  (:surface attrs)    (assoc :surface (:surface attrs))
-                  (:tone attrs)       (assoc :tone (:tone attrs))
-                  (:ink attrs)        (assoc :ink (:ink attrs))
-                  (:line attrs)       (assoc :border (:line attrs))
-                  (:border attrs)     (assoc :border (:border attrs))
-                  (:gap attrs)        (assoc :gap (:gap attrs))
-                  (:pad attrs)        (assoc :pad (:pad attrs))
-                  (:grow attrs)       (assoc :grow (:grow attrs))
-                  (:align attrs)      (assoc :align (:align attrs))
-                  (:justify attrs)    (assoc :justify (:justify attrs))
-                  (:width attrs)      (assoc :width (:width attrs))
-                  (:w attrs)          (assoc :width (:w attrs))
-                  (:height attrs)     (assoc :height (:height attrs))
-                  (:h attrs)          (assoc :height (:h attrs))
-                  (:max-w attrs)      (assoc :max-w (:max-w attrs))
-                  (:scroll attrs)     (assoc :scroll? true))
-        merged  (merge base look-ir loom-ir)
-        stepped (if (and (contains? #{:card :raised :subtle} (:surface merged))
-                         (not (contains? #{:button :input :textarea :pre :code :badge :dialog} tag)))
-                  (surface/step-down-surface merged surf-depth)
-                  merged)]
-    stepped))
+  ([tag attrs surf-depth]
+   (resolve-ir tag attrs surf-depth {:part-looks (atom {})}))
+  ([tag attrs surf-depth metrics]
+   (let [defaults (tag-defaults tag)
+         base (if (:data-part attrs)
+                (select-keys defaults [:layout :floating? :scroll? :inline :hr? :clickable?])
+                defaults)
+         look-ir (surface/parse-look (:look attrs))
+         overrides (cond-> {}
+                   (:flow attrs)       (assoc :layout (if (= (:flow attrs) :wrap) :row (:flow attrs)))
+                   (:dir attrs)        (assoc :layout (if (= (:dir attrs) :row) :row :stack))
+                   (:paint attrs)      (assoc :paint (:paint attrs))
+                   (:data-paint attrs) (assoc :paint (parse-data-paint (:data-paint attrs)))
+                   (:surface attrs)    (assoc :surface (:surface attrs))
+                   (:tone attrs)       (assoc :tone (:tone attrs))
+                   (:ink attrs)        (assoc :ink (:ink attrs))
+                   (:line attrs)       (assoc :border (:line attrs))
+                   (:border attrs)     (assoc :border (:border attrs))
+                   (:gap attrs)        (assoc :gap (:gap attrs))
+                   (:pad attrs)        (assoc :pad (:pad attrs))
+                   (:grow attrs)       (assoc :grow (:grow attrs))
+                   (:align attrs)      (assoc :align (:align attrs))
+                   (:justify attrs)    (assoc :justify (:justify attrs))
+                   (:width attrs)      (assoc :width (:width attrs))
+                   (:w attrs)          (assoc :width (:w attrs))
+                   (:height attrs)     (assoc :height (:height attrs))
+                   (:h attrs)          (assoc :height (:h attrs))
+                   (:max-w attrs)      (assoc :max-w (:max-w attrs))
+                   (:scroll attrs)     (assoc :scroll? true))
+         merged  (merge base (loom-ir attrs metrics) look-ir overrides)
+         stepped (if (and (contains? #{:card :raised :subtle} (:surface merged))
+                          (not (contains? #{:button :input :textarea :pre :code :badge :dialog} tag)))
+                   (surface/step-down-surface merged surf-depth)
+                   merged)]
+     stepped)))
 
 ;; ── Spacing, Padding, Font Resolution & Proportional Text Measurement ───────
 
@@ -345,15 +376,13 @@
       ;; In modern (shadcn) style, keep plain buttons & inactive segments borderless;
       ;; draw clean 1px hairlines on panels, cards, inputs, dialogs, and soft/bordered controls.
       (= (:style metrics) :modern)
-      (and (not (contains? #{:progress :checkbox :disclosure :icon} tag))
-           (or (some? b)
+      (or (some? b)
                (contains? #{:card :raised :subtle :field :surface :overlay} s)
-               (contains? #{:input :textarea :pre :dialog} tag)))
+               (contains? #{:input :textarea :pre :dialog} tag))
       :else
-      (and (not (contains? #{:progress :checkbox :disclosure :icon} tag))
-           (or (some? b)
+      (or (some? b)
                (contains? #{:card :raised :subtle :field :surface :overlay} s)
-               (contains? #{:button :input :textarea :pre :dialog} tag))))))
+               (contains? #{:button :input :textarea :pre :dialog} tag)))))
 
 (defn- collect-inline-text [children]
   (apply str (map (fn [c] (if (or (string? c) (number? c)) (str c) "")) children)))
@@ -363,6 +392,19 @@
        (reduce (fn [ok c] (and ok (not (element? c)))) true children)))
 
 ;; ── Pass 1: Tree Normalization + Intrinsic Measurement ──────────────────────
+
+(defn portable-node
+  "Read the original portable control tags as Loom parts at either target entry point."
+  [node]
+  (if (element? node)
+    (let [opts (attrs-of node)]
+      (case (first node)
+        :progress (parts/meter opts)
+        :checkbox (parts/check opts)
+        :disclosure (parts/fold-toggle opts)
+        :icon (motif/icon opts)
+        node))
+    node))
 
 (defn- norm-node [node metrics path surf-depth]
   (cond
@@ -375,9 +417,10 @@
        :pref-w (measure-str-w s metrics ir) :pref-h lh :grow 0})
 
     (element? node)
-    (let [tag      (first node)
+    (let [node     (portable-node node)
           attrs    (attrs-of node)
-          ir       (resolve-ir tag attrs surf-depth)
+          tag      (case (:data-part attrs) "divider" :hr "scroll-pane" :scroll (first node))
+          ir       (resolve-ir tag attrs surf-depth metrics)
           next-d   (if (contains? #{:card :raised :subtle :surface} (:surface ir))
                      (inc surf-depth)
                      surf-depth)
@@ -396,12 +439,7 @@
           is-ta?   (= tag :textarea)
           is-inp?  (= tag :input)
           is-hr?   (or (= tag :hr) (:hr? ir))
-          is-prog? (= tag :progress)
-          is-chk?  (= tag :checkbox)
-          is-disc? (= tag :disclosure)
-          is-icon? (= tag :icon)
           text-only? (and (not is-ta?) (not is-inp?) (not is-hr?)
-                          (not is-prog?) (not is-chk?) (not is-disc?) (not is-icon?)
                           (or (empty? raw-kids) (all-text-children? raw-kids)))]
       (cond
         is-hr?
@@ -409,51 +447,6 @@
           {:kind :hr :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
            :pad [0 0 0 0] :bw 0 :gap 0 :children [] :pref-w 0
            :pref-h (if (= (:unit metrics) :cell) 1 (scale-px 2 sc)) :grow 0})
-
-        is-prog?
-        (let [sc     (double (or (:scale metrics) 1.0))
-              cap    (str (or (:caption attrs) ""))
-              cell?  (= (:unit metrics) :cell)
-              bar-w  (if cell?
-                       (+ (or (:width attrs) 8) 2)
-                       (scale-px (or (:bar-w attrs) 84) sc))
-              cap-gap (if cell? 1 (scale-px 8 sc))
-              cap-pad (if cell? 0 (scale-px 3 sc))
-              cap-w  (if (empty? cap) 0 (+ cap-gap (measure-str-w cap metrics ir) cap-pad))
-              ph     (if cell? 1 (max (scale-px 18 sc) lh))]
-          {:kind :progress :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
-           :pad [0 0 0 0] :bw 0 :gap 0 :children []
-           :pref-w (+ bar-w cap-w) :pref-h ph :grow grow-v})
-
-        is-chk?
-        (let [sc     (double (or (:scale metrics) 1.0))
-              lbl    (str (or (:label attrs) (collect-inline-text raw-kids) ""))
-              box-sz (cond (= (:unit metrics) :cell) 4
-                           (= (:style metrics) :retro) (scale-px 36 sc)
-                           :else (scale-px 16 sc))
-              gap-x  (cond (= (:unit metrics) :cell) 0
-                           (= (:style metrics) :retro) (scale-px 4 sc)
-                           :else (scale-px 9 sc))
-              rpad   (if (= (:unit metrics) :cell) 0 (scale-px 2 sc))
-              lbl-w  (measure-str-w lbl metrics ir)
-              ph     (if (= (:unit metrics) :cell) 1 (+ pt pb (max (scale-px 20 sc) lh)))]
-          {:kind :checkbox :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
-           :text lbl :pad pad :bw 0 :gap 0 :children []
-           :pref-w (+ pl pr box-sz gap-x lbl-w rpad) :pref-h ph :grow grow-v})
-
-        is-disc?
-        (let [sc (double (or (:scale metrics) 1.0))
-              sz (if (= (:unit metrics) :cell) 3 (scale-px 22 sc))]
-          {:kind :disclosure :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
-           :pad [0 0 0 0] :bw 0 :gap 0 :children []
-           :pref-w sz :pref-h (if (= (:unit metrics) :cell) 1 sz) :grow 0})
-
-        is-icon?
-        (let [sc (double (or (:scale metrics) 1.0))
-              sz (if (= (:unit metrics) :cell) 1 (scale-px (or (:size attrs) 14) sc))]
-          {:kind :icon :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
-           :pad [0 0 0 0] :bw 0 :gap 0 :children []
-           :pref-w sz :pref-h (if (= (:unit metrics) :cell) 1 sz) :grow 0})
 
         is-ta?
         (let [val-s (str (or (:value attrs) (collect-inline-text raw-kids) ""))
@@ -493,7 +486,7 @@
           {:kind :leaf :path path :key (or (:key attrs) (:id attrs))
            :tag tag :attrs attrs :ir ir :text txt
            :pad pad :bw bw :gap 0 :children []
-           :pref-w pw :pref-h ph :grow grow-v})
+           :pref-w (max pw (scale-px (or (:min-width ir) 0) sc)) :pref-h ph :grow grow-v})
 
         :else
         (let [kids (loop [i 0 acc []]
@@ -521,7 +514,7 @@
           {:kind :container :path path :key (or (:key attrs) (:id attrs))
            :tag tag :attrs attrs :ir ir :dir dir
            :pad pad :bw bw :gap gap :children kids
-           :pref-w pw :pref-h ph :grow grow-v})))
+           :pref-w (max pw (scale-px (or (:min-width ir) 0) sc)) :pref-h ph :grow grow-v})))
 
     :else
     {:kind :text :path path :tag :text :attrs {} :ir {} :text "" :children []
@@ -536,14 +529,37 @@
         y1 (min (+ ay ah) (+ by bh))]
     [x0 y0 (max 0 (- x1 x0)) (max 0 (- y1 y0))]))
 
+(defn- wrap-row [node width]
+  (if (and (= :row (:dir node)) (:wrap (:ir node)))
+    (let [[_ right _ left] (:pad node)
+          room (max 1 (- width left right (* 2 (:bw node))))
+          gap (:gap node)
+          lines (loop [kids (:children node) line [] used 0 lines []]
+                  (if (empty? kids)
+                    (conj lines line)
+                    (let [child (first kids)
+                          needed (+ (:pref-w child) (if (empty? line) 0 gap))]
+                      (if (and (seq line) (> (+ used needed) room))
+                        (recur kids [] 0 (conj lines line))
+                        (recur (rest kids) (conj line child) (+ used needed) lines)))))]
+      (if (= 1 (count lines)) node
+        (assoc node :dir :stack :children
+               (mapv (fn [children]
+                       (assoc node :ir (dissoc (:ir node) :wrap) :key nil :tag :row :attrs {}
+                              :children children :grow 0 :bw 0 :pad [0 0 0 0]))
+                     lines))))
+    node))
+
 (defn- measure-wrapped-h
   "Given an allocated width `alloc-w`, recompute height for wrapped text containers."
   [node alloc-w metrics]
-  (let [kind (:kind node)
+  (let [node (wrap-row node alloc-w)
+        kind (:kind node)
         [pt pr pb pl] (:pad node)
         bw (:bw node)
         inner-w (max 1 (- alloc-w pl pr (* 2 bw)))]
     (cond
+      (number? (:height (:ir node))) (:pref-h node)
       (or (= kind :text) (= kind :leaf))
       (let [ir (:ir node)
             lh (line-height metrics ir)
@@ -582,7 +598,8 @@
 
 (defn- arrange-node!
   [node x y w h clip metrics scroll-map root-rect out-atom]
-  (let [kind  (:kind node)
+  (let [node (wrap-row node w)
+        kind  (:kind node)
         tag   (:tag node)
         ir    (:ir node)
         attrs (:attrs node)
@@ -631,8 +648,6 @@
                                           (:on-input attrs)
                                           (= kind :textarea)
                                           (= kind :input)
-                                          (= kind :checkbox)
-                                          (= kind :disclosure)
                                           (= tag :button)))}]
     (swap! out-atom conj entry)
     (when (= kind :container)
@@ -701,9 +716,11 @@
                 (when (< i n-k)
                   (let [k  (nth kids i)
                         kh (nth heights i)
-                        kw (if (and (:inline (:ir k)) (not (pos? (:grow k))))
-                             (min iw (:pref-w k))
-                             iw)
+                        kw (cond
+                             (number? (:data-width-percent (:attrs k)))
+                             (quot (* iw (max 0 (min 100 (:data-width-percent (:attrs k))))) 100)
+                             (and (:inline (:ir k)) (not (pos? (:grow k)))) (min iw (:pref-w k))
+                             :else iw)
                         kx (case align
                              :center (+ ix (quot (max 0 (- iw kw)) 2))
                              :end    (+ ix (max 0 (- iw kw)))
@@ -724,11 +741,28 @@
                   fy     (+ ry (quot (max 0 (- rh mh)) 4))]
               (arrange-node! fl fx fy mw mh root-rect metrics scroll-map root-rect out-atom))))))))
 
+(defn- with-loom-looks [metrics]
+  (assoc metrics :part-looks (atom {})))
+
+(defn layout-popover
+  "Place a content-sized tree at a pointer, flipping at the viewport edges."
+  [tree [x y] vw vh metrics]
+  (let [metrics (with-loom-looks metrics)
+        node (norm-node tree metrics [] 0)
+        w (min vw (:pref-w node))
+        h (min vh (measure-wrapped-h node w metrics))
+        anchor (fn [at size limit] (max 0 (min (- limit size) (if (> (+ at size) limit) (- at size) at))))
+        viewport [0 0 vw vh]
+        out (atom [])]
+    (arrange-node! node (anchor x w vw) (anchor y h vh) w h viewport metrics {} viewport out)
+    @out))
+
 (defn layout-tree
   "Lay out a Hiccup tree into a flat pre-order vector of positioned render nodes."
   ([hiccup vw vh metrics] (layout-tree hiccup vw vh metrics {}))
   ([hiccup vw vh metrics scroll-map]
-   (let [norm (norm-node hiccup metrics [] 0)
+   (let [metrics (with-loom-looks metrics)
+         norm (norm-node hiccup metrics [] 0)
          out  (atom [])
          rr   [0 0 vw vh]]
      (arrange-node! norm 0 0 vw vh rr metrics (or scroll-map {}) rr out)
