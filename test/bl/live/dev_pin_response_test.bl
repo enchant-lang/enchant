@@ -1,0 +1,20 @@
+(ns live.dev-pin-response-test (:require [live.dev-pin :as pin] [web]))
+
+(deftest plug-before-send-keeps-json-and-injects-html
+  (let [send (fn [content-type body]
+               (-> (Plug.Test/conn :get "/")
+                   (Plug.Conn/register_before_send pin/inject-response)
+                   (web/bytes content-type body)))
+        json (send "application/json" "{}")
+        html (send "text/html" "<body>Editor</body>")]
+    (is (= :sent (:state json)))
+    (is (= "{}" (:resp_body json)))
+    (is (String/contains? (:resp_body html) "/__loom-pin/pin.js"))))
+
+(deftest native-and-plug-use-the-same-response-transform
+  (let [response {:status 200 :headers {"content-type" "text/html"} :resp-body "<body>Editor</body>"}
+        mounted (pin/inject-response response)
+        missing (assoc response :status 404)]
+    (is (String/contains? (:resp-body mounted) "/__loom-pin/pin.js"))
+    (is (= mounted (pin/inject-response mounted)))
+    (is (= missing (pin/inject-response missing)))))

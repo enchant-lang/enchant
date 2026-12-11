@@ -1105,8 +1105,10 @@
           (str (subs s 0 html-idx) INJECT-TAG (subs s html-idx))
           :else nil)))))
 
-(defn- maybe-inject-conn [conn]
-  (when (map? conn)
+(defn inject-response
+  "Add the pin script to an eligible HTML response. Plug requires its before-send callback to return the connection."
+  [conn]
+  (if-not (erlang/is_map conn) conn
     (let [status (maps/get :status conn nil)
           ct (or (resp-header-value conn "content-type") "")
           ce (resp-header-value conn "content-encoding")
@@ -1138,13 +1140,13 @@
           (if (:authorized? viewer)
             (let [plug-conn? (= Conn (maps/get :__struct__ conn nil))
                   req-conn (if plug-conn?
-                             (erlang/apply Conn :register_before_send (list conn maybe-inject-conn))
+                             (erlang/apply Conn :register_before_send (list conn inject-response))
                              conn)
                   prev (Process/get :live.hiccup/source-map?)]
               (Process/put :live.hiccup/source-map? (boolean (:source-map? cfg)))
               (try
                 (let [resp (plug-fn req-conn)]
-                  (if plug-conn? resp (or (maybe-inject-conn resp) resp)))
+                  (if plug-conn? resp (inject-response resp)))
                 (finally
                   (if (nil? prev)
                     (Process/delete :live.hiccup/source-map?)
