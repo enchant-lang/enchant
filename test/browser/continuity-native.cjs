@@ -41,6 +41,9 @@ async function main() {
       await until(() => evaluate('window.Live?.ws?.readyState === 1'), 'workspace connection');
       await click('ec-run-branch');
       await waitText('A passing test missed a bug.');
+      await send('Emulation.setDeviceMetricsOverride', {width:320, height:720, deviceScaleFactor:1, mobile:true});
+      assert.ok(await evaluate('document.documentElement.scrollWidth <= 320'), 'replay studio overflows a narrow phone');
+      await send('Emulation.setDeviceMetricsOverride', {width:1280, height:850, deviceScaleFactor:1, mobile:false});
       await click('ec-capture-test');
       await waitText('Release blocked.');
       await waitText('The $30.00 receipt test caught the bug');
