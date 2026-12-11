@@ -34,7 +34,9 @@
    verifying the resulting source parses cleanly before returning."
   ([src sym-name new-code] (replace-defn-in-source "" src sym-name new-code))
   ([path src sym-name new-code]
-  (let [sp (find-form-span (ec.anf/source-view path src) sym-name)]
+  (let [sp (find-form-span (ec.anf/source-view path src) sym-name)
+        replacement (:forms (ec.anf/inspect new-code))]
+    (when-not (= [sym-name] (mapv :name replacement)) (throw "replacement must define the selected name"))
     (when (nil? sp)
       (throw (str "ec.edit/replace-defn: symbol not found: " sym-name)))
     (let [s-off (:start sp)

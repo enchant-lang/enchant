@@ -161,7 +161,8 @@
         (when-let [mode (:mode target)] (ec.fs/chmod tmp mode))
         (ec.fs/sync tmp)
         (when-not (= :ok (ec.fs/rename tmp path)) (throw (str "cannot replace " path))))
-      (when (ec.fs/exists? path) (ec.fs/rm path)))
+      (when (and (ec.fs/exists? path) (not= :ok (ec.fs/rm path)))
+        (throw (str "cannot remove staged file " path))))
     (ec.fs/sync (ec.path/dirname path))))
 
 (defn- matches? [a b]

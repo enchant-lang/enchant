@@ -44,6 +44,12 @@ serves its complete demo history at =POST /history= on the local listener.
 | =ec.repl.reload= and =ec.workbench= | Install prepared var roots together and recover interrupted source saves |
 | =continuity.native= | Order pricing, sale dates and the Loom presentation |
 
+A publication can supply =:data-migration {:keys [...] :entry :prepare}=.
+The archived entry reads the declared records and returns ={:ok true :datoms [...]}=
+or a refusal. Activation checks those read values again before committing data,
+state and code together. The ledger test exercises duplicate references and an
+additive currency migration.
+
 The demo retains its full history. Replicas check the parent digest at every
 received transaction. On an offline write conflict, =ec.sync/review-conflict=
 returns the server world and local proposals. =resolve-conflict!= accepts a

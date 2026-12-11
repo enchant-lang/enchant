@@ -44,6 +44,23 @@
                     s (:datoms tx)))
           state entries))
 
+(defn- data-basis [im name ids]
+  (let [world (img/current-world im)]
+    (into {} (mapv (fn [id] [id (get world [:data name id])]) ids))))
+
+(defn- prepare-data [f name spec before]
+  (let [result (f (:entry spec) [before])]
+    (when-not (and (= true (:ok result)) (vector? (:datoms result)))
+      (throw (str "candidate refused stored data " (pr-str (:why result)))))
+    (mapv (fn [d]
+            (let [[op id] d]
+              (when-not (and (contains? before id)
+                             (or (and (= :add op) (= 4 (count d)))
+                                 (and (= :retract op) (= 3 (count d)))))
+                (throw "data migration wrote outside its declared inputs"))
+              (assoc d 1 [:data name id])))
+          (:datoms result))))
+
 (defn publish!
   "Prepare outside the writer, then atomically publish code, current migrated
    state and an activation receipt. Retries reuse the same operation id."
@@ -55,6 +72,10 @@
         spec [expected id (:evidence checked) opts]
         rebuild (:rebuild-from-receipts opts)
         snapshot (image svc)
+        change (:data-migration opts)
+        inputs (when change (data-basis snapshot name (:keys change)))
+        data (when (and change (not (at snapshot key)))
+               (prepare-data f name change inputs))
         prepared (when (and rebuild (not (at snapshot key)))
                    (fold-receipts f name (:entry rebuild) (:seed rebuild) (:tx-log snapshot)))]
     (run-change! svc
@@ -64,6 +85,8 @@
           (cond
             prev (if (= spec (:spec prev)) [nil prev] (throw "activation id already used"))
             (not= expected (if (map? expected) (select-keys before [:revision :activation]) (:revision before))) [nil {:ok false :error :stale-revision :active (:revision before)}]
+            (and change (not= inputs (data-basis im name (:keys change))))
+            [nil {:ok false :error :stale-data}]
             :else
             (let [started (ec.time/mono :nanosecond)
                   evidence (when before (migration-check f opts (:state before)))
@@ -90,9 +113,9 @@
                     receipt (assoc receipt :migration-ns elapsed)]
                 (when (> elapsed (* 1000000 (get opts :migration-budget-ms 250)))
                   (throw "migration exceeded owner time budget"))
-                [[(put [:revision id] (or (at im [:revision id]) checked))
+                [(into [(put [:revision id] (or (at im [:revision id]) checked))
                 (put [:evidence (:evidence checked)] (:examples checked))
-                (put [:service name] selection) (put key receipt)] receipt]))))))))
+                (put [:service name] selection) (put key receipt)] data) receipt]))))))))
 
 (defn- compute [f service protocol request]
   (let [input (if (= protocol (:protocol service)) request (f :decode [protocol request]))

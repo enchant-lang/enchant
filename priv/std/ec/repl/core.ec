@@ -577,13 +577,15 @@
                        (ec.fs/read target-file)
                        (edit/append-definition target-file "" (str "(ns " ns-s ")")))
            existing  (edit/find-form-span (ec.anf/source-view target-file orig) short-s)
-           next-src  (if existing
+           correct-name (= [short-s] (mapv :name (:forms (ec.anf/inspect src))))
+           next-src  (if-not correct-name orig
+                       (if existing
                        (:source (edit/replace-defn-in-source target-file orig short-s src))
-                       (edit/append-definition target-file orig src))
+                       (edit/append-definition target-file orig src)))
            inspect-r (ec.anf/inspect (ec.anf/source-view target-file next-src))
            witnesses (:witnesses (:deep inspect-r))]
        (cond
-         (not= [short-s] (mapv :name (:forms (ec.anf/inspect src))))
+         (not correct-name)
          {:ok false :error :wrong-definition :file target-file}
          (and (some? (:basis opts)) (not= (:basis opts) (ec.crypto/hex-encode (ec.crypto/sha256 orig))))
          {:ok false :error :stale-source :file target-file}

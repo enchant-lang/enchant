@@ -99,3 +99,24 @@
       (assert (:ok (service/publish! svc :desk :renew selected active {:schema 2 :protocol 2})))
       (assert (= :stale-revision (:error (service/publish! svc :desk :old-preview selected active {:schema 2 :protocol 2})))))
     (finally (service/close! svc))))
+
+;; Checked data edits share the activation transaction with code and state.
+(let [svc (service/open!)
+      files [["valid.ec" "(defn valid [s] (int? s))"]
+             ["migrate.ec" "(defn migrate [s] s)"]
+             ["prepare.ec" "(defn prepare [rows] (if (= (:ref (:a rows)) (:ref (:b rows))) {:ok false :why :duplicate} {:ok true :datoms [[:add :a :currency :usd] [:add :b :currency :usd]]}))"]]
+      revision (revision/prepare files [[:valid [0] true]])
+      spec {:keys [:a :b] :entry :prepare}
+      opts {:initial-state 0 :data-migration spec}]
+  (try
+    (assert (= :rejected (try (service/publish! svc :ledger :install nil revision opts) :passed (catch _ :rejected))))
+    (assert (= 0 (img/latest-tx (service/image svc))))
+    (owner/change! (:writer svc) 0 (fn [_] [[[:add [:data :ledger :a] :ref "A"]
+                                             [:add [:data :ledger :b] :ref "B"]] nil]))
+    (let [activation (service/publish! svc :ledger :install nil revision opts)
+          im (service/image svc)]
+      (assert (:ok activation))
+      (assert (nil? (get-in (img/as-of im (:basis activation)) [[:data :ledger :a] :currency])))
+      (assert (= :usd (get-in (img/as-of im (:tx activation)) [[:data :ledger :a] :currency])))
+      (assert (= activation (service/publish! svc :ledger :install nil revision opts))))
+    (finally (service/close! svc))))
