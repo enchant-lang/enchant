@@ -84,12 +84,15 @@
     {:line line :from start :to (+ start (count value)) :value value}))
 
 (defn replace-words [source line replacement]
-  (let [lines (vec (str/split source #"\n" -1)) row (get (rows lines) line)]
+  (let [lines (model/lines source) row (get (rows lines) line)]
     (if (or (not (contains? #{:heading :body} (:role row)))
             (and (= :heading (:role row)) (or (str/includes? replacement "\n") (str/includes? replacement "\r"))))
       source
       (let [{:keys [from to]} (edit-span row) old (:source row)
-            value (if (str/includes? source "\r\n") (str/replace replacement "\n" "\r\n") replacement)
+            newlines (if (or (str/ends-with? old "\r")
+                             (and (= (inc line) (count lines)) (pos? line)
+                                  (str/ends-with? (nth lines (dec line)) "\r"))) "\r\n" "\n")
+            value (str/replace (str/replace replacement "\r\n" "\n") "\n" newlines)
             value (if (and (= :heading (:role row)) (= from to) (pos? from)
                            (not (str/blank? (subs old (dec from) from))))
                     (str " " value) value)]

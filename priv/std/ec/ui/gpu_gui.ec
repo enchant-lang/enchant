@@ -21,11 +21,13 @@
 
 ;; ── Retro Scene Packing (Vulkan SPIR-V Quad Buffer + 8x8 Text List) ─────────
 
-(def build-scene scene/build-scene)
+(defn build-scene
+  ([nodes theme ui] (scene/build-scene nodes theme ui))
+  ([nodes theme ui scale] (scene/build-scene nodes theme ui scale)))
 
 ;; ── Antialiased TrueType and vector framebuffer painter ───────────────
 
-(def classify-org-lines ed/classify-org-lines)
+(defn classify-org-lines [lines] (ed/classify-org-lines lines))
 
 (defn- draw-text-modern! [fb-id x y text argb metrics ir [cx cy cw ch]]
   (when (not (empty? (str (or text ""))))
@@ -50,10 +52,11 @@
 
 (defn context-menu-layout [menu w h sc]
   (let [items (:items menu)
-        sig [(:x menu) (:y menu) items (:theme menu) w h sc (look/revision)]
+        sig [(:x menu) (:y menu) items (:hover-idx menu) (:theme menu) w h sc (look/revision)]
         cached @MENU-CACHE]
     (if (= sig (:sig cached)) (:layout cached)
-      (let [metrics (layout/gui-metrics-for :modern sc (:theme menu))
+      (let [metrics (assoc (layout/gui-metrics-for :modern sc (:theme menu))
+                           :interaction {:hover (:id (get items (:hover-idx menu)))})
             nodes (layout/layout-popover (motif/context-menu items) [(:x menu) (:y menu)] w h metrics)
             rows (vec (keep (fn [node]
                               (when-let [i (:data-menu-index (:attrs node))]
@@ -74,25 +77,6 @@
   (reset! MENU-CACHE nil)
   (reset! LAYOUT-CACHE nil)
   (reset! FRAME-CACHE nil))
-
-(defn- draw-ring! [fb [x y w h] radius ring scale clip]
-  (let [stroke (theme/scale-px (:width ring) scale)
-        outset (+ stroke (theme/scale-px (:offset ring) scale))
-        x (- x outset) y (- y outset) w (+ w (* 2 outset)) h (+ h (* 2 outset))
-        radius (+ radius outset) color (theme/rgba->argb (:color ring))
-        draw (fn [rect]
-               (let [[cx cy cw ch] (layout/intersect-rect clip rect)]
-                 (when (and (pos? cw) (pos? ch))
-                   (ec.gfx/rounded-rect fb x y w h radius 0 color stroke cx cy cw ch))))]
-    (if (:dashed? ring)
-      (let [dash (* 3 stroke) side (max stroke (min radius (quot (min w h) 2)))]
-        (doseq [dx (range 0 w (* 2 dash))]
-          (draw [(+ x dx) y dash side])
-          (draw [(+ x dx) (+ y h (- side)) dash side]))
-        (doseq [dy (range side (- h side) (* 2 dash))]
-          (draw [x (+ y dy) side dash])
-          (draw [(+ x w (- side)) (+ y dy) side dash])))
-      (draw [x y w h]))))
 
 (defn paint-modern-to-fb!
   "Paint measured Loom parts, shaped text, and editor selections at the physical display scale."
@@ -137,7 +121,7 @@
              [icx icy icw ich] iclip
              fill-u32   (if (:bg c) (theme/rgb->argb (:bg c)) 0)
              border-u32 (if (:border c) (theme/rgb->argb (:border c)) 0)
-             bw         (if (or (pos? (:bw nd)) focused?) (theme/scale-px (max 1 (:border-w c)) sc) 0)
+             bw         (:bw nd)
              rad        (theme/scale-px (:radius c) sc)
              fg-u32     (theme/rgb->argb (:fg c))
              lh         (:line-h nd)]
@@ -152,13 +136,14 @@
                  sx (+ rx (theme/scale-px (:x layer) sc) (- spread))
                  sy (+ ry (theme/scale-px (:y layer) sc) (- spread))
                  sw (+ rw (* 2 spread)) sh (+ rh (* 2 spread)) radius (max 0 (+ rad spread))
-                 blur (theme/scale-px (:blur layer) sc) tint (theme/rgba->argb (:color layer))]
+                 blur (theme/scale-px (:blur layer) sc) tint (theme/rgba->argb (:color layer))
+                 [cx cy cw ch] (or (:parent-clip nd) clip)]
              (if (pos? blur)
                (ec.gfx/drop-shadow fb-id sx sy sw sh radius blur (bit-and 255 (bit-shift-right tint 24)) cx cy cw ch tint)
                (ec.gfx/rounded-rect fb-id sx sy sw sh radius tint 0 0 cx cy cw ch))))
 
-         (when (and focused? (pos? (or (get-in th [:ring :width]) 0)) (get ir :focus-ring? (:clickable? ir)))
-           (draw-ring! fb-id rect rad (:ring th) sc clip))
+         (when (:focus-ring? ir)
+           (scene/paint-quads! fb-id {:cpu-quads (scene/ring-quads nd rad (:ring th) sc)}))
 
          ;; Fill and stroke the clipped surface.
          (when (or (pos? fill-u32) (and (pos? bw) (pos? border-u32)))
@@ -232,16 +217,16 @@
                  gutter-px (if (:region-mode attrs) 0 (textarea-gutter-px sc))
                  text-x    (+ ix gutter-px)
                  text-w    (max (theme/scale-px 40 sc) (- iw gutter-px))
-                 dlay      (ed/build-doc-layout val-s {:text-w text-w
+                 dlay      (or (:field-layout nd) (ed/build-doc-layout val-s {:text-w text-w
                                                        :scale sc
                                                        :theme-id (:id th)
                                                        :syntax (:syntax attrs)
-                                                       :wrap? true})
+                                                       :wrap? true}))
                  sel       (ed/normalize-sel val-s (or (get selections k) (get cursors k) (count val-s)))
                  pt        (ed/point-for-offset dlay (:head sel))
                  cur-ln    (:line pt)
                  prev-ec   (when editor-cache-a (get @editor-cache-a k))
-                 follow?   (not= false (get follow-m k true))
+                 follow?   (and focused? (not= false (get follow-m k true)))
                  base-sy   (or (:scroll-px prev-ec) 0)
                  scroll-px (if follow?
                              (ed/ensure-caret-visible base-sy (:y pt) (:h pt) ih (:total-h dlay))
@@ -352,22 +337,24 @@
 
 (defn paint-scene-to-fb!
   [fb-id w h gpu-ctx scene]
-  (let [gpu-res (if (and gpu-ctx (:available gpu-ctx) (= (:w gpu-ctx) w) (= (:h gpu-ctx) h))
+  (let [gpu-res (if (and gpu-ctx (:available gpu-ctx) (seq (:quad-words scene))
+                         (<= (count (:quad-words scene)) (* 8 (:cap-quads gpu-ctx)))
+                         (= (:w gpu-ctx) w) (= (:h gpu-ctx) h))
                   (try
                     (gpu-sh/render-quads-to-fb! gpu-ctx fb-id w h (:clear-argb scene) (:quad-words scene))
                     (catch _ {:gpu? false}))
                   {:gpu? false})]
-    (when-not (:gpu? gpu-res)
-      (ec.gfx/fill-rect fb-id 0 0 w h (:clear-argb scene))
-      (scene/paint-quads! fb-id scene))
+    (if (:gpu? gpu-res)
+      (scene/paint-quads! fb-id {:cpu-quads (:cpu-tail scene)})
+      (do (ec.gfx/fill-rect fb-id 0 0 w h (:clear-argb scene))
+          (scene/paint-quads! fb-id scene)))
     (scene/paint-text! fb-id scene)
     (assoc gpu-res :style :retro)))
 
 (defn render-frame!
   "Render `session` into `fb-id` (sized `phys-w × phys-h`) at HiDPI `scale`.
-   Caches Hiccup + Flexbox layout across pure UI chrome changes (hover, focus,
-   selection, caret blink, context menu) and fast-paths ContextMenu hover
-   repaints directly into the padded menu interior (~1-3ms)."
+   Reuses the measured tree across caret and selection changes. Focus, hover,
+   skin and view changes can alter Loom layout and are part of the cache key."
   ([session fb-id w h gpu-ctx] (render-frame! session fb-id w h gpu-ctx 1.0))
   ([session fb-id w h gpu-ctx scale]
    (let [sc         (max 1.0 (double (or scale 1.0)))
@@ -376,28 +363,18 @@
          th-id      @(:theme session)
          th         (theme/get-theme th-id)
          hist       @(:history session)
-         layout-sig {:drafts (:drafts ui) :session  (:view session)
-                     :view     @(:view session)
-                     :view-rev (:view-revision ui)
-                     :state    @(:state session)
-                     :theme    th-id
-                     :style    st-kw
-                     :scrolls  (:scrolls ui)
-                     :target   (:target ui)
-                     :hist-cur (:cursor hist)
-                     :hist-cnt (count (:stack hist))
-                     :w        w
-                     :h        h
-                     :scale    sc
-                     :epoch    @CACHE-EPOCH
-                     :looks    (look/revision)}
+         view-sig {:session (:view session) :view @(:view session)
+                   :view-rev (:view-revision ui) :state @(:state session) :drafts (:drafts ui)
+                   :theme th-id :target (:target ui) :hist-cur (:cursor hist) :hist-cnt (count (:stack hist))
+                   :epoch @CACHE-EPOCH :looks (look/revision)}
+         layout-sig [view-sig st-kw w h sc (:scrolls ui) (:focus ui) (:hover ui)]
          lc         @LAYOUT-CACHE
          nodes      (if (and lc (= (:sig lc) layout-sig))
                       (:nodes lc)
                       (let [metrics (layout/gui-metrics-for st-kw sc th-id)
-                            hiccup  (live/render-hiccup session :gui)
-                            ns-out  (layout/layout-tree hiccup w h metrics (:scrolls ui))]
-                        (reset! LAYOUT-CACHE {:sig layout-sig :nodes ns-out})
+                            hiccup  (if (= view-sig (:view-sig lc)) (:tree lc) (live/render-hiccup session :gui))
+                            ns-out  (layout/layout-tree hiccup w h (assoc metrics :interaction ui) (:scrolls ui))]
+                        (reset! LAYOUT-CACHE {:sig layout-sig :nodes ns-out :view-sig view-sig :tree hiccup})
                         ns-out))]
      (let [menu (:context-menu ui)
            menu-nodes (when menu (:nodes (context-menu-layout menu w h sc)))
@@ -435,8 +412,8 @@
             gpx    (if (get-in nd [:attrs :region-mode]) 0 (textarea-gutter-px sc))
             text-x (+ ix gpx)
             text-w (max (theme/scale-px 40 sc) (- iw gpx))
-            dlay   (ed/build-doc-layout val-s {:text-w text-w :scale sc
-                                               :theme-id @(:theme session) :syntax (:syntax (:attrs nd)) :wrap? true})]
+            dlay   (or (:field-layout nd) (ed/build-doc-layout val-s {:text-w text-w :scale sc
+                                               :theme-id @(:theme session) :syntax (:syntax (:attrs nd)) :wrap? true}))]
         {:kind :textarea :layout dlay :text-x text-x :iy iy :ih ih :scroll-px 0}))))
 
 (defn sync-cursor!

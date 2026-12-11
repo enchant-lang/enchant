@@ -24,14 +24,39 @@
                 (clamp-u32 fill-argb) (clamp-u32 border-argb)
                 (clamp-u32 bw) (clamp-u32 r-clamped)])))))
 
+(defn- packable? [q]
+  ;; The packed Vulkan ABI has one rectangle. A clipped stroke or corner
+  ;; needs its original shape and its scissor. Materials also sample the frame.
+  (and (nil? (:material q))
+       (or (and (zero? (:radius q)) (zero? (:bw q)))
+           (= (:rect q) (layout/intersect-rect (:rect q) (:clip q))))))
+
 (defn- quad-words [quads]
   (let [words (atom [])]
     (doseq [q quads]
       (pack-quad! words (:rect q) (:clip q) (:fill q) (:border q) (:bw q) (:radius q)))
     @words))
 
-(defn- sc-px [v sc]
-  (if (zero? v) 0 (max 1 (int (+ 0.5 (* (double v) sc))))))
+(defn ring-quads [node radius ring scale]
+  (let [[x y w h] (:rect node)
+        clip (or (:parent-clip node) (:clip node))
+        stroke (theme/scale-px (or (:width ring) 0) scale)]
+    (if (zero? stroke) []
+      (let [outset (+ stroke (theme/scale-px (:offset ring) scale))
+            x (- x outset) y (- y outset) w (+ w (* 2 outset)) h (+ h (* 2 outset))
+            rect [x y w h] radius (+ radius outset)
+            quad {:rect rect :fill 0 :border (theme/rgba->argb (:color ring)) :bw stroke :radius radius}
+            dash (* 3 stroke) side (max stroke (min radius (quot (min w h) 2)))
+            slices (if (:dashed? ring)
+                     (concat
+                       (for [dx (range 0 w (* 2 dash)) py [y (- (+ y h) side)]]
+                         [(+ x dx) py dash side])
+                       (for [dy (range side (- h side) (* 2 dash)) px [x (- (+ x w) side)]]
+                         [px (+ y dy) side dash]))
+                     [rect])]
+        (vec (keep (fn [slice]
+                     (let [[_ _ cw ch :as area] (layout/intersect-rect clip slice)]
+                       (when (and (pos? cw) (pos? ch)) (assoc quad :clip area)))) slices))))))
 
 (defn- compile-scene
   "Compile laid-out Hiccup nodes into a Retro GPU quad + text scene."
@@ -61,8 +86,8 @@
              [ix iy iw ih] inner
              fill-u32   (if (:bg c) (theme/rgb->argb (:bg c)) 0)
              border-u32 (if (:border c) (theme/rgb->argb (:border c)) 0)
-             bw         (if (or (pos? (:bw nd)) focused?) (sc-px (max 1 (:border-w c)) sc) 0)
-             rad        (sc-px (:radius c) sc)
+             bw         (:bw nd)
+             rad        (theme/scale-px (:radius c) sc)
              fg-u32     (theme/rgb->argb (:fg c))
              gl-size    (* sc (nth (get fonts (or (:type ir) :body) ["sans" 14]) 1))
              scale      (* isc (layout/text-scale layout/gui-retro-metrics ir))
@@ -74,11 +99,13 @@
              (swap! cpu-quads conj
                     (cond-> {:rect rect :clip clip :fill fill-u32 :border border-u32 :bw bw :radius rad}
                       mat (assoc :material (cond-> mat (:blur ui-state) (assoc :blur (:blur ui-state))))))))
+         (when (:focus-ring? ir)
+           (swap! cpu-quads into (ring-quads nd rad (:ring th) sc)))
          (cond
            (= kind :hr)
            (let [[rx ry rw _] rect
                  lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))
-                 hh   (sc-px 1 sc)]
+                 hh   (theme/scale-px 1 sc)]
              (quad! [rx ry rw hh] clip lcol 0 0 0))
 
            (or (= kind :text) (= kind :leaf))
@@ -106,7 +133,7 @@
                                   :argb (if placeholder? (color :placeholder) fg-u32)
                                   :size gl-size :scale isc :clip iclip}))
              (when (some? caret)
-               (quad! [(+ ix (* caret cw)) iy (sc-px 2 sc) lh] iclip (color :caret) 0 0 0)))
+               (quad! [(+ ix (* caret cw)) iy (theme/scale-px 2 sc) lh] iclip (color :caret) 0 0 0)))
 
            (= kind :textarea)
            (let [{:keys [gutter rows]} (ed/cell-viewport nd ui-state cw lh)
@@ -122,7 +149,7 @@
                                     :argb (color (if (some? caret) :active-gutter :gutter)) :size gl-size :scale isc :clip iclip}
                                    {:x text-x :y (+ py y-off) :text (:text r) :argb fg-u32 :size gl-size :scale isc :clip iclip})
                  (when (some? caret)
-                   (quad! [(+ text-x (* caret cw)) py (sc-px 2 sc) lh] iclip (color :caret) 0 0 0)))))
+                   (quad! [(+ text-x (* caret cw)) py (theme/scale-px 2 sc) lh] iclip (color :caret) 0 0 0)))))
 
            :else nil)))
      {:clear-argb clear-argb
@@ -132,8 +159,10 @@
 (defn build-scene
   ([nodes th ui] (build-scene nodes th ui 1.0))
   ([nodes th ui scale]
-   (let [scene (compile-scene nodes th ui scale)]
-     (assoc scene :quad-words (quad-words (:cpu-quads scene))))))
+   (let [scene (compile-scene nodes th ui scale)
+         quads (:cpu-quads scene)
+         cut (count (take-while packable? quads))]
+     (assoc scene :quad-words (quad-words (subvec quads 0 cut)) :cpu-tail (subvec quads cut)))))
 
 (defn paint-quads! [fb scene]
   (doseq [q (:cpu-quads scene)]
@@ -154,7 +183,7 @@
 (defn project
   ([tree rect theme-id ui] (project tree rect theme-id ui (layout/gui-metrics-for :retro 1 theme-id)))
   ([tree rect theme-id ui metrics]
-   (let [nodes (layout/layout-in tree rect metrics (:scrolls ui) (:document-scroll ui))
+   (let [nodes (layout/layout-in tree rect (assoc metrics :interaction ui) (:scrolls ui) (:document-scroll ui))
          hits (keep (fn [nd]
                       (let [attrs (:attrs nd) action (:on-click attrs)
                             input? (contains? #{:input :textarea} (:kind nd))

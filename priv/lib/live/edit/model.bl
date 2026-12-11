@@ -1,6 +1,10 @@
 ; Portable source and edits. All text coordinates are Unicode codepoints.
 (ns live.edit.model (:require [clojure.re] [live.edit.registry :as r]))
 
+(defn lines
+  "Split physical document lines, retaining carriage returns and trailing empty lines."
+  [text] (vec (String/split (str (or text "")) "\n")))
+
 (defn points [s] (vec (unicode/characters_to_list s)))
 (defn length [s] (count (points s)))
 (defn slice [s from to]

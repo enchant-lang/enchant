@@ -57,7 +57,7 @@
                        (layout/gui-metrics-for (gpu-gui/active-style sess) scale theme))
              w (if-let [a (:w-atom sf)] @a (if tui? 110 1080))
              h (if-let [a (:h-atom sf)] @a (if tui? 32 720))]
-         (layout/layout-tree (live/render-hiccup sess target) w h metrics (:scrolls @(:ui sess))))))))
+         (layout/layout-tree (live/render-hiccup sess target) w h (assoc metrics :interaction @(:ui sess)) (:scrolls @(:ui sess))))))))
 
 (defn gl-frame
   "Project the live view to a phone/Wayland GL display list and hit regions in logical pixels."
@@ -153,15 +153,13 @@
                 (tui/find-node-by-key (ensure-nodes sess target) k)
                 (throw (str "unknown UI target " target))))]
      (when-let [id (:data-part (:attrs nd))]
-       (let [part (keyword id)
-             ui @(:ui sess)
-             facts (cond-> (layout/part-facts (:attrs nd))
-                     (and (not= target :web) (= k (:focus ui))) (conj :focus)
-                     (and (not= target :web) (= k (:hover ui))) (conj :hover))
-             sys (systems/by-id @(:theme sess))]
-         (merge (cond-> {:key k :target target :part part :theme (:id sys) :facts facts}
-                  (:rect nd) (assoc :rect (:rect nd)))
-                (look/inspect part facts (:skin sys) (:viewport-width nd))))))))
+       (let [match (or (get-in nd [:ir :loom])
+                       (let [part (keyword id) facts (layout/part-facts (:attrs nd))
+                             sys (systems/by-id @(:theme sess))]
+                         (assoc (look/inspect part facts (:skin sys) (:viewport-width nd))
+                                :part part :facts facts :theme (:id sys))))]
+         (cond-> (assoc match :key k :target target)
+           (:rect nd) (assoc :rect (:rect nd))))))))
 
 (defn hit
   "Return the topmost interactive node at `(x, y)`."
@@ -459,4 +457,4 @@
 
 ;; ── Remote TCP REPL Client Helper (e.g. from Enchant MCP `enchant_probe`) ───
 
-(def remote-eval repl-client/eval!)
+(defn remote-eval [& args] (apply repl-client/eval! args))

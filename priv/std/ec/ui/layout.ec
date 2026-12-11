@@ -15,6 +15,7 @@
 
 (def tui-metrics
   {:unit :cell
+   :cell-px [8 16]
    :style :tui
    :proportional? false
    :char-w 1
@@ -131,30 +132,34 @@
       (contains? #{:span :text :code :badge} tag) {:inline true}
       :else {})))
 
-(defn part-facts [attrs]
-  (set (for [[k v] (fact/read attrs) :when (= v true)] k)))
+(defn part-facts
+  ([attrs] (part-facts attrs nil nil))
+  ([attrs key ui]
+   (cond-> (set (for [[k v] (fact/read attrs) :when (= v true)] k))
+     (and (some? key) (= key (:focus ui))) (conj :focus)
+     (and (some? key) (= key (:hover ui))) (conj :hover))))
 
 (defn- loom-ir [attrs metrics]
   (when-let [id (:data-part attrs)]
     (let [kind (keyword id)
-          sys (systems/by-id (:theme metrics))
+          sys (or (:system metrics) (systems/by-id (:theme metrics)))
           unit (:unit sys)
-          length (fn [v] (if (number? v) (* unit v) v))
+          length (fn [v] (let [n (get (:gaps sys) v v)] (if (number? n) (* unit n) v)))
           extent (fn [v cells] (if (= :cell (:unit metrics)) (max 1 (int (/ (length v) cells))) (length v)))
-          facts (part-facts attrs)
+          key (or (:key attrs) (:id attrs) (:node-path metrics))
+          facts (part-facts attrs key (:interaction metrics))
           cache (:part-looks metrics)
-          resolve (fn [held]
-                    (let [k [kind held]]
-                      (or (get @cache k)
-                          (let [v (:aspects (look/inspect kind held (:skin sys) (:viewport-width metrics)))] (swap! cache assoc k v) v))))
-          style (resolve facts)
-          hover (when (= :pointer (:cursor style)) (resolve (conj facts :hover)))
-          focus (when (or hover (= (:surface style) :field)) (resolve (conj facts :focus)))
+          lookup [kind facts]
+          inspection (or (get @cache lookup)
+                         (let [match (assoc (look/inspect kind facts (:skin sys) (:viewport-width metrics))
+                                            :part kind :facts facts :theme (:id sys))]
+                           (swap! cache assoc lookup match)
+                           match))
+          style (:aspects inspection)
           flow (:flow style)
           pad (:pad style)]
-      (cond-> (select-keys style [:material :scrim :align :justify :grow :ink :radius :surface :depth :cursor :type])
-        focus (assoc :focus-ring? (:ring focus))
-        (:surface hover) (assoc :hover-surface (:surface hover))
+      (cond-> (assoc (select-keys style [:material :scrim :align :justify :grow :ink :radius :surface :depth :cursor :type :fade :white-space :overflow-wrap])
+                     :loom inspection :focus-ring? (boolean (:ring style)))
         (vector? (:paint style)) (assoc :paint (:paint style))
         flow (assoc :layout (if (contains? #{:inline :row :wrap} flow) :row :stack))
         (= flow :inline) (assoc :inline true)
@@ -174,7 +179,7 @@
   "Normalize Hiccup node attrs (both `ec.surface` `:look` and Loom `:paint`/`:flow`/`:surface`)
    into a canonical IR map with nesting-depth `step-down-surface`."
   ([tag attrs surf-depth]
-   (resolve-ir tag attrs surf-depth {:part-looks (atom {})}))
+   (resolve-ir tag attrs surf-depth {:field-layouts (atom {}) :part-looks (atom {})}))
   ([tag attrs surf-depth metrics]
    (let [base (intrinsic-layout tag)
          look-ir (surface/parse-look (:look attrs))
@@ -200,7 +205,7 @@
                    (:max-w attrs)      (assoc :max-w (:max-w attrs))
                    (:scroll attrs)     (assoc :scroll? true))
          merged  (merge base (loom-ir attrs metrics) look-ir overrides)
-         stepped (if (and (contains? #{:card :raised :subtle} (:surface merged))
+         stepped (if (and (nil? (:loom merged)) (contains? #{:card :raised :subtle} (:surface merged))
                           (not (contains? #{:button :input :textarea :pre :code :badge :dialog} tag)))
                    (surface/step-down-surface merged surf-depth)
                    merged)]
@@ -208,37 +213,29 @@
 
 ;; ── Spacing, Padding, Font Resolution & Proportional Text Measurement ───────
 
-(defn resolve-gap [metrics v]
+(defn- spacing [metrics role v axis]
   (cond
-    (nil? v) 0
-    (number? v) (if (= (:unit metrics) :cell) (max 0 (int (quot (+ v 4) 8))) (int v))
-    (keyword? v) (get-in metrics [:space v] 0)
-    :else 0))
+    (keyword? v) (get-in metrics [role v] 0)
+    (not (number? v)) 0
+    (= :cell (:unit metrics))
+    (let [pitch (max 0 (get (:cell-px metrics [8 16]) axis 0))]
+      (if (not= pitch 0) (max 0 (int (+ (if (= role :space) 0.5 0) (/ v pitch)))) 0))
+    :else (theme/scale-px v (or (:scale metrics) 1))))
 
-(defn resolve-pad-1 [metrics v]
-  (cond
-    (nil? v) 0
-    (number? v) (if (= (:unit metrics) :cell) (max 0 (int (quot (+ v 4) 8))) (int v))
-    (keyword? v) (get-in metrics [:pad v] 0)
-    :else 0))
+(defn resolve-gap
+  ([metrics v] (resolve-gap metrics v :row))
+  ([metrics v flow] (spacing metrics :space v (if (= flow :row) 0 1))))
+
+(defn resolve-pad-1 [metrics v] (spacing metrics :pad v 0))
 
 (defn resolve-pad
-  "Returns `[top right bottom left]`."
+  "Project CSS padding in top, right, bottom, left order to pixels or cells."
   [metrics v]
-  (cond
-    (nil? v) [0 0 0 0]
-    (vector? v)
-    (case (count v)
-      1 (let [a (resolve-pad-1 metrics (nth v 0))] [a a a a])
-      2 (let [y (resolve-pad-1 metrics (nth v 0))
-              x (resolve-pad-1 metrics (nth v 1))] [y x y x])
-      4 [(resolve-pad-1 metrics (nth v 0))
-         (resolve-pad-1 metrics (nth v 1))
-         (resolve-pad-1 metrics (nth v 2))
-         (resolve-pad-1 metrics (nth v 3))]
-      [0 0 0 0])
-    :else
-    (let [a (resolve-pad-1 metrics v)] [a a a a])))
+  (let [[t r b l] (if (vector? v)
+                     (let [[t r b l] v] [t (or r t) (or b t) (or l r t)])
+                     [v v v v])]
+    [(spacing metrics :pad t 1) (spacing metrics :pad r 0)
+     (spacing metrics :pad b 1) (spacing metrics :pad l 0)]))
 
 (defn font-spec-for
   "Return `[font-kind px line-h]` for `ir` under `metrics`."
@@ -320,7 +317,7 @@
                 (recur (inc i) cand out)
                 (recur (inc i) w (conj out cur))))))))))
 
-(def split-lines editor/split-lines)
+(defn split-lines [text] (editor/split-lines text))
 
 (defn wrap-text
   "Split text on newlines and word-wrap each line to `max-w` (chars or px)."
@@ -343,6 +340,7 @@
       (= b :none) false
       (= s :plain) false
       plain-paint? false
+      (:loom ir) (and (some? b) (or (not= :cell (:unit metrics)) (not (:inline ir))))
       (= (:unit metrics) :cell)
       (contains? #{:section :textarea :pre :dialog} tag)
       ;; In modern (shadcn) style, keep plain buttons & inactive segments borderless;
@@ -384,7 +382,7 @@
   (cond
     (or (string? node) (number? node))
     (let [s  (str node)
-          ir {:inline true}
+          ir (assoc (:text-style metrics {}) :inline true)
           lh (line-height metrics ir)]
       {:kind :text :path path :tag :text :attrs {} :ir ir
        :text s :children [] :pad [0 0 0 0] :bw 0 :gap 0
@@ -394,23 +392,22 @@
     (let [node     (portable-node node)
           attrs    (attrs-of node)
           tag      (case (:data-part attrs) "divider" :hr "scroll-pane" :scroll (first node))
-          ir       (resolve-ir tag attrs surf-depth metrics)
+          own      (resolve-ir tag attrs surf-depth (assoc metrics :node-path path))
+          inherited (:text-style metrics {})
+          ir       (merge (if (:paint own) (dissoc inherited :ink) inherited) own)
           next-d   (if (contains? #{:card :raised :subtle :surface} (:surface ir))
                      (inc surf-depth)
                      surf-depth)
           raw-kids (children-of node)
           bw       (if (has-border? tag ir metrics) (:border-size metrics) 0)
-          pad      (if (and (= (:unit metrics) :cell)
-                            (contains? #{:button :badge} tag))
-                     [0 1 0 1]
-                     (resolve-pad metrics (:pad ir)))
+          pad      (resolve-pad metrics (:pad ir))
           [pt pr pb pl] pad
-          gap      (resolve-gap metrics (:gap ir))
+          gap      (resolve-gap metrics (:gap ir) (:layout ir))
           grow-v   (let [g (:grow ir)]
                      (cond (number? g) g (= g true) 1 :else 0))
           cw       (char-width metrics ir)
           lh       (line-height metrics ir)
-          is-ta?   (= tag :textarea)
+          is-ta?   (or (= tag :textarea) (and (:region-mode attrs) (= :pre-wrap (:white-space ir))))
           is-inp?  (= tag :input)
           is-hr?   (or (= tag :hr) (:hr? ir))
           text-only? (and (not is-ta?) (not is-inp?) (not is-hr?)
@@ -463,11 +460,14 @@
            :pref-w (max pw (theme/scale-px (or (:min-width ir) 0) sc)) :pref-h ph :grow grow-v})
 
         :else
-        (let [kids (loop [i 0 acc []]
+        (let [text-style (cond-> (select-keys ir [:type :ink :fade])
+                           (and (:paint ir) (nil? (:ink ir))) (assoc :ink (:paint ir)))
+              child-metrics (assoc metrics :text-style text-style)
+              kids (loop [i 0 acc []]
                      (if (>= i (count raw-kids))
                        acc
                        (recur (inc i)
-                              (conj acc (norm-node (nth raw-kids i) metrics (conj path i) next-d)))))
+                              (conj acc (norm-node (nth raw-kids i) child-metrics (conj path i) next-d)))))
               ;; Floating overlays (e.g. :dialog) do not contribute to parent flow size
               flow-kids (vec (remove (fn [k] (:floating? (:ir k))) kids))
               dir  (or (:layout ir) :stack)
@@ -524,6 +524,20 @@
                      lines))))
     node))
 
+(defn- field-layout [node width metrics]
+  (when (and (get-in node [:attrs :region-mode]) (= :pre-wrap (get-in node [:ir :white-space])))
+    (let [ir (:ir node) [font px _] (font-spec-for metrics ir)
+          cache (:field-layouts metrics) key [(:key node) width]]
+      (or (get @cache key)
+          (let [flow (editor/build-doc-layout (:value node)
+                       {:text-w width :text-style {:font font :px px :lh (line-height metrics ir) :ink (:ink ir)}
+                        :cell-width (if (:proportional? metrics) nil (char-width metrics ir))})]
+            (swap! cache assoc key flow)
+            flow)))))
+
+(defn- share [space weight total]
+  (if (not= total 0) (quot (* space weight) total) 0))
+
 (defn- measure-wrapped-h
   "Given an allocated width `alloc-w`, recompute height for wrapped text containers."
   [node alloc-w metrics]
@@ -534,6 +548,8 @@
         inner-w (max 1 (- alloc-w pl pr (* 2 bw)))]
     (cond
       (number? (:height (:ir node))) (:pref-h node)
+      (get-in node [:attrs :region-mode])
+      (+ pt pb (* 2 bw) (or (:total-h (field-layout node inner-w metrics)) (line-height metrics (:ir node))))
       (or (= kind :text) (= kind :leaf))
       (let [ir (:ir node)
             lh (line-height metrics ir)
@@ -553,7 +569,7 @@
                 avail-grow (max 0 (- inner-w total-gaps fixed-w))
                 max-h      (reduce (fn [mh k]
                                      (let [kw (if (pos? (:grow k))
-                                                (max 1 (quot (* avail-grow (:grow k)) (max 1 tot-grow)))
+                                                (max 1 (share avail-grow (:grow k) tot-grow))
                                                 (max 1 (min inner-w (:pref-w k))))]
                                        (max mh (measure-wrapped-h k kw metrics))))
                                    0
@@ -609,10 +625,12 @@
                :rect [x y w h]
                :inner [ix iy iw ih]
                :clip my-clip
+               :parent-clip clip
                :inner-clip inner-clip
                :bw bw
                :text (:text node)
                :value (:value node)
+               :field-layout (field-layout node (max 1 iw) metrics)
                :placeholder (:placeholder node)
                :lines lines
                :char-w cw
@@ -642,7 +660,7 @@
                   avail-grow (max 0 (- iw total-gaps fixed-w))
                   widths     (mapv (fn [k]
                                      (if (pos? (:grow k))
-                                       (max 0 (quot (* avail-grow (:grow k)) (max 1 tot-grow)))
+                                       (max 0 (share avail-grow (:grow k) tot-grow))
                                        (min iw (:pref-w k))))
                                    kids)
                   used-w     (+ total-gaps (reduce + 0 widths))
@@ -652,7 +670,7 @@
                                :end    (+ ix extra-w)
                                ix)
                   step-extra (if (and (= justify :between) (> n-k 1) (zero? tot-grow))
-                               (quot extra-w (dec n-k))
+                               (share extra-w 1 (dec n-k))
                                0)]
               (loop [i 0 cx start-x]
                 (when (< i n-k)
@@ -682,7 +700,7 @@
                   heights    (mapv (fn [i]
                                      (let [k (nth kids i)]
                                        (if (pos? (:grow k))
-                                         (max 1 (quot (* avail-grow (:grow k)) (max 1 tot-grow)))
+                                         (max 1 (share avail-grow (:grow k) tot-grow))
                                          (nth fixed-hs i))))
                                    (range n-k))
                   scroll-px  (if (= (:unit metrics) :cell) scroll-y (* scroll-y lh))]
@@ -716,8 +734,12 @@
               (arrange-node! fl fx fy mw mh root-rect metrics scroll-map root-rect out-atom))))))))
 
 (defn- with-loom-looks [metrics vw]
-  (assoc metrics :part-looks (atom {})
-         :viewport-width (if (= :cell (:unit metrics)) (* 8 vw) (/ vw (or (:scale metrics) 1)))))
+  (let [scale (or (:scale metrics) 1)
+        width (cond (= :cell (:unit metrics)) (* (first (:cell-px metrics [8 16])) vw)
+                    (not= scale 0) (/ vw scale)
+                    :else vw)]
+    (assoc metrics :field-layouts (atom {}) :part-looks (atom {})
+           :system (systems/by-id (:theme metrics)) :viewport-width width)))
 
 (defn layout-popover
   "Place a content-sized tree at a pointer, flipping at the viewport edges."
@@ -805,8 +827,8 @@
 
 ;; ── Shared Text-Input / Multiline Textarea Cursor & Edit Controller ─────────
 
-(def clamp-cursor editor/clamp-offset)
-(def cursor->line-col editor/offset->line-col)
-(def line-col->cursor editor/line-col->offset)
+(defn clamp-cursor [text pos] (editor/clamp-offset text pos))
+(defn cursor->line-col [text pos] (editor/offset->line-col text pos))
+(defn line-col->cursor [text line col] (editor/line-col->offset text line col))
 
-(def edit-text editor/edit-text)
+(defn edit-text [text cursor ev multiline?] (editor/edit-text text cursor ev multiline?))

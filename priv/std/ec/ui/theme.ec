@@ -33,10 +33,13 @@
                     :inset? (str/includes? layer "inset")})))
              (str/split css ","))))
 
+(defn- bold-weight? [weight]
+  (>= (if (number? weight) weight (or (last (numbers (str weight))) 400)) 600))
+
 (defn font-specs [id]
   (let [sys (systems/by-id id)
         roles (into {} (for [[role [weight size line-height _ _ face]] (:type sys)]
-                         (let [bold? (and (number? weight) (>= weight 600))
+                         (let [bold? (bold-weight? weight)
                                family (if (= face :data) "mono" "sans")]
                            [role [(str family (when bold? "-bold")) (int (+ 0.5 size))
                                   (int (+ 0.5 (* size line-height)))]])))]
@@ -54,7 +57,7 @@
                           [t (into {} (for [w paint/weights]
                                         (let [k (str "--p-" (name t) "-" (name w) "-")]
                                           [w {:fg (color k :fg) :bg (color k :bg) :border (color k :ln)
-                                              :hover (color k :bg-h)}])))]))
+                                              :hover (color k :bg-h) :pressed (color k :bg-p)}])))]))
         radii (into {} (for [[k px] (:radius sys)]
                          [k (parse-long (str/replace px "px" ""))]))]
     {:id (:id sys) :mode mode :name (:name sys)
@@ -64,6 +67,7 @@
      :lines (assoc lines :focus (:accent lines))
      :radius (assoc radii :editorial (:surface radii) :round (:pill radii))
      :paints paints
+     :bold-types (set (for [[role [weight]] (:type sys) :when (bold-weight? weight)] role))
      :scrim (color-token (get vars "--scrim") vars)
      :ring {:dashed? (str/includes? (str (:ring sys)) "dashed") :width (first (numbers (str (:ring sys)))) :offset (or (first (numbers (str (:ring-off sys)))) 0)
             :color (color-token (str (:ring sys)) vars)}
@@ -130,60 +134,41 @@
   "Compute `{:bg rgb :fg rgb :border rgb :border-w n :radius n :bold? bool :dim? bool}`
    from Surface IR + optional Loom `:paint`/`:data-paint` + interactive flags."
   [theme ir focused? hovered?]
-  (let [surf    (:surface ir)
-        paint   (:paint ir)
-        tone    (:tone ir)
-        weight  (or (:weight ir) (if (and tone (or (:pill ir) (= (:radius ir) :pill))) :soft nil))
-        p-spec  (cond
-                  (vector? paint) (resolve-paint theme (first paint) (second paint))
-                  (and tone (or weight (= surf :card) (= surf :subtle) (= (:radius ir) :pill)))
-                  (resolve-paint theme tone (or weight :soft))
-                  :else nil)
-        base-bg (cond
-                  (and p-spec (:bg p-spec)) (:bg p-spec)
-                  surf (get-in theme [:surfaces surf])
-                  :else nil)
-        bg      (cond
-                  ;; Only clickable controls (buttons, tabs, checkboxes, etc.) change bg on hover;
-                  ;; text fields (`:surface :field`) & static panels keep a steady background!
-                  (and hovered?
-                       (:clickable? ir)
-                       (not= surf :field))
-                  (or (get-in theme [:surfaces (:hover-surface ir)]) (:hover p-spec) (get-in theme [:surfaces :hover] base-bg))
-                  :else base-bg)
-        ink-k   (:ink ir)
-        fg      (cond
-                  (and hovered? (nil? base-bg) (= (second (or paint [])) :plain))
-                  (get-in theme [:inks :text])
-                  (and p-spec (:fg p-spec)) (:fg p-spec)
-                  ink-k (or (get-in theme [:inks ink-k]) (get-in theme [:inks :text]))
-                  tone  (or (get-in theme [:inks tone]) (get-in theme [:inks :text]))
-                  :else (get-in theme [:inks :text]))
-        line-k  (or (:border ir) (:line ir))
-        border  (cond
-                  focused? (get-in theme [:lines :focus])
-                  (= line-k :none) nil
-                  (and p-spec (:border p-spec)) (:border p-spec)
-                  line-k (or (get-in theme [:lines line-k]) (get-in theme [:lines :subtle]))
-                  (contains? #{:card :raised :subtle :field :surface :selected} surf)
-                  (get-in theme [:lines :subtle])
-                  :else nil)
-        border-w (cond
-                   focused? 1
-                   border 1
-                   :else 0)
-        rad-k   (:radius ir)
-        radius  (cond
-                  (number? rad-k) rad-k
-                  (keyword? rad-k) (get-in theme [:radius rad-k] 0)
-                  (= surf :card) (get-in theme [:radius :surface] 8)
-                  (= surf :field) (get-in theme [:radius :control] 6)
-                  :else 0)
-        ty      (:type ir)
-        bold?   (boolean (contains? #{:display :title :heading :mono-label :label} ty))
-        dim?    (boolean (contains? #{:muted :text-3 :text-2} ink-k))]
-    {:bg bg :fg fg :border border :border-w border-w
-     :radius radius :bold? bold? :dim? dim? :type (or ty :body)}))
+  (let [legacy? (nil? (:loom ir))
+        surface (:surface ir)
+        tone (:tone ir)
+        paint (:paint ir)
+        p (cond
+            (vector? paint) (resolve-paint theme (first paint) (second paint))
+            (and legacy? tone (or (:weight ir) (:pill ir) (= :pill (:radius ir))
+                                  (contains? #{:card :subtle} surface)))
+            (resolve-paint theme tone (:weight ir)))
+        role (if (and legacy? hovered? (:clickable? ir) (not= surface :field))
+               :paint-hover surface)
+        state (get paint/state-surfaces role)
+        bg (cond
+             state (or (get p (:state state)) (get-in theme [:surfaces (:fallback state)]))
+             (= :none role) nil
+             role (get-in theme [:surfaces role])
+             :else (:bg p))
+        ink (:ink ir)
+        fg (or (if (vector? ink) (:fg (resolve-paint theme (first ink) (second ink)))
+                 (get-in theme [:inks ink]))
+               (:fg p) (get-in theme [:inks tone])
+               (get-in theme [:inks :text]))
+        line (or (:border ir) (:line ir))
+        border (cond
+                 (and legacy? focused?) (get-in theme [:lines :focus])
+                 (= line :none) nil
+                 (= line :paint) (:border p)
+                 line (get-in theme [:lines line])
+                 (and legacy? (contains? #{:card :raised :subtle :field :surface :selected} surface))
+                 (get-in theme [:lines :subtle]))
+        radius (or (:radius ir) (when legacy? (get {:card :surface :field :control} surface)))
+        ty (or (:type ir) :body)]
+    {:bg bg :fg fg :border border :border-w (if border 1 0)
+     :radius (if (number? radius) radius (get-in theme [:radius radius] 0))
+     :bold? (contains? (:bold-types theme) ty) :dim? (boolean (:fade ir)) :type ty}))
 
 (def sheet-cache (atom nil))
 (defn theme->web-css [theme-id]

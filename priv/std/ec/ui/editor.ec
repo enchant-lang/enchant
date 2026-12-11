@@ -1,17 +1,5 @@
-;; Enchant Portable UI — GPUI-Inspired Text Editing Primitives (`ec.ui.editor`).
-;;
-;; Models Zed/GPUI's core text layout & editing architecture in 100% pure Enchant:
-;;   - `ShapedLine`: cached glyph x-offsets (`x-for-index`, `closest-index-for-x`)
-;;   - `DocLayout`: soft-wrapped visual rows with mixed-pitch `org-modern` styles
-;;     (`point-for-offset`, `offset-for-point`, `selection-rects`, `ensure-caret-visible`)
-;;   - `Selection`: `{:anchor :head :goal-x :selecting?}` (collapse, range, word/line select)
-;;   - `replace-range` (GPUI `replace_text_in_range`): atomic range replacement
-;;   - `apply-edit`: full keyboard editing (Shift-select, Ctrl/Alt word motion & delete,
-;;     smart Home/End, Ctrl-Home/End, PageUp/PageDown, Ctrl-A/C/X/V/D/W, Alt-Up/Down
-;;     line move, smart indentation on Enter, visual-row Up/Down with preserved `goal-x`)
-;;   - `mouse-down` / `mouse-drag` / `mouse-up`: click, drag-select, double-click word,
-;;     triple-click line — sharing the EXACT cached `DocLayout` with the renderer so
-;;     caret placement and hit-testing can never desync.
+;; Portable source editing. live.edit.model owns text splicing and document lines.
+;; Each surface measures visual rows once for caret placement, selection and hit testing.
 (ns ^:native ec.ui.editor
   (:require [clojure.string :as str]
             [ec.ui.org :as org]
@@ -24,16 +12,7 @@
 
 ;; ── Lossless Line Splitting & Line Offset Indexing ──────────────────────────
 
-(defn split-lines
-  "Split `text` on `\"\\n\"`, preserving EVERY empty line including trailing newlines."
-  [text]
-  (let [s (str (or text ""))
-        n (count s)]
-    (loop [start 0 out []]
-      (let [idx (str/index-of s "\n" start)]
-        (if (nil? idx)
-          (conj out (subs s start n))
-          (recur (inc idx) (conj out (subs s start idx))))))))
+(defn split-lines [text] (model/lines text))
 
 (defn line-starts
   "Return vector of document char offsets where each logical line begins."
@@ -102,7 +81,7 @@
   (let [size (max 0 extent)]
     (if (not= size 0) (quot pixels size) pixels)))
 
-(defn cell-viewport
+(defn- fixed-viewport
   "Visible logical rows for a fixed-cell editor. Rendering and pointer input
    use the same offsets even when the active line scrolls horizontally."
   [node ui cw lh]
@@ -127,6 +106,21 @@
                       :start start :text (subs s left end) :caret (when active? (- col left))
                       :selection (if focused? [(max 0 (min n (- a start))) (max 0 (min n (- b start)))] [0 0])}))
                  (range top (min (count lines) (+ top height))))}))
+
+(defn cell-viewport [node ui cw lh]
+  (if-let [flow (:field-layout node)]
+    (let [k (:key node) focused? (= k (:focus ui))
+          sel (normalize-sel (:value node) (or (get-in ui [:selections k]) (get-in ui [:cursors k])))
+          [a b] (sel-range sel) head (:head sel)]
+      {:gutter 0
+       :rows (mapv (fn [{:keys [doc-start doc-end text wrapped?]}]
+                     (let [col (fn [offset] (max 0 (min (count text) (- offset doc-start))))]
+                       {:number "" :start doc-start :text text
+                        :caret (when (and focused? (<= doc-start head)
+                                         (if wrapped? (< head doc-end) (<= head doc-end))) (col head))
+                        :selection (if focused? [(col a) (col b)] [0 0])}))
+                   (:vrows flow))})
+    (fixed-viewport node ui cw lh)))
 
 (defn cell-offset [node ui cw lh x y]
   (let [[ix iy] (:inner node) {:keys [gutter rows]} (cell-viewport node ui cw lh)
@@ -357,38 +351,35 @@
 (defn- wrap-line-ranges
   "Split `line` into visual `[start-col end-col]` slices fitting within `max-w` px.
    Prefers breaking after spaces; falls back to hard char break for long tokens."
-  [line fk px max-w]
+  [line full max-w]
   (let [n (count line)]
-    (if (or (zero? n) (<= max-w 0))
+    (if (or (zero? n) (<= max-w 0) (<= (:width full) max-w))
       [[0 n]]
-      (let [full (shape-line line fk px)]
-        (if (<= (:width full) max-w)
-          [[0 n]]
-          (let [xs (:x-offsets full)]
-            (loop [start 0 out []]
-              (if (>= start n)
-                (if (empty? out) [[0 0]] out)
-                (let [x0 (nth xs start)
-                      ;; Advance to furthest char that fits within max-w
-                      lim (loop [i (inc start)]
+      (let [xs (:x-offsets full)]
+        (loop [start 0 out []]
+          (if (>= start n)
+            (if (empty? out) [[0 0]] out)
+            (let [x0 (nth xs start)
+                  ;; Advance to furthest char that fits within max-w
+                  lim (loop [i (inc start)]
+                        (cond
+                          (> i n) n
+                          (> (- (nth xs i) x0) max-w) (max (inc start) (dec i))
+                          :else (recur (inc i))))]
+              (if (>= lim n)
+                (conj out [start n])
+                ;; Prefer breaking cleanly right after the last space in (start..lim]
+                (let [brk (loop [j lim]
                             (cond
-                              (> i n) n
-                              (> (- (nth xs i) x0) max-w) (max (inc start) (dec i))
-                              :else (recur (inc i))))]
-                  (if (>= lim n)
-                    (conj out [start n])
-                    ;; Prefer breaking cleanly right after the last space in (start..lim]
-                    (let [brk (loop [j lim]
-                                (cond
-                                  (<= j start) lim
-                                  (= (subs line (dec j) j) " ") j
-                                  :else (recur (dec j))))]
-                      (recur brk (conj out [start brk])))))))))))))
+                              (<= j start) lim
+                              (= (subs line (dec j) j) " ") j
+                              :else (recur (dec j))))]
+                  (recur brk (conj out [start brk])))))))))))
 
 (defn build-doc-layout
   "Build a complete GPUI-style `DocLayout` for `text` at `text-w` pixels and HiDPI `sc`.
    Supports soft-wrapping + mixed-pitch `:org` mode (or uniform `:mono`/`:sans`)."
-  [text {:keys [text-w scale syntax wrap? theme-id]}]
+  [text {:keys [text-w scale syntax wrap? theme-id text-style cell-width]}]
   (let [sc       (max 1.0 (double (or scale 1.0)))
         s        (str (or text ""))
         lines    (split-lines s)
@@ -396,12 +387,18 @@
         org?     (= syntax :org)
         wrap-on? (not= wrap? false)
         classes  (when org? (classify-org-lines lines))
-        tw       (max (theme/scale-px 40 sc) (int (or text-w 400)))
+        tw       (max 1 (int (or text-w 400)))
         qpad     (theme/scale-px 6 sc)
         system (systems/by-id theme-id)
         fonts (theme/font-specs theme-id)
         kinds (if org? (mapv parts/source-line-kind classes) [])
-        styles (into {} (for [kind (conj (set kinds) :code)] [kind (line-style kind sc system fonts)]))]
+        styles (when-not text-style
+                 (into {} (for [kind (conj (set kinds) :code)] [kind (line-style kind sc system fonts)])))
+        shape (if cell-width
+                (fn [line _ _]
+                  (let [width (* (count line) cell-width)]
+                    {:width width :x-offsets (vec (range 0 (+ width cell-width) cell-width))}))
+                shape-line)]
     (loop [li 0 y 0 vrows []]
       (if (>= li (count lines))
         {:text s
@@ -415,14 +412,14 @@
         (let [ln     (nth lines li)
               d0     (nth starts li)
               cls    (when org? (nth classes li))
-              st     (get styles (if org? (nth kinds li) :code))
+              st     (or text-style (get styles (if org? (nth kinds li) :code)))
               fk     (:font st)
               px     (:px st)
               lh     (:lh st)
               xpad   (if (:qbar? st) qpad 0)
-              avail  (max (theme/scale-px 24 sc) (- tw xpad))
+              avail  (max 1 (- tw xpad))
               ranges (if (and wrap-on? (not (:code-bg? st)))
-                       (wrap-line-ranges ln fk px avail)
+                       (wrap-line-ranges ln (shape ln fk px) avail)
                        [[0 (count ln)]])
               nr     (count ranges)]
           (let [res (loop [ri 0 cy y acc vrows]
@@ -430,7 +427,7 @@
                         [cy acc]
                         (let [[c0 c1] (nth ranges ri)
                               sub     (subs ln c0 c1)
-                              sh      (shape-line sub fk px)
+                              sh      (shape sub fk px)
                               vrow    {:vrow      (count acc)
                                        :line      li
                                        :first-v?  (zero? ri)
@@ -680,7 +677,7 @@
           :else nil)))))
 
 (defn replace-range
-  "GPUI `replace_text_in_range`: atomically replace `[start..end]` with `replacement`,
+  "Replace a half-open range of codepoints and collapse the selection after the replacement,
    returning `{:text new-text :sel collapsed-sel :changed? bool}`."
   [text start end replacement]
   (let [s   (str (or text ""))
@@ -929,7 +926,7 @@
                ;; Wrap active selection in matching delimiters when typing `(`, `[`, `{`, `"`
                (and has-s? closing)
                (let [inner (subs s ra rb)
-                     nt    (str (subs s 0 ra) ch inner closing (subs s rb n))]
+                     nt    (model/splice-text s ra rb (str ch inner closing))]
                  {:text nt
                   :sel {:anchor (inc ra) :head (inc rb) :goal-x nil :selecting? false}
                   :changed? true :tx-kind :edit})
@@ -941,7 +938,7 @@
                ;; Auto-close `(`, `[`, `{` when next char is EOF, space, newline, or closing bracket
                (and (not has-s?) (contains? #{"(" "[" "{"} ch)
                     (or (nil? next-ch) (contains? #{" " "\n" ")" "]" "}"} next-ch)))
-               (let [nt (str (subs s 0 ra) ch closing (subs s rb n))]
+               (let [nt (model/splice-text s ra rb (str ch closing))]
                  {:text nt :sel (collapse-sel (inc ra)) :changed? true :tx-kind :edit})
 
                :else

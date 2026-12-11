@@ -118,7 +118,8 @@
 
 (defn- line [side v]
   (let [prop (if (nil? side) "border" (str "border-" side))]
-    (if (= v :none) (str prop ":0") (str prop ":var(--bw) solid var(--l-" (name v) ")"))))
+    (if (= v :none) (str prop ":0")
+      (str prop ":var(--bw) solid " (if (= v :paint) "var(--ln,transparent)" (str "var(--l-" (name v) ")"))))))
 
 (defn- one-of! [k v table]
   (let [css (get table v)]
@@ -131,7 +132,7 @@
    is the escape hatch and is emitted last, so it wins within its rule."
   {:paint     (fn [v] (if (= v :own) own-paint (str (paint-vars (nth v 0) (nth v 1)) ";" own-paint)))
    :tone      (fn [v] (paint-vars (nth v 0) (nth v 1)))
-   :surface   (fn [v] (str "background:" (if (= v :none) "transparent" (str "var(--s-" (name v) ")"))))
+   :surface   (fn [v] (str "background:" (paint/surface-css v)))
    :ink       (fn [v] (str "--ink-now:var(--i-" (name v) ");color:var(--i-" (name v) ")"))
    :line      (fn [v] (line nil v))
    :line-b    (fn [v] (line "bottom" v))
@@ -155,13 +156,15 @@
    :min-w     (fn [v] (str "min-width:" (extent v)))
    :max-w     (fn [v] (str "max-width:" (extent v)))
    :grow      (fn [v] (str "flex:" v " 1 0;min-width:0"))
-   :ring      (fn [v] "--ring-now:var(--ring);outline:var(--ring);outline-offset:var(--ring-off)")
+   :ring      (fn [v] (if v "--ring-now:var(--ring);outline:var(--ring);outline-offset:var(--ring-off)" "outline:none"))
    :fade      (fn [v] "opacity:.45;pointer-events:none")
    :container (fn [v] "container-type:inline-size")
    :motion    (fn [v] (str "transition:" (join "," (map (fn [p] (str p " var(--m-fast) var(--m-ease)")) v))))
    :material  (fn [v] (let [mat (material/resolve-material v)]
                          (when-not mat (throw (str "Unknown Loom material " v)))
                          (str "backdrop-filter:blur(var(--loom-material-blur," (:blur mat) "px))")))
+   :white-space (fn [v] (str "white-space:" (name v)))
+   :overflow-wrap (fn [v] (str "overflow-wrap:" (name v)))
    :cursor    (fn [v] (str "cursor:" (name v)))
    :css       (fn [v] v)})
 

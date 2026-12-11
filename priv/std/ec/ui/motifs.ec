@@ -2,12 +2,11 @@
   (:require [loom.motif :as motif]
             [ec.ui.keymap :as keymap]))
 
-(def keyed motif/keyed)
-(def filter-commands motif/filter-commands)
+(defn keyed [attrs & keys] (apply motif/keyed attrs keys))
+(defn filter-commands [commands query] (motif/filter-commands commands query))
 (defn command-palette [opts]
-  (motif/command-palette (assoc opts :hint-for
-                           keymap/hint-for)))
-(def split-peek motif/split-peek)
-(def outline-strip motif/outline-strip)
-(def repl-bar motif/repl-bar)
-(def history-bar motif/history-bar)
+  (motif/command-palette (assoc opts :hint-for keymap/hint-for)))
+(defn split-peek [opts left right] (motif/split-peek opts left right))
+(defn outline-strip [opts headings] (motif/outline-strip opts headings))
+(defn repl-bar [opts] (motif/repl-bar opts))
+(defn history-bar [opts] (motif/history-bar opts))

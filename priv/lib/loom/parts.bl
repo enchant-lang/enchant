@@ -21,6 +21,7 @@
             [loom.ui :as ui]
             [loom.look :as look]
             [loom.kit :as kit]
+            [loom.edit :as edit]
             [loom.part :as part]))
 
 (defn- opts-of [args] (if (and (seq args) (map? (first args))) (first args) {}))
@@ -672,11 +673,13 @@
       (when (get opts :action) (get opts :action)))))
 
 ;; Portable workspaces use the same declared kinds, facts and paints as the kit.
-;; Resolving these public constructors initializes the kit before its looks are extended.
-(def element part/part)
-(def badge kit/badge)
-(def divider kit/divider)
-(def button kit/button)
+(require 'loom.kit) ; declare the parent looks before extending them below
+
+(defn element [kind & args] (apply part/part kind args))
+(defn badge [& args] (apply kit/badge args))
+(defn divider [& args] (apply kit/divider args))
+(defn button [& args] (apply kit/button args))
+(defn editable [opts] (edit/editable opts))
 
 (def element-kinds
   "The Loom look for an unadorned portable Hiccup element. An explicit part owns its look."

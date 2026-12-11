@@ -161,8 +161,8 @@
   {:cursor :pointer
    :css "user-select:none;-webkit-tap-highlight-color:transparent;text-decoration:none"
    :motion ["background" "color" "border-color" "box-shadow" "transform"]
-   [:on :hover]    {:css "background:var(--bg-h,var(--s-hover))"}
-   [:on :pressed]  {:css "background:var(--bg-p,var(--s-selected))"}
+   [:on :hover]    {:surface :paint-hover}
+   [:on :pressed]  {:surface :paint-pressed}
    [:on :focus]    {:ring true}
    [:on :disabled] {:fade true}
    ;; a finger needs 44 px, whatever the part looks like at rest
@@ -170,8 +170,8 @@
 
 (look/deflook :button "A press that does something." :is :pressable :tag :button
   {:flow :inline :align :center :justify :center :gap :tight :pad [2 4] :min-h 9
-   :radius :control :type :label :paint :own :line :normal
-   :css "border-color:var(--ln,transparent);white-space:nowrap;appearance:none"
+   :radius :control :type :label :paint :own :line :paint
+   :css "white-space:nowrap;appearance:none"
    [:on :busy]              {:css "cursor:progress;opacity:.75"}
    [:sub "[data-size=sm]"] {:pad [1 3] :min-h 7}
    [:sub "[data-size=lg]"] {:pad [3 6] :min-h 12 :type :heading}

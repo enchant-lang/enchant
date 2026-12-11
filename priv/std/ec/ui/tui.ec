@@ -141,6 +141,7 @@
             focused? (and (some? k) (= k focus-k))
             hovered? (and (some? k) (= k hover-k))
             c        (theme/resolve-node-colors th ir focused? hovered?)
+            ring-ink (when (:focus-ring? ir) (first (get-in th [:ring :color])))
             rect     (:rect nd)
             inner    (:inner nd)
             clip     (:clip nd)
@@ -150,8 +151,8 @@
         (when (:bg c)
           (fill-rect! grid-t cols rows rect clip (:bg c)))
         ;; Border
-        (when (and (pos? (:bw nd)) (:border c))
-          (draw-border! grid-t cols rows rect clip (:border c) (:bg c) (> (:radius c) 2)))
+        (when (and (pos? (:bw nd)) (or ring-ink (:border c)))
+          (draw-border! grid-t cols rows rect clip (or ring-ink (:border c)) (:bg c) (> (:radius c) 2)))
         ;; Content by node kind
         (cond
           (= kind :hr)
@@ -165,7 +166,7 @@
             (loop [i 0]
               (when (< i (count lines))
                 (draw-text-line! grid-t cols rows ix (+ iy i) (nth lines i)
-                                 iclip (:fg c) (:bg c) (:bold? c) (:dim? c))
+                                 iclip (or ring-ink (:fg c)) (:bg c) (:bold? c) (:dim? c))
                 (recur (inc i)))))
 
           (= kind :input)
@@ -258,7 +259,7 @@
   (let [ui @(:ui session)
         theme-id @(:theme session)
         nodes (layout/layout-tree (live/render-hiccup session :tui) cols rows
-                                  (assoc layout/tui-metrics :theme theme-id) (:scrolls ui))]
+                                  (assoc layout/tui-metrics :theme theme-id :interaction ui) (:scrolls ui))]
     {:nodes nodes :grid (paint-nodes nodes cols rows (theme/get-theme theme-id) ui)}))
 
 (defn render-headless
@@ -491,8 +492,8 @@
             fnd    (when fk (find-node-by-key nodes fk))
             gui?   (or (= (:source ev) :gui)
                        (and (nil? (:source ev)) (= (:target @ui-atom) :gui)))
-            ml?    (and fnd (= (:kind fnd) :textarea))
-            in-ed? (and fnd (or ml? (= (:kind fnd) :input)))
+            ml?    (and (= (:kind fnd) :textarea) (not= "line" (get-in fnd [:attrs :region-mode])))
+            in-ed? (contains? #{:textarea :input} (:kind fnd))
             ctxs   (cond
                      (= fk :palette-input) [:palette :input :global]
                      ml?                   [:editor :global]

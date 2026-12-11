@@ -20,11 +20,9 @@
   (:require [clojure.string  :as str]
             [ec.ui.org :as org]
             [ec.ui.keymap    :as km]
-            [ec.ui.layout    :as layout]
+            [live.edit.model :as model]
             [ec.ui.live      :as live]
             [loom.motif    :as motifs]
-            [loom.motif.command :as command]
-            [loom.edit :as edit]
             [loom.parts     :as p]
             [ec.ui.portable  :as portable]))
 
@@ -66,7 +64,7 @@
 ;; ── Pure-Enchant Org-Mode Parser ────────────────────────────────────────────
 
 (defn parse-org [src]
-  (let [lines (layout/split-lines src)
+  (let [lines (model/lines src)
         doc (org/preview lines) blocks (:blocks doc)
         headings (filterv #(= :heading (:type %)) blocks)
         checks (filter #(= :check (:type %)) blocks)]
@@ -77,7 +75,7 @@
                    :checks-done (count (filter :checked? checks)) :checks-total (count checks)})))
 
 (defn- toggle-row [src i kind expected]
-  (let [lines (layout/split-lines src) row (get (org/rows lines) i)]
+  (let [lines (model/lines src) row (get (org/rows lines) i)]
     (if (and (= kind (:role row)) (or (nil? expected) (= expected (:source row))))
       (str/join "\n" (assoc lines i (org/toggle row))) src)))
 
@@ -88,7 +86,7 @@
   (str/join "\n" (map (fn [r]
                         (if (or (= "TODO" (:todo r)) (and (= :check (:role r)) (not (:checked? r))))
                           (org/toggle r) (:source r)))
-                      (org/rows (layout/split-lines src)))))
+                      (org/rows (model/lines src)))))
 
 ;; ── Live REPL-Addressable State & Overridable View Helpers ──────────────────
 
@@ -267,9 +265,9 @@
 (defn- editable-words [block basis]
   (let [{:keys [line value]} (org/edit-span block)
         heading? (= :heading (:role block))]
-    (edit/editable {:id (str "org-words-" line)
-                    :error (:edit-error block) :as (if heading? :line :prose) :label (if heading? "Heading" "Paragraph")
-                    :value value :on-save [:org/replace-words line basis]})))
+    (p/editable {:id (str "org-words-" line)
+                 :error (:edit-error block) :as (if heading? :line :prose) :label (if heading? "Heading" "Paragraph")
+                 :value value :on-save [:org/replace-words line basis]})))
 
 (defn- render-org-block [b folded block-results basis]
   (case (:type b)
@@ -437,7 +435,7 @@
      (motifs/outline-strip {} (:headings parsed))
 
      ;; 3. Command Palette Overlay (Loom Command Motif, Ctrl-K)
-     (command/palette
+     (motifs/command-palette
        {:label "Command Palette" :open? (:palette/open? state)
         :query    (:palette/query state)
         :cursor   (:palette/cursor state)

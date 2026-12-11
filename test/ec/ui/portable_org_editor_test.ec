@@ -831,6 +831,68 @@
   (assert! "a state-independent project REPL evaluation captures output and advances the surface revision"
            (and (:ok result) (= "captured\n42" (:text result)) (> @(:rev session) before))))
 
+(let [kind :test-interactive-look
+      _ (loom.look/register! kind {:is :button :tag :button}
+          {:ink :text-2 :surface :base :line :none
+           [:on :focus :hover] {:ink :accent :surface :selected :line :strong :pad 6 :ring true}})
+      tree (loom.parts/element :inline {} (loom.parts/element kind {:key :live-control} "Inspect"))
+      ui {:hover :live-control :focus :live-control :inspect? true}
+      rest-frame (ec.ui.scene/project tree [0 0 400 140] :loom {:inspect? true})
+      frame (ec.ui.scene/project tree [0 0 400 140] :loom ui)
+      node (last (:nodes frame)) rest-node (last (:nodes rest-frame))
+      theme (theme/get-theme :loom)
+      c (theme/resolve-node-colors theme (:ir node) true true)
+      ring (ec.ui.scene/ring-quads node (:radius c) (:ring theme) 1)]
+  (assert! "the measured focus and hover rule changes padding, ink, surface, line and radius roles from Loom"
+           (and (= (:bg c) (get-in theme [:surfaces :selected]))
+                (= (:fg c) (get-in theme [:inks :accent])) (= (:border c) (get-in theme [:lines :strong]))
+                (= 0 (:bw rest-node)) (= 1 (:bw node)) (not= (:rect rest-node) (:rect node))))
+  (assert! "the framebuffer and GL scene retain the declared focus ring outside the control clip"
+           (and (seq ring) (some #(= (first ring) %) (:cpu-quads frame))
+                (not= (:clip (first ring)) (:clip node))
+                (some #(and (= :rrect (:op %)) (= (:bw (first ring)) (:border-w %)))
+                      (:ops (ec.ui.scene/gl-display-list frame))))))
+
+(let [tree (loom.parts/heading-text 1 (loom.parts/editable {:id "rename" :as :line :value "Heading" :on-save [:rename]}))
+      view (ec.ui.region/project tree {})
+      node (last (layout/layout-tree view 400 80 (assoc layout/gui-modern-metrics :interaction {:focus "rename"})))]
+  (assert! "the in-place field inherits the heading's typography and renders its own Loom focus rule"
+           (and (= "edit-runs" (get-in node [:attrs :data-part]))
+                (= (:type (:ir (first (layout/layout-tree view 400 80 layout/gui-modern-metrics))))
+                   (:type (:ir node)))
+                (= :field (:surface (:ir node))) (:focus-ring? (:ir node)))))
+
+(assert! "the document and its editable projection preserve CRLF, Unicode and trailing blank lines"
+         (let [source "* TODO Old :tag:\r\nRésumé 🌿\r\n\r\n"]
+           (and (= ["* TODO Old :tag:\r" "Résumé 🌿\r" "\r" ""] (live.edit.model/lines source))
+                (= "* TODO Old :tag:\r\nRenamed 🌿\r\n\r\n" (ec.ui.org/replace-words source 1 "Renamed 🌿")))))
+
+(let [calls (atom [])]
+  (with-redefs [loom.edit/editable (fn [opts] (swap! calls conj (:as opts)) [:span (:value opts)])]
+    (pr-str (org-studio/view (assoc @org-studio/STATE :src "* Heading\nWords" :mode :preview))))
+  (assert! "redefining the canonical Loom constructor reaches both live Org Studio projections"
+           (= [:line :prose] @calls)))
+
+(assert! "pasted paragraphs use the selected row's newline convention in a mixed-ending document"
+         (let [src "* One\r\nLeft\nRight\r\nEnd"]
+           (and (= "* One\r\nA\nB\nRight\r\nEnd" (ec.ui.org/replace-words src 1 "A\r\nB"))
+                (= "* One\r\nLeft\nA\r\nB\r\nEnd" (ec.ui.org/replace-words src 2 "A\r\nB")))))
+
+(let [words "First words, then a reallylongunbrokenword and the last words."
+      tree (ec.ui.region/project (loom.parts/heading-text 1
+             (loom.parts/editable {:id "wrapped" :as :line :value words :on-save [:rename]})) {})
+      flow-at (fn [width metrics] (last (layout/layout-tree tree width 200 metrics)))
+      cell (flow-at 12 layout/tui-metrics) px (flow-at 120 layout/gui-modern-metrics)
+      rows (fn [node] (get-in node [:field-layout :vrows]))
+      fits? (fn [node] (and (> (count (rows node)) 1) (= words (apply str (map :text (rows node))))
+                             (<= (get-in node [:field-layout :total-h]) (last (:inner node)))))
+      row2 (second (rows cell))]
+  (assert! "the complete in-place heading wraps at terminal and framebuffer widths"
+           (and (fits? cell) (fits? px)))
+  (assert! "a pointer on the second terminal row reaches the source character painted there"
+           (= (:doc-start row2) (ed/cell-offset cell {} 1 1 (first (:inner cell))
+                                               (+ (second (:inner cell)) (:y row2))))))
+
 (println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
 (when (pos? @fail-count)
   (throw (str "portable-org-editor-test failed with " @fail-count " failures")))
