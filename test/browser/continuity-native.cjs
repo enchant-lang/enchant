@@ -29,6 +29,7 @@ async function main() {
     await chromium(async ({send, evaluate, errs}) => {
       await send('Page.enable');
       await send('Runtime.enable');
+      await send('Emulation.setDeviceMetricsOverride', {width:1280, height:850, deviceScaleFactor:1, mobile:false});
       await send('Page.navigate', {url});
       const waitText = text => until(() => evaluate('document.body.innerText.includes(' + JSON.stringify(text) + ')'), text);
       const click = async id => {
@@ -73,6 +74,10 @@ async function main() {
                       (get-in (i/world-at peer head 20) [:pricing :rule])))
         (assert (= head (:tx-id (sync/fetch-history peer "${url}/history")))))`]);
       await click('ec-rule-history');
+      await waitText('Charge the order amount.');
+      await click('ec-day-20');
+      await waitText('Add one cent to the order amount.');
+      await click('ec-day-12');
       await waitText('Charge the order amount.');
       await evaluate('document.querySelector("input[type=range]").value = 0; document.querySelector("input[type=range]").dispatchEvent(new Event("input", {bubbles:true}))');
       await waitText('No pricing rule had been recorded');

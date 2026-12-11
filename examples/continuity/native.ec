@@ -140,7 +140,13 @@
   (p/button {:key id :on-click [id] :tone (if (= weight :solid) :accent :neutral) :weight weight} label))
 
 (defn- receipt-name [r]
-  (case (:id r) "first" "Opening order" "disputed" "Disputed order" (str "Order at entry " (:tx r))))
+  (case (:id r) "first" "Opening order" "disputed" "Disputed order" "Order"))
+
+(defn- receipt-detail [r]
+  (let [delta (- (cents (:reply r)) (order-amount r))]
+    (str "Entry " (:tx r) " · " (cond (pos? delta) (str (money delta) " over")
+                                       (neg? delta) (str (money (abs delta)) " under")
+                                       :else "Charged as ordered"))))
 
 (defn- receipt-journal [world state]
   (let [receipts (reverse (sort-by :tx (keep (fn [[key rec]]
@@ -155,7 +161,7 @@
       (if (seq receipts)
         (apply p/element :review-journal-list {:id "receipt-list"}
           (mapv (fn [r] (review/journal-row (str "receipt-" (:id r)) (= (:id r) (:order state))
-                            [:desk/select (:id r)] (receipt-name r) (str "Entry " (:tx r)) (money (cents (:reply r))))) receipts))
+                            [:desk/select (:id r)] (receipt-name r) (receipt-detail r) (money (cents (:reply r))))) receipts))
         (p/element :prose "No receipts had been recorded at this entry.")))))
 
 (defn- pricing-code [source]
@@ -231,7 +237,7 @@
     (p/element :review-card
       (p/element :review-label "Recorded history")
       (p/element :title "What was known when?")
-      (p/element :prose "Choose a journal entry to see what the desk knew then. Choose an effective day to see which pricing rule applied.")
+      (p/element :prose "Move the slider to a recorded change. Then pick a day to see which pricing rule applied.")
       (time/scrubber {:id "recorded" :moments (mapv journal-moment (:tx-log im)) :show-hints? false
                       :at basis :to (fn [n] [:desk/seek n]) :on-input [:desk/seek [:from :value]]
                       :close (if (:basis state) [:desk/now] [:desk/page :review])})
@@ -290,6 +296,7 @@
               :tools (service-tools)
               :history (history-review im state basis r)
               (if (:draft state) (draft-review state r) (receipt-review world state r)))))))))
+
 (defn app-spec [svc]
   {:id :continuity :title "Continuity · Order desk" :theme :ledger :ns 'continuity.native
    :state {:page :review :order "disputed" :day 12 :basis nil}
