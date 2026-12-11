@@ -31,7 +31,7 @@ It edits =examples/enchant_edit/pricing.ec= in the worktree =.claude/worktrees/s
 
 1. *Walk.* Press =]= a few times to step through definitions, then =j= to go in, =l= =h= to move along, =k= to come back out. The arrows do the same. Watch the card on the right say what each form is.
 2. *Read the card.* Stop on =sale= inside =price=: it says /a parameter of =price= (line 19)/. Stop on =base=: /a local, bound by =let= on line 20/. Stop on =rate-for=: /defined in this file/, and =g d= jumps there, =Ctrl-o= comes back.
-3. *Thread.* Select the body of =invoice-total= (=]= until it, =j=, =l= =l=) and press =T=. Nested calls become a =->>= reading top to bottom, laid out one step per line. =T= again puts them back.
+3. *Thread.* Select the body of =invoice-total= (=]= until the outline lights it, =j=, then =l= three times: name, parameters, body) and press =T=. Nested calls become a =->>= reading top to bottom, laid out one step per line. =T= again puts them back.
 4. *Slurp and barf.* Inside =price=, select =(rate-for (:day sale))= and press =<= then =>=. The closing paren moves; nothing else does.
 5. *Type.* Press =o= to start a new form after the selection and type =(println base=. The =)= is already there; typing it steps over it. =Esc= selects what you typed.
 6. *Rename.* Select =sale=, press =*= (every place it is spelled), =c=, type =order=, =Esc=. One =u= takes all of it back. Then =space h= shows every transaction; =k= steps back in time and the code shows the file as it was.
