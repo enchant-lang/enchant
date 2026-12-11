@@ -40,6 +40,8 @@ def main():
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument('--sdk', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--source-extensions', nargs='+',
+                        default=['.ec', '.ec.org', '.bl', '.bl.md', '.bl.org', '.clj', '.cljc'])
     args = parser.parse_args()
     root, sdk, out = args.root.resolve(), args.sdk.resolve(), args.out.absolute()
     out.mkdir(parents=True, exist_ok=False)
@@ -55,7 +57,7 @@ def main():
     for path in sorted(image.rglob('*')):
         if path.is_file() and not path.is_symlink():
             relative = str(path.relative_to(image))
-            if relative.startswith('priv/') and path.name.endswith(('.bl', '.bl.md', '.bl.org')):
+            if relative.startswith('priv/') and path.name.endswith(tuple(args.source_extensions)):
                 removed[relative] = sha(path)
                 path.unlink()
             else:
