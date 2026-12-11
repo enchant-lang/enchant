@@ -18,10 +18,9 @@
       seed     [[:add :ord/1 :row {:id :ord/1 :region :eu :amt 100}]
                 [:add :cfg/tax :bps 500]]
       _        (sync/apply-local! srv-rep seed)
-      _        (sync/apply-local! edge-rep seed)
-      _        (swap! (:state edge-rep) assoc :synced-tx 1)
       srv      (sync/mount-sync-server! srv-rep)]
   (try
+    (assert (:ok (sync/sync-now! edge-rep (:url srv))))
     ;; 1. Edge goes OFFLINE: local putback validation rejects 99999 and accepts 750
     (let [lens (img/project-editable {:db/id :cfg/tax :bps 500}
                                      :bps identity identity
@@ -52,3 +51,26 @@
                {:wire-bytes (:wire-bytes res) :reactor (:reactor srv)}))
     (finally
       (sync/stop-sync-server! srv))))
+
+(let [server (sync/make-replica [])
+      edge (sync/make-replica [])
+      srv (sync/mount-sync-server! server)]
+  (try
+    (doseq [n [1 2 3]] (sync/apply-local! server [[:add :code :version n]]))
+    (assert (:ok (sync/sync-now! edge (:url srv))))
+    (let [im (:image @(:state edge))]
+      (assert (= [1 2 3] (mapv (fn [basis] (get-in (img/as-of im basis) [:code :version])) [1 2 3]))))
+    (sync/apply-local! edge [[:add :code :version 4]])
+    (sync/apply-local! server [[:add :code :version 5]])
+    (assert (= :write-conflict (:error (sync/sync-now! edge (:url srv)))))
+    (assert (= 4 (get-in (sync/snapshot edge) [:world :code :version])))
+    (assert (= 5 (get-in (sync/snapshot server) [:world :code :version])))
+    (let [review (sync/review-conflict edge (:url srv))]
+      (assert (= 5 (get-in review [:world :code :version])))
+      (sync/apply-local! edge [[:add :note :text "draft"]])
+      (assert (= :stale-review (:error (sync/resolve-conflict! edge review []))))
+      (assert (:ok (sync/resolve-conflict! edge (sync/review-conflict edge (:url srv))
+                     [[[:add :note :text "draft"]]])))
+      (assert (:ok (sync/sync-now! edge (:url srv))))
+      (assert (= (:world (sync/snapshot edge)) (:world (sync/snapshot server)))))
+    (finally (sync/stop-sync-server! srv))))

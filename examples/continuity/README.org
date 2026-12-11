@@ -1,11 +1,69 @@
 #+TITLE: Continuity — change the code, keep the world
 
-* Run it
-From the Beam Lisp repository root:
+* Run the native desk
+
+From the repository root run =./bin/ec task continuity=, then open http://127.0.0.1:4048.
+Set =CONTINUITY_ROOT= to a writable directory to keep transactions across restarts.
+The direct entry accepts the standard portable UI options.
+
+#+begin_src sh
+./bin/ec run examples/continuity/run.ec -- --target web --port 4048
+#+end_src
+
+Select the disputed order. Its receipt pins the code that charged 1,501 cents.
+Fork the receipt and change the pricing function to =(defn price [cents] cents)=
+in place. Replay shows 1,500 cents without changing the desk. Recording the rule
+changes days 10 through 19 at a new transaction. Publishing separately changes
+which handler serves the next order. The repair rebuilds the running total from
+committed receipts and includes orders accepted while the repair was preparing. The original receipt still replays at 1,501.
+Finishing the queued invoice executes the handler retained when it was enqueued.
+Retiring the old revision closes its client and callback leases and reports any pending job.
+
+The REPL can open the same history after the desk closes.
+
+#+begin_src enchant
+(require '[ec.live-service :as s])
+(def svc (s/open! (ec.sys/env "CONTINUITY_ROOT")))
+(s/replay (s/image svc) :desk "disputed")
+(s/ancestry (s/image svc) :desk "disputed")
+(s/close! svc)
+#+end_src
+
+Archived callbacks currently support explicit, ordered, pure first-order Enchant
+definitions. Replay requires the recorded native executable digest. The desk
+serves its complete demo history at =POST /history= on the local listener.
+
+* Where the behavior lives
+
+| Module | Responsibility |
+|--------+----------------|
+| =ec.time= and =ec.datom= | Effective intervals, durable facts and transaction coordinates |
+| =ec.image=, =ec.image-owner= and =ec.sync= | Materialized reads, serialized commits, ordered history exchange and conflict resolution |
+| =ec.revision= | Compile and verify a closed callback graph and its executable examples |
+| =ec.live-service= | Publish a checked graph, migrate current state, retain old work and replay receipts |
+| =ec.repl.reload= and =ec.workbench= | Install prepared var roots together and recover interrupted source saves |
+| =continuity.native= | Order pricing, sale dates and the Loom presentation |
+
+A publication can supply =:data-migration {:keys [...] :entry :prepare}=.
+The archived entry reads the declared records and returns ={:ok true :datoms [...]}=
+or a refusal. Activation checks those read values again before committing data,
+state and code together. The ledger test exercises duplicate references and an
+additive currency migration.
+
+The demo retains its full history. Replicas check the parent digest at every
+received transaction. On an offline write conflict, =ec.sync/review-conflict=
+returns the server world and local proposals. =resolve-conflict!= accepts a
+reviewed replacement and detects edits made during review. A legacy projection
+frame can restore a materialized view but lacks its original transaction boundaries.
+
+* Historical walkthrough
+
+The original host-specific demonstration remains available for its additional
+migration scenarios. From the repository root:
 #+begin_src sh
 ./bin/bl run examples/continuity/main.bl
 #+end_src
-The same entry is registered as the =continuity= project task.
+The legacy project manifest registers this entry separately.
 Open http://127.0.0.1:4048. The demo opens one loopback listener and a fresh Fjall
 receipt store under HOME/tmp. CONTINUITY_PORT and CONTINUITY_ROOT are optional.
 Stop with Ctrl-C. Use a new root to repeat the presentation from version one.

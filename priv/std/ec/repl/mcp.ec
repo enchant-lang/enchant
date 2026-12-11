@@ -26,7 +26,9 @@
 (defn load
   "Load or live-reload an .ec / .ec.org file into the persistent REPL."
   [path]
-  (ec.sys/load-file (str path)))
+  (if (ec.env/loaded-source (str path))
+    (do (require 'ec.repl.reload) (ec.repl.reload/reload-files! [(str path)]))
+    (ec.sys/load-file (str path))))
 
 (defn ns-list
   "List all namespaces currently loaded in this REPL."

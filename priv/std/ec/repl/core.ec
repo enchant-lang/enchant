@@ -571,24 +571,38 @@
        (throw (str "ec.repl.core/save-def!: no source recorded for " ns-s "/" short-s)))
      (when-not (string? target-file)
        (throw (str "ec.repl.core/save-def!: cannot determine file for ns " ns-s " (pass {:file \"...\"})")))
-     (let [orig      (if (ec.fs/exists? target-file)
+     (when-not (:dry-run opts) (wb/recover-tx! (:root opts)))
+     (let [existed   (ec.fs/exists? target-file)
+           orig      (if existed
                        (ec.fs/read target-file)
-                       (str "(ns " ns-s ")\n"))
-           existing  (edit/find-form-span orig short-s)
-           next-src  (if existing
-                       (:source (edit/replace-defn-in-source orig short-s src))
-                       (str (ec.str/trim-right orig) "\n\n" src "\n"))
-           inspect-r (ec.anf/inspect next-src)
+                       (edit/append-definition target-file "" (str "(ns " ns-s ")")))
+           existing  (edit/find-form-span (ec.anf/source-view target-file orig) short-s)
+           correct-name (= [short-s] (mapv :name (:forms (ec.anf/inspect src))))
+           next-src  (if-not correct-name orig
+                       (if existing
+                       (:source (edit/replace-defn-in-source target-file orig short-s src))
+                       (edit/append-definition target-file orig src)))
+           inspect-r (ec.anf/inspect (ec.anf/source-view target-file next-src))
            witnesses (:witnesses (:deep inspect-r))]
-       (if (:dry-run opts)
+       (cond
+         (not correct-name)
+         {:ok false :error :wrong-definition :file target-file}
+         (and (some? (:basis opts)) (not= (:basis opts) (ec.crypto/hex-encode (ec.crypto/sha256 orig))))
+         {:ok false :error :stale-source :file target-file}
+         (some #(= short-s (:fn %)) witnesses)
+         {:ok false :error :rejected :file target-file :witnesses witnesses}
+         (:dry-run opts)
          {:ok        true
           :dry-run   true
+          :basis     (ec.crypto/hex-encode (ec.crypto/sha256 orig))
           :file      target-file
           :action    (if existing :replace :append)
           :symbol    (str ns-s "/" short-s)
           :witnesses witnesses}
+         :else
          (let [tx0 (-> (wb/begin-tx (str "save-def:" ns-s "/" short-s))
-                       (wb/stage-write target-file next-src))
+                       (assoc :root (:root opts))
+                       (wb/stage-write target-file next-src {:existed existed :content (when existed orig)}))
                tx1 (wb/commit-tx! tx0)
                old-m (or (ec.env/var-meta ns-s short-s) {})]
            (ec.env/set-var-meta! ns-s short-s (assoc old-m :file target-file :repl? false))

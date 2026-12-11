@@ -67,3 +67,7 @@ jobs:
         run: |
           ./bin/ec eval '(assert (:available (ec.gpu/info)) "Vulkan driver unavailable")'
           ./bin/ec test all --json
+      - name: Recover a live service after process death
+        run: python3 test/scripts/continuity_crash.py
+      - name: Replay and publish from the native Continuity desk in Chromium
+        run: node test/browser/continuity-native.cjs

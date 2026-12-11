@@ -23,7 +23,7 @@
         ;; Reopen from disk WAL — full bitemporal history + O(1) current head restored!
         re  (img/open-store-image dir)
         etf (img/encode-deltas-since re 1)
-        m2  (img/apply-encoded-deltas (img/new-image) etf)]
+        m2  (img/apply-encoded-deltas (img/branch-from re 1) etf)]
     (try
       (wb/assert-eq! "reopened latest-tx == 2" (img/latest-tx re) 2)
       (wb/assert-eq! "O(1) current-world ord/1 amt == 450" (get-in (img/current-world re) [:ord/1 :amt]) 450)
@@ -69,3 +69,46 @@
   (wb/assert-eq! "Cambria checked 3 samples" (:passed chk) 3))
 
 (println "[unified_image_dbsp_lens_test] ALL PHASE 2 CHECKS PASSED!")
+
+;; A correction changes the effective view on both peers, while the old
+;; transaction still returns the original rule. Include an empty commit.
+(let [im0 (img/new-image)
+      im1 (:image (img/transact im0 [[:add :rule :v "A"]]))
+      im2 (:image (img/transact im1 []))
+      im3 (:image (img/transact im2 [[:add :rule :v "B"]] [10 20]))
+      frame (img/history-frame im3 0)
+      remote (:image (img/apply-encoded-deltas im0 (img/encode-deltas-since im3 0)))
+      divergent (:image (img/transact im0 [[:add :rule :v "C"]]))]
+  (assert (= (:tx-log im3) (:tx-log remote)))
+  (assert (= [1 2 3] (mapv :tx (:entries frame))))
+  (assert (= "A" (get-in (img/world-at remote 2 12) [:rule :v])))
+  (assert (= "B" (get-in (img/world-at remote 3 12) [:rule :v])))
+  (assert (= "A" (get-in (img/world-at remote 3 20) [:rule :v])))
+  (assert (= remote (:image (img/apply-history remote frame))))
+  (doseq [[base batch] [[im0 (img/history-frame im3 1)] [divergent (img/history-frame im3 1)]
+                        [im0 (assoc-in frame [:entries 2 :datoms] [])]]]
+    (assert (= :refused (try (img/apply-history base batch) :accepted (catch _ :refused))))))
+
+;; Native temporal connections share the durable writer cursor, including under
+;; racing calls. A later effective correction leaves the original basis intact.
+(let [dir (str "/tmp/ec-temporal-writers-" (ec.time/mono :nanosecond))
+      conn (ec.datom/open dir)
+      parent (ec.proc/self)]
+  (try
+    (assert (= :busy (try (ec.datom/open dir) :opened (catch _ :busy))))
+    (doseq [writer [1 2 3]]
+      (ec.proc/spawn (fn []
+                       (ec.proc/send parent [:committed
+                         (mapv (fn [n] (:t (ec.datom/transact! conn [[:db/add [writer n] :value n]]))) [1 2 3])]))))
+    (let [positions (vec (mapcat identity
+                         (mapv (fn [_] (receive [:committed ts] ts (after 5000 []))) [1 2 3])))]
+      (assert (= (vec (range 1 10)) (sort positions))))
+    (ec.datom/transact! conn [[:db/add :price :amount 10]])
+    (ec.datom/transact! conn [[:db/retract :price :amount 10] [:db/add :price :amount 15]]
+                        {:valid-from 10 :valid-to 20})
+    (finally (ec.datom/close conn)))
+  (let [again (ec.datom/open dir) db (ec.datom/db again)
+        amount (fn [tx day] (:amount (ec.datom/entity (ec.datom/valid-at (ec.datom/as-of db tx) day) :price)))]
+    (try
+      (assert (= [10 15 10] [(amount 10 12) (amount 11 12) (amount 11 20)]))
+      (finally (ec.datom/close again) (ec.fs/rm-rf dir)))))

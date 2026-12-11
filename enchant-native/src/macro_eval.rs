@@ -387,6 +387,7 @@ pub struct SharedWorld {
     pub loaded_ns: HashSet<String>,
     pub load_paths: Vec<PathBuf>,
     pub ns_paths: HashMap<String, PathBuf>,
+    pub loaded_sources: HashMap<PathBuf, Arc<str>>,
     pub repl_var_meta: HashMap<(String, AtomId), Value>,
     pub realm_id: u64,
     pub env_overlay: HashMap<String, String>,
@@ -462,6 +463,7 @@ impl EvalRuntime {
                 PathBuf::from("."),
             ],
             ns_paths: HashMap::new(),
+            loaded_sources: HashMap::new(),
             repl_var_meta: HashMap::new(),
             realm_id: 0,
             env_overlay: HashMap::new(),
@@ -1331,12 +1333,18 @@ impl EvalRuntime {
             .ok()
             .and_then(|p| std::fs::read(&p).ok());
         let compat_bytes = compat_owned.as_deref().unwrap_or(EMBEDDED_COMPAT_EC.as_bytes());
-        let mut ra = ReaderArena::new();
-        let forms = Reader::read_all(compat_bytes, &mut ra).map_err(|e| format!("compat.ec parse: {}", e.msg))?;
-        let env = EnvFrame::default();
-        for fid in &forms {
-            let v = Self::form_to_value(compat_bytes, &ra, *fid);
-            self.eval_val(&v, &env)?;
+        for (name, bytes) in [
+            ("compat.ec", compat_bytes),
+            ("ec.time", include_bytes!("../../priv/std/ec/time.ec").as_slice()),
+            ("ec.datom", include_bytes!("../../priv/std/ec/datom.ec").as_slice()),
+        ] {
+            let mut ra = ReaderArena::new();
+            let forms = Reader::read_all(bytes, &mut ra).map_err(|e| format!("{name}: {}", e.msg))?;
+            let env = EnvFrame::default();
+            for fid in forms {
+                let v = Self::form_to_value(bytes, &ra, fid);
+                self.eval_val(&v, &env)?;
+            }
         }
         // Unshadow core collection functions that have faster native Rust
         // implementations in EvalRuntime::call_builtin (and Op::CallBuiltin /
@@ -1501,6 +1509,9 @@ impl EvalRuntime {
                         self.current_form_source = saved_form_src;
                         return Err(e);
                     }
+                }
+                if let Ok(key) = path.canonicalize() {
+                    self.world.write().unwrap().loaded_sources.insert(key, String::from_utf8_lossy(&src).into());
                 }
                 self.current_source_file = saved_file;
                 self.current_source_line = saved_line;
@@ -7745,6 +7756,7 @@ impl EvalRuntime {
                         loaded_ns: parent.loaded_ns.clone(),
                         load_paths: parent.load_paths.clone(),
                         ns_paths: parent.ns_paths.clone(),
+                        loaded_sources: parent.loaded_sources.clone(),
                         repl_var_meta: parent.repl_var_meta.clone(),
                         realm_id: rid,
                         env_overlay,
@@ -8079,6 +8091,73 @@ impl EvalRuntime {
                 }
                 Ok(out)
             }
+            "ec.sys/source-text" | "ec.env/loaded-source" => {
+                let path = args.first().and_then(Value::as_str_owned).ok_or("expected source path")?;
+                let key = std::path::Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+                if let Some(caps) = &self.world.read().unwrap().caps {
+                    caps.check_fs_path(&key, name)?;
+                }
+                if name == "ec.sys/source-text" {
+                    let bytes = crate::literate::load_source_bytes(&key)?;
+                    return String::from_utf8(bytes).map(|s| Value::string(&s)).map_err(|e| e.to_string());
+                }
+                Ok(self.world.read().unwrap().loaded_sources.get(&key)
+                    .map(|s| Value::string(s)).unwrap_or_else(Value::nil))
+            }
+            "ec.env/publish-definitions!" => {
+                // Enchant prepares closures and declaration metadata. The evaluator owns
+                // the single critical section that changes var roots and invalidates callers.
+                let entries = args.first().and_then(as_vec_items).ok_or("expected definition vector")?;
+                let files = args.get(1).and_then(as_vec_items).ok_or("expected source vector")?;
+                let mut staged_files = Vec::new();
+                for f in files {
+                    let path = f.map_get(&Value::keyword("path")).as_str_owned().ok_or("expected path")?;
+                    let key = std::path::Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+                    let old = f.map_get(&Value::keyword("basis")).as_str_owned().ok_or("missing loaded basis")?;
+                    let new = f.map_get(&Value::keyword("source")).as_str_owned().ok_or("missing source")?;
+                    staged_files.push((key, old, new));
+                }
+                let mut bindings = Vec::new();
+                for e in entries {
+                    let ns = e.map_get(&Value::keyword("ns")).as_str_owned().ok_or("expected namespace")?;
+                    let name = e.map_get(&Value::keyword("name")).as_str_owned().ok_or("expected var name")?;
+                    let sym = intern_atom(&name);
+                    let qualified = intern_atom(&format!("{ns}/{name}"));
+                    bindings.push((ns, sym, qualified, e));
+                }
+                let mut w = self.world.write().unwrap();
+                for (key, old, _) in &staged_files {
+                    if w.loaded_sources.get(key).map(AsRef::as_ref) != Some(old.as_str()) {
+                        return Err("stale loaded source".into());
+                    }
+                }
+                for (ns, sym, _, e) in &bindings {
+                    let old = w.repl_var_meta.get(&(ns.clone(), *sym)).cloned().unwrap_or_else(Value::nil);
+                    let root = w.ns_vars.get(ns).and_then(|vars| vars.get(sym)).cloned().unwrap_or_else(Value::nil);
+                    if old != e.map_get(&Value::keyword("basis")) || !root.identical(&e.map_get(&Value::keyword("root"))) {
+                        return Err("stale live definition".into());
+                    }
+                }
+                let entries_empty = bindings.is_empty();
+                for (ns, sym, qualified, e) in bindings {
+                    let value = e.map_get(&Value::keyword("value"));
+                    let meta = e.map_get(&Value::keyword("meta"));
+                    w.globals.insert(qualified, value.clone());
+                    w.var_meta.insert(qualified, meta.clone());
+                    if Self::is_root_ns(&ns) {
+                        w.globals.insert(sym, value.clone());
+                        w.var_meta.insert(sym, meta.clone());
+                    }
+                    w.ns_vars.entry(ns.clone()).or_default().insert(sym, value);
+                    w.repl_var_meta.insert((ns, sym), meta);
+                }
+                for (key, _, new) in staged_files { w.loaded_sources.insert(key, new.into()); }
+                if !entries_empty {
+                    w.bc_fns.fill(None);
+                    self.bump_world_ver();
+                }
+                Ok(Value::keyword("published"))
+            }
             "ec.env/var-meta" => {
                 let (ns, sym_s) = if args.len() >= 2 {
                     (
@@ -8226,16 +8305,16 @@ impl EvalRuntime {
                     "ec.sys/eval-string", "ec.sys/load-file", "ec.sys/source-path",
                     "ec.sys/loaded-ns?", "ec.sys/ensure-loaded", "ec.sys/load-paths",
                     "ec.sys/add-load-path", "ec.sys/cwd", "ec.sys/env", "ec.sys/envs",
-                    "ec.sys/cmd", "ec.sys/pid", "ec.sys/argv",
+                    "ec.sys/cmd", "ec.sys/pid", "ec.sys/argv", "ec.sys/runtime-id",
                     "ec.env/current-ns", "ec.env/set-ns!", "ec.env/namespaces", "ec.env/ns-vars",
                     "ec.env/ns-aliases", "ec.env/ns-refers", "ec.env/var-meta",
-                    "ec.env/set-var-meta!", "ec.env/undef!", "ec.env/protocols",
+                    "ec.env/set-var-meta!", "ec.sys/source-text", "ec.env/loaded-source", "ec.env/publish-definitions!", "ec.env/undef!", "ec.env/protocols",
                     "ec.env/protocol-impls", "ec.env/multimethods", "ec.env/type-tag",
                     "ec.env/builtins", "ec.env/macroexpand-1", "ec.env/macroexpand-all",
                     "ec.eval/with-condition-hook", "ec.eval/frames", "ec.eval/in-frame",
                     "ec.eval/eval-captured",
                     "ec.idx/ask", "ec.idx/callers", "ec.idx/impact", "ec.idx/symbols", "ec.idx/reload!",
-                    "ec.anf/inspect", "ec.fn/source", "ec.edn/read-string", "ec.edn/read-string-all", "ec.edn/form-status",
+                    "ec.anf/inspect", "ec.anf/source-view", "ec.fn/source", "ec.edn/read-string", "ec.edn/read-string-all", "ec.edn/form-status",
                     "ec.json/encode", "ec.json/decode", "ec.io/read-line",
                     "ec.fs/read", "ec.fs/write", "ec.fs/exists?", "ec.fs/ls", "ec.fs/glob",
                     "ec.net/listen-unix", "ec.net/connect-unix", "ec.net/listen-tcp",
@@ -8445,6 +8524,9 @@ impl EvalRuntime {
                             return Err(e);
                         }
                     }
+                }
+                if let Ok(key) = path.canonicalize() {
+                    self.world.write().unwrap().loaded_sources.insert(key, String::from_utf8_lossy(&src).into());
                 }
                 self.current_source_file = saved_file;
                 self.current_source_line = saved_line;

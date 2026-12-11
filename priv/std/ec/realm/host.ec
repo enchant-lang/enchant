@@ -1,5 +1,5 @@
 (ns ^:native ec.realm.host
-  (:require [ec.repl.core :as repl]
+  (:require [ec.repl.reload :as reload] [ec.repl.core :as repl] [ec.workbench :as wb]
             [ec.repl.debugger :as dbg]
             [ec.repl.inspector :as insp]))
 
@@ -43,6 +43,7 @@
   ([] (boot-project-realm! "."))
   ([root] (boot-project-realm! root {}))
   ([root opts]
+   (wb/recover-tx! root)
    (let [manifest  (read-project-manifest root)
          repl-cfg  (or (:repl manifest) {})
          alias-kws (or (:aliases opts) (:aliases repl-cfg) [:dev])
@@ -344,28 +345,24 @@
       (let [files (g :files)
             nss   (g :namespaces)]
         (try
-          (let [reloaded-files
-                (mapv (fn [f]
-                        (ec.sys/load-file (join-path (:root realm) (str f)))
-                        (str f))
-                      (or files []))
-                reloaded-nss
-                (mapv (fn [n]
-                        (let [ns-s (str n)
-                              p    (ec.sys/source-path ns-s)]
-                          (if p
-                            (do (ec.sys/load-file p) {:ns ns-s :file p :ok true})
-                            (do (ec.sys/ensure-loaded ns-s) {:ns ns-s :ok true}))))
-                      (or nss []))]
-            {:ok true :files reloaded-files :namespaces reloaded-nss})
+          (let [paths (vec (concat (map #(join-path (:root realm) (str %)) (or files []))
+                                  (map #(or (ec.sys/source-path (str %))
+                                            (throw (str "unknown namespace " %))) (or nss []))))
+                result (if (and (= 1 (count paths)) (nil? (ec.env/loaded-source (first paths))))
+                         (do (ec.sys/load-file (first paths)) {:ok true :reloaded paths})
+                         (reload/reload-files! paths))]
+            (assoc result :files (vec (or files []))
+                          :namespaces (mapv (fn [n] {:ns (str n) :ok true}) (or nss []))))
           (catch e
             {:ok false :error (str e)})))
 
       (= op "commit-def")
       (try
         (let [sym (g :symbol)
-              res (repl/save-def! sym {:file    (g :file)
+              res (repl/save-def! sym {:file    (when-let [file (g :file)] (join-path (:root realm) file))
+                                       :root    (:root realm)
                                        :code    (g :code)
+                                       :basis   (g :basis)
                                        :dry-run (boolean (or (g :dry_run) (g :dry-run)))})]
           (wire-safe res))
         (catch e

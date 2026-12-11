@@ -2610,6 +2610,7 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         loaded_ns,
         load_paths: vec![PathBuf::from(".")],
         ns_paths: HashMap::new(),
+        loaded_sources: HashMap::new(),
         repl_var_meta: HashMap::new(),
         realm_id: 0,
         env_overlay: HashMap::new(),

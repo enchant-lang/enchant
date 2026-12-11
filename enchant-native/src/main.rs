@@ -59,6 +59,7 @@ mod workbench;
 mod macro_eval;
 mod mem;
 mod native_store;
+mod digest;
 mod byte_buf;
 mod civil_time;
 mod numeric;

@@ -1,7 +1,6 @@
 (ns ^:native ec.agent-loop
   (:require [ec.edit :as edit]
             [ec.ml :as ml]
-            [ec.smt :as smt]
             [ec.verify-rules :as rules]
             [ec.workbench :as wb]))
 
@@ -43,32 +42,23 @@
          rule-list (or (:rules opts) [(rules/require-zero-witnesses)])
          smt-fn    (:smt-fn opts)]
      (try
-       (let [ed      (edit/apply-structural-edit! file-path sym candidate-code)
-             next-s  (ec.fs/read file-path)
-             rchk    (rules/check-source-with-rules next-s rule-list)
-             smt-res (if (fn? smt-fn)
-                       (smt-fn sym next-s)
-                       (smt/prove-linear-bound sym "result" 0 100 0 10 50 -100000 100000))
-             verdict (ml/verify-proposal
-                       {:sym sym :code candidate-code}
-                       (fn [_] (and (:ok rchk) (:proved smt-res))))]
+       (let [edit (edit/replace-defn-in-source file-path orig sym candidate-code)
+             next-s (:source edit)
+             code (ec.anf/source-view file-path next-s)
+             rchk (rules/check-source-with-rules code rule-list)
+             proof (when (fn? smt-fn) (smt-fn sym code))
+             verdict (ml/verify-proposal {:sym sym :code candidate-code}
+                       (fn [_] (and (:ok rchk) (or (nil? smt-fn) (:proved proof)))))]
          (if (:admitted verdict)
-           {:status     :admitted
-            :sym        sym
-            :findings   []
-            :smt-proved (:proved smt-res)
-            :tx         (:tx ed)}
-           (do
-             (wb/rollback-tx! (:tx ed))
-             {:status   :rejected-and-rolled-back
-              :sym      sym
-              :findings (:findings rchk)})))
-       (catch e
-         (when (not= (ec.fs/read file-path) orig)
-           (ec.fs/write file-path orig))
-         {:status :rejected-syntax
-          :sym    sym
-          :error  (str e)})))))
+           (let [proposal (wb/stage-write (wb/begin-tx (str "repair " sym))
+                            file-path next-s {:existed true :content orig})]
+             (try
+               {:status :admitted :sym sym :findings [] :smt-proved (:proved proof)
+                :tx (wb/commit-tx! proposal)}
+               (catch e {:status :commit-refused :sym sym :error (str e)})))
+           ;; Keep the public status for callers. Rejection now precedes disk I/O.
+           {:status :rejected-and-rolled-back :sym sym :findings (:findings rchk)}))
+       (catch e {:status :rejected-syntax :sym sym :error (str e)})))))
 
 (defn run-repair-loop!
   "Iterate `candidates` (vector of replacement source strings for `sym` in `file-path`)
