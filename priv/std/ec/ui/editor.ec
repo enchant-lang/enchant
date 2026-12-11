@@ -379,7 +379,7 @@
 (defn build-doc-layout
   "Build a complete GPUI-style `DocLayout` for `text` at `text-w` pixels and HiDPI `sc`.
    Supports soft-wrapping + mixed-pitch `:org` mode (or uniform `:mono`/`:sans`)."
-  [text {:keys [text-w scale syntax wrap? theme-id text-style cell-width]}]
+  [text {:keys [text-w scale syntax wrap? theme-id text-style cell-width measure-text]}]
   (let [sc       (max 1.0 (double (or scale 1.0)))
         s        (str (or text ""))
         lines    (split-lines s)
@@ -394,11 +394,14 @@
         kinds (if org? (mapv parts/source-line-kind classes) [])
         styles (when-not text-style
                  (into {} (for [kind (conj (set kinds) :code)] [kind (line-style kind sc system fonts)])))
-        shape (if cell-width
-                (fn [line _ _]
-                  (let [width (* (count line) cell-width)]
-                    {:width width :x-offsets (vec (range 0 (+ width cell-width) cell-width))}))
-                shape-line)]
+        shape (cond
+                cell-width (fn [line _ _]
+                             (let [width (* (count line) cell-width)]
+                               {:width width :x-offsets (vec (range 0 (+ width cell-width) cell-width))}))
+                measure-text (fn [line _ px]
+                               (let [xs (vec (reductions + 0 (map #(measure-text (str %) px) line)))]
+                                 {:width (last xs) :x-offsets xs :height px}))
+                :else shape-line)]
     (loop [li 0 y 0 vrows []]
       (if (>= li (count lines))
         {:text s

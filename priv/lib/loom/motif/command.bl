@@ -26,9 +26,26 @@
   (:require [loom.look :as look]
             [loom.part :as part]
             [loom.kit :as kit]
-            [loom.motif :as motif]))
+            [loom.parts :as p]
+            [clojure.string :as str]))
 
-(def ^:private motif-kinds motif/keyed)
+(require 'loom.parts)
+
+(defn filter-commands
+  "Subsequence/substring filter for command palette items."
+  [commands query]
+  (let [q (str/lower-case (str/trim (str (or query ""))))]
+    (if (empty? q)
+      (vec commands)
+      (vec (filter (fn [c]
+                     (or (str/includes? (str/lower-case (str (:label c))) q)
+                         (str/includes? (str/lower-case (str (or (:hint c) ""))) q)
+                         (str/includes? (str/lower-case (str (or (:group c) ""))) q)))
+                   commands)))))
+
+(look/deflook :command-dialog :is :dialog :tag :dialog
+  {:flow :stack :gap :tight :pad :related :max-w 135
+   :scrim true :css "position:fixed;inset:0 0 auto;z-index:50"})
 
 ;; ── a palette, a menu ───────────────────────────────────────────────
 
@@ -73,13 +90,13 @@
                              (if (:step c) {:data-step ""} {})
                              (if (:danger c) {:data-danger ""} {})
                              (if (some? (:term c)) {:on-click (:term c)} {}))
-    (motif/glyph (get c :icon (if (:step c) :next :run)))
+    (p/glyph (get c :icon (if (:step c) :next :run)))
     [:span {:data-label ""} (:label c)]
     (if (some? (:hint c)) (part/part :hint {:as :span} (:hint c)) nil)
     (if (some? (:keys c)) (part/part :kbd {:aria-hidden "true"} (:keys c)) nil)))
 
 (defn- live-step [opts]
-  (let [items (motif/filter-commands (:commands opts) (:query opts))
+  (let [items (filter-commands (:commands opts) (:query opts))
         cursor (max 0 (min (dec (count items)) (get opts :cursor 0)))
         start (max 0 (- cursor 7))]
     {:groups (if (empty? items) []
@@ -135,7 +152,7 @@
                        (not controlled?) (assoc :fold [[:cursor] [:filter]]))
                      (when controlled? (part/part :heading label))
                      (part/part :palette-search
-                       (motif/glyph :search)
+                       (p/glyph :search)
                        (part/part :command-crumbs {:aria-label "Chosen so far"}
                          (map-indexed (fn [i c] (part/part :command-crumb {:key (str i)} c)) crumbs))
                        (part/part :text-entry
@@ -156,7 +173,7 @@
                        (when (or (not controlled?) (empty? (:groups step)))
                          (part/part :palette-none (if controlled? {} {:data-none "" :hidden true}) "Nothing matches. Try fewer letters.")))
                      (part/part :palette-foot
-                       (motif/hints
+                       (p/hints
                          (if (and controlled? (:hint-for opts))
                            (keep (fn [[action label]]
                                    (when-let [chord ((:hint-for opts) action)] [chord label]))
@@ -171,7 +188,7 @@
     (if controlled? dialog
       (part/part :inline
         (kit/button {:weight :soft :data-opens id :aria-haspopup "dialog"}
-          (motif/glyph :search) [:span label]
+          (p/glyph :search) [:span label]
           (when (:shortcut opts) (part/part :kbd (str "⌘" (String/upcase (:shortcut opts))))))
         dialog))))
 
@@ -182,7 +199,7 @@
     (fn [i it]
       (if (or (= it :rule) (:sep? it)) (part/part :menu-rule {:role "separator" :data-menu-index i})
         (let [k (or (:key it) (:id it)) term (or (:term it) (:action it))]
-          (part/part :menu-item (cond-> {:key k :data-menu-index i :data-item (motif/text-of k) :type "button" :tabindex "-1"}
+          (part/part :menu-item (cond-> {:key k :data-menu-index i :data-item (p/name-str k) :type "button" :tabindex "-1"}
                                   (:danger it) (assoc :data-danger "") term (assoc :on-click term))
             [:span {:data-label ""} (:label it)]
             (when-let [keys (or (:keys it) (:kbd it))] (part/part :kbd {:aria-hidden "true"} keys))))))
@@ -206,7 +223,7 @@
   [opts]
   (part/part :menu (merge {:fold [[:layer] [:cursor] [:typeahead]]} (if (some? (:id opts)) {:id (:id opts)} {}))
     (kit/button {:weight :plain :data-trigger "" :aria-haspopup "menu" :aria-label (get opts :label "Actions")}
-      (if (some? (:text opts)) [:span (:text opts)] (motif/glyph :more)))
+      (if (some? (:text opts)) [:span (:text opts)] (p/glyph :more)))
     (part/part :menu-list {:aria-label (get opts :label "Actions")}
       (menu-items (:items opts)))))
 

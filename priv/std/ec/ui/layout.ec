@@ -524,6 +524,11 @@
                      lines))))
     node))
 
+(defn field-kind
+  "The input contract of a measured field. A single-line value can occupy several visual rows."
+  [node]
+  (case (:tag node) :input :input :textarea :textarea (:kind node)))
+
 (defn- field-layout [node width metrics]
   (when (and (get-in node [:attrs :region-mode]) (= :pre-wrap (get-in node [:ir :white-space])))
     (let [ir (:ir node) [font px _] (font-spec-for metrics ir)
@@ -531,6 +536,7 @@
       (or (get @cache key)
           (let [flow (editor/build-doc-layout (:value node)
                        {:text-w width :text-style {:font font :px px :lh (line-height metrics ir) :ink (:ink ir)}
+                        :measure-text (:measure-text metrics)
                         :cell-width (if (:proportional? metrics) nil (char-width metrics ir))})]
             (swap! cache assoc key flow)
             flow)))))

@@ -191,7 +191,7 @@
                         (when (and (or action input?) (pos? w) (pos? h))
                           (cond-> {:x x :y y :w w :h h :key (:key nd)}
                             action (assoc :action action :on-tap action)
-                            input? (assoc :input? true :multiline? (= :textarea (:kind nd)) :value (:value nd) :on-change (:on-input attrs)
+                            input? (assoc :input? true :multiline? (= :textarea (layout/field-kind nd)) :value (:value nd) :on-change (:on-input attrs)
                                           :on-submit (:on-keydown.enter attrs)))))) nodes)]
      (cond-> (assoc (compile-scene nodes (theme/get-theme theme-id) ui 1.0) :hits (vec hits) :bounds (:rect (first nodes)))
        (:inspect? ui) (assoc :nodes nodes)))))

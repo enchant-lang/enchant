@@ -492,7 +492,7 @@
             fnd    (when fk (find-node-by-key nodes fk))
             gui?   (or (= (:source ev) :gui)
                        (and (nil? (:source ev)) (= (:target @ui-atom) :gui)))
-            ml?    (and (= (:kind fnd) :textarea) (not= "line" (get-in fnd [:attrs :region-mode])))
+            ml?    (= :textarea (layout/field-kind fnd))
             in-ed? (contains? #{:textarea :input} (:kind fnd))
             ctxs   (cond
                      (= fk :palette-input) [:palette :input :global]

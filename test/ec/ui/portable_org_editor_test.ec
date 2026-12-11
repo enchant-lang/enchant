@@ -893,6 +893,14 @@
            (= (:doc-start row2) (ed/cell-offset cell {} 1 1 (first (:inner cell))
                                                (+ (second (:inner cell)) (:y row2))))))
 
+(let [view (ec.ui.region/project (loom.parts/element :stack {}
+             (loom.parts/editable {:id "line" :as :line :value "A long title" :on-save [:rename]})
+             (loom.parts/editable {:id "body" :as :prose :value "Long prose" :on-save [:edit]})) {})
+      hits (:hits (ec.ui.scene/gl-frame view 120 180 :loom {}))
+      field (fn [id] (first (filter #(= id (:key %)) hits)))]
+  (assert! "the phone keyboard commits a wrapped heading and keeps multiline entry for prose"
+           (and (false? (:multiline? (field "line"))) (true? (:multiline? (field "body"))))))
+
 (println (str "\n=== Summary: " @pass-count " passed, " @fail-count " failed ==="))
 (when (pos? @fail-count)
   (throw (str "portable-org-editor-test failed with " @fail-count " failures")))

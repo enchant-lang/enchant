@@ -487,7 +487,7 @@
             (when wlc (wl/set-cursor-shape! wlc :default))
             (swap! ui-atom assoc :context-menu
                    {:x mx :y my :theme @(:theme session) :target-key k :target-kind kind :hover-idx nil
-                    :items (build-context-menu-items kind)}))
+                    :items (build-context-menu-items (layout/field-kind nd))}))
 
           (= act :right-up) nil
 
