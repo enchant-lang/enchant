@@ -4134,7 +4134,7 @@ pub(crate) static MCP_SERVICE: OnceLock<McpService> = OnceLock::new();
 pub fn dispatch_ec_native(
     name: &str,
     args: &[Value],
-    rt: &crate::macro_eval::EvalRuntime,
+    rt: &mut crate::macro_eval::EvalRuntime,
 ) -> Result<Option<Value>, String> {
     if name.starts_with("ec.buf/") {
         if let Some(value) = crate::byte_buf::dispatch(name, args)? {
@@ -5301,7 +5301,7 @@ pub fn dispatch_ec_native(
             } else {
                 return Err("ec.str/join expects 1 or 2 args".into());
             };
-            Value::string(&fast_str_join(&sep, coll))
+            Value::string(&fast_str_join(&sep, coll, rt)?)
         }
         "ec.str/replace" => {
             let s = value_to_string_loose(&args[0]);
@@ -8015,9 +8015,9 @@ mod host_perf_tests {
 
     #[test]
     fn strftime_builtin_rejects_non_map_input() {
-        let rt = crate::macro_eval::EvalRuntime::new(true);
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
         let bad_tuple = Value::vec(vec![Value::keyword("ok"), datetime_map_from_unix(0, "second")]);
-        let err = dispatch_ec_native("ec.time/strftime", &[bad_tuple, Value::string("%Y")], &rt)
+        let err = dispatch_ec_native("ec.time/strftime", &[bad_tuple, Value::string("%Y")], &mut rt)
             .expect_err("expected strftime to reject [:ok map] tuple");
         assert!(err.contains("expected a datetime map"), "unexpected err: {}", err);
     }
@@ -8786,16 +8786,16 @@ fn append_val_str_bytes(v: &Value, out: &mut Vec<u8>) {
     out.extend_from_slice(value_to_string_loose(v).as_bytes());
 }
 
-fn fast_str_join(sep: &str, coll: &Value) -> String {
+fn fast_str_join(sep: &str, coll: &Value, rt: &mut crate::macro_eval::EvalRuntime) -> Result<String, String> {
     if coll.is_nil() || coll.is_empty_list() {
-        return String::new();
+        return Ok(String::new());
     }
     let sep_bytes = sep.as_bytes();
     if let Some(h) = coll.as_heap() {
         match &h.payload {
             HeapPayload::Vec(xs) => {
                 if xs.is_empty() {
-                    return String::new();
+                    return Ok(String::new());
                 }
                 let mut est = sep_bytes.len().saturating_mul(xs.len().saturating_sub(1));
                 for x in xs {
@@ -8819,32 +8819,49 @@ fn fast_str_join(sep: &str, coll: &Value) -> String {
                     }
                     append_val_str_bytes(x, &mut buf);
                 }
-                return String::from_utf8(buf)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned());
+                return Ok(String::from_utf8(buf)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned()));
             }
-            HeapPayload::Cons(_, _) => {
+            HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_) => {
                 let mut buf = Vec::with_capacity(64);
-                let mut cur = coll.clone();
                 let mut first = true;
-                while let Some(ch) = cur.as_heap() {
-                    if let HeapPayload::Cons(hd, tl) = &ch.payload {
-                        if !first && !sep_bytes.is_empty() {
-                            buf.extend_from_slice(sep_bytes);
+                let mut append = |x: &Value| {
+                    if !first {
+                        buf.extend_from_slice(sep_bytes);
+                    }
+                    first = false;
+                    append_val_str_bytes(x, &mut buf);
+                };
+                let mut cur = coll.clone();
+                loop {
+                    match cur.payload_ref() {
+                        Some(HeapPayload::Cons(head, tail)) => {
+                            append(head);
+                            cur = tail.clone();
                         }
-                        first = false;
-                        append_val_str_bytes(hd, &mut buf);
-                        cur = tl.clone();
-                    } else {
-                        break;
+                        Some(HeapPayload::LazySeq(_)) => cur = rt.force_lazy(&cur)?,
+                        Some(HeapPayload::Vec(tail)) => {
+                            for x in tail {
+                                append(x);
+                            }
+                            break;
+                        }
+                        Some(_) => {
+                            for x in rt.seq_to_vec_forced(&cur)? {
+                                append(&x);
+                            }
+                            break;
+                        }
+                        None => break,
                     }
                 }
-                return String::from_utf8(buf)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned());
+                return Ok(String::from_utf8(buf)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned()));
             }
             _ => {}
         }
     }
-    value_to_string_loose(coll)
+    Ok(value_to_string_loose(coll))
 }
 
 #[cfg(test)]
@@ -8853,17 +8870,32 @@ mod str_join_and_ls_stat_tests {
 
     #[test]
     fn fast_str_join_handles_vec_list_short_and_heap_strings() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
         let v = Value::vec(vec![
             Value::string("a"),
             Value::string("hello world"),
             Value::int(42),
             Value::string("z"),
         ]);
-        assert_eq!(fast_str_join("\n", &v), "a\nhello world\n42\nz");
-        assert_eq!(fast_str_join("", &v), "ahello world42z");
-        assert_eq!(fast_str_join(",", &Value::vec(vec![])), "");
+        assert_eq!(fast_str_join("\n", &v, &mut rt).unwrap(), "a\nhello world\n42\nz");
+        assert_eq!(fast_str_join("", &v, &mut rt).unwrap(), "ahello world42z");
+        assert_eq!(fast_str_join(",", &Value::vec(vec![]), &mut rt).unwrap(), "");
         let lst = Value::list_from_slice(&[Value::string("x"), Value::string("y")]);
-        assert_eq!(fast_str_join(":", &lst), "x:y");
+        assert_eq!(fast_str_join(":", &lst, &mut rt).unwrap(), "x:y");
+    }
+
+    #[test]
+    fn native_join_forces_lazy_roots_and_tails() {
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        for (source, expected) in [
+            (r#"(ec.str/join "," (lazy-seq (cons 1 (lazy-seq [2 3]))))"#, "1,2,3"),
+            (r#"(ec.str/join (cons 1 (lazy-seq [2 3])))"#, "123"),
+            (r#"(ec.str/join "," (lazy-seq []))"#, ""),
+            (r#"(ec.str/join "," (lazy-seq #{7}))"#, "7"),
+        ] {
+            assert_eq!(rt.eval_source(source.as_bytes()).unwrap(), Value::string(expected));
+        }
+        assert!(rt.eval_source(br#"(ec.str/join "," (lazy-seq (throw "failed")))"#).is_err());
     }
 
     #[test]
