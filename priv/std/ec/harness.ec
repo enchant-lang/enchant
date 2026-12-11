@@ -273,6 +273,57 @@
         prov (default-provider {:max-tokens 180 :temperature 0.2})]
     (ask-json! prov prompt)))
 
+;; ── Unlock 5: Fast Inbox Action Classifier (Pre-Filled Approval Cards) ───────
+
+(defn classify-inbox-action-async!
+  "Fast (~90 token) async classifier that turns natural-language Station Inbox messages
+   asking for session/REPL/folder access into a pre-filled approval notification card."
+  [{:keys [from topic title body projects-hint]} on-done]
+  (let [prompt (str "Classify this Station Inbox message from teammate @" (or from "teammate") ". "
+                    "If they are asking to connect to, share, or access a Loomux session, terminal, REPL, or project folder, "
+                    "reply with ONLY compact JSON:\n"
+                    "{\"kind\":\"grant-request\",\"grantee\":\"" (or from "") "\",\"preset\":\"full\",\"scope\":\"<project or folder name or empty>\",\"title\":\"<max 44 chars>\",\"summary\":\"<1 concise sentence max 96 chars>\"}\n"
+                    "Rules:\n"
+                    "- preset: \"view\" if read-only/watch, \"pair\" if pair/write without REPL, \"full\" if REPL/extract/tasks/native/default.\n"
+                    "- scope: best matching project/folder name mentioned (e.g. Ora-C) from [" (or projects-hint "") "] or the message itself, or empty string for all sessions.\n"
+                    "- If the message is NOT asking for session/REPL/folder sharing, reply ONLY: {\"kind\":\"none\"}\n"
+                    "Topic: " (or topic "") "\n"
+                    "Title: " (or title "") "\n"
+                    "Body: " (let [b (str (or body ""))] (if (> (count b) 800) (subs b 0 800) b)))
+        prov (default-provider {:max-tokens 120 :temperature 0.1})]
+    (submit-async! prov [{:role "user" :content prompt}]
+                   (fn [res]
+                     (if (:ok res)
+                       (let [m (parse-json-from-text (:ok res))]
+                         (if (map? m)
+                           (on-done {:ok m})
+                           (on-done {:error "bad-json"})))
+                       (on-done res))))))
+
+;; ── Unlock 6: Thread → Project Assignment (async) ────────────────────────────
+
+(defn assign-thread-async!
+  "Non-blocking `summarize-thread!`: which project a Station thread belongs to
+   and what an agent should do. Calls (on-done {:ok {\"project\" \"brief\"
+   \"draft_prompt\"}}) or (on-done {:error ...}) from the host's drain loop
+   (`pending-fds` + `drain-fd!`). `:provider` overrides `default-provider`."
+  [{:keys [title topic body projects-hint provider]} on-done]
+  (let [prompt (str "Assign this Station message thread to a project and draft an agent task. "
+                    "Reply with ONLY JSON: {\"project\":\"...\",\"brief\":\"...\",\"draft_prompt\":\"...\"}.\n"
+                    "- project: the best matching name from [" (or projects-hint "") "], copied exactly, or empty string.\n"
+                    "- brief: 1-2 crisp sentences (max 140 chars).\n"
+                    "- draft_prompt: a concise 1-2 sentence instruction for a coding agent working in that project.\n"
+                    "Title: " (or title "") "\n"
+                    "Topic: " (or topic "") "\n"
+                    "Thread:\n" (let [b (str (or body ""))] (if (> (count b) 2400) (subs b (- (count b) 2400)) b)))
+        prov (or provider (default-provider {:max-tokens 220 :temperature 0.1}))]
+    (submit-async! prov [{:role "user" :content prompt}]
+                   (fn [res]
+                     (if (:ok res)
+                       (let [m (parse-json-from-text (:ok res))]
+                         (if (map? m) (on-done {:ok m}) (on-done {:error "bad-json"})))
+                       (on-done res))))))
+
 ;; ── Unlock 3 & 5: Full `.bl.org` In-Process Copilot Harness ──────────────────
 
 (defn extract-enchant-cells
