@@ -571,7 +571,7 @@
        (throw (str "ec.repl.core/save-def!: no source recorded for " ns-s "/" short-s)))
      (when-not (string? target-file)
        (throw (str "ec.repl.core/save-def!: cannot determine file for ns " ns-s " (pass {:file \"...\"})")))
-     (when-not (:dry-run opts) (wb/recover-tx!))
+     (when-not (:dry-run opts) (wb/recover-tx! (:root opts)))
      (let [existed   (ec.fs/exists? target-file)
            orig      (if existed
                        (ec.fs/read target-file)
@@ -601,6 +601,7 @@
           :witnesses witnesses}
          :else
          (let [tx0 (-> (wb/begin-tx (str "save-def:" ns-s "/" short-s))
+                       (assoc :root (:root opts))
                        (wb/stage-write target-file next-src {:existed existed :content (when existed orig)}))
                tx1 (wb/commit-tx! tx0)
                old-m (or (ec.env/var-meta ns-s short-s) {})]

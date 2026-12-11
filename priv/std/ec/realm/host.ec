@@ -1,5 +1,5 @@
 (ns ^:native ec.realm.host
-  (:require [ec.repl.reload :as reload] [ec.repl.core :as repl]
+  (:require [ec.repl.reload :as reload] [ec.repl.core :as repl] [ec.workbench :as wb]
             [ec.repl.debugger :as dbg]
             [ec.repl.inspector :as insp]))
 
@@ -43,6 +43,7 @@
   ([] (boot-project-realm! "."))
   ([root] (boot-project-realm! root {}))
   ([root opts]
+   (wb/recover-tx! root)
    (let [manifest  (read-project-manifest root)
          repl-cfg  (or (:repl manifest) {})
          alias-kws (or (:aliases opts) (:aliases repl-cfg) [:dev])
@@ -358,7 +359,8 @@
       (= op "commit-def")
       (try
         (let [sym (g :symbol)
-              res (repl/save-def! sym {:file    (g :file)
+              res (repl/save-def! sym {:file    (when-let [file (g :file)] (join-path (:root realm) file))
+                                       :root    (:root realm)
                                        :code    (g :code)
                                        :basis   (g :basis)
                                        :dry-run (boolean (or (g :dry_run) (g :dry-run)))})]

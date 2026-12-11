@@ -77,5 +77,6 @@ with tempfile.TemporaryDirectory() as tmp:
     """, kill=True, cwd=project, boot=wb)
     assert (project / "a.ec").read_text() == "(def version 2)"
     assert (project / "b.ec").read_text() == "(def version 1)\n"
-    run(env, '(assert (= :ok (wb/recover-tx!)))', cwd=project, boot=wb)
+    run(env, '(assert (:sessions (realm/boot-project-realm! ".")))', cwd=project,
+        boot="(require '[ec.realm.host :as realm])")
     assert all((project / f).read_text() == "(def version 1)\n" for f in ("a.ec", "b.ec"))

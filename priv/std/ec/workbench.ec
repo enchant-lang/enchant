@@ -178,8 +178,11 @@
         :else (throw (str "source changed during recovery " (:path e)))))
     (when (ec.fs/exists? (:temp e)) (ec.fs/rm (:temp e)))))
 
-(defn- open-journal []
-  (let [dir (ec.fs/expand-path ".enchant-cache/workbench" (ec.sys/cwd))]
+(defn- journal-dir [root]
+  (ec.fs/expand-path ".enchant-cache/workbench" (ec.fs/expand-path (or root ".") (ec.sys/cwd))))
+
+(defn- open-journal [root]
+  (let [dir (journal-dir root)]
     (loop [remaining 200]
       (let [r (try {:store (ec.store/open dir)} (catch e {:error (str e)}))]
         (if (:store r) (:store r)
@@ -194,15 +197,18 @@
 
 (defn recover-tx!
   "Recover any interrupted source commit for this project, preserving external edits."
-  []
-  (let [store (open-journal)]
-    (try (recover! store) :ok (finally (ec.store/close store)))))
+  ([] (recover-tx! nil))
+  ([root]
+   (when (ec.fs/exists? (journal-dir root))
+     (let [store (open-journal root)]
+       (try (recover! store) (finally (ec.store/close store)))))
+   :ok))
 
 (defn commit-tx!
   "Compare every staged source with its basis, journal originals, install via
    sibling renames, and acknowledge only after the entire batch is durable."
   [tx]
-  (let [store (open-journal)]
+  (let [store (open-journal (:root tx))]
     (try
       (recover! store)
       (let [entries
@@ -223,7 +229,7 @@
       (finally (ec.store/close store)))))
 
 (defn rollback-tx! [tx]
-  (let [store (open-journal)]
+  (let [store (open-journal (:root tx))]
     (try
       (recover! store)
       (let [entries (:entries tx)]
