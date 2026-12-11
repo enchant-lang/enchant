@@ -9860,6 +9860,21 @@ pub fn pr_str_val(v: &Value) -> String {
             HeapPayload::BigInt(b) => {
                 return format!("{}N", b);
             }
+            HeapPayload::Cons(head, tail) => {
+                let mut out = format!("({}", pr_str_val(head));
+                let mut rest = tail.unwrap_meta();
+                while let Some(HeapPayload::Cons(item, next)) = rest.payload_ref() {
+                    out.push(' ');
+                    out.push_str(&pr_str_val(item));
+                    rest = next.unwrap_meta();
+                }
+                if !rest.is_empty_list() {
+                    out.push_str(" . ");
+                    out.push_str(&pr_str_val(rest));
+                }
+                out.push(')');
+                return out;
+            }
             HeapPayload::Vec(xs) => {
                 let inner: Vec<String> = xs.iter().map(pr_str_val).collect();
                 return format!("[{}]", inner.join(" "));
@@ -9882,6 +9897,24 @@ pub fn pr_str_val(v: &Value) -> String {
         }
     }
     format!("{}", v)
+}
+
+#[cfg(test)]
+mod readable_list_tests {
+    use super::*;
+
+    #[test]
+    fn pr_str_preserves_string_literals_in_executable_lists() {
+        let mut runtime = EvalRuntime::new(true);
+        runtime.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).unwrap();
+        let roundtrip = runtime.eval_source(br#"
+            (let [form '(if (= ca "a") ["a b" {"quoted" "a\"b"}] (str "a\nb" "x\\y"))]
+              (= form (ec.edn/read-string (pr-str form))))
+        "#).unwrap();
+        assert_eq!(roundtrip.as_bool(), Some(true));
+        let dotted = Value::cons(Value::string("head"), Value::string("tail"));
+        assert_eq!(pr_str_val(&dotted), r#"("head" . "tail")"#);
+    }
 }
 
 fn simple_format(fmt: &str, args: &[Value]) -> String {
