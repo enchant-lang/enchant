@@ -48,33 +48,6 @@ blind edit-file → batch-test loops:
 
 ## Worktrees required for all changes
 
-Every change (feature, bug fix, refactor, docs update, or PR) **must** be
-developed in its own dedicated Git worktree on a new branch cut from the latest
-`main`. Keep the primary checkout cleanly on `main` as a pull-only integration
-base—do not edit, experiment, or commit feature work directly in the primary
-checkout or on `main`.
-
-```sh
-git fetch origin main
-git worktree add .local/worktrees/<topic> -b <type>/<topic> origin/main
-cd .local/worktrees/<topic>
-direnv allow
-```
-
-- **One worktree per task/agent:** parallel agents or tasks must each work in
-  their own separate worktree and branch; never share a worktree or fix the
-  same bug in parallel.
-- **Retire when done:** commit a coherent batch, open a PR, and remove the
-  worktree (`git worktree remove .local/worktrees/<topic>`) once merged or
-  archived. Keep historical work in Git archive refs and recovery bundles.
-- **SDK pins & build hygiene:** keep one integration writer and avoid producing
-  duplicate SDKs. For a project change, keep its qualified immutable SDK pin;
-  batch language changes before producing one SDK, then reuse that exact
-  artifact for focused checks. The private operator Source
-  (`~/.config/beam-lisp/env.bl`) selects the build backend; its adjacent checked
-  Nix projection and transport belong to the operator, not to project source.
-  Use one substantive build/check at a time.
-
 Builder features describe verified capabilities. Advertising `kvm` does not
 provide `/dev/kvm`; verify access inside a Nix sandbox before placing VM work
 there. A QEMU fallback to TCG calls for corrected placement, with the existing
