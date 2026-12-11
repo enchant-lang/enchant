@@ -1,0 +1,194 @@
+#+title: Enchant Edit — the form is the cursor
+#+subtitle: A structural, modal editor for Enchant, running in the terminal, a window and this page from one view. Try it below on a real file.
+#+kicker: beam-lisp--execution-protocol · branch feat/ec-structural-editor
+#+status: Built and tested · not merged · review it here
+
+* In one breath
+
+#+begin_lede
+You edit forms, not characters. The selection is always a whole form; the arrow keys walk the tree; one key reshapes it — pull the next form in, lift a form out of its call, turn nested calls into a thread — and the file can never come unbalanced, not even while you type.
+
+Every edit is a transaction in a history that survives closing the editor, and the side card explains what you are on, where it sits and what fits it. It is plain Enchant on enchant-native: no compatibility layer, no browser-only core.
+#+end_lede
+
+#+begin_stats
+192 | tests passing | reader 21 · edit algebra 120 · editor driven by keys 51
+26 ms | to re-read after an edit | in a 32 KB file; a full read takes 490 ms
+3 | targets, one view | terminal, GPU window, this page
+0 | ways to unbalance a file | every edit moves whole forms or pairs of delimiters
+#+end_stats
+
+* Try it
+
+#+begin_note :title "This is the real editor, on a real file"
+It edits =examples/enchant_edit/pricing.ec= in the worktree =.claude/worktrees/structural-editor=. Click inside it once so it has the keyboard. =space w= (or Ctrl-s) writes the file; =git diff= in the worktree shows exactly what you did. =u= undoes, as many times as you like. Only your Tailscale identity can open it: it can save files and run code.
+#+end_note
+
+#+begin_explorer :id editor :title "Enchant Edit · pricing.ec" :src "/editor" :height "880"
+#+end_explorer
+
+** Six things to try, in order
+
+1. *Walk.* Press =]= a few times to step through definitions, then =j= to go in, =l= =h= to move along, =k= to come back out. The arrows do the same. Watch the card on the right say what each form is.
+2. *Read the card.* Stop on =sale= inside =price=: it says /a parameter of =price= (line 19)/. Stop on =base=: /a local, bound by =let= on line 20/. Stop on =rate-for=: /defined in this file/, and =g d= jumps there, =Ctrl-o= comes back.
+3. *Thread.* Select the body of =invoice-total= (=]= until it, =j=, =l= =l=) and press =T=. Nested calls become a =->>= reading top to bottom, laid out one step per line. =T= again puts them back.
+4. *Slurp and barf.* Inside =price=, select =(rate-for (:day sale))= and press =<= then =>=. The closing paren moves; nothing else does.
+5. *Type.* Press =o= to start a new form after the selection and type =(println base=. The =)= is already there; typing it steps over it. =Esc= selects what you typed.
+6. *Rename.* Select =sale=, press =*= (every place it is spelled), =c=, type =order=, =Esc=. One =u= takes all of it back. Then =space h= shows every transaction; =k= steps back in time and the code shows the file as it was.
+
+Keys you will reach for: =?= every key · =space= the menu · =space space= find a command by words · =e= evaluate the form · =E= load the file.
+
+* What it is made of
+
+#+begin_graph :title "Seven namespaces, one loop"
+node keys | A key | terminal, window or page | 0,1 | you
+node editor | ec.code.editor | modes, commands as data | 1,1 | station
+node ops | ec.code.ops | structural edits as splices | 2,0 | station
+node syntax | ec.code.syntax | lossless reader, local re-read | 2,1 | station
+node history | ec.code.history | ec.image transactions | 3,0 | builder
+node views | ec.code.views | Z-set deltas | 3,1 | builder
+node lessons | ec.code.lessons | what the form means | 2,2 | station
+node view | ec.code.view | one tree for every target | 3,2 | door
+edge keys -> editor | :on-key | solid
+edge editor -> ops | a change | solid
+edge ops -> syntax | splices | solid
+edge editor -> history | one transaction | solid
+edge editor -> views | delta | solid
+edge editor -> lessons | selection | dash
+edge views -> view | rows | solid
+edge lessons -> view | card | solid
+#+end_graph
+
+#+begin_sequence :title "One keystroke: > (slurp) on a list"
+lanes you · keyboard | editor · ec.code.editor | ops · ec.code.ops | syntax · ec.code.syntax | history · ec.image
+you -> editor : ">" over the WebSocket, or a terminal byte
+editor -> ops : slurp-forward(tree, selection)
+ops --> editor : a change: remove the closer, insert it after the next form
+editor -> syntax : re-read the one top-level form that changed
+editor -> ops : re-indent the forms it touched
+editor => history : one transaction: steps, inverse, forms touched, selections
+editor -> editor : outline, "changed", "used by" updated from the delta
+editor --> you : the screen, painted from the same tree on every target
+#+end_sequence
+
+#+begin_terms
+form | Anything the reader reads as one thing: a list, a vector, a symbol, a string. The selection is always one form, or a run of neighbouring forms.
+change | Splices =[from to text]= on the source, sorted. A change applies, maps any position across itself, and inverts. Every command produces one.
+structural | An edit that moves, copies or removes whole forms, or delimiters in pairs. Typing is structural too: openers bring their closer, closers step over.
+transaction | One command, or one stretch of typing, committed to an =ec.image= with its change, its inverse, the forms it touched and the selection before and after.
+valid time | When code became live. Saving or evaluating marks it; the edit log itself is transaction time.
+Z-set | A set where each row has a weight, +1 or -1. Each edit is a delta of definitions retracted and inserted; the outline, "changed since save" and "used by" fold only that delta.
+#+end_terms
+
+** The edit algebra
+
+#+begin_rosetta
+Key | Operation | Before → after
+> | slurp | =(a b) c= → =(a b c)=
+< | barf | =(a b c)= → =(a b) c=
+g < / g > | slurp / barf backward | =a (b c)= → =(a b c)= · =(a b c)= → =a (b c)=
+r | raise | =(f (g x))= on =(g x)= → =(g x)=
+m s ( [ { | surround | =x= → =(x)=
+m d | remove surrounding | =(a (b c) d)= → =(a b c d)=
+m r ( [ { | change delimiters | =(a b)= → =[a b]=
+J / K | move among neighbours | =(f a b)= → =(f b a)=
+W | wrap in a call, type its head | =x= → =(▮ x)=
+T | thread / unthread | =(f (g (h x)))= ⇄ =(-> x h g f)=
+# | toggle =#_= | =x= → =#_x=
+d / y / p / R | cut / yank / paste / replace | whole forms, with the space around them
+#+end_rosetta
+
+* What I checked
+
+#+begin_rosetta
+Check | How | Result
+Reader | =test/ec/code/syntax_test.ec= | 21 pass; a local re-read gives exactly the full read's tree on every edit tried
+Edit algebra | =test/ec/code/ops_test.ec= | 120 pass; every result reads balanced; round trips return to the start
+Editor by keys | =test/ec/code/editor_test.ec= | 51 pass: moving, typing, editing, multi-place change, history, search, palette, evaluation
+Terminal | a real pseudo-terminal driving =ec run … --target tui= | starts, walks, saves with Ctrl-s, quits with Ctrl-q
+This page | Chromium pressing keys into the embedded editor | walks, threads, types =(println lines= with its paren paired, Ctrl-s writes the file
+Look | screenshots at 130 and 100 columns, GPU window, web | two rounds of fixes; see the commits on the branch
+Org Studio | =test/ec/ui/portable_org_editor_test.ec= | 119 pass, 1 fails (FreeType fonts) — fails the same on unmodified main
+#+end_rosetta
+
+#+begin_honest :title "Not done"
+- =.ec.org= prose is plain text to the editor: cells are structural, the Org around them is not yet.
+- Loom behaviours (folds, declared keys) still run only in the browser; the editor owns keys through a new =:on-key= part instead.
+- No =ec edit= command yet: it runs as =examples/enchant_edit.ec=.
+- No horizontal scroll: a long line ends in =›=.
+- The "used by" list is per file. Facts like /pure/ come from =ec.anf/inspect= on the one definition and can miss what other files say.
+- On this page the editor shows 40 lines at a time; the terminal and the window size to fit.
+#+end_honest
+
+** Runtime bugs met on the way
+
+#+begin_rosetta
+Bug | What happens | Where
+=index-of= rewritten by name | after ~3 calls, any 2-argument call named =index-of= becomes the string op, even a namespace's own function | =enchant-native/src/ec_vm.rs:1303= (also =starts-with?=)
+=eval-captured= of an =ns= form | switches the runtime's namespace for everything afterwards; other namespaces stop resolving | =ec.eval/eval-captured=
+=recur= with destructured params | the locals are not re-bound: loops forever | function =recur=
+Vectors and strings | =conj= copies the vector; =(vec "s")= is =[]=; =nth= on a string is O(position) | builders that grow vectors, scanning by index
+=when-let= as a value | once returned its expansion as text inside an =or= in a map literal | =ec.code.lessons= before the fix
+#+end_rosetta
+
+* Decide
+
+#+begin_decision :id keymap :title "One keymap, Helix-shaped, with the tree on hjkl" :status proposed
+- [x] One keymap: Helix's verbs (u/U, m-surround, space menu, Alt-o/i/n/p, select-then-act) and the tree on hjkl and the arrows
+- [ ] Two profiles: Helix-faithful (hjkl move by character) and a beginner profile
+- [ ] Emacs paredit chords
+In a structural editor, moving by character has nothing to move over: the selection is a form. One keymap means one set of words in the help, the card and the palette. Helix users keep their verbs; the first-time user moves with the arrows alone.
+#+end_decision
+
+#+begin_decision :id home :title "Where it lives next" :status proposed
+- [x] =ec edit FILE= in the native CLI, with =examples/enchant_edit.ec= kept as the portable app
+- [ ] Stay an example until the Loom fold host exists
+- [ ] Fold it into Org Studio
+A command people can type is what makes it the default way to edit Enchant. The example stays as the proof that the same tree runs on all three targets.
+#+end_decision
+
+#+begin_ask :id next :title "What comes first?" :options "Loom fold host on native|.ec.org prose as structure|Agents edit through the same algebra|Fix the runtime bugs first"
+Each is a few days. The fold host makes every Loom motif work in the terminal; =.ec.org= makes literate files first-class; agents through the algebra means human and agent edits share one history and one undo.
+#+end_ask
+
+#+begin_ask :id feel :title "How did the editing feel?" :options "Ship it as the default|Close — needs work|Wrong direction"
+Say what got in your way. Notes land in this file.
+#+end_ask
+
+* Roster
+
+** DONE Lossless reader with a local re-read
+:PROPERTIES:
+:AREA: syntax
+:TEST: test/ec/code/syntax_test.ec
+:END:
+** DONE Structural edit algebra and Enchant layout
+:PROPERTIES:
+:AREA: ops
+:TEST: test/ec/code/ops_test.ec
+:END:
+** DONE Modal editor, commands as data, history as transactions
+:PROPERTIES:
+:AREA: editor
+:TEST: test/ec/code/editor_test.ec
+:END:
+** DONE One view on terminal, GPU window and web
+:PROPERTIES:
+:AREA: ui
+:END:
+** TODO =ec edit FILE= in the native CLI
+:PROPERTIES:
+:AREA: cli
+:END:
+** TODO Native host for Loom folds and declared keys
+:PROPERTIES:
+:AREA: ui
+:END:
+** TODO =.ec.org= prose as structure
+:PROPERTIES:
+:AREA: syntax
+:END:
+** TODO Fix the five runtime bugs upstream
+:PROPERTIES:
+:AREA: enchant-native
+:END:

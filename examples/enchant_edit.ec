@@ -12,7 +12,8 @@
 ;; the "changed since save" marks and "used by" lists are kept by deltas.
 ;; Press `?` for every key.
 (ns enchant-edit
-  (:require [ec.ui.live :as live]
+  (:require [clojure.string]
+            [ec.ui.live :as live]
             [ec.ui.portable :as portable]
             [ec.code.editor :as ed]
             [ec.code.view :as view]))
@@ -44,9 +45,13 @@
    :view (fn [s] (view/screen s (or (:ui/target s) :tui)))
    :on-event (fn [s ev] (on-event s ev))})
 
-(defn start! [opts]
+(defn start!
+  "Open the file and run. On the Web, ENCHANT_EDIT_ALLOW_LOGIN (comma-separated
+   Tailscale logins) names who may use the page: it can save files and run code."
+  [opts]
   (reset! STATE (open-state (or (:file opts) sample-path)))
-  (portable/run! (app-spec) opts))
+  (let [allow (ec.sys/env "ENCHANT_EDIT_ALLOW_LOGIN")]
+    (portable/run! (app-spec) (cond-> opts allow (assoc :allow-logins (clojure.string/split allow #","))))))
 
 (when-not (or (= "1" (ec.sys/env "ENCHANT_EDIT_LIBRARY")) (some? (live/current-session)))
   (start! (portable/parse-cli-args (or (ec.sys/argv) []))))

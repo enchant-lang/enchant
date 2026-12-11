@@ -340,7 +340,7 @@
                          :else (ops/map-pos ch (:p a) :left)))
                      acts)
         st (assoc st :src src1 :carets carets)
-        st (if (seq ch) (update-in st [:insert :steps] conj ch) st)]
+        st (if (seq ch) (-> st (update-in [:insert :steps] conj ch) (assoc-in [:insert :typed?] true)) st)]
     (cond-> st
       (and refused (keyword? refused)) (tip refused)
       (some :skip acts) (tip :closer-skipped))))
@@ -361,9 +361,20 @@
         _ (when (seq ch2) (tree-after src1 ch2 src2))]
     (-> st
         (assoc :src src2 :carets (mapv (fn [q] (ops/map-pos ch2 q :right)) carets1))
+        (assoc-in [:insert :typed?] true)
         (update-in [:insert :steps] (fn [s] (filterv seq (conj s ch1 ch2)))))))
 
+(declare leave-insert*)
+
 (defn- leave-insert [st]
+  (if (and (not (get-in st [:insert :typed?])) (not= (:src st) (get-in st [:insert :before]))
+           (not (str/starts-with? (str (get-in st [:insert :label])) "Change")))
+    ;; opened a place to type and typed nothing: leave no trace
+    (-> st (assoc :src (get-in st [:insert :before]) :mode :normal :carets [] :sel (get-in st [:insert :sel-before])
+                  :insert nil :msg nil))
+    (leave-insert* st)))
+
+(defn- leave-insert* [st]
   (let [ins (:insert st) t (tree st)
         steps (:steps ins)
         caret (first (:carets st))

@@ -195,11 +195,18 @@
         abi (app/read-text-safe "priv/std/ec/ui/wasm_abi.js")
         push! (fn [rev] (ec.pubsub/broadcast topic [:ec.ui/frame rev]))
         _     (live/subscribe! session :web-ws push!)
+        allowed (set (remove str/blank? (:allow-logins opts)))
         handler
         (fn [conn]
           (let [p (:path conn)
-                m (or (:method conn) "GET")]
+                m (or (:method conn) "GET")
+                login (get (:headers conn) "tailscale-user-login")]
             (cond
+              ;; An app that can run code or write files names who may use it;
+              ;; anyone else (or a request without an identity) is refused.
+              (and (seq allowed) (not (contains? allowed login)))
+              {:status 403 :headers {"content-type" "text/plain"} :resp-body "Not yours."}
+
               (= p "/__ec/loom-fold.js")
               {:status 200 :headers {"content-type" "text/javascript"} :resp-body fold-js}
               (= p "/__ec/wasm_abi.js")
