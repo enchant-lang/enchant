@@ -6385,7 +6385,30 @@ pub fn dispatch_ec_native(
                 }
                 _ => None,
             };
-            let (id, m) = crate::llm_gguf::load_model(&path, npu)?;
+            // (ec.llm/load! path {:engine :gpu :spv <ec.spirv.gemm kernel bytes> :local-x 64})
+            let gpu = match args.get(1) {
+                Some(o) if value_to_string_loose(&o.map_get(&Value::keyword("engine"))).trim_start_matches(':') == "gpu" => {
+                    let raw = o.map_get(&Value::keyword("spv"));
+                    let spv: Vec<u8> = match raw.as_heap().map(|h| &h.payload) {
+                        Some(HeapPayload::Bytes { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
+                        Some(HeapPayload::Str { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
+                        _ => return Err("ec.llm/load! :engine :gpu expects :spv SPIR-V bytes (see ec.spirv.gemm)".into()),
+                    };
+                    Some(crate::llm_gguf::GpuOpts {
+                        spv,
+                        local_x: o.map_get(&Value::keyword("local-x")).as_int().unwrap_or(64) as usize,
+                        bt: o.map_get(&Value::keyword("bt")).as_int().unwrap_or(16) as usize,
+                        api: crate::llm_gguf::GpuApi {
+                            alloc: crate::runtime::vulkan_compute::alloc_ssbo,
+                            patch: crate::runtime::vulkan_compute::patch_ssbo,
+                            dispatch: crate::runtime::vulkan_compute::dispatch_compute,
+                            read: crate::runtime::vulkan_compute::read_ssbo_into,
+                        },
+                    })
+                }
+                _ => None,
+            };
+            let (id, m) = crate::llm_gguf::load_model(&path, npu, gpu)?;
             let mut out = Value::empty_map();
             out = out.map_assoc(Value::keyword("id"), Value::int(id as i64));
             out = out.map_assoc(Value::keyword("name"), Value::string(&m.name));
@@ -6404,6 +6427,9 @@ pub fn dispatch_ec_native(
             out = out.map_assoc(Value::keyword("npu-weight-units"), Value::int(m.npu_units() as i64));
             out = out.map_assoc(Value::keyword("npu-rows"), Value::int(m.npu_rows() as i64));
             out = out.map_assoc(Value::keyword("npu-build-ms"), Value::float(m.npu_build_ms));
+            out = out.map_assoc(Value::keyword("on-gpu"), Value::bool(m.gpu_matrices() > 0));
+            out = out.map_assoc(Value::keyword("gpu-matrices"), Value::int(m.gpu_matrices() as i64));
+            out = out.map_assoc(Value::keyword("accel-build-ms"), Value::float(m.npu_build_ms));
             out
         }
         #[cfg(unix)]
@@ -6435,6 +6461,7 @@ pub fn dispatch_ec_native(
                 if let Some(v) = num("seed") { o.seed = v as u64; }
                 if let Some(b) = opts.map_get(&Value::keyword("think")).as_bool() { o.think = b; }
                 if let Some(b) = opts.map_get(&Value::keyword("raw")).as_bool() { o.raw = b; }
+                if let Some(b) = opts.map_get(&Value::keyword("capture")).as_bool() { o.capture = b; }
                 if let Some(s) = opts.map_get(&Value::keyword("system")).as_str_owned() { o.system = Some(s); }
             }
             let g = m.rollouts(&prompt, &o)?;
@@ -6456,7 +6483,10 @@ pub fn dispatch_ec_native(
             out = out.map_assoc(Value::keyword("tok-s"), Value::float(total as f64 / dec_s));
             out = out.map_assoc(Value::keyword("steps-s"), Value::float(g.steps as f64 / dec_s));
             out = out.map_assoc(Value::keyword("threads"), Value::int(g.threads as i64));
-            let macs = (g.npu_macs + g.cpu_macs).max(1) as f64;
+            let macs = (g.npu_macs + g.cpu_macs + g.gpu_macs).max(1) as f64;
+            out = out.map_assoc(Value::keyword("gpu-macs"), Value::float(g.gpu_macs as f64));
+            out = out.map_assoc(Value::keyword("gpu-mac-share"), Value::float(g.gpu_macs as f64 / macs));
+            out = out.map_assoc(Value::keyword("gpu-dispatches"), Value::int(g.gpu_dispatches as i64));
             out = out.map_assoc(Value::keyword("engine"), Value::keyword(g.engine));
             out = out.map_assoc(Value::keyword("on-npu"), Value::bool(g.npu_macs > 0));
             out = out.map_assoc(Value::keyword("npu-macs"), Value::float(g.npu_macs as f64));
@@ -6466,6 +6496,53 @@ pub fn dispatch_ec_native(
             out = out.map_assoc(Value::keyword("npu-dispatches"), Value::int(g.npu_dispatches as i64));
             out = out.map_assoc(Value::keyword("verified-cells"), Value::int(g.verified_cells as i64));
             out = out.map_assoc(Value::keyword("mismatched-cells"), Value::int(g.mismatched_cells as i64));
+            out
+        }
+        #[cfg(unix)]
+        "ec.llm/lora-init!" => {
+            // (ec.llm/lora-init! model {:rank 8 :scale 1.0 :seed 1})  B = 0, so the policy starts unchanged
+            let h = args.first().ok_or("ec.llm/lora-init! expects model")?;
+            let id = h.as_int().or_else(|| h.map_get(&Value::keyword("id")).as_int()).ok_or("ec.llm/lora-init!: bad model handle")?;
+            let m = crate::llm_gguf::get_model(id as usize)?;
+            let empty = Value::empty_map();
+            let o = args.get(1).unwrap_or(&empty);
+            let num = |k: &str, d: f64| { let v = o.map_get(&Value::keyword(k)); v.as_float().or_else(|| v.as_int().map(|i| i as f64)).unwrap_or(d) };
+            let (rank, scale, seed) = (num("rank", 8.0) as usize, num("scale", 1.0) as f32, num("seed", 1.0) as u64);
+            m.lora_init(rank, scale, seed)?;
+            let mut out = Value::empty_map();
+            out = out.map_assoc(Value::keyword("rank"), Value::int(rank as i64));
+            out = out.map_assoc(Value::keyword("params"), Value::int((rank * (m.d + m.vocab)) as i64));
+            out
+        }
+        #[cfg(unix)]
+        "ec.llm/forward-backward!" => {
+            // (ec.llm/forward-backward! model advantages) over the rollouts last sampled with {:capture true}
+            let h = args.first().ok_or("ec.llm/forward-backward! expects model")?;
+            let id = h.as_int().or_else(|| h.map_get(&Value::keyword("id")).as_int()).ok_or("ec.llm/forward-backward!: bad model handle")?;
+            let m = crate::llm_gguf::get_model(id as usize)?;
+            let adv: Vec<f32> = value_to_f64_vec(args.get(1).ok_or("ec.llm/forward-backward! expects advantages")?)?.into_iter().map(|a| a as f32).collect();
+            let st = m.forward_backward(&adv)?;
+            let mut out = Value::empty_map();
+            out = out.map_assoc(Value::keyword("positions"), Value::int(st.positions as i64));
+            out = out.map_assoc(Value::keyword("loss"), Value::float(st.loss));
+            out = out.map_assoc(Value::keyword("mean-logp"), Value::float(st.mean_logp));
+            out = out.map_assoc(Value::keyword("ms"), Value::float(st.ms));
+            out = out.map_assoc(Value::keyword("gpu-dispatches"), Value::int(st.gpu_dispatches as i64));
+            out = out.map_assoc(Value::keyword("engine"), Value::keyword(m.engine()));
+            out
+        }
+        #[cfg(unix)]
+        "ec.llm/optim-step!" => {
+            // (ec.llm/optim-step! model {:lr 1e-3})  Adam over the accumulated LoRA gradients
+            let h = args.first().ok_or("ec.llm/optim-step! expects model")?;
+            let id = h.as_int().or_else(|| h.map_get(&Value::keyword("id")).as_int()).ok_or("ec.llm/optim-step!: bad model handle")?;
+            let m = crate::llm_gguf::get_model(id as usize)?;
+            let lr = args.get(1).map(|o| o.map_get(&Value::keyword("lr"))).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1e-3) as f32;
+            let (used, norm) = m.optim_step(lr)?;
+            let mut out = Value::empty_map();
+            out = out.map_assoc(Value::keyword("positions"), Value::int(used as i64));
+            out = out.map_assoc(Value::keyword("grad-norm"), Value::float(norm));
+            out = out.map_assoc(Value::keyword("lr"), Value::float(lr as f64));
             out
         }
         "ec.gpu/info" => {
