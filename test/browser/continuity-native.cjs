@@ -110,9 +110,21 @@ async function main() {
       await waitText('Compare the charges');
       await click('ec-discard');
       await waitText('A one-cent overcharge');
+      // Observe the first server frame on a returning document. The SSR alone
+      // already contains the studio and would let a reverting page pass.
+      await send('Page.addScriptToEvaluateOnNewDocument', {source: `
+        window.WebSocket = class extends WebSocket {
+          set onmessage(receive) {
+            super.onmessage = event => {
+              receive.call(this, event);
+              window.firstLivePage ??= document.querySelector('[data-part=experiment-page]') ? 'studio' : 'desk';
+            };
+          }
+        };`});
       await send('Page.reload');
-      await until(() => evaluate('window.Live?.ws?.readyState === 1'), 'reconnected desk');
-      if (await evaluate('!!document.getElementById("ec-run-branch")')) await click('ec-review');
+      await until(() => evaluate('window.firstLivePage'), 'first private frame after reload');
+      assert.equal(await evaluate('window.firstLivePage'), 'studio', 'live sync reopened the old desk');
+      await click('ec-review');
       await waitText('A one-cent overcharge');
       await until(() => evaluate('window.Live?.ws?.readyState === 1'), 'workspace connection');
       assert.equal(await evaluate('document.getElementById("ec-receipt-first").checkVisibility()'), false);

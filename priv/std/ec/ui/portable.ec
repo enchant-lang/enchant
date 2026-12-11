@@ -34,6 +34,10 @@
     (assoc (dissoc f :tree) :html (ec.html/render (:tree f)))))
 
 (defn- patch-client [session st rev]
+  ;; Private document sync uses -1 before the first frame. Socket resumes and
+  ;; patch recovery keep the current page, including focused editor state.
+  (when (and (= rev -1) (nil? (:frame st)))
+    (when-let [open (:on-document-open session)] (swap! (:state session) open)))
   (let [old (:frame st) next (web-projection session)
         packet (cond
                  (= old next) nil
@@ -71,7 +75,7 @@
     "        }\n"
     "        window.Live.syncRegions(root);\n"
     "        root.dataset.rev = msg.rev; synced = true;\n"
-    "      } catch(e) { console.error(e); ws.send(JSON.stringify({kind:'sync',rev:-1})); }\n"
+    "      } catch(e) { console.error(e); ws.send(JSON.stringify({kind:'sync',viewer,resume:true,rev:null})); }\n"
     "    };\n"
     "    ws.onclose = function(){ setTimeout(connect, 500); };\n"
     "  }\n"
@@ -138,14 +142,19 @@
 
 (defn- viewer-session [views key make-view]
   (when-not (and (string? key) (re-matches #"[a-zA-Z0-9-]{32,64}" key)) (throw "invalid view id"))
-  (let [found (get @views key)
-        session (or (:session found) (assoc (live/create-session (assoc (make-view) :private-view true :target :web)) :last-web-frame (atom nil)))
+  (let [found (get-in @views [key :session])
+        ;; An attached tab can predate the app's document-open hook after a live reload.
+        spec (when-not (and found (contains? found :on-document-open)) (make-view))
+        session (or found (assoc (live/create-session (assoc spec :private-view true :target :web)) :last-web-frame (atom nil)))
         now (ec.time/mono :millisecond)
         state (swap! views
                 (fn [xs]
                   (let [kept (if (and (not (contains? xs key)) (>= (count xs) 128))
-                               (dissoc xs (first (first (sort-by (fn [[_ v]] (:seen v)) xs)))) xs)]
-                    (assoc kept key {:session (or (get-in kept [key :session]) session) :seen now}))))]
+                               (dissoc xs (first (first (sort-by (fn [[_ v]] (:seen v)) xs)))) xs)
+                        current (or (get-in kept [key :session]) session)
+                        client (if (contains? current :on-document-open) current
+                                 (assoc current :on-document-open (:on-document-open spec)))]
+                    (assoc kept key {:session client :seen now}))))]
     (get-in state [key :session])))
 
 (defn start-web!
