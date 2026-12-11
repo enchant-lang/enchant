@@ -673,6 +673,37 @@ impl EvalRuntime {
         None
     }
 
+    /// Force a delay cell without `ec.core/force` (cold runs that do not load it).
+    fn force_delay_native(&mut self, v: &Value) -> Result<EvalFlow, String> {
+        let st = crate::value::atom_deref(v)?;
+        let status = st.map_get(&Value::keyword("status"));
+        if status == Value::keyword("ok") {
+            return Ok(EvalFlow::Val(st.map_get(&Value::keyword("val"))));
+        }
+        if status == Value::keyword("error") {
+            return Ok(EvalFlow::Throw(st.map_get(&Value::keyword("err"))));
+        }
+        let thunk = st.map_get(&Value::keyword("thunk"));
+        match self.apply_value_flow(&thunk, &[])? {
+            EvalFlow::Val(x) => {
+                let done = Value::empty_map()
+                    .map_assoc(Value::keyword("status"), Value::keyword("ok"))
+                    .map_assoc(Value::keyword("val"), x.clone());
+                crate::value::atom_reset(v, done)?;
+                Ok(EvalFlow::Val(x))
+            }
+            EvalFlow::TailCall(c, a) => {
+                let x = self.apply_value(&c, &a)?;
+                let done = Value::empty_map()
+                    .map_assoc(Value::keyword("status"), Value::keyword("ok"))
+                    .map_assoc(Value::keyword("val"), x.clone());
+                crate::value::atom_reset(v, done)?;
+                Ok(EvalFlow::Val(x))
+            }
+            other => Ok(other),
+        }
+    }
+
     fn deref_value_flow(&mut self, v: &Value, timeout: Option<(i64, Value)>) -> Result<EvalFlow, String> {
         let rm = v.raw_meta();
         if rm.is_map_like() {
@@ -680,6 +711,7 @@ impl EvalRuntime {
                 if let Some(f) = self.resolve_symbol(intern_atom("ec.core/force")) {
                     return self.apply_value_flow(&f, &[v.clone()]);
                 }
+                return self.force_delay_native(v);
             }
             if rm.map_get(&Value::keyword("__ec_promise")).is_truthy() {
                 if let Some(f) = self.resolve_symbol(intern_atom("ec.core/deref-promise")) {
@@ -9108,7 +9140,14 @@ impl EvalRuntime {
                 Ok(Value::keyword(&Self::value_type_tag(&args[0])))
             }
             "BeamLisp.Deferred/delay" => {
-                Ok(args[0].clone())
+                // A delay is a memo cell, not its thunk: `@d` must run the body
+                // once and return its value. Same shape as `ec.core/make-delay`.
+                let thunk = args.first().cloned().ok_or("delay expects a thunk")?;
+                let state = Value::empty_map()
+                    .map_assoc(Value::keyword("status"), Value::keyword("pending"))
+                    .map_assoc(Value::keyword("thunk"), thunk);
+                let meta = Value::empty_map().map_assoc(Value::keyword("__ec_delay"), Value::bool(true));
+                Ok(Value::atom_cell_in_realm(state, self.realm_id).with_raw_meta(meta))
             }
             "pr-str" => {
                 let parts: Vec<String> = args.iter().map(pr_str_val).collect();

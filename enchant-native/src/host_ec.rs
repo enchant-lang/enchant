@@ -5466,15 +5466,27 @@ pub fn dispatch_ec_native(
             Some(HeapPayload::Regex(_))
         )),
         "ec.re/compile" => {
-            let pat = value_to_string_loose(&args[0]);
-            let opts = args.get(1).map(value_to_string_loose).unwrap_or_default();
-            let full = if opts.is_empty() {
-                pat
+            // A pattern must be a string or a regex. Coercing anything else
+            // loosely turns an absent pattern into the literal source of its
+            // printed form, which then silently matches ordinary text.
+            let first = args.first().ok_or("ec.re/compile expects a pattern")?;
+            let is_regex = matches!(first.as_heap().map(|h| &h.payload), Some(HeapPayload::Regex(_)));
+            if !is_regex && first.as_str_owned().is_none() {
+                return Err(format!("ec.re/compile expects a string or regex pattern, got {}", first));
+            }
+            if is_regex && args.len() < 2 {
+                first.clone()
             } else {
-                format!("(?{}){}", opts, pat)
-            };
-            let _ = get_or_compile_regex(&full, "")?;
-            Value::regex(&full)
+                let pat = first.as_regex().map(|r| r.to_string()).unwrap_or_else(|| value_to_string_loose(first));
+                let opts = args.get(1).map(value_to_string_loose).unwrap_or_default();
+                let full = if opts.is_empty() {
+                    pat
+                } else {
+                    format!("(?{}){}", opts, pat)
+                };
+                let _ = get_or_compile_regex(&full, "")?;
+                Value::regex(&full)
+            }
         }
         "ec.re/match?" => {
             let pat = args[0]
