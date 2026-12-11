@@ -7,6 +7,20 @@
 (let [dir (str "/tmp/continuity-" (ec.sys/unique-id) "-" (ec.time/mono :nanosecond))
       svc (desk/boot! dir)]
   (try
+    (let [initial (:state (desk/app-spec svc)) snapshot (service/image svc)
+          good (:experiment (desk/event svc (assoc initial :studio-source desk/correct-price) [:studio/run]))
+          bad (:experiment (desk/event svc (desk/event svc initial [:studio/source "(defn price [cents] (+ cents 300))"]) [:studio/run]))]
+      (assert (= [true 1501 3000 1500] (mapv good [:accepted :receipt-charge :new-charge :invoice-charge])))
+      (assert (= [[9 1501 1501] [12 1501 1500] [20 1501 1501]] (:days good)))
+      (assert (= [false 1800 3001] (mapv bad [:accepted :candidate :new-charge])))
+      (let [flat (desk/event svc initial [:studio/source "(defn price [cents] 1500)"])
+            first-run (desk/event svc flat [:studio/run])
+            captured (desk/event svc first-run [:studio/capture])
+            fixed (desk/event svc (desk/event svc captured [:studio/source desk/correct-price]) [:studio/run])]
+        (assert (= [true 1500] (mapv (:experiment first-run) [:accepted :new-charge])))
+        (assert (= [false 2 3000] (mapv (:experiment captured) [:accepted :test-count :failure-input])))
+        (assert (= [true 2 3000] (mapv (:experiment fixed) [:accepted :test-count :new-charge]))))
+      (assert (= (:tx-log snapshot) (:tx-log (service/image svc)))))
     (let [receipt (:receipt (service/inspect-receipt (service/image svc) :desk "disputed"))
           old (:revision (:receipt (service/inspect-receipt (service/image svc) :desk "first")))
           base (:revision receipt)

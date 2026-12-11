@@ -1,9 +1,16 @@
 (ns ^:native ec.live-service
   (:require [ec.image :as img] [ec.image-owner :as owner] [ec.revision :as rev] [ec.cluster-debug :as causal] [ec.lens :as lens]))
 
+(defn- own-image [image]
+  {:writer (owner/start! image) :bindings (atom {})})
+
 (defn open!
   ([] (open! nil))
-  ([dir] {:writer (owner/start! (if dir (img/open-store-image dir) (img/new-image))) :bindings (atom {})}))
+  ([dir] (own-image (if dir (img/open-store-image dir) (img/new-image)))))
+
+(defn fork-at [image basis]
+  "Give an in-memory historical branch its own writer and executable bindings. Close it with close!."
+  (own-image (img/branch-from image basis)))
 
 (defn close! [svc] (owner/close! (:writer svc)))
 (defn image [svc] @(:image (:writer svc)))

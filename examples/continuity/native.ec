@@ -1,7 +1,7 @@
 (ns continuity.native
-  (:require [ec.image :as img] [ec.image-owner :as owner] [ec.revision :as rev]
+  (:require [clojure.string :as str] [ec.image :as img] [ec.image-owner :as owner] [ec.revision :as rev]
             [ec.live-service :as service] [ec.sync :as sync] [ec.ui.portable :as portable]
-            [loom.parts :as p] [loom.motif.time :as time] [loom.motif.review :as review]))
+            [loom.parts :as p] [loom.motif.time :as time] [loom.motif.review :as review] [continuity.studio :as studio]))
 
 (def correct-price "(defn price [cents] cents)")
 (def faulty-price "(defn price [cents] (+ cents 1))")
@@ -55,17 +55,20 @@
                    (or (get-in (img/current-world im) [[:revision (:id candidate)] :value]) candidate)]]
          :corrected [10 20]]))))
 
-(defn- repair [svc state]
-  (let [im (service/image svc)
-        candidate (release (:draft state) true)
-        observed (service/inspect-receipt im :desk "disputed")
+(defn- price-test [im order-id]
+  (let [observed (service/inspect-receipt im :desk order-id)
         before (:state (:service observed))
-        order (:input (:receipt observed))
-        amount (:cents order)
+        amount (get-in observed [:receipt :input :cents])
         result {:state {:gross-cents (+ (:gross-cents before) amount)} :reply {:charge amount}}
-        witness (service/capture-example im :desk "disputed" result)]
+        witness (service/capture-example im :desk order-id result)]
     (when-not (:ok witness) (throw "receipt ancestry incomplete"))
-    (rev/prepare (:files candidate) (conj (:examples candidate) (:canary witness)))))
+    (:canary witness)))
+
+(defn- verify-price [candidate examples]
+  (rev/prepare (:files candidate) (into (:examples candidate) examples)))
+
+(defn- repair [svc state]
+  (verify-price (release (:draft state) true) [(price-test (service/image svc) "disputed")]))
 
 (defn- seek [svc state value]
   (let [basis (if (int? value) value (first (ec.str/parse-int (str value))))]
@@ -91,9 +94,80 @@
                               (release (:draft state) true) {:protocol 2})]
     (assoc state :trial trial :editor-open (not (:ok trial)) :message (when-not (:ok trial) (str "Replay failed — " (:error trial))))))
 
+(defn- publish-repair! [svc expected candidate]
+  (service/publish! svc :desk [:repair expected (:id candidate)] expected candidate
+                    {:protocol 2 :schema 2 :rebuild-from-receipts {:entry :recover-order :seed {:gross-cents 0}}}))
+
+(defn- rule-charge [im basis day amount]
+  (let [world (img/world-at im basis day)
+        rule (get-in world [:pricing :rule])]
+    (rev/invoke (get-in world [[:revision rule] :value]) :price [amount])))
+
+(defn- checkpoint [im tx label]
+  (let [w (img/as-of im tx) active (get-in w [[:service :desk] :value])]
+    {:tx tx :label label :total (get-in active [:state :gross-cents])
+     :price (second (first (get-in w [[:revision (:revision active)] :value :files])))
+     :invoice (get-in w [[:job :desk :invoice] :value :status])}))
+
+(defn- run-experiment [im source extra-test]
+  (let [basis (:tx (first (filter (fn [entry] (some #{[:add :desk/seed :complete true]} (:datoms entry))) (:tx-log im))))
+        fork (service/fork-at im basis)]
+    (try
+      (let [start (service/image fork)
+            archived (service/replay start :desk "disputed")
+            candidate (release source true)
+            replay (service/replay start :desk "disputed" candidate {:protocol 2})
+            _ (when-not (and (:ok archived) (:ok replay)) (throw "The archived runtime is unavailable."))
+            tests (cond-> [(price-test start "disputed")] extra-test (conj extra-test))
+            prepared (try {:revision (verify-price candidate tests)}
+                          (catch e (if (str/includes? (str e) "candidate failed") {:rejection (str e)} (throw e))))
+            published (when-let [r (:revision prepared)]
+                        (publish-repair! fork (select-keys (selection start) [:revision :activation]) r))
+            _ (when (and published (not (:ok published))) (throw (pr-str published)))
+            corrected (when published (reconcile-rule! fork (:revision prepared)))
+            _ (when (and corrected (not (:ok corrected))) (throw (pr-str corrected)))
+            amount (order-amount (:receipt (service/inspect-receipt start :desk "disputed")))
+            probe 3000
+            next-order (service/request! fork :desk "rehearsal-order" {:cents probe})
+            invoice (service/drain! fork :desk :invoice)
+            _ (when-not (and (:ok next-order) (= :done (:status invoice))) (throw "Branch execution did not finish."))
+            after (service/image fork)
+            old (service/replay after :desk "disputed")
+            _ (when-not (:ok old) (throw (pr-str old)))
+            head (img/latest-tx after)]
+        {:accepted (boolean published) :rejection (:rejection prepared) :basis basis :head head
+         :test-count (count tests) :probe probe
+         :probe-candidate (when extra-test (cents (:reply (rev/invoke candidate :handle (second extra-test)))))
+         :failure-input (when (:rejection prepared) (if (= amount (cents (:reply replay))) probe amount))
+         :missed-test (when (and published (not= probe (cents (:reply next-order)))) (price-test after "rehearsal-order"))
+         :recorded-input amount :recorded (cents (:reply archived)) :candidate (cents (:reply replay))
+         :new-charge (cents (:reply next-order)) :receipt-charge (cents (:reply old))
+         :invoice-charge (:result invoice) :invoice-revision (:revision invoice)
+         :activation (:tx published) :new-tx (:tx next-order)
+         :frames (vec (keep identity [(checkpoint after basis "Fork opened")
+                       (when published (checkpoint after (:tx published) "Code activated"))
+                       (when published (checkpoint after (dec (:tx next-order)) "History corrected"))
+                       (checkpoint after (:tx next-order) "Order served")
+                       (checkpoint after head "Invoice finished")]))
+         :days (mapv (fn [day] [day (rule-charge after basis day amount)
+                                    (rule-charge after head day amount)]) [9 12 20])})
+      (finally (service/close! fork)))))
+
 (defn event [svc state [op arg value]]
   (try
     (case op
+      :studio/reset (dissoc state :experiment :studio-test :studio-step :studio-source :studio-edit :message)
+      :studio/repair (assoc state :studio-source correct-price :studio-step 0 :studio-edit false :message nil
+                            :experiment (run-experiment (service/image svc) correct-price (:studio-test state)))
+      :studio/capture (if-let [test (get-in state [:experiment :missed-test])]
+                        (assoc state :studio-step 0 :studio-test test :message nil
+                          :experiment (run-experiment (service/image svc) (or (:studio-source state) studio/flat-price) test))
+                        state)
+      :studio/source (assoc state :studio-source (if (map? arg) (or (:value arg) (get arg "value")) arg) :experiment nil :message nil)
+      :studio/step (assoc state :studio-step arg)
+      :studio/edit (update state :studio-edit not)
+      :studio/run (let [source (or (:studio-source state) studio/flat-price)]
+                    (assoc state :studio-step 0 :experiment (run-experiment (service/image svc) source (:studio-test state)) :message nil))
       :desk/select (assoc state :journal-open false :order arg :draft nil :trial nil :code-open false :message nil
                           :page (if (= :history (:page state)) :history :review))
       :desk/page (assoc state :page arg :message nil)
@@ -117,9 +191,7 @@
                       (assoc state :corrected (:ok res) :message (if (:ok res) "Correction recorded for days 10–19." (str (:error res)))))
       :desk/publish
       (let [candidate (repair svc state)
-            res (service/publish! svc :desk [:repair (:expected state) (:id candidate)]
-                                  (:expected state) candidate {:protocol 2 :schema 2
-                                     :rebuild-from-receipts {:entry :recover-order :seed {:gross-cents 0}}})]
+            res (publish-repair! svc (:expected state) candidate)]
         (assoc state :published (:ok res) :message (if (:ok res) "Revision published. New orders now use this pricing rule." (str "Publication refused " (:error res)))))
       :desk/order (let [id (ec.crypto/hex-encode (ec.crypto/rand-bytes 8))
                         res (service/request! svc :desk id {:cents 1500})]
@@ -274,13 +346,21 @@
       (p/element :cluster (action :desk/retire "Retire old revision" :plain)))))
 
 (defn view [svc state]
-  (let [im (service/image svc) page (or (:page state) :review)
+  (let [im (service/image svc) page (or (:page state) :studio)
         basis (if (= page :history) (or (:basis state) (img/latest-tx im)) (img/latest-tx im))
         world (img/as-of im basis) r (get-in world [[:receipt :desk (:order state)] :value])]
-    (p/element :review-page {:key :desk}
+    (if (= page :studio)
+      (let [{:keys [receipt revision service]} (service/inspect-receipt im :desk "disputed")
+            then (img/as-of im (:basis receipt))
+            invoice (get-in then [[:job :desk :invoice] :value])]
+        (studio/view state {:input (order-amount receipt) :recorded (cents (:reply receipt)) :tx (:tx receipt)
+                            :source (second (first (:files revision))) :correct correct-price
+                            :ledger (get-in service [:state :gross-cents]) :schema (:schema service)
+                            :invoice (first (:args invoice)) :invoice-revision (:revision invoice)} money))
+      (p/element :review-page {:key :desk}
       (p/element :review-width
         (p/element :review-head (p/element :review-brand "Continuity")
-          (p/badge {:tone :success :weight :soft} "Service online"))
+          (p/button {:key :studio :weight :plain :on-click [:desk/page :studio]} "Replay studio"))
         (p/element :review-intro
           (p/element :display "Order desk")
           (p/element :prose "Follow a charge from its receipt to the code that priced it."))
@@ -295,11 +375,11 @@
             (case page
               :tools (service-tools)
               :history (history-review im state basis r)
-              (if (:draft state) (draft-review state r) (receipt-review world state r)))))))))
+              (if (:draft state) (draft-review state r) (receipt-review world state r))))))))))
 
 (defn app-spec [svc]
-  {:id :continuity :title "Continuity · Order desk" :theme :ledger :ns 'continuity.native
-   :state {:page :review :order "disputed" :day 12 :basis nil}
+  {:id :continuity :title "Continuity · Replay studio" :theme :ledger :ns 'continuity.native
+   :state {:page :studio :order "disputed" :day 12 :basis nil}
    :view (fn [s] (view svc s))
    :on-event (fn [s ev] (event svc s ev))})
 
