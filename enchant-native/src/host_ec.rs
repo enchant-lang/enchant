@@ -5494,9 +5494,9 @@ pub fn dispatch_ec_native(
             let len = args.get(2).and_then(|v| v.as_int()).unwrap_or(0);
             let end = start.saturating_add(len);
             with_value_bytes(&args[0], |raw| {
-                let lo = (start.min(end).max(0) as usize).min(raw.len());
-                let hi = (start.max(end).max(0) as usize).min(raw.len());
-                Value::bytes(&raw[lo..hi])
+                let begin = (start.min(end).max(0) as usize).min(raw.len());
+                let limit = (start.max(end).max(0) as usize).min(raw.len());
+                Value::bytes(&raw[begin..limit])
             })
         }
         "ec.bytes/encode-unsigned" => {
