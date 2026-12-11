@@ -45,7 +45,7 @@
 
 ;; ── what every family's parts use ───────────────────────────────────
 
-(defn text-of [v] (p/name-str v))
+(defn text-of [v] (part/text-of v))
 (defn commit-input
   "The hidden input a page-host behavior puts its result on."
   [term]

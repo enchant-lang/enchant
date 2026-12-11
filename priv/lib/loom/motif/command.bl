@@ -76,7 +76,6 @@
 (look/deflook :menu-rule :tag :hr {:css "border:0;border-top:var(--bw) solid var(--l-subtle);margin:calc(var(--u)*1) 0"})
 
 
-(defn- text-of [v] (if (keyword? v) (name v) (str v)))
 
 (look/deflook :command-crumbs "What has been chosen so far." :tag :span
   {:flow :inline :gap 1 :align :center :css "flex:none;max-width:60%;overflow:hidden"})
@@ -86,7 +85,7 @@
    [:sub "::after"] {:css "content:'›';color:var(--i-text-3);margin-left:calc(var(--u)*0.5)"}})
 
 (defn- item [c]
-  (part/part :command (merge (:attrs c) {:data-item (text-of (:key c)) :type "button" :tabindex "-1"}
+  (part/part :command (merge (:attrs c) {:data-item (part/text-of (:key c)) :type "button" :tabindex "-1"}
                              (if (:step c) {:data-step ""} {})
                              (if (:danger c) {:data-danger ""} {})
                              (if (some? (:term c)) {:on-click (:term c)} {}))
@@ -199,7 +198,7 @@
     (fn [i it]
       (if (or (= it :rule) (:sep? it)) (part/part :menu-rule {:role "separator" :data-menu-index i})
         (let [k (or (:key it) (:id it)) term (or (:term it) (:action it))]
-          (part/part :menu-item (cond-> {:key k :data-menu-index i :data-item (p/name-str k) :type "button" :tabindex "-1"}
+          (part/part :menu-item (cond-> {:key k :data-menu-index i :data-item (part/text-of k) :type "button" :tabindex "-1"}
                                   (:danger it) (assoc :data-danger "") term (assoc :on-click term))
             [:span {:data-label ""} (:label it)]
             (when-let [keys (or (:keys it) (:kbd it))] (part/part :kbd {:aria-hidden "true"} keys))))))

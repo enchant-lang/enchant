@@ -26,7 +26,6 @@
 
 (defn- opts-of [args] (if (and (seq args) (map? (first args))) (first args) {}))
 (defn- body-of [args] (if (and (seq args) (map? (first args))) (rest args) args))
-(defn name-str [x] (if (keyword? x) (name x) (str x)))
 
 ;; a colour token at partial opacity, as an rgba() string. loom.token has no
 ;; alpha helper, so a scrim / soft ring computes it here from the hex token.
@@ -186,7 +185,7 @@
                  [:span {:class (t/sx {:font-size (t/text :sm)
                                        :color (if (= status :pending) (t/color :muted) (t/color :text))
                                        :font-weight (if (= status :running) (t/weight :semibold) (t/weight :normal))})}
-                  (name-str (get s :name))]
+                  (part/text-of (get s :name))]
                  (when (= status :running)
                    [:span {:class (t/sx {:font-size (t/text :xs) :color (t/color :accent)})} "running…"])
                  (when (= status :failed)
@@ -312,9 +311,9 @@
                   kids (cond-> [(get it :label)]
                          (get it :count) (conj (tab-count (get it :count))))]
               (if href
-                (into [:a (cond-> {:key (name-str id) :href href :class cls}
+                (into [:a (cond-> {:key (part/text-of id) :href href :class cls}
                                   sel (assoc :aria-current "page"))] kids)
-                (into [:span {:key (name-str id) :class cls :aria-disabled "true"}] kids))))
+                (into [:span {:key (part/text-of id) :class cls :aria-disabled "true"}] kids))))
           items)]))
 
 (defn tabs

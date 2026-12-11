@@ -321,7 +321,6 @@
 ;; ════════════════════════════════════════════════════════════════════
 
 (defn- without [m ks] (apply dissoc m ks))
-(defn- text-of [v] (if (keyword? v) (name v) (str v)))
 
 (part/defpart button
   "A press that does something. Its paint is a tone on a weight; hover, pressed and their contrast are derived."
@@ -421,7 +420,7 @@
   [chosen on-pick disabled v-label]
   (let [v (nth v-label 0) label (nth v-label 1)
         off (contains? disabled v)]
-    (part/part :option (merge {:data-item (text-of v)
+    (part/part :option (merge {:data-item (part/text-of v)
                                :facts {:selected (= v chosen) :disabled off}}
                               (if (and (some? on-pick) (not off)) {:on-click (on-pick v)} {}))
       label)))
@@ -455,7 +454,7 @@
       (map (fn [t]
              (let [v (nth t 0)]
                (part/part :tab (merge {:type "button" :tabindex "-1"
-                                       :data-item (text-of v)
+                                       :data-item (part/text-of v)
                                        :facts {:selected (= v chosen)}}
                                       (if (some? on-pick) {:on-click (on-pick v)} {}))
                  (nth t 1)
@@ -496,7 +495,7 @@
                            :fold [[:cursor :horizontal] [:marks :follow]]}
       (map (fn [o]
              (let [v (nth o 0)]
-               (part/part :segment (merge {:type "button" :tabindex "-1" :data-item (text-of v)
+               (part/part :segment (merge {:type "button" :tabindex "-1" :data-item (part/text-of v)
                                            :facts {:selected (= v chosen)}}
                                           (if (some? on-pick) {:on-click (on-pick v)} {}))
                  (nth o 1))))
