@@ -797,7 +797,8 @@
 
 (let [empty-node {:kind :input :inner [0 0 0 0] :value "" :lines []}]
   (assert! "an empty editor with pending cell metrics has a caret at offset zero"
-           (= 0 (ed/cell-offset empty-node {} 0 0 5 8))))
+           (= 0 (ed/cell-offset empty-node {} 0 0 5 8)
+                (ed/cell-offset empty-node {} -1 -1 5 8))))
 
 (let [leaf (ec.ui.diff/wire-ops [[:replace [0] "<literal>"]] ec.html/render)]
   (assert! "serialized subtree patches escape plain document text"

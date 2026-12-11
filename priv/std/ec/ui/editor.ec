@@ -99,7 +99,8 @@
   (not= (:anchor sel) (:head sel)))
 
 (defn- cells [pixels extent]
-  (quot pixels (max 1 extent)))
+  (let [size (max 0 extent)]
+    (if (not= size 0) (quot pixels size) pixels)))
 
 (defn cell-viewport
   "Visible logical rows for a fixed-cell editor. Rendering and pointer input
