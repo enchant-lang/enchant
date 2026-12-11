@@ -19,7 +19,7 @@
 ;;   (gui/set-view! (fn [s] ...))        ;; hot-swap root view fn live
 ;;   (gui/stats)                         ;; window size, GPU info, focus, rev
 (ns ^:native ec.ui.gui
-  (:require [clojure.string       :as str]
+  (:require [ec.repl.reload :as reload] [clojure.string       :as str]
             [ec.ui.editor         :as ed]
             [ec.ui.gpu-gui        :as gpu-gui]
             [ec.ui.keymap         :as km]
@@ -339,29 +339,14 @@
   [& paths]
   (let [sess   (active-session!)
         sf     (surface-of sess)
-        active @live/ACTIVE
-        sessions @live/SESSIONS
-        tx0    @ed/TX-HISTORY
-        clip0  @ed/CLIPBOARD
-        km0    @km/KEYMAP
         files  (if (seq paths) (vec paths) core-ui-files)
-        loaded (atom [])]
-    (doseq [p files]
-      (when (ec.fs/exists? p)
-        (ec.sys/load-file p)
-        (swap! loaded conj p)))
-    ;; Preserve live session, undo stack, clipboard, and custom keybindings across defonce reloads
-    (reset! live/ACTIVE active)
-    (swap! live/SESSIONS #(merge sessions %))
-    (reset! ed/TX-HISTORY tx0)
-    (reset! ed/CLIPBOARD clip0)
-    (reset! km/KEYMAP km0)
+        receipt (reload/reload-files! files)]
     (reset! ed/SHAPED-CACHE {})
     (try (gpu-gui/invalidate-caches!) (catch _ nil))
     (when-let [wlc (:wlc sf)]
       (swap! wlc assoc :cursor-shape nil))
     (repaint!)
-    {:ok true :reloaded @loaded :rev @(:rev sess)}))
+    (assoc receipt :rev @(:rev sess))))
 
 (defn bind-key!
   "Live-bind a key chord (e.g. `\"ctrl-l\"`) in context (`:global`, `:editor`, `:input`, `:palette`)

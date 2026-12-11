@@ -667,6 +667,14 @@ impl EcStore {
         let idx_path = dir.join("ec.idx");
         let wal_path = dir.join("ec.wal");
 
+        let mut wal_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&wal_path)
+            .map_err(|e| format!("ec.store/open wal: {}", e))?;
+        wal_file.try_lock().map_err(|e| format!("ec.store/open writer lock: {e}"))?;
+
         // 1. Memory-map atomic snapshot if present (demand-paged, ~1 MB sparse index for 8.7M keys!)
         let snap = if snap_path.is_file() {
             Some(Arc::new(MmapSnap::open(&snap_path, &idx_path)?))
@@ -682,12 +690,6 @@ impl EcStore {
             (0, 0)
         };
 
-        let mut wal_file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .open(&wal_path)
-            .map_err(|e| format!("ec.store/open wal: {}", e))?;
         let file_len = wal_file.metadata().map(|m| m.len()).unwrap_or(0);
         if file_len > valid_bytes {
             wal_file
@@ -820,14 +822,16 @@ impl EcStore {
         payload.extend_from_slice(&(key.len() as u32).to_le_bytes());
         payload.extend_from_slice(&key);
         payload.extend_from_slice(&val);
+        let mut state = self.state.write().unwrap();
         self.append_wal(OP_PUT, &payload, sync)?;
-        self.state.write().unwrap().delta.insert(key, Some(val));
+        state.delta.insert(key, Some(val));
         Ok(())
     }
 
     pub fn delete(&self, key: &[u8], sync: bool) -> Result<(), String> {
+        let mut state = self.state.write().unwrap();
         self.append_wal(OP_DEL, key, sync)?;
-        self.state.write().unwrap().delta.insert(key.to_vec(), None);
+        state.delta.insert(key.to_vec(), None);
         Ok(())
     }
 
@@ -846,7 +850,8 @@ impl EcStore {
         Ok(true)
     }
 
-    pub fn commit_batch(&self, ops: &[(bool, Vec<u8>, Vec<u8>)], sync: bool) -> Result<usize, String> {
+    pub fn commit_batch(&self, ops: &[(bool, Vec<u8>, Vec<u8>)], sync: bool,
+                        expected: Option<(&[u8], Option<&[u8]>)>) -> Result<Option<usize>, String> {
         let mut payload = Vec::new();
         payload.extend_from_slice(&(ops.len() as u32).to_le_bytes());
         for (is_put, k, v) in ops {
@@ -858,8 +863,13 @@ impl EcStore {
                 payload.extend_from_slice(v);
             }
         }
-        self.append_wal(OP_BATCH, &payload, sync)?;
         let mut st = self.state.write().unwrap();
+        if let Some((key, value)) = expected {
+            if st.get(key) != value {
+                return Ok(None);
+            }
+        }
+        self.append_wal(OP_BATCH, &payload, sync)?;
         for (is_put, k, v) in ops {
             if *is_put {
                 st.delta.insert(k.clone(), Some(v.clone()));
@@ -867,7 +877,7 @@ impl EcStore {
                 st.delta.insert(k.clone(), None);
             }
         }
-        Ok(ops.len())
+        Ok(Some(ops.len()))
     }
 
     pub fn visit_range<F>(&self, lo: Bound<&[u8]>, hi: Bound<&[u8]>, reverse: bool, f: F) -> Result<(), String>
@@ -957,12 +967,12 @@ impl EcStore {
     }
 
     pub fn checkpoint(&self) -> Result<(usize, u64), String> {
-        // Hold WAL lock during compaction so no concurrent writes are lost
+        // All mutators acquire state before WAL, including conditional commits.
+        let mut st = self.state.write().unwrap();
         let mut wf = self.wal.lock().unwrap();
         let tmp_path = self.dir.join("ec.snap.tmp");
 
         let (total_count, total_bytes, snap_crc, offsets) = {
-            let st = self.state.read().unwrap();
             let count = st.live_len();
             let f = File::create(&tmp_path).map_err(|e| e.to_string())?;
             let mut w = BufWriter::with_capacity(256 * 1024, f);
@@ -1004,11 +1014,8 @@ impl EcStore {
         fs::rename(&tmp_path, &self.snap_path).map_err(|e| e.to_string())?;
         let _ = MmapSnap::write_idx(&self.idx_path, total_bytes as usize, snap_crc, total_count, &offsets);
         let new_snap = Arc::new(MmapSnap::open(&self.snap_path, &self.idx_path)?);
-        {
-            let mut st = self.state.write().unwrap();
-            st.snap = Some(new_snap);
-            st.delta.clear();
-        }
+        st.snap = Some(new_snap);
+        st.delta.clear();
         wf.set_len(0).map_err(|e| e.to_string())?;
         wf.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
         wf.sync_data().map_err(|e| e.to_string())?;
@@ -1187,8 +1194,16 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
                 }
             }
             let sync = args.get(2).and_then(|x| x.as_bool()).unwrap_or(true);
-            let n = store.commit_batch(&ops, sync)?;
-            Value::int(n as i64)
+            let guard = args.get(3).map(|v| {
+                let parts = dl_tuple_elems(v).ok_or("expected [key expected-value]")?;
+                if parts.len() != 2 { return Err("expected [key expected-value]"); }
+                Ok((value_bytes(&parts[0]), (!parts[1].is_nil()).then(|| value_bytes(&parts[1]))))
+            }).transpose()?;
+            let expected = guard.as_ref().map(|(k, v)| (k.as_slice(), v.as_deref()));
+            match store.commit_batch(&ops, sync, expected)? {
+                Some(n) => Value::int(n as i64),
+                None => Value::nil(),
+            }
         }
         "ec.store/prefix" => {
             let id = args[0].as_ref_id().ok_or("ec.store/prefix expects store handle")?;
@@ -1595,12 +1610,12 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
                 count += 1;
                 ops.push((true, k, v));
                 if ops.len() >= 2000 {
-                    store.commit_batch(&ops, false)?;
+                    store.commit_batch(&ops, false, None)?;
                     ops.clear();
                 }
             }
             if !ops.is_empty() {
-                store.commit_batch(&ops, false)?;
+                store.commit_batch(&ops, false, None)?;
             }
             store.checkpoint()?;
             let mut m = Value::empty_map();

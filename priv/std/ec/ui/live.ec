@@ -73,8 +73,9 @@
     (add-watch view-atom  :ec-live-view  (fn [_ _ _ _] (notify!)))
     (add-watch theme-atom :ec-live-theme (fn [_ _ _ _] (notify!)))
     (add-watch ui-atom    :ec-live-ui    (fn [_ _ _ _] (notify!)))
-    (swap! SESSIONS assoc id session)
-    (reset! ACTIVE session)
+    (when-not (:private-view app-spec)
+      (swap! SESSIONS assoc id session)
+      (reset! ACTIVE session))
     session))
 
 (defn current-session []
