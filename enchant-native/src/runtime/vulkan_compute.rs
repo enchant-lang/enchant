@@ -1875,3 +1875,11 @@ pub fn read_u32_ssbo_into_slice(ssbo_id: u64, offset_elems: usize, dst: &mut [u3
     #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
     { let _ = (ssbo_id, offset_elems, dst); Err("Vulkan compute unavailable".into()) }
 }
+
+/// Read `dst.len()` f32 elements of an SSBO straight into a caller slice (no boxing).
+pub fn read_ssbo_into(id: u64, offset_elems: usize, dst: &mut [f32]) -> Result<f64, String> {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    { linux_vk::read_ssbo_into_slice(id, offset_elems, dst) }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    { let _ = (id, offset_elems, dst); Err("Vulkan compute unavailable on this platform".into()) }
+}
