@@ -727,6 +727,16 @@
   (assert! "a REPL edit interleaved between basis validation and commit survives the retry"
            (and (= "* Changed in REPL" (:src @state)) (:save-msg @state))))
 
+(let [session (live/create-session (assoc (org-studio/app-spec) :id :phone-test
+                                          :state-atom (atom (assoc @org-studio/STATE :src "* Short" :theme :ledger))))
+      socket (elem (ec.ui.android/mount {:id :phone-test} {} {}) 1)]
+  (ec.ui.android/handle_info (tuple :change [:editor/set] "* Long") socket)
+  (ec.ui.android/handle_info (tuple :tap [:org/replace-words 0 (ec.ui.org/basis "* Long") {:value "Saved"}]) socket)
+  (assert! "the Android screen dispatches text and owned commits into the same live document"
+           (and (= "* Saved" (:src @(:state session)))
+                (= :ledger (:loom/theme (meta (ec.ui.android/render (:assigns socket)))))
+                (contains? (live/active-surfaces session) :android))))
+
 (doseq [module ["shaders" "wayland" "wm" "shell" "gl_shell"]]
   (ec.sys/load-file (str "enchant-native/init/ecwm/" module ".ec")))
 (let [st {:width 1440 :height 900 :theme :night :workspace :all :control? true :copilot? true

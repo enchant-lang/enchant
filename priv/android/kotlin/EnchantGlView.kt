@@ -34,6 +34,8 @@ class EnchantGlView(context: Context) : FrameLayout(context) {
     private var atlasUploaded = false
 
     init {
+        isFocusableInTouchMode = true
+        requestFocus()
         setBackgroundColor(Color.rgb(3, 6, 14))
         addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 

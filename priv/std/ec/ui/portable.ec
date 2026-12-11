@@ -13,6 +13,7 @@
   (:require [clojure.string :as str]
             [ec.surface    :as surface]
             [ec.ui.gpu-gui :as gpu-gui]
+            [ec.ui.android :as android]
             [ec.ui.app :as app]
             [ec.ui.diff :as diff]
             [ec.ui.layout  :as layout]
@@ -253,6 +254,7 @@
 
 (defn stop-web! [web-handle]
   (when web-handle
+    (live/stop-repl-server! (:repl-server web-handle))
     (live/unsubscribe! (:session web-handle) :web-ws)
     (live/unregister-surface! (:session web-handle) :web)
     (ec.http/stop! (:id (:server web-handle)))
@@ -343,7 +345,7 @@
    `ec.ui.live` session and ONE `--repl-port N` socket REPL!"
   [app-spec opts]
   (let [targets (normalize-targets (or (:targets opts) (:target opts) :tui))
-        valid?  (every? #(contains? #{:gui :tui :web} %) targets)]
+        valid?  (every? #(contains? #{:android :gui :tui :web} %) targets)]
     (when-not valid?
       (throw (str "ec.ui.portable/run!: unknown target(s) " (pr-str targets))))
     (let [gui?    (boolean (some #(= % :gui) targets))
@@ -353,7 +355,13 @@
           spec    (cond-> (assoc app-spec :target primary)
                     (:theme opts) (assoc :theme (:theme opts)))
           session (live/create-session spec)]
+      (when (some #(= % :android) targets) (android/attach! session))
       (cond
+        (= targets [:android])
+        (do (when-let [port (:repl-port opts)]
+              (android/start-repl! session port))
+            session)
+
         ;; Headless single-frame GUI screenshot shortcut
         (and gui? (not tui?) (not web?) (:screenshot opts) (:headless opts))
         (gpu-gui/run! session opts)
@@ -361,8 +369,8 @@
         ;; Non-blocking web server mode (used by tests & REPL embedding)
         (and web? (not gui?) (not tui?) (:non-blocking opts))
         (let [w        (start-web! session opts)
-              repl-srv (live/start-repl-server! {:port (:repl-port opts)
-                                                 :socket (:repl-socket opts)})]
+              repl-srv (live/start-background-repl! {:port (:repl-port opts)
+                                                     :socket (:repl-socket opts)} session)]
           (println (str "[ec.ui.portable] Web server live at " (:url w)
                         " (POST " (:url w) "/repl for live eval"
                         (when (:repl-port opts) (str " | REPL tcp://127.0.0.1:" (:repl-port opts))) ")"))
@@ -370,8 +378,8 @@
 
         ;; Unified multiplexed event loop (1, 2, or ALL 3 surfaces on ONE REPL port!)
         :else
-        (let [repl-srv (live/start-repl-server! {:port (:repl-port opts)
-                                                 :socket (:repl-socket opts)})
+        (let [repl-srv (live/start-background-repl! {:port (:repl-port opts)
+                                                     :socket (:repl-socket opts)} session)
               web-h    (when web? (start-web! session opts))
               gui-h    (when gui? (gpu-gui/attach! session (assoc opts :quiet? tui?)))
               _        (when (and (not tui?) (or web-h (> (count targets) 1)))

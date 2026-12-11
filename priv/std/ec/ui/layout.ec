@@ -274,11 +274,15 @@
 (defn text-scale [metrics ir]
   (get-in metrics [:type-scale (or (:type ir) :body)] 1))
 
+(defn- glyph-width [s metrics ir]
+  (let [[font size _] (font-spec-for metrics ir)]
+    (if-let [measure (:measure-text metrics)]
+      (int (+ 0.999 (measure s size)))
+      (:w (ec.gfx/measure-text s font size)))))
+
 (defn char-width [metrics ir]
   (if (:proportional? metrics)
-    (let [[fk px _] (font-spec-for metrics ir)
-          m (try (ec.gfx/measure-text "M" fk px) (catch _ {:w 8}))]
-      (max 5 (or (:w m) 8)))
+    (max 5 (try (glyph-width "M" metrics ir) (catch _ 8)))
     (* (:char-w metrics) (text-scale metrics ir))))
 
 (defn line-height [metrics ir]
@@ -296,9 +300,7 @@
     (if (empty? src)
       0
       (if (:proportional? metrics)
-        (let [[fk px _] (font-spec-for metrics ir)]
-          (try (:w (ec.gfx/measure-text src fk px))
-               (catch _ (* (count src) (char-width metrics ir)))))
+        (try (glyph-width src metrics ir) (catch _ (* (count src) (char-width metrics ir))))
         (* (count src) (char-width metrics ir))))))
 
 (defn wrap-line

@@ -7,6 +7,9 @@
 ;;   ./bin/ec run examples/org_studio.ec -- --target web --port 4040 --repl-port 7888
 ;;   ./bin/ec run examples/org_studio.ec -- --target gui --file notes.org --repl-port 7888
 ;;
+;; Build the same app for Android with the compiled native library for your ABI:
+;;   ORG_STUDIO_LIBRARY=1 scripts/build-enchant-android-minimal.sh x86_64 org-studio
+;;
 ;; 100% REPL-driven (`gui/*` auto-aliased in the REPL):
 ;;   (gui/screenshot "/tmp/shot.png")
 ;;   (gui/click! :btn-cmd)

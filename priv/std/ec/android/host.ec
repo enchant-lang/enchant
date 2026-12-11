@@ -97,11 +97,15 @@
   "Submit either an android.ui tree or a semantic Loom view to the same native surface."
   ([tree width height scroll-y] (gl-frame! tree width height scroll-y {}))
   ([tree width height scroll-y drafts]
-  (if (vector? tree)
-    (do (require 'ec.ui.scene 'ec.ui.region)
-        (loom.gl/submit! (ec.ui.scene/gl-frame (ec.ui.region/project tree drafts) (int width) (int height) :loom
-                                               {:document-scroll (int scroll-y)})))
-    (loom.gl/render! tree width height scroll-y))))
+   (if (vector? tree)
+     (do (require 'ec.ui.scene 'ec.ui.region)
+         (let [{theme :loom/theme nodes :loom/nodes} (meta tree)
+               ui {:document-scroll (int scroll-y) :inspect? (some? nodes)}
+               frame (ec.ui.scene/gl-frame (ec.ui.region/project tree drafts)
+                                            (int width) (int height) (or theme :loom) ui)]
+           (when nodes (reset! nodes (:nodes frame)))
+           (loom.gl/submit! (dissoc frame :nodes))))
+     (loom.gl/render! tree width height scroll-y))))
 
 (defn- gl-render-if-loaded! [tree scroll-y drafts]
   (when (or (vector? tree) (erlang/function_exported :loom.gl :render! 4))
@@ -183,7 +187,13 @@
             updated-top (if (and (tuple? res) (>= (erlang/tuple_size res) 2))
                           (assoc updated :socket (elem res 1)) updated)
             [next-stack tr] (apply-nav-ops stack updated-top)
-            rendered-top (render-and-push! (last next-stack) tr)
+            next-top (last next-stack)
+            rendered-top (cond
+                           (or (not= tr "none") (not (vector? (:last-tree next-top))))
+                           (render-and-push! next-top tr)
+                           (:needs-paint? next-top) next-top
+                           :else (do (ec.proc/send (ec.proc/self) :host-redraw)
+                                     (assoc next-top :needs-paint? true)))
             final-stack (conj (vec (butlast next-stack)) rendered-top)]
         (swap! host-state assoc :stack final-stack)
         final-stack)
@@ -211,6 +221,15 @@
             (swap! host-state assoc :stack st)
             (ec.proc/send from (tuple :host-reply tag :ok))
             st)
+
+          :host-redraw
+          (let [top (last stack)]
+            (if (:needs-paint? top)
+              (let [updated (render-and-push! (dissoc top :needs-paint?) "none")
+                    st (conj (vec (butlast stack)) updated)]
+                (swap! host-state assoc :stack st)
+                st)
+              stack))
 
           [:gl_fling dv]
           (if (empty? stack)
@@ -260,7 +279,7 @@
                             (fn []
                               (loop [v (* v0 0.92) steps 0]
                                 (when (and (< steps 32) (> (abs v) 0.8))
-                                  (timer/sleep 16)
+                                  (ec.proc/sleep 16)
                                   (ec.proc/send me (tuple :gl_fling v))
                                   (recur (* v 0.88) (+ steps 1))))))))
                       stack)
@@ -421,7 +440,8 @@
    Forward with `adb forward tcp:PORT tcp:PORT` for sub-5ms `ec android eval`
    and live namespace hot-reload without EPMD or Erlang Distribution."
   ([] (start! 0))
-  ([port]
+  ([port] (start! port ec.sys/eval-string))
+  ([port evaluate]
    (let [lr (ec.net/listen-tcp "127.0.0.1" port :line)]
      (if (not= :ok (elem lr 0))
        lr
@@ -443,7 +463,7 @@
                                  (let [expr (ec.str/trim (str (elem rr 1)))]
                                    (when (not= expr "")
                                      (let [ans (try
-                                                 (pr-str {:ok (ec.sys/eval-string expr)})
+                                                 (pr-str {:ok (evaluate expr)})
                                                  (catch e (pr-str {:error (ex-message e)})))]
                                        (ec.net/send csock (str ans "\n")))))
                                  (recur))))

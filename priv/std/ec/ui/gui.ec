@@ -142,14 +142,14 @@
         (some (fn [child] (web-part child k)) (layout/children-of node))))))
 
 (defn explain
-  "Inspect a keyed part on :gui, :tui or :web. Native targets include the measured
+  "Inspect a keyed part on :gui, :tui, :android or :web. Native targets include the measured
    rect. Web reports server-declared facts from its Hiccup tree."
   ([k] (explain k (primary-target (active-session!))))
   ([k target]
    (let [sess (active-session!)
          nd (case target
               :web (web-part (live/render-hiccup sess :web) k)
-              (if (contains? #{:gui :tui} target)
+              (if (contains? #{:gui :tui :android} target)
                 (tui/find-node-by-key (ensure-nodes sess target) k)
                 (throw (str "unknown UI target " target))))]
      (when-let [id (:data-part (:attrs nd))]

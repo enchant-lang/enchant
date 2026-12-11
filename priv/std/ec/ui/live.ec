@@ -167,7 +167,7 @@
   (when-let [sfs (:surfaces session)]
     (swap! sfs dissoc kind)
     (let [all @sfs
-          primary (or (get all :gui) (get all :tui) (get all :web))]
+          primary (or (get all :gui) (get all :tui) (get all :web) (get all :android))]
       (reset! (:surface session) primary)))
   true)
 
@@ -376,9 +376,29 @@
 
           :else nil)))))
 
-(defn stop-repl-server! [srv]
+(defn- close-repl-fds! [srv]
   (when srv
     (doseq [[cfd _] @(:clients srv)]
       (try (ec.unix/close cfd) (catch _ nil)))
     (try (ec.unix/close (:listen-fd srv)) (catch _ nil))
     true))
+
+(defn start-background-repl! [opts session]
+  (when-let [srv (start-repl-server! opts)]
+    (let [running (atom true) closed (promise)
+          worker (spawn
+                   (fn []
+                     (try
+                       (loop []
+                         (when @running
+                           (ec.pty/poll [] (repl-poll-fds srv) 50)
+                           (when @running (poll-repl-server! srv session))
+                           (recur)))
+                       (finally (close-repl-fds! srv) (deliver closed true)))))]
+      (assoc srv :stop! (fn []
+                          (reset! running false)
+                          (when (not= worker (ec.proc/self)) @closed))))))
+
+
+(defn stop-repl-server! [srv]
+  (if-let [stop (:stop! srv)] (stop) (close-repl-fds! srv)))

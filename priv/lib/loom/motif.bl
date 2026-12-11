@@ -200,7 +200,7 @@
 
 (defn repl-bar [opts]
   (part/part :inline (p/badge "REPL")
-    (part/part :text-entry {:key :repl-input :id "repl-input" :aria-label "REPL expression"
+    (part/part :expression-field {:key :repl-input :id "repl-input" :aria-label "REPL expression"
                        :value (or (:expr opts) "") :placeholder "(gui/theme! :ledger)"
                        :on-input [:repl/set-expr] :on-keydown.enter [:repl/eval]})
     (p/button {:key :repl-run :tone :accent :weight :solid :on-click [:repl/eval]} "Eval")

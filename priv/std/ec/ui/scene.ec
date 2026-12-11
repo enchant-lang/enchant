@@ -151,18 +151,21 @@
     (let [[cx cy cw ch] (:clip t)]
       (ec.gfx/draw-text-clipped fb (:x t) (:y t) (:text t) (:argb t) (:scale t) cx cy cw ch))))
 
-(defn project [tree rect theme-id ui]
-  (let [nodes (layout/layout-in tree rect (layout/gui-metrics-for :retro 1 theme-id) (:scrolls ui) (:document-scroll ui))
-        hits (keep (fn [nd]
-                     (let [attrs (:attrs nd) action (:on-click attrs)
-                           input? (contains? #{:input :textarea} (:kind nd))
-                           [x y w h] (layout/intersect-rect (:rect nd) (:clip nd))]
-                       (when (and (or action input?) (pos? w) (pos? h))
-                         (cond-> {:x x :y y :w w :h h :key (:key nd)}
-                           action (assoc :action action :on-tap action)
-                           input? (assoc :input? true :multiline? (= :textarea (:kind nd)) :value (:value nd) :on-change (:on-input attrs)
-                                         :on-submit (:on-keydown.enter attrs)))))) nodes)]
-    (assoc (compile-scene nodes (theme/get-theme theme-id) ui 1.0) :hits (vec hits) :bounds (:rect (first nodes)))))
+(defn project
+  ([tree rect theme-id ui] (project tree rect theme-id ui (layout/gui-metrics-for :retro 1 theme-id)))
+  ([tree rect theme-id ui metrics]
+   (let [nodes (layout/layout-in tree rect metrics (:scrolls ui) (:document-scroll ui))
+         hits (keep (fn [nd]
+                      (let [attrs (:attrs nd) action (:on-click attrs)
+                            input? (contains? #{:input :textarea} (:kind nd))
+                            [x y w h] (layout/intersect-rect (:rect nd) (:clip nd))]
+                        (when (and (or action input?) (pos? w) (pos? h))
+                          (cond-> {:x x :y y :w w :h h :key (:key nd)}
+                            action (assoc :action action :on-tap action)
+                            input? (assoc :input? true :multiline? (= :textarea (:kind nd)) :value (:value nd) :on-change (:on-input attrs)
+                                          :on-submit (:on-keydown.enter attrs)))))) nodes)]
+     (cond-> (assoc (compile-scene nodes (theme/get-theme theme-id) ui 1.0) :hits (vec hits) :bounds (:rect (first nodes)))
+       (:inspect? ui) (assoc :nodes nodes)))))
 
 (defn gl-display-list [scene]
   (let [clipped (fn [item op]
@@ -182,4 +185,7 @@
     {:ops (into (vec quads) texts) :hits (:hits scene)}))
 
 (defn gl-frame [tree width height theme-id ui]
-  (gl-display-list (project tree [0 0 width height] theme-id ui)))
+  (let [metrics (assoc (layout/gui-metrics-for :modern 1 theme-id) :measure-text gl/measure-text)
+        scene (project tree [0 0 width height] theme-id ui metrics)]
+    (cond-> (gl-display-list scene)
+      (:inspect? ui) (assoc :nodes (:nodes scene)))))

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/build-enchant-android-minimal.sh [arm64-v8a|x86_64]
+# scripts/build-enchant-android-minimal.sh [arm64-v8a|x86_64] [portable app namespace]
 #
 # Standalone ~3.5 MB Zero-Compose, Zero-AndroidX, Zero-Gradle Enchant Android APK Builder!
 # Pipeline:
@@ -12,6 +12,11 @@
 set -euo pipefail
 
 ABI="${1:-arm64-v8a}"
+PORTABLE_APP="${2:-}"
+if [[ -n "$PORTABLE_APP" && ! "$PORTABLE_APP" =~ ^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$ ]]; then
+  echo "Expected a portable Enchant namespace with an app-spec function" >&2
+  exit 2
+fi
 ENCHANT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENCHANT_BIN="$ENCHANT_ROOT/enchant-native/target/release/enchant-native"
 
@@ -64,12 +69,29 @@ cat > "$WORK/cfg/entry.ec" <<'EOF'
             [ec.phone.app]))
 EOF
 
+if [[ -n "$PORTABLE_APP" ]]; then
+  REPL_OPTION=""
+  if [[ -n "${EC_ANDROID_REPL_PORT:-}" ]]; then
+    [[ "$EC_ANDROID_REPL_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( EC_ANDROID_REPL_PORT <= 65535 )) || {
+      echo "EC_ANDROID_REPL_PORT must be a TCP port from 1 through 65535" >&2
+      exit 2
+    }
+    REPL_OPTION=":repl-port $EC_ANDROID_REPL_PORT"
+  fi
+  # The runtime looks up on-start in this namespace after restoring the image.
+  cat > "$WORK/cfg/ec/phone/app.ec" <<EOF
+(ns ec.phone.app (:require [$PORTABLE_APP :as app] [ec.ui.portable :as portable] [ec.ui.gui]))
+(defn on-start [] (portable/run! (app/app-spec) {:target :android $REPL_OPTION}))
+EOF
+fi
+
 echo "==> 1. Compiling Enchant (.ec.org) -> app.ecimg..."
 (cd "$ENCHANT_ROOT" && "$ENCHANT_BIN" image "$WORK/cfg/entry.ec" \
   -I priv/std \
   -I priv/lib \
   -I priv/compat \
   -I "$WORK/cfg" \
+  -I examples \
   -I research/enchant-phone/src \
   -o "$WORK/stage/assets/app.ecimg" \
   --keep-repl --no-bytecode)
@@ -319,6 +341,35 @@ cat > "$WORK/AndroidManifest.xml" <<'XML'
     </application>
 </manifest>
 XML
+if [[ -n "$PORTABLE_APP" ]]; then
+  python3 - "$WORK/AndroidManifest.xml" "$PORTABLE_APP" <<'PYXML'
+import sys
+import xml.etree.ElementTree as ET
+path, app = sys.argv[1:]
+namespace = "http://schemas.android.com/apk/res/android"
+ET.register_namespace("android", namespace)
+attr = "{%s}" % namespace
+tree = ET.parse(path)
+root = tree.getroot()
+activity_class = root.get("package") + ".MainActivity"
+root.set("package", "org.enchant.portable." + app.replace("-", "_"))
+application = root.find("application")
+application.set(attr + "label", app.rsplit(".", 1)[-1].replace("-", " ").title())
+activity = application.find("activity")
+activity.set(attr + "name", activity_class)
+intent = activity.find("intent-filter")
+for category in intent.findall("category"):
+    if category.get(attr + "name") == "android.intent.category.HOME":
+        intent.remove(category)
+for service in application.findall("service"):
+    application.remove(service)
+for permission in root.findall("uses-permission"):
+    if permission.get(attr + "name") != "android.permission.INTERNET":
+        root.remove(permission)
+tree.write(path, encoding="utf-8", xml_declaration=True)
+PYXML
+fi
+
 
 cat > "$WORK/res/values/styles.xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
@@ -395,7 +446,7 @@ if [ ! -f "$KEYSTORE" ]; then
 fi
 
 mkdir -p "$RELEASE_DIR"
-OUT_APK="$RELEASE_DIR/ec-launcher-$ABI-minimal.apk"
+OUT_APK="$RELEASE_DIR/${PORTABLE_APP:-ec-launcher}-$ABI-minimal.apk"
 apksigner sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
   --ks-key-alias enchant --out "$OUT_APK" "$WORK/aligned.apk"
 
