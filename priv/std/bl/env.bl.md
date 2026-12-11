@@ -958,7 +958,7 @@ shape, whatever the file said.
     (let [strings (into {} (for [k dev-pin-string-keys :when (string? (get v k))] [k (get v k)]))
           errs (into (vec (unknown-errs v dev-pin-keys ":dev-pin"))
                      (for [k dev-pin-string-keys :when (and (some? (get v k)) (not (string? (get v k))))]
-                       (str ":dev-pin " k " must be a string")))
+                       (str ":dev-pin " (pr-str k) " must be a string")))
           bool-opt (fn [k default]
                      (if (contains? v k) (get v k) default))
           enabled? (bool-opt :enabled? true)

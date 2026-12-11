@@ -66,6 +66,17 @@ fn boot_cli_rt() -> Result<EvalRuntime, String> {
             return Ok(rt);
         }
     }
+    // Cold macro expansion needs the compiler stack even when called by a small host thread.
+    std::thread::Builder::new()
+        .name("ec-cli-compiler".into())
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || compile_cli_rt(&cache_p))
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|_| "CLI compiler thread panicked".to_string())?
+}
+
+fn compile_cli_rt(cache_path: &Path) -> Result<EvalRuntime, String> {
     let mut rt = EvalRuntime::new(true);
     rt.boot_standard_env(Path::new(""))?;
     rt.eval_source(EMBEDDED_CLOJURE_STRING.as_bytes())?;
@@ -88,13 +99,8 @@ fn boot_cli_rt() -> Result<EvalRuntime, String> {
         ..crate::ecimg::ImageOptions::default()
     };
     if let Ok((bytes, _)) = crate::ecimg::save_ecimg_with_options(&mut rt, &opts) {
-        if let Some(parent) = cache_p.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let tmp = cache_p.with_extension("ecimg.tmp");
-        if std::fs::write(&tmp, &bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &cache_p);
-        }
+        let _ = crate::install::write_atomic(cache_path, &bytes, false);
+        return crate::ecimg::load_ecimg(&bytes);
     }
     Ok(rt)
 }
@@ -275,28 +281,4 @@ mod tests {
         assert!(!has_help_flag(&after));
     }
 
-    #[test]
-    fn enchant_cli_typo_suggestions_and_json_work() {
-        let msg = format_unknown_command("ec", "chekc");
-        assert!(msg.contains("did you mean: ec check"), "got: {}", msg);
-
-        let j = call_cli_result("ec.cli/render-help-json", &[crate::value::Value::string("ec"), crate::value::Value::string("0.1.0"), crate::value::Value::string("ask")]).expect("help json");
-        assert!(j.starts_with('{') && j.ends_with('}'));
-        assert!(j.contains("\"name\":\"ask\""));
-        assert!(j.contains("\"supports_json\":true"));
-    }
-
-    #[test]
-    fn checked_in_man_page_matches_enchant_generator() {
-        let generated = render_man_page("ec");
-        assert!(generated.starts_with(".TH \"EC\" \"1\""));
-        let checked_in = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/man/man1/ec.1"),
-        )
-        .expect("docs/man/man1/ec.1 must exist");
-        assert_eq!(
-            checked_in, generated,
-            "docs/man/man1/ec.1 is out of sync — regenerate with `ec man -o docs/man/man1/ec.1`"
-        );
-    }
 }

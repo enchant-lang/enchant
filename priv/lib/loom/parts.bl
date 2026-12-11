@@ -672,6 +672,12 @@
       (when (get opts :action) (get opts :action)))))
 
 ;; Portable workspaces use the same declared kinds, facts and paints as the kit.
+;; Resolving these public constructors initializes the kit before its looks are extended.
+(def element part/part)
+(def badge kit/badge)
+(def divider kit/divider)
+(def button kit/button)
+
 (def element-kinds
   "The Loom look for an unadorned portable Hiccup element. An explicit part owns its look."
   {:h1 :display :h2 :title :h3 :heading :p :prose :pre :source-block :code :code
@@ -709,12 +715,6 @@
 (look/deflook :fold-toggle :is :button :tag :button {:pad 0 :ink :text-3})
 (look/deflook :check-label :is :button :tag :button :role "checkbox"
   {:paint :own :type :body :justify :start [:on :checked] {:ink :text-2}})
-
-(def element part/part)
-(def badge kit/badge)
-(def divider kit/divider)
-
-(def button kit/button)
 
 (look/deflook :document-title :is :title :tag :h2 {:grow 1})
 (look/deflook :document-heading :is :heading :tag :h3 {:grow 1})

@@ -262,7 +262,7 @@ fn dir_is_in_path(dir: &Path) -> bool {
 
 /// Atomically write a file into `dest` via a sibling temporary file + `rename`
 /// so replacing a currently running executable never hits `ETXTBSY`.
-fn write_atomic(dest: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
+pub(crate) fn write_atomic(dest: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
