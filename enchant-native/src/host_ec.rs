@@ -6608,9 +6608,10 @@ pub fn dispatch_ec_native(
             out
         }
         "ec.gpu/info" => {
-            let (avail, gpus) = crate::runtime::vulkan_compute::gpu_info();
+            let (gpus, mpk_dma) = crate::runtime::vulkan_compute::gpu_info();
             let mut m = Value::empty_map();
-            m = m.map_assoc(Value::keyword("available"), Value::bool(avail));
+            m = m.map_assoc(Value::keyword("available"), Value::bool(!gpus.is_empty()));
+            m = m.map_assoc(Value::keyword("mpk-dma?"), Value::bool(mpk_dma));
             m = m.map_assoc(
                 Value::keyword("gpus"),
                 Value::vec(gpus.iter().map(|g| Value::string(g)).collect()),

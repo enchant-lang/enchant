@@ -68,6 +68,7 @@ mod linux_vk {
     const VK_STYPE_CMD_BUF_BEGIN_INFO: u32 = 42;
     const VK_STYPE_MEMORY_BARRIER: u32 = 46;
 
+    const VK_PHYSICAL_DEVICE_TYPE_CPU: u32 = 4;
     const VK_QUEUE_COMPUTE_BIT: u32 = 0x0000_0002;
     const VK_BUFFER_USAGE_TRANSFER_SRC_BIT: u32 = 0x0000_0001;
     const VK_BUFFER_USAGE_TRANSFER_DST_BIT: u32 = 0x0000_0002;
@@ -390,7 +391,7 @@ mod linux_vk {
         ind_buf: VkBuffer,
         ind_mem: VkDeviceMemory,
         ind_ptr: *mut c_void,
-        has_ext_host: bool,
+        supports_mpk_dma: bool,
         get_host_ptr_props: Option<extern "C" fn(VkDevice, u32, *const c_void, *mut VkMemoryHostPointerPropertiesEXT) -> i32>,
         fns: VkFns,
         next_buf_id: u64,
@@ -481,13 +482,15 @@ mod linux_vk {
                 }
                 let mut phys_list = vec![std::ptr::null_mut(); ndev as usize];
                 let _ = enum_phys(inst, &mut ndev, phys_list.as_mut_ptr());
+                let phys = phys_list[0];
+                let mut cpu_device = false;
                 let mut gpus = Vec::new();
                 for &p in &phys_list {
                     let mut props: VkPhysicalDeviceProperties = std::mem::zeroed();
                     get_props(p, &mut props);
+                    if p == phys { cpu_device = props.dev_type == VK_PHYSICAL_DEVICE_TYPE_CPU; }
                     gpus.push(CStr::from_ptr(props.device_name.as_ptr()).to_string_lossy().into_owned());
                 }
-                let phys = phys_list[0];
                 let mut mem_props: VkPhysicalDeviceMemoryProperties = std::mem::zeroed();
                 get_mem_props(phys, &mut mem_props);
 
@@ -626,7 +629,9 @@ mod linux_vk {
                     ind_buf,
                     ind_mem,
                     ind_ptr,
-                    has_ext_host: has_ext_host && get_host_ptr_props.is_some(),
+                    // CPU Vulkan drivers execute copies on CPU threads, which cannot read PKRU-sealed pages.
+                    supports_mpk_dma: !cpu_device && get_host_ptr_props.is_some()
+                        && crate::runtime::mpk::is_mpk_supported(),
                     get_host_ptr_props,
                     fns,
                     next_buf_id: 1,
@@ -878,8 +883,8 @@ mod linux_vk {
         }
 
         fn alloc_mpk_ring(&mut self, elem_cap: usize) -> Result<(u64, i32, bool), String> {
-            if !self.has_ext_host {
-                return Err("VK_EXT_external_memory_host not supported".into());
+            if !self.supports_mpk_dma {
+                return Err("device does not support MPK-sealed DMA".into());
             }
             let get_hp = self.get_host_ptr_props.unwrap();
             let raw_bytes = elem_cap.max(1) * 4;
@@ -1082,12 +1087,12 @@ mod linux_vk {
 
         fn mpk_zero_copy_gpu_dma(&mut self, data: &[f32]) -> Result<MpkGpuDmaReport, String> {
             let gpu_name = self.gpus.first().cloned().unwrap_or_default();
-            if !self.has_ext_host {
+            if !self.supports_mpk_dma {
                 return Ok(MpkGpuDmaReport {
                     available: false, hw_mpk: false, pkey: -1,
                     elem_count: data.len(), byte_len: data.len() * 4,
                     dma_us: 0.0, exact_match: false, gpu_name,
-                    reason: "VK_EXT_external_memory_host not supported".into(),
+                    reason: "device does not support MPK-sealed DMA".into(),
                 });
             }
             let get_hp = self.get_host_ptr_props.unwrap();
@@ -1681,11 +1686,8 @@ mod linux_vk {
     pub fn free_ssbo(id: u64) -> Result<(), String> {
         with_engine(|eng| eng.free_ssbo(id))
     }
-    pub fn gpu_info() -> (bool, Vec<String>) {
-        match with_engine(|eng| Ok(eng.gpus.clone())) {
-            Ok(gpus) => (true, gpus),
-            Err(_) => (false, Vec::new()),
-        }
+    pub fn gpu_info() -> (Vec<String>, bool) {
+        with_engine(|eng| Ok((eng.gpus.clone(), eng.supports_mpk_dma))).unwrap_or_default()
     }
 }
 
@@ -1743,11 +1745,11 @@ pub fn free_ssbo(id: u64) -> Result<(), String> {
     { let _ = id; Ok(()) }
 }
 
-pub fn gpu_info() -> (bool, Vec<String>) {
+pub fn gpu_info() -> (Vec<String>, bool) {
     #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
     { linux_vk::gpu_info() }
     #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
-    { (false, Vec::new()) }
+    { (Vec::new(), false) }
 }
 
 pub fn alloc_u32_ssbo(data: &[u32]) -> Result<u64, String> {

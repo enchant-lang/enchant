@@ -30,6 +30,7 @@
   (assert (= (:ok rej) false) "aliased producer must be rejected before zero-copy MPK-GPU DMA")
   (assert (= (:reason rej) :not-qtt-linear))
   (assert (= (:ok ok-dma) true))
+  (assert (= (:available ok-dma) (:mpk-dma? (ec.gpu/info))) "sealed DMA agrees with the active device capability")
   (when (:available ok-dma)
     (assert (= (:exact-match ok-dma) true) "GPU DMA from CPU-PKRU-sealed host page must be 100% bit-exact")
     (when (:mpk (ec.sys/hw-caps))

@@ -102,8 +102,9 @@
       (wb/assert-eq! "Pillar II: F34 2-Layer ReLU MLP solved XOR (MSE < 0.01)" (< (:mse mlp-res) 0.01) true)
       (wb/assert-eq! "Pillar II: F37 warp-shuffle learned w0 ~2.0" (approx= (nth (:weights sg-res) 0) 2.0 0.05) true)
       (wb/assert-eq! "Pillar V: F36 MPK-sealed federated scale ~3.0" (approx= (:scale fed-res) 3.0 0.04) true)
-      (wb/assert-eq! "Pillar V: F36 3 hardware-MPK shard rings isolated"
-                     [(count (:mpk-rings fed-res)) (:mpk-isolated? fed-res)] [3 true])
+      (wb/assert-eq! "federated shard rings match the device's sealed DMA capability"
+                     [(count (:mpk-rings fed-res)) (:mpk-isolated? fed-res)]
+                     (if (:mpk-dma? (ec.gpu/info)) [(count fed-ds) true] [0 false]))
       (wb/assert-eq! "Pillar III: GPU live-dom delta + 422 putback guard"
                      [(:status dom-d) (:status dom-rej)] [200 422])
       (wb/assert-eq! "Pillar III: train-board converged & time-travel tx=1 epoch=0"
@@ -117,7 +118,7 @@
                     "  2. Pillar IV  (io_uring RPC): binary GPU dirty-indirect OK (val=" (:val rpc-rep) ")\n"
                     "  3. Pillar II  (Pure SPIR-V):  2-Layer ReLU MLP XOR MSE=" (:mse mlp-res)
                     " (" (/ (:graph-us mlp-res) 1000.0) " ms) | Warp-Shuffle=" (:graph-us sg-res) " us\n"
-                    "  4. Pillar V   (MPK FedAvg):   3 hardware-MPK shards (pkeys="
+                    "  4. Pillar V   (MPK FedAvg):   shard rings (pkeys="
                     (mapv :pkey (:mpk-rings fed-res)) ") -> global=(" (:scale fed-res) ", " (:bias fed-res)
                     ") | " (:dag-len fed-res) " HLC events\n"
                     "  5. Pillar III (Live-DOM UI):  OpAtomicIAdd HTML patch (" (:dispatch-us dom-d) " us) + "
