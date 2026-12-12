@@ -30,8 +30,13 @@ deps="$(ldd "$bin" | awk '{print $3}' | grep /nix/store | sed -E 's|(/nix/store/
 missing=$(printf '%s\n' "$guest" "$busybox" $deps | ssh "$HOST" 'while read p; do [ -e "$p" ] || echo "$p"; done')
 [ -z "$missing" ] || { echo "missing on $HOST (build them there first): $missing" >&2; exit 1; }
 
+# ecvm precompiled: pool members start in ~10 ms instead of compiling
+img="$(mktemp -d)/ecvm.ecimg"
+( cd "$here" && "$bin" image build init/ecvm.ec -I init -I ../priv/compat -I ../priv/lib -I ../priv/std \
+    --core=../priv/boot/core.bl --keep-repl -o "$img" >/dev/null )
 ssh "$HOST" "mkdir -p ~/ecvm/releases/$rel/bin ~/ecvm/releases/$rel/share/enchant-native ~/.local/share/ecvm ~/.config/systemd/user"
 rsync -a "$bin" "$HOST:ecvm/releases/$rel/bin/"
+rsync -a "$img" "$HOST:ecvm/releases/$rel/share/ecvm.ecimg"
 # the standard library, where the binary looks for it (../share/enchant-native/priv)
 prev=$(ssh "$HOST" 'readlink -f ~/ecvm/current 2>/dev/null || true')
 rsync -a --exclude 'native/' ${prev:+--link-dest="$prev/share/enchant-native/priv"} "$repo/priv/" "$HOST:ecvm/releases/$rel/share/enchant-native/priv/"
@@ -59,6 +64,7 @@ ExecStart=%h/ecvm/current/bin/enchant-native run ecvmd.ec
 Environment=HOST=$bind PORT=8790
 Environment=ECVM_KEY_FILE=%h/.config/ecvm/key
 Environment=ECVM_ENCHANT=%h/ecvm/current/bin/enchant-native
+Environment=ECVM_IMAGE=%h/ecvm/current/share/ecvm.ecimg
 Environment=ECVM_STATE=%h/.local/share/ecvm
 Environment=ECVM_TEMPLATE_NAME=${ECVM_TEMPLATE_NAME:-showcase}
 Environment=ECVM_POOL=${ECVM_POOL:-48}

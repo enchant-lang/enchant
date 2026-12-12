@@ -48,11 +48,18 @@
 
 ;; ── Children ────────────────────────────────────────────────────────────
 
+;; How to start an ecvm process: from the precompiled image when there is
+;; one (~10 ms to start), else from source (compiled at every start).
+(defn ecvm-argv [& args]
+  (let [{:keys [ec ecvm image]} @config]
+    (if image
+      (into [ec "exec-image" image "(apply ecvm/-main *command-line-args*)" "--"] args)
+      (into [ec "run" ecvm] args))))
+
 (defn spawn-standby! []
-  (let [{:keys [ec ecvm]} @config
-        [pid in out] (ec.kvm/spawn (if (:jail @config)
-                                     (into jail/UNSHARE [ec "run" ecvm "standby" ":jail" "true" ":report" (str (boolean (:report @config)))])
-                                     [ec "run" ecvm "standby"]))
+  (let [[pid in out] (ec.kvm/spawn (if (:jail @config)
+                                     (into jail/UNSHARE (ecvm-argv "standby" ":jail" "true" ":report" (str (boolean (:report @config)))))
+                                     (ecvm-argv "standby")))
         id (next-id!)]
     (swap! fleet assoc-in [:vms id]
            {:id id :kind :vm :pid pid :in in :out out :state :warming :buf "" :output ""
@@ -218,7 +225,7 @@
                           (job! jid assoc :state :failed :error "no standby VM"))))]
       ;; a folder becomes a work disk first; a bare command starts at once
       (if tree
-        (spawn-helper! :imager [ec "run" ecvm "image-dir" ":src" tree ":out" img] {:on-image start})
+        (spawn-helper! :imager (ecvm-argv "image-dir" ":src" tree ":out" img) {:on-image start})
         (start {:ms 0})))))
 
 ;; ── Templates ───────────────────────────────────────────────────────────
@@ -240,8 +247,8 @@
     (fact! name :template/building {:paths paths})
     (log! "building template" name)
     (spawn-helper! :builder
-                   (cond-> [ec "run" ecvm "template" ":out" out ":paths" (str/join " " paths)
-                            ":ec" ec ":ec-deps" (str/join " " ec-deps) ":kernel" kernel ":busybox" busybox]
+                   (cond-> (ecvm-argv "template" ":out" out ":paths" (str/join " " paths)
+                                      ":ec" ec ":ec-deps" (str/join " " ec-deps) ":kernel" kernel ":busybox" busybox)
                      warm (into [":warm" warm])
                      mem (into [":mem" (str mem)]))
                    {:template-name name

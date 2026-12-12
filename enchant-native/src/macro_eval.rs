@@ -2107,17 +2107,35 @@ impl EvalRuntime {
             }
             // Map and set literals hold code too: `{:v (->> xs (sort-by :id))}`.
             // Leaving them unexpanded made compiled code call macros as functions.
+            // Rebuild only when an element actually expanded: maps also carry
+            // runtime structure (fixed-layout shapes, function clause tables)
+            // that a rebuild would change.
             if matches!(h.payload, HeapPayload::Set(_)) {
-                let mut out = Vec::new();
-                for x in cur.set_elems() {
-                    out.push(self.macroexpand_all(&x)?);
+                let elems = cur.set_elems();
+                let mut out = Vec::with_capacity(elems.len());
+                let mut changed = false;
+                for x in &elems {
+                    let e = self.macroexpand_all(x)?;
+                    changed |= !e.identical(x);
+                    out.push(e);
                 }
-                return Ok(Value::set(out));
+                return Ok(if changed { Value::set(out) } else { cur.clone() });
             }
             if cur.is_map_like() && !cur.is_sorted() {
+                let entries = cur.map_entries();
+                let mut expanded = Vec::with_capacity(entries.len());
+                let mut changed = false;
+                for (k, v) in &entries {
+                    let (ek, ev) = (self.macroexpand_all(k)?, self.macroexpand_all(v)?);
+                    changed |= !ek.identical(k) || !ev.identical(v);
+                    expanded.push((ek, ev));
+                }
+                if !changed {
+                    return Ok(cur.clone());
+                }
                 let mut m = Value::empty_map();
-                for (k, v) in cur.map_entries() {
-                    m = m.map_assoc(self.macroexpand_all(&k)?, self.macroexpand_all(&v)?);
+                for (k, v) in expanded {
+                    m = m.map_assoc(k, v);
                 }
                 return Ok(m);
             }

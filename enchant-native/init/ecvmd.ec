@@ -90,6 +90,7 @@
                  :ecvm (str here "/ecvm.ec")
                  :template (env "ECVM_TEMPLATE" "")
                  :template-name (ec.sys/env "ECVM_TEMPLATE_NAME")
+                 :image (let [i (ec.sys/env "ECVM_IMAGE")] (when (and i (ec.fs/exists? i)) i))
                  :state-dir (env "ECVM_STATE" (str (env "HOME" "/tmp") "/.cache/ecvm/fleet"))
                  :kernel (ec.sys/env "ECVM_KERNEL")
                  :busybox (ec.sys/env "ECVM_BUSYBOX")
