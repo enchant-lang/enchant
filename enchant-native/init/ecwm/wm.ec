@@ -251,10 +251,24 @@
       (sync-window-sizes! state-atom)
       (str "Column width -> " (int (* nxt 100)) "%"))))
 
+(defn- own-cgroup []
+  (try (read-cgroup-path (ec.os/getpid)) (catch _ nil)))
+
+(defn- holds-ecwm?
+  "Freezing `cg` would freeze ecwm itself (a window it spawned directly, or
+   any cgroup above it): the whole desktop would stop for good."
+  [cg]
+  (let [own (own-cgroup)]
+    (boolean (and own (or (= own cg) (str/starts-with? own (str cg "/")))))))
+
 (defn toggle-freeze! [state-atom wid]
   (if-let [w (get-in @state-atom [:windows wid])]
     (let [cg (or (:cgroup w) (read-cgroup-path (:pid w)))]
-      (if (and cg (not= cg "/sys/fs/cgroup/"))
+      (cond
+        (and cg (not (:frozen? w)) (holds-ecwm? cg))
+        "Shares ecwm's cgroup: freezing it would freeze the desktop"
+
+        (and cg (not= cg "/sys/fs/cgroup/"))
         (let [new-frz (not (:frozen? w))]
           (try
             (ec.fs/write (str cg "/cgroup.freeze") (if new-frz "1\n" "0\n"))
@@ -262,6 +276,8 @@
             (swap! state-atom assoc :dirty? true)
             (str (if new-frz "FROZEN " "THAWED ") (or (:app-id w) (:title w)) " (" cg ")")
             (catch e (str "freeze err: " e))))
+
+        :else
         "No isolated cgroup for this window (launch via ecctl run)"))
     "No focused window"))
 

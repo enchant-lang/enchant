@@ -246,6 +246,11 @@
     ;; The prism cursor is drawn over the composited scene on its own: moving
     ;; it repaints and presents only the rectangles it left and entered.
     (swap! state-atom assoc :ptr-x px :ptr-y py :ptr-mask mask :ptr-in? true :cursor-dirty? true)
+    ;; Controls light up under the pointer: one scene frame when the control
+    ;; under it changes, none while it moves within one.
+    (let [hov (:action (shell/find-hit (:hits @state-atom) px py))]
+      (when (not= hov (:hover @state-atom))
+        (swap! state-atom assoc :hover hov :dirty? true)))
     (when moved?
       (swap! state-atom update :ptr-trail
         (fn [tr] (vec (take-last 7 (conj (or tr []) {:x old-x :y old-y :ms now-ms}))))))
@@ -436,7 +441,7 @@
         cfg (:shader-cfg st)
         pal (sh/palette th)]
     ;; 1. First-Party Aurora Mesh Backdrop Shader
-    (sh/render-backdrop-cached! state-atom fb vw vh now-ms t th cfg)
+    (sh/render-backdrop-cached! state-atom fb vw vh now-ms t th cfg (loom/chrome st))
 
     ;; 2. Composite Wayland Windows (Scrolling Strip / Tile / Monocle)
     (let [layout (wm/compute-layout st)
@@ -445,14 +450,15 @@
         (let [x0 (wm/work-x st)
               cx (+ x0 (max 16 (int (/ (- vw x0 600) 2))))
               cy (max 120 (int (/ (- vh 180) 2)))]
-          (sh/render-glass-pill! fb cx cy 600 180 18 th cfg false)
-          (ec.gfx/draw-text fb (+ cx 40) (+ cy 45) "ENCHANTOS PURE-ENCHANT WAYLAND COMPOSITOR" (:accent pal) 1)
-          (ec.gfx/draw-text fb (+ cx 40) (+ cy 75) "Zero wlroots · Zero Smithay · First-Party Shaders" (:fg pal) 1)
-          (ec.gfx/draw-text fb (+ cx 40) (+ cy 105)
-                            (if (loom/enabled? st)
-                              "The stage window opens here; ⚙ CTL launches apps"
-                              "Click [⚙ CTL] or [✦ REPL] to launch Firefox / Shell")
-                            (:muted pal) 1)))
+          (sh/island! fb cx cy 600 180 th cfg)
+          (sh/glow-text! fb (+ cx 40) (+ cy 45) "ENCHANTOS PURE-ENCHANT WAYLAND COMPOSITOR" (:accent pal)
+                         (sh/with-alpha (:accent pal) 0x66))
+          (sh/glow-text! fb (+ cx 40) (+ cy 75) "ZERO WLROOTS · ZERO SMITHAY · FIRST-PARTY SHADERS" (:fg pal) nil)
+          (sh/glow-text! fb (+ cx 40) (+ cy 105)
+                         (if (loom/enabled? st)
+                           "THE STAGE WINDOW OPENS HERE · ⚙ CTL LAUNCHES APPS"
+                           "CLICK ⚙ CTL OR ✦ REPL TO LAUNCH A BROWSER OR SHELL")
+                         (:muted pal) nil)))
       (doseq [r layout]
         (let [w (get-in st [:windows (:wid r)])
               ox (:x r) wy (:y r) wh (:h r)
@@ -473,18 +479,20 @@
             (when (:frozen? w)
               (sh/render-frozen-overlay! fb wx wy ww wh t cfg))))))
 
-    ;; 2b. Subtle bottom scrolling-strip position indicator (Niri-style)
+    ;; 2b. The strip's position: a glowing thumb on a track along the bottom.
     (when (and (= (:mode st) :scroll) (> (count (wm/visible-windows st)) 1))
-      (let [n (count (wm/visible-windows st))
-            bar-w 240
-            bx (int (/ (- vw bar-w) 2))
-            by (- vh 6)
-            seg-w (max 24 (int (/ bar-w n)))
-            idx (or (first (keep-indexed (fn [i w] (when (= (:id w) (:focused st)) i))
-                                         (wm/visible-windows st))) 0)
-            sx (+ bx (* idx seg-w))]
-        (ec.gfx/fill-rect fb bx by bar-w 3 0x33ffffff)
-        (ec.gfx/fill-rect fb sx by seg-w 3 (:accent pal))))
+      (let [vis (wm/visible-windows st)
+            n (count vis)
+            x0 (wm/work-x st)
+            track-w 280
+            tx (+ x0 (quot (- vw x0 track-w) 2))
+            ty (- vh 8)
+            seg-w (max 24 (quot (- track-w 40) n))
+            idx (or (first (keep-indexed (fn [i w] (when (= (:id w) (:focused st)) i)) vis)) 0)
+            sx (+ tx (* idx (quot (- track-w seg-w) (max 1 (dec n)))))]
+        (sh/glow-pill! fb tx ty track-w 4 {:radius 2 :fill 0x29ffffff :border 0})
+        (sh/glow-pill! fb sx ty seg-w 4 {:radius 2 :fill (:accent pal) :border 0
+                                         :glow (sh/with-alpha (:accent pal) 0xcc) :spread 10})))
 
     ;; 3. Pure-Enchant Noctalia Bar, Control Center & Harness Copilot Overlay
     (swap! state-atom assoc :hits (shell/render! fb st))
@@ -837,7 +845,8 @@
           host-input {:pointer (fn [ev] (handle-pointer! state-atom ev (ec.time/monotonic)))
                       :pointer-leave (fn []
                                        (send-leave-ptr-win! state-atom)
-                                       (swap! state-atom assoc :ptr-in? false :cursor-dirty? true))
+                                       (swap! state-atom assoc :ptr-in? false :cursor-dirty? true
+                                              :hover nil :dirty? (or (some? (:hover @state-atom)) (:dirty? @state-atom))))
                       :key (fn [ev] (handle-key! state-atom ev (ec.time/monotonic)))
                       :leave-keys (fn [] (release-keys! state-atom))
                       :keymap (fn [ev] (wl/set-keymap! state-atom (:fd ev) (:size ev)))

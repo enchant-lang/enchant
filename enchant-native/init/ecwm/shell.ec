@@ -89,143 +89,162 @@
     frames))
 
 ;; ── Native glass shell ──────────────────────────────────────────────────────
+;; The Wayland Delta viewer's bar, drawn natively: three glass islands of
+;; glowing pixel text and rounded pills that light up under the pointer.
+;; An island is a row of items, measured first so its glass fits them:
+;;   [:pill label kind action active?]  [:text s color]  [:gauge pct color]
 
 (defn- trunc [s n]
   (let [ss (str (or s ""))]
     (if (> (count ss) n) (str (subs ss 0 (max 0 (- n 2))) "..") ss)))
 
-(defn- button! [fb hits x y w h fill label color action]
-  (ec.gfx/fill-rect fb x y w h fill)
-  (ec.gfx/draw-text fb (+ x 6) (+ y (quot (- h 8) 2)) label color 1)
-  (swap! hits conj {:x x :y y :w w :h h :action action}))
+(def ^:private bar-y 8)
+(def ^:private bar-h 40)
+(def ^:private pill-h 24)
+(def ^:private gap 6)
+
+(defn- item-w [[k a]]
+  (condp = k
+    :pill (+ 18 (sh/text-w a))
+    :text (sh/text-w a)
+    :gauge 22
+    :space a
+    0))
+
+(defn- island-w [items]
+  (+ 22 (reduce + 0 (map item-w items)) (* gap (max 0 (dec (count items))))))
+
+(defn- island!
+  "Draw `items` in a glass island at (x, bar-y); returns its hit rectangles."
+  [fb st x items]
+  (let [th (:theme st) cfg (:shader-cfg st) pal (sh/palette th)
+        w (island-w items) hits (atom [])
+        glow (when-not (= th :day) (sh/with-alpha (:accent pal) 0x59))
+        py (+ bar-y (quot (- bar-h pill-h) 2))]
+    (sh/island! fb x bar-y w bar-h th cfg)
+    (loop [is items cx (+ x 11)]
+      (when-let [[k a b c d] (first is)]
+        (condp = k
+          :pill (let [pw (sh/pill! fb cx py nil pill-h a b d (= c (:hover st)) pal)]
+                  (swap! hits conj {:x cx :y py :w pw :h pill-h :action c}))
+          :text (sh/glow-text! fb cx (+ bar-y 16) a b glow)
+          :gauge (ec.gfx/shader fb :radial-gauge cx (+ bar-y 9) 22 22
+                                {:pct (/ (max 0 (min 100 (or a 0))) 100.0) :fg b :track 0x2effffff :thick 3.0})
+          nil)
+        (recur (rest is) (+ cx (item-w (first is)) gap))))
+    @hits))
+
+(defn- bar-items [st]
+  (let [pal (sh/palette (:theme st))
+        loom? (loom/enabled? st)
+        wins (wm/visible-windows st)
+        fw (get-in st [:windows (:focused st)])]
+    {:left (vec (concat
+                  [[:text (if loom? "✦ LOOM" "✦ ECWM") (:accent pal)]]
+                  (when loom? [[:pill "RAIL" :plain [:loom-toggle] (loom/shown? st)]])
+                  (for [[k l] [[:all "ALL"] [:apps "APPS"] [:sys "SYS"] [:heavy "HEAVY"]]]
+                    [:pill l :plain [:ws k] (= (:workspace st) k)])
+                  (for [w (take 3 wins)]
+                    [:pill (str (if (:frozen? w) "❄" "") (str/upper-case (trunc (or (:app-id w) (:title w) "win") 8)))
+                     :plain [:focus (:id w)] (= (:id w) (:focused st))])))
+     :center (if fw
+               [[:text (str/upper-case (trunc (or (:title fw) (:app-id fw) "window") 22)) (:fg pal)]
+                [:text (str (or (:mem-mb fw) 0) "M " (or (:pids fw) 1) "P") (:accent pal)]
+                [:pill (if (:frozen? fw) "THAW" "❄FRZ") :plain [:freeze (:id fw)] (:frozen? fw)]
+                [:pill "WIDE" :plain [:width] false]
+                [:pill "×" :danger [:close (:id fw)] false]]
+               [[:text (if loom? "PICK A TASK ON THE LEFT" "ENCHANTOS PURE WAYLAND") (:muted pal)]])
+     :right [[:gauge (:cpu-pct st) (:accent pal)]
+             [:text (str "CPU " (or (:cpu-pct st) 0) "%") (:fg pal)]
+             [:gauge (:ram-pct st) (:accent2 pal)]
+             [:text (str "RAM " (or (:ram-pct st) 0) "%") (:fg pal)]
+             [:text (str (or (:fps st) 0) "FPS") (:ok pal)]
+             [:pill "✦ REPL" :mag [:toggle-copilot] (:copilot? st)]
+             [:pill (:name pal) :plain [:cycle-theme] true]
+             [:pill "⚙ CTL" :plain [:toggle-control] (:control? st)]]}))
 
 (defn- render-bar! [fb st]
-  (let [vw (:width st) th (:theme st) cfg (:shader-cfg st) pal (sh/palette th)
-        by 8 bh 38 hits (atom [])
-        loom? (loom/enabled? st)]
-    ;; ── LEFT ISLAND: logo, (loom rail toggle), workspaces, window pills ──
-    (let [lx 12
-          ws-list [[:all "ALL"] [:apps "APPS"] [:sys "SYS"] [:heavy "HEAVY"]]
-          wins (wm/visible-windows st)
-          lw (min 510 (+ 108 (if loom? 58 0) (* (count ws-list) 54) (* (min 3 (count wins)) 74) 16))]
-      (sh/render-glass-pill! fb lx by lw bh 14 th cfg false)
-      (ec.gfx/draw-text fb (+ lx 12) (+ by 15) (if loom? "✦ loom" "✦ ecwm") (:accent pal) 1)
-      (let [cx0 (+ lx 76)
-            cx0 (if loom?
-                  (do (button! fb hits cx0 (+ by 6) 52 26
-                               (if (loom/shown? st) (:pill-act pal) 0x22ffffff)
-                               "RAIL" (if (loom/shown? st) (:accent pal) (:muted pal)) [:loom-toggle])
-                      (+ cx0 58))
-                  cx0)
-            cx1 (loop [i 0 cx cx0]
-                  (if (>= i (count ws-list))
-                    cx
-                    (let [[wkw label] (nth ws-list i) act? (= (:workspace st) wkw)]
-                      (when act? (ec.gfx/fill-rect fb cx (+ by 6) 50 26 (:pill-act pal)))
-                      (ec.gfx/draw-text fb (+ cx 6) (+ by 15) label (if act? (:accent pal) (:muted pal)) 1)
-                      (swap! hits conj {:x cx :y (+ by 6) :w 50 :h 26 :action [:ws wkw]})
-                      (recur (inc i) (+ cx 54)))))]
-        (loop [i 0 cx (+ cx1 8)]
-          (when (and (< i (min 3 (count wins))) (< (+ cx 70) (+ lx lw -4)))
-            (let [w (nth wins i) act? (= (:id w) (:focused st))]
-              (button! fb hits cx (+ by 6) 68 26 (if act? (:pill-act pal) 0x44ffffff)
-                       (str (if (:frozen? w) "❄" "") (trunc (or (:app-id w) (:title w) "win") 7))
-                       (cond (:frozen? w) (:accent pal) act? (:fg pal) :else (:muted pal))
-                       [:focus (:id w)])
-              (recur (inc i) (+ cx 74)))))))
+  (let [vw (:width st)
+        {:keys [left center right]} (bar-items st)
+        lw (island-w left) cw (island-w center) rw (island-w right)
+        rx (- vw rw 12)
+        ;; The title island centres in the room the side islands leave.
+        cx (max (+ 12 lw 12) (min (- rx cw 12) (quot (- vw cw) 2)))]
+    (vec (concat (island! fb st 12 left)
+                 (when (> (- rx 12) (+ 12 lw 12 cw)) (island! fb st cx center))
+                 (island! fb st rx right)))))
 
-    ;; ── CENTER ISLAND: focused window, cgroup telemetry, quick actions ──
-    (let [cw 372 cx (int (/ (- vw cw) 2))
-          fw (get-in st [:windows (:focused st)])]
-      (sh/render-glass-pill! fb cx by cw bh 14 th cfg false)
-      (if fw
-        (do
-          (ec.gfx/draw-text fb (+ cx 12) (+ by 10) (trunc (or (:title fw) (:app-id fw) "window") 26) (:fg pal) 1)
-          (ec.gfx/draw-text fb (+ cx 12) (+ by 23) (str (or (:mem-mb fw) 0) "M " (or (:pids fw) 1) "p") (:accent pal) 1)
-          (button! fb hits (+ cx 236) (+ by 7) 42 24 (if (:frozen? fw) (:accent pal) 0x3338bdf8)
-                   (if (:frozen? fw) "THAW" "❄FRZ") (:fg pal) [:freeze (:id fw)])
-          (button! fb hits (+ cx 284) (+ by 7) 40 24 0x33c084fc "WIDE" (:fg pal) [:width])
-          (button! fb hits (+ cx 330) (+ by 7) 30 24 0x44f87171 " ×" (:danger pal) [:close (:id fw)]))
-        (ec.gfx/draw-text fb (+ cx 24) (+ by 15)
-                          (if loom? "Pick a task on the left - ⚙ CTL for apps" "EnchantOS Pure Wayland · Click ✦")
-                          (:muted pal) 1)))
-
-    ;; ── RIGHT ISLAND: radial gauges, frame stats, REPL, theme, control ──
-    (let [rw 406 rx (- vw rw 12)]
-      (sh/render-glass-pill! fb rx by rw bh 14 th cfg false)
-      (ec.gfx/shader fb :radial-gauge (+ rx 10) (+ by 7) 24 24
-                     {:pct (/ (or (:cpu-pct st) 12) 100.0) :fg (:accent pal) :track 0x33ffffff :thick 3.0})
-      (ec.gfx/draw-text fb (+ rx 38) (+ by 10) (str "CPU " (or (:cpu-pct st) 0) "%") (:fg pal) 1)
-      (ec.gfx/draw-text fb (+ rx 38) (+ by 22) (str "SHD " (int (/ (or (:last-shader-us st) 0) 1000.0)) "ms") (:muted pal) 1)
-      (ec.gfx/shader fb :radial-gauge (+ rx 106) (+ by 7) 24 24
-                     {:pct (/ (or (:ram-pct st) 18) 100.0) :fg (:accent2 pal) :track 0x33ffffff :thick 3.0})
-      (ec.gfx/draw-text fb (+ rx 134) (+ by 10) (str "RAM " (or (:ram-pct st) 0) "%") (:fg pal) 1)
-      (ec.gfx/draw-text fb (+ rx 134) (+ by 22) (str (or (:fps st) 0) " FPS") (:ok pal) 1)
-      (button! fb hits (+ rx 200) (+ by 7) 72 24 (if (:copilot? st) (:pill-act pal) 0x33c084fc)
-               "✦ REPL" (:accent2 pal) [:toggle-copilot])
-      (button! fb hits (+ rx 278) (+ by 7) 54 24 0x3338bdf8 (:name pal) (:accent pal) [:cycle-theme])
-      (button! fb hits (+ rx 338) (+ by 7) 58 24 (if (:control? st) (:pill-act pal) 0x33ffffff)
-               "⚙ CTL" (:fg pal) [:toggle-control]))
-    @hits))
+(defn- panel-pill!
+  "A pill inside a drawer; registers its hit rectangle."
+  [fb st hits x y w h label kind action active?]
+  (let [pw (sh/pill! fb x y w h label kind active? (= action (:hover st)) (sh/palette (:theme st)))]
+    (swap! hits conj {:x x :y y :w pw :h h :action action})
+    pw))
 
 (defn- render-control-center! [fb st]
   (if-not (:control? st)
     []
     (let [vw (:width st) th (:theme st) cfg (:shader-cfg st) pal (sh/palette th)
-          pw 340 ph 380 px (- vw pw 16) py 58 hits (atom [])
-          section! (fn [y label] (ec.gfx/draw-text fb (+ px 16) (+ py y) label (:muted pal) 1))]
-      (sh/render-glass-pill! fb px py pw ph 16 th cfg false)
-      (ec.gfx/draw-text fb (+ px 16) (+ py 14) "ENCHANT CONTROL CENTER" (:accent pal) 1)
-      (section! 38 "WM LAYOUT MODE")
+          pw 348 ph 392 px (- vw pw 14) py 58 hits (atom [])
+          x0 (+ px 16) glow (sh/with-alpha (:accent pal) 0x59)
+          section! (fn [y label] (sh/glow-text! fb x0 (+ py y) label (:muted pal) nil))]
+      (sh/island! fb px py pw ph th cfg)
+      (sh/glow-text! fb x0 (+ py 16) "ENCHANT CONTROL CENTER" (:accent pal) glow)
+      (section! 40 "WM LAYOUT MODE")
       (doseq [[i [m lbl]] (map-indexed vector [[:scroll "SCROLL"] [:tile "TILE"] [:monocle "MONOCLE"]])]
-        (button! fb hits (+ px 16 (* i 104)) (+ py 54) 96 26 (if (= (:mode st) m) (:pill-act pal) 0x33ffffff)
-                 (str "  " lbl) (:fg pal) [:mode m]))
+        (panel-pill! fb st hits (+ x0 (* i 108)) (+ py 54) 102 26 lbl :plain [:mode m] (= (:mode st) m)))
       (section! 96 "FIRST-PARTY SHADERS")
-      (doseq [[i [k lbl]] (map-indexed vector [[:aurora? "Aurora Mesh"] [:glass? "Frosted Glass"]
-                                               [:focus-aura? "Focus Aura"] [:frozen-fx? "Frozen Frost"]
-                                               [:night-fx? "Night Light"]])]
-        (let [on? (get cfg k)]
-          (button! fb hits (+ px 16 (* (mod i 2) 156)) (+ py 112 (* (int (/ i 2)) 32)) 148 26
-                   (if on? (:pill-act pal) 0x22ffffff) (str (if on? "● " "  ") lbl)
-                   (if on? (:ok pal) (:muted pal)) [:toggle-shader k])))
-      (section! 220 (if (loom/enabled? st) "LAUNCH ON THIS DESKTOP" "LAUNCH IN ECINIT CGROUP"))
-      (doseq [[i [app lbl]] (map-indexed vector [[:browser "Browser"] [:foot "Shell"] [:ectop "top"]])]
-        (button! fb hits (+ px 16 (* i 104)) (+ py 236) 96 28 0x4438bdf8 (str "  " lbl) (:fg pal) [:launch app]))
-      (let [by (+ py 280)]
-        (button! fb hits (+ px 16) by 148 28 0x44c084fc (str " ◀ UNDO (" (count (:undo-stack st)) ")") (:fg pal) [:undo])
-        (button! fb hits (+ px 174) by 148 28 0x3334d399 " ▶ SCROLL NEXT" (:ok pal) [:focus-next]))
-      (ec.gfx/draw-text fb (+ px 16) (+ py 328)
-                        (str "SHADER: " (or (:last-shader-us st) 0) "us  BLIT: " (or (:last-blit-us st) 0) "us") (:accent pal) 1)
-      (ec.gfx/draw-text fb (+ px 16) (+ py 348)
-                        (str "FRAME:  " (or (:last-frame-us st) 0) "us  WINS: " (count (:windows st))) (:muted pal) 1)
+      (doseq [[i [k lbl]] (map-indexed vector [[:aurora? "AURORA MESH"] [:glass? "FROSTED GLASS"]
+                                               [:focus-aura? "FOCUS AURA"] [:frozen-fx? "FROZEN ICE"]
+                                               [:crt? "CRT SCANLINES"] [:night-fx? "NIGHT WARMTH"]])]
+        (let [on? (boolean (get cfg k))]
+          (panel-pill! fb st hits (+ x0 (* (mod i 2) 162)) (+ py 110 (* (quot i 2) 32)) 154 26
+                       (str (if on? "● " "○ ") lbl) :plain [:toggle-shader k] on?)))
+      (section! 218 (if (loom/enabled? st) "LAUNCH ON THIS DESKTOP" "LAUNCH IN ECINIT CGROUP"))
+      (doseq [[i [app lbl]] (map-indexed vector [[:browser "BROWSER"] [:foot "SHELL"] [:ectop "TOP"]])]
+        (panel-pill! fb st hits (+ x0 (* i 108)) (+ py 232) 102 26 lbl :plain [:launch app] true))
+      (panel-pill! fb st hits x0 (+ py 272) 154 26 (str "◀ UNDO (" (count (:undo-stack st)) ")") :mag [:undo] false)
+      (panel-pill! fb st hits (+ x0 162) (+ py 272) 154 26 "▶ SCROLL NEXT" :plain [:focus-next] true)
+      (sh/glow-text! fb x0 (+ py 318)
+                     (str "SHD " (or (:last-shader-us st) 0) "US  BLIT " (or (:last-blit-us st) 0) "US") (:accent pal) glow)
+      (sh/glow-text! fb x0 (+ py 338)
+                     (str "FRAME " (or (:last-frame-us st) 0) "US  WINS " (count (:windows st))) (:muted pal) nil)
+      (sh/glow-text! fb x0 (+ py 358) (str (or (:fps st) 0) " FPS  " (str/upper-case (name (or (:mode st) :scroll))))
+                     (:ok pal) nil)
       @hits)))
 
 (defn- render-copilot! [fb st]
   (if-not (:copilot? st)
     []
     (let [vw (:width st) th (:theme st) cfg (:shader-cfg st) pal (sh/palette th)
-          pw 680 ph 210 px (int (/ (- vw pw) 2)) py 72 hits (atom [])]
-      (sh/render-glass-pill! fb px py pw ph 16 th cfg false)
-      (ec.gfx/draw-text fb (+ px 18) (+ py 14) "✦ ENCHANT HARNESS COPILOT · LIVE COMPOSITOR REPL" (:accent2 pal) 1)
-      (ec.gfx/fill-rect fb (+ px 16) (+ py 36) (- pw 32) 32 0xaa060a12)
-      (ec.gfx/draw-text fb (+ px 24) (+ py 48) (str "> " (or (:copilot-input st) "") "_") (:fg pal) 1)
-      (ec.gfx/draw-text fb (+ px 20) (+ py 82)
-                        (trunc (or (:copilot-out st) "Type (help), (theme :dusk), (mode :tile), (freeze!), (launch :browser)") 78)
-                        (:ok pal) 1)
-      (ec.gfx/draw-text fb (+ px 20) (+ py 112) "QUICK LIVE-EVAL PRESETS (ZERO RESTART):" (:muted pal) 1)
-      (doseq [[i expr] (map-indexed vector ["(theme :dusk)" "(mode :tile)" "(shader :blur 16)"
-                                            "(freeze!)" "(launch :browser)" "(undo!)"])]
-        (button! fb hits (+ px 18 (* (mod i 3) 216)) (+ py 130 (* (int (/ i 3)) 34)) 206 26 0x337aa2f7
-                 expr (:accent pal) [:copilot-run expr]))
+          x0 (wm/work-x st)
+          pw (min 700 (- vw x0 40)) ph 220 px (+ x0 (max 16 (quot (- vw x0 pw) 2))) py 68 hits (atom [])
+          mag (:accent2 pal)]
+      (sh/island! fb px py pw ph th cfg mag)
+      (sh/glow-text! fb (+ px 18) (+ py 18) "✦ ENCHANT HARNESS COPILOT · LIVE COMPOSITOR REPL" mag (sh/with-alpha mag 0x66))
+      (panel-pill! fb st hits (+ px pw -46) (+ py 10) 30 24 "×" :danger [:toggle-copilot] false)
+      (sh/glow-pill! fb (+ px 16) (+ py 42) (- pw 32) 32 {:radius 8 :fill 0xb3060a12 :border (sh/with-alpha mag 0x55)})
+      (sh/glow-text! fb (+ px 26) (+ py 54) (str "> " (or (:copilot-input st) "") "_") (:fg pal) nil)
+      (sh/glow-text! fb (+ px 20) (+ py 90)
+                     (trunc (or (:copilot-out st) "READY · TYPE (HELP), OR CLICK A PRESET") (quot (- pw 40) 8))
+                     (:ok pal) (sh/with-alpha (:ok pal) 0x40))
+      (sh/glow-text! fb (+ px 20) (+ py 118) "QUICK LIVE-EVAL PRESETS (ZERO RESTART)" (:muted pal) nil)
+      (let [cw (quot (- pw 36 12) 3)]
+        (doseq [[i expr] (map-indexed vector ["(theme :dusk)" "(theme :night)" "(mode :tile)"
+                                              "(mode :scroll)" "(freeze!)" "(undo!)"])]
+          (panel-pill! fb st hits (+ px 18 (* (mod i 3) (+ cw 6))) (+ py 136 (* (quot i 3) 34)) cw 26
+                       expr :plain [:copilot-run expr] true)))
       @hits)))
 
 (defn- render-frozen-badges! [fb st]
-  (let [th (:theme st) cfg (:shader-cfg st) pal (sh/palette th) hits (atom [])]
+  (let [pal (sh/palette (:theme st)) hits (atom []) acc (:accent pal)]
     (doseq [{:keys [wid x y]} (wm/compute-layout st)
             :when (get-in st [:windows wid :frozen?])]
-      (sh/render-glass-pill! fb (+ x 16) (+ y 16) 270 30 10 th cfg true)
-      (ec.gfx/draw-text fb (+ x 28) (+ y 27) "❄ CGROUP FROZEN · 0.0% CPU" (:fg pal) 1)
-      (swap! hits conj {:x (+ x 16) :y (+ y 16) :w 270 :h 30 :action [:freeze wid]}))
+      (let [bx (+ (max x (wm/work-x st)) 14) by (+ y 14) label "❄ CGROUP FROZEN · 0.0% CPU"
+            bw (+ 24 (sh/text-w label) 12 62)]
+        (sh/glow-pill! fb bx by bw 32 {:radius 8 :fill 0xe6081224 :border acc :glow (sh/with-alpha acc 0x8c) :spread 20})
+        (sh/glow-text! fb (+ bx 12) (+ by 12) label 0xffe0f2fe (sh/with-alpha acc 0x80))
+        (panel-pill! fb st hits (+ bx bw -70) (+ by 4) 60 24 "THAW" :plain [:freeze wid] true)))
     @hits))
 
 (defn render!

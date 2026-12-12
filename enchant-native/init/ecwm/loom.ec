@@ -193,13 +193,9 @@
   (-> (str s) (str/replace "·" "-") (str/replace "…" "..") (str/replace "▸" ">") (str/replace "▾" "v")))
 
 (defn- pill!
-  "A demo-style pill (fill + pixel label); returns its width."
-  [fb x y label active? pal]
-  (let [w (+ 14 (* 8 (count label)))]
-    (ec.gfx/fill-rect fb x y w 24 (if active? (:pill-act pal) 0x22ffffff))
-    (when active? (ec.gfx/fill-rect fb x (+ y 22) w 2 (:accent pal)))
-    (ec.gfx/draw-text fb (+ x 7) (+ y 8) label (if active? (:accent pal) (:muted pal)) 1)
-    w))
+  "A demo pill (lit when active or under the pointer); returns its width."
+  [fb x y label active? hover? pal]
+  (sh/pill! fb x y nil 24 label :plain active? hover? pal))
 
 ;; The body's scroll offset. The wheel moves it; a newly selected row pulls it
 ;; back so the selection is visible. Frames own it, so render! stays a
@@ -224,15 +220,16 @@
               (> y1 (+ scroll bh)) (- y1 bh)
               :else scroll)))))
 
-(defn- draw-head! [fb m x y w pal hits]
+(defn- draw-head! [fb m x y w pal hits hov]
   (let [view (get m "view")]
     ;; View pills: 1 Triage · 2 Inbox · 3 Projects
     (loop [navs (get m "nav") cx (+ x 12)]
       (when-let [n (first navs)]
         (let [label (str (get n "key") " " (str/upper-case (get n "label"))
                          (if (str/blank? (get n "badge")) "" (str " " (get n "badge"))))
-              pw (pill! fb cx (+ y 12) label (= (get n "id") view) pal)]
-          (swap! hits conj {:x cx :y (+ y 12) :w pw :h 24 :action [:loom {:act "view" :view (get n "id")}]})
+              a [:loom {:act "view" :view (get n "id")}]
+              pw (pill! fb cx (+ y 12) label (= (get n "id") view) (= a hov) pal)]
+          (swap! hits conj {:x cx :y (+ y 12) :w pw :h 24 :action a})
           (recur (rest navs) (+ cx pw 6)))))
     ;; Second line: grouping (triage), what the view does, or the filter
     (let [ly (+ y 44)]
@@ -248,7 +245,7 @@
                     ["P" (str "PARKED " (get m "parked")) "parked" {:act "parked"}]]]
           (loop [os opts cx (+ x 12)]
             (when-let [[k lbl id a] (first os)]
-              (let [pw (pill! fb cx ly (str k " " lbl) (= mode id) pal)]
+              (let [pw (pill! fb cx ly (str k " " lbl) (= mode id) (= [:loom a] hov) pal)]
                 (swap! hits conj {:x cx :y ly :w pw :h 24 :action [:loom a]})
                 (recur (rest os) (+ cx pw 6))))))
 
@@ -258,7 +255,7 @@
         :else
         (ec.gfx/draw-text fb (+ x 14) (+ ly 8) "RECENT PROJECTS - / SEARCH" (:muted pal) 1)))))
 
-(defn- draw-row! [fb r x y w pal clip hits]
+(defn- draw-row! [fb r x y w pal clip hits hov]
   (condp = (get r "k")
     "hdr"
     (let [c (tone-color pal (get r "tone"))]
@@ -282,7 +279,11 @@
           age (str (get r "age"))
           age-w (text-w age "sans" 11)
           tx (+ ix 34)
-          title-w (- (+ ix iw) tx age-w 14)]
+          title-w (- (+ ix iw) tx age-w 14)
+          act [:loom {:act (if sel? "open" "select") :idx (get r "idx")}]]
+      (when (and (not sel?) (= act hov))
+        (ec.gfx/rounded-rect fb ix (+ y 2) iw (- item-h 4) 10 0x10ffffff (sh/with-alpha (:accent pal) 0x55) 1
+                             (nth clip 0) (nth clip 1) (nth clip 2) (nth clip 3)))
       (when sel?
         (ec.gfx/rounded-rect fb ix (+ y 2) iw (- item-h 4) 10 (:pill-act pal) (:accent pal) 1
                              (nth clip 0) (nth clip 1) (nth clip 2) (nth clip 3))
@@ -299,8 +300,7 @@
       (text! fb (- (+ ix iw) age-w 10) (+ y 10) age (if (get r "unread") (:warn pal) (:muted pal)) "sans" 11 clip)
       (text! fb tx (+ y 26) (fit (get r "sub") "sans" 11 (- (+ ix iw) tx 10))
              (if (contains? #{"blocked" "stuck"} (get r "state")) (:danger pal) (:muted pal)) "sans" 11 clip)
-      (swap! hits conj {:x ix :y y :w iw :h item-h
-                        :action [:loom {:act (if sel? "open" "select") :idx (get r "idx")}]}))
+      (swap! hits conj {:x ix :y y :w iw :h item-h :action act}))
     nil))
 
 (defn- first-items
@@ -314,8 +314,19 @@
                           r))
                       rows))))
 
+(defn chrome
+  "The sidebar's glass as [key draw!] for the cached backdrop: windows never
+   cover it, so it blurs only the backdrop and need not be redrawn per frame."
+  [st]
+  (when (shown? st)
+    (let [th (:theme st) cfg (:shader-cfg st)
+          x margin y top w (get-in st [:loom :width]) h (- (:height st) top margin)]
+      [[x y w h (:glass? cfg) (:blur cfg)]
+       (fn [fb] (sh/island! fb x y w h th cfg))])))
+
 (defn render!
-  "Draw the sidebar; returns its hit rectangles."
+  "Draw the sidebar's contents over its glass (see `chrome`); returns its
+   hit rectangles."
   [fb st]
   (if-not (shown? st)
     []
@@ -324,7 +335,6 @@
           th (:theme st) cfg (:shader-cfg st) pal (sh/palette th)
           x margin y top w (:width lm) h (- (:height st) top margin)
           hits (atom [])]
-      (sh/render-glass-pill! fb x y w h 16 th cfg false)
       (if-not m
         (ec.gfx/draw-text fb (+ x 16) (+ y 20)
                           (or (:err lm) "CONNECTING TO LOOM-MUX…") (:muted pal) 1)
@@ -333,14 +343,14 @@
               bh (- h head-h foot-h)
               scroll (keep-visible rows (:scroll @scroll-state) bh)
               clip [x by w bh]]
-          (draw-head! fb m x y w pal hits)
+          (draw-head! fb m x y w pal hits (:hover st))
           (ec.gfx/fill-rect fb (+ x 12) (- by 4) (- w 24) 1 0x22ffffff)
           (loop [rs rows ry (- by scroll)]
             (when-let [r (first rs)]
               (let [rh (row-h r)]
                 (when (and (> (+ ry rh) by) (< ry (+ by bh)))
                   (let [before (count @hits)]
-                    (draw-row! fb r x ry w pal clip hits)
+                    (draw-row! fb r x ry w pal clip hits (:hover st))
                     ;; Rows half out of the body are not clickable outside it.
                     (swap! hits (fn [hs] (into (subvec hs 0 before)
                                                (keep (fn [hh]
