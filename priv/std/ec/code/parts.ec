@@ -14,6 +14,7 @@
 ;;   action    a command you can press or click   (action cmd)
 ;;   choice    one of several numbered options    (choice 0 "Close it …")
 ;;   nav-item  a place to go, in a list           (nav-item {:name "price" …})
+;;   button    a toolbar button                   (button "Save" [:ed/run :file/save])
 (ns ^:native ec.code.parts
   (:require [clojure.string :as str]))
 
@@ -139,3 +140,17 @@
       (when (and detail (web?)) (tx {:ink :text-3 :type :mono :nowrap true} (clip detail (max 4 (- w (count nm) 6)))))
       (spacer)
       (when mark (tx {:ink (second mark)} (first mark))))))
+
+(defn button
+  "A toolbar button: an optional glyph and a label; the hint (its keys) shows
+   on hover. `:active?` marks the panel it opened; `:off?` dims it;
+   `:compact?` keeps only the glyph (narrow screens)."
+  ([label event] (button label event {}))
+  ([label event {:keys [glyph hint tone active? off? compact?]}]
+   (row {:gap 5 :pad (if (web?) [2 8] 0) :rounded true :align :center
+         :on-click event :title hint :key (keyword (str "btn-" (str/lower-case (str/replace (str label) #"[^A-Za-z0-9]+" "-"))))
+         :surface (when active? :selected)
+         :paint (when (and (= tone :accent) (not off?)) [:accent :soft])}
+     (when glyph (tx {:ink (if off? :text-3 :text-2)} glyph))
+     (when-not (and compact? glyph)
+       (tx {:ink (cond off? :text-3 (= tone :accent) :accent :else :text-2) :type :small :nowrap true} label)))))

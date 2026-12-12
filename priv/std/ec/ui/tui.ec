@@ -181,7 +181,9 @@
                     (let [num (str (or (:n r) ""))
                           pad (apply str (repeat (max 0 (- g 1 (count num))) " "))]
                       (draw-text-line! grid-t cols rows ix py (str pad num) iclip
-                                       (theme/code-ink th (if (:cur? r) :gutter-cur :gutter)) nil (:cur? r) false)))
+                                       (theme/code-ink th (if (:cur? r) :gutter-cur :gutter)) nil (:cur? r) false)
+                      (when-let [m (:mark r)]
+                        (draw-text-line! grid-t cols rows ix py "▎" iclip (theme/code-ink th m) nil false false))))
                   (loop [runs (:runs r) x (+ ix g)]
                     (when (seq runs)
                       (let [[txt ink fill bold?] (first runs) txt (str txt)]

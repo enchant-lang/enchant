@@ -61,7 +61,7 @@
   "Editor state for `src` read from `path` (nil for a scratch buffer)."
   [src path]
   (let [t (tree-of src)]
-    {:src src :path path :saved-hash (hist/digest src)
+    {:src src :path path :saved-hash (hist/digest src) :saved-src src
      :sel (first-form-span t) :extra [] :mode :normal :carets [] :insert nil
      :pending [] :count nil :register ""
      :msg {:text "Arrows or h j k l walk the forms · space opens the menu · ? shows every key" :tone :quiet}
@@ -238,7 +238,8 @@
         p (min le (+ ls (max 0 col)))
         id (or (sx/node-at t p) (when (> p ls) (sx/node-at t (dec p))))]
     (cond
-      (= :insert (:mode st)) st
+      ;; while typing, a click moves the caret
+      (= :insert (:mode st)) (assoc st :carets [p])
       (and id (pos? id))
       (let [n (sx/node t id)
             ;; clicking the selection again widens it to the form around
@@ -640,7 +641,7 @@
   (if-let [p (:path st)]
     (try
       (ec.fs/write p (:src st))
-      (-> st (assoc :saved-hash (hist/digest (:src st)))
+      (-> st (assoc :saved-hash (hist/digest (:src st)) :saved-src (:src st))
           (update :views (fn [v] (views/mark-saved v)))
           (update :hist (fn [h] (hist/mark-live h (:src st) :save (keep :name (:rows (:views st))))))
           (say (str "Saved " p) :done))
@@ -991,14 +992,22 @@
                   :else (max 0 (- ln 2)))]
     (assoc st :sel sel :mode :normal :pending [] :msg nil :extra [] :top top)))
 
+(declare open-menu type-here select-span scrub-to)
+
 (defn handle-event
   "Every event the editor's screen sends: keys, clicks, the mouse, commands."
   [st ev]
-  (let [[k x] (if (vector? ev) ev [ev nil])]
+  (let [[k x] (if (vector? ev) ev [ev nil])
+        st (if (and (:menu st) (not (contains? #{:ed/hover :ed/menu} k))) (assoc st :menu nil) st)]
     (case k
+      :ed/menu (open-menu st x)
+      :ed/double (keep-visible (type-here st x))
+      :ed/select (select-span st x)
+      :ed/scrub (scrub-to st x)
+      :ed/restore (if (= :history (:mode st)) (keep-visible (handle-key st {:key :enter})) st)
       :ed/key (handle-key st x)
       :ed/click (if (= :balance (:mode st)) st (handle-click st x))
-      :ed/hover (hover st x)
+      :ed/hover (if (:menu st) st (hover st x))
       :ed/scroll (scroll st (or (:dy x) 0))
       :ed/goto (if (contains? #{:normal :select} (:mode st)) (goto st x) st)
       :ed/run (if (and (= :normal (:mode st)) (get by-id x))
@@ -1008,3 +1017,40 @@
       :ed/leave-as-is (if (= :balance (:mode st)) (balance-key st "!") st)
       :ed/paste (keep-visible (paste-text st (str x)))
       st)))
+
+(defn- point-at
+  "The file offset at (row, col) of the visible code, clamped to its line."
+  [st row col]
+  (let [t (tree st) line (max 0 (min (+ (or (:top st) 0) row) (dec (sx/line-count t))))
+        ls (sx/line-start t line) le (sx/line-end t line)]
+    (min le (+ ls (max 0 col)))))
+
+(defn open-menu
+  "Right-click: select the form under the mouse and offer what fits it."
+  [st {:keys [row col]}]
+  (if (not= :normal (:mode st)) st
+    (let [t (tree st) p (point-at st row col)
+          id (or (sx/node-at t p) (when (pos? p) (sx/node-at t (dec p))))]
+      (if (and id (pos? id))
+        (assoc (select-id st id) :menu {:row row :col col} :hover nil :msg nil)
+        st))))
+
+(defn type-here
+  "Double-click: start typing at that spot."
+  [st {:keys [row col]}]
+  (if (not= :normal (:mode st)) st
+    (let [p (point-at st row col)]
+      (assoc (enter-insert st nil [p] "Type") :menu nil :hover nil))))
+
+(defn select-span
+  "Select the form spanning [a b] (a breadcrumb, a search hit)."
+  [st [a b]]
+  (if (contains? #{:normal :select} (:mode st))
+    (assoc st :sel (snap (tree st) [a b]) :extra [] :mode :normal :msg nil)
+    st))
+
+(defn scrub-to
+  "Show the file as it was after edit `k` of the history."
+  [st k]
+  (let [n (count (:records (:hist st)))]
+    (if (zero? n) st (assoc st :mode :history :panel :history :scrub (max 0 (min n k))))))

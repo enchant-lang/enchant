@@ -10,12 +10,12 @@
 (defn- popover->html
   "A card floating by cell (row, col) of a code surface: below the cell, or
    above it in the lower half. It never takes the mouse."
-  [{:keys [row col body rows]} gutter]
+  [{:keys [row col body rows interactive?]} gutter]
   ;; the code is set at 14px/1.45 with 0.6em-wide cells (see the <pre> below)
   (let [lh 20.3 cw 8.4
         above? (and rows (> row (- rows 14)))
         left (int (* cw (+ gutter (max 0 (- col 2)))))]
-    [:div {:class "ec-pop" :data-pop "1"
+    [:div {:class (if interactive? "ec-pop ec-menu" "ec-pop") :data-pop "1"
            :style (str "position:absolute;left:min(" left "px, calc(100% - 48ch));"
                        (if above?
                          (str "bottom:calc(100% - " (int (- (* lh row) 4)) "px);")
@@ -35,17 +35,22 @@
                          :data-code-key (let [k (:key attrs)] (if (keyword? k) (name k) (str (or k "code"))))
                          :style (str "margin:0;flex:1;min-width:0;overflow:hidden;white-space:pre;position:relative;"
                                      "font:14px/1.45 ui-monospace,'JetBrains Mono','DejaVu Sans Mono',monospace;"
-                                     "background:" (hex (get-in th [:surfaces :base])) ";outline:none")}
+                                     "background:" (hex (if (= :sunken (:surface attrs)) (theme/code-fill th :past) (get-in th [:surfaces :base])))
+                                     ";outline:none")}
                   (:on-key attrs) (assoc :data-ev-key (pr-str (:on-key attrs)))
                   (:on-click-cell attrs) (assoc :data-ev-cell (pr-str (:on-click-cell attrs)))
                   (:on-hover-cell attrs) (assoc :data-ev-hover (pr-str (:on-hover-cell attrs)))
                   (:on-scroll attrs) (assoc :data-ev-scroll (pr-str (:on-scroll attrs)))
-                  (:on-paste attrs) (assoc :data-ev-paste (pr-str (:on-paste attrs))))]
+                  (:on-paste attrs) (assoc :data-ev-paste (pr-str (:on-paste attrs)))
+                  (:on-menu-cell attrs) (assoc :data-ev-menu (pr-str (:on-menu-cell attrs)))
+                  (:on-double-cell attrs) (assoc :data-ev-dbl (pr-str (:on-double-cell attrs))))]
           (map-indexed
             (fn [i r]
               (into [:div (cond-> {:data-row (str i)}
                             (theme/code-fill th (:fill r)) (assoc :style (str "background:" (hex (theme/code-fill th (:fill r))))))
-                     [:span {:style (str "color:" (hex (theme/code-ink th (if (:cur? r) :gutter-cur :gutter))))}
+                     [:span {:style (str "color:" (hex (theme/code-ink th (if (:cur? r) :gutter-cur :gutter)))
+                                        (when-let [m (:mark r)] (str ";box-shadow:inset 3px 0 0 " (hex (theme/code-ink th m)))))
+                            :data-gutter-row "1"}
                       (let [n (str (or (:n r) ""))] (str (apply str (repeat (max 0 (- g 1 (count n))) " ")) n " "))]]
                     (map (fn [[txt ink fill bold?]]
                            [:span {:style (str "color:" (hex (theme/code-ink th ink))
@@ -107,6 +112,7 @@
          (when (:inline-code attrs) "padding:0 4px;border-radius:4px;background:rgba(127,127,127,.16)")
          (when (= :center (:align attrs)) "align-items:center")
          (when (= :full (:height attrs)) "height:100vh;box-sizing:border-box")
+         (when (number? (:max-height attrs)) (str "max-height:" (:max-height attrs) "vh;flex-shrink:0;box-sizing:border-box"))
          (when (= tag :span) (if (:nowrap attrs) "white-space:pre" "white-space:pre-wrap"))]))))
 
 (defn- normalize-web-node [node]
@@ -182,4 +188,6 @@
          "border:1px solid " (hex (theme/mix raised (get-in th [:inks :text]) 0.16)) ";border-radius:10px;"
          "box-shadow:0 12px 32px rgba(0,0,0,.38),0 2px 6px rgba(0,0,0,.25);padding:10px 12px;"
          "font:13px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;animation:ec-pop-in 110ms ease-out}"
+         ".ec-menu{pointer-events:auto;padding:6px;min-width:30ch}"
+         "pre.ec-code [data-gutter-row]{user-select:none}"
          "@keyframes ec-pop-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}")))

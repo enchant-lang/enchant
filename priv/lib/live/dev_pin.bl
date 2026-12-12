@@ -12,8 +12,12 @@
 (def ^:private PNG-MAGIC (erlang/list_to_binary (list 137 80 78 71 13 10 26 10)))
 (def ^:private MAX-ASSET-BYTES 131072)
 (def ^:private MAX-PNG-BYTES 4194304)
-(def ^:private MAX-TOTAL-PNG-BYTES 7864320)
-(def ^:private MAX-PINS 5)
+(def ^:private MAX-TOTAL-PNG-BYTES 67108864)
+;; A batch holds any number of pins. One station send carries at most five
+;; files totaling 8 MiB, so screenshots past the first send follow in the
+;; same thread, in sends that each fit.
+(def ^:private FILES-PER-SEND 5)
+(def ^:private BYTES-PER-SEND 7340032)
 (def ^:private MAX-INDEX-FILES 256)
 (def ^:private MAX-SOURCE-BYTES 131072)
 
@@ -848,6 +852,22 @@
         (if (contains? known rep) [owner rep] [owner]))
       [owner])))
 
+(defn file-chunks
+  "Attachments in sends a station message accepts: at most FILES-PER-SEND
+   files and BYTES-PER-SEND bytes each, in pin order."
+  [files]
+  (loop [fs files groups [] cur [] bytes 0]
+    (if (empty? fs)
+      (if (seq cur) (conj groups cur) groups)
+      (let [f (first fs) n (or (:size f) 0)]
+        (if (and (seq cur) (or (>= (count cur) FILES-PER-SEND) (> (+ bytes n) BYTES-PER-SEND)))
+          (recur fs (conj groups cur) [] 0)
+          (recur (rest fs) groups (conj cur f) (+ bytes n)))))))
+
+(defn screenshot-range [group]
+  (let [a (:index (first group)) b (:index (last group))]
+    (if (= a b) (str "#" a) (str "#" a "–#" b))))
+
 (defn- handle-send [conn cfg viewer]
   (let [[body conn] (web/read-body* conn)
         payload (try (json/decode body) (catch _ nil))]
@@ -855,7 +875,7 @@
       (json-resp conn 400 {:ok false :error "Invalid JSON payload"})
       (let [raw-pins (let [ps (get payload "pins")]
                        (cond
-                         (and (vector? ps) (seq ps)) (vec (take MAX-PINS ps))
+                         (and (vector? ps) (seq ps)) (vec ps)
                          (map? (get payload "pin")) [(get payload "pin")]
                          :else [payload]))
             pins (vec (map-indexed (fn [i p] (normalize-pin i p (:project-root cfg))) raw-pins))
@@ -865,7 +885,7 @@
           (json-resp conn 400 {:ok false :error "At least one pin is required"})
 
           (> total-png MAX-TOTAL-PNG-BYTES)
-          (json-resp conn 413 {:ok false :error "Screenshots exceed 7.5 MiB total limit"})
+          (json-resp conn 413 {:ok false :error "Screenshots exceed 64 MiB in one batch"})
 
           (and (= true (get payload "launch")) (not (:can-launch? viewer)))
           (json-resp conn 403 {:ok false :error "Direct session launch is owner-only; send to inbox instead"})
@@ -878,10 +898,12 @@
                 title (or (not-empty (String/trim (str (get payload "title" ""))))
                           (build-thread-title cfg viewer pins))
                 msg-body (build-message-body cfg viewer pins)
-                files (vec (keep (fn [p]
-                                   (when-let [png (:png p)]
-                                     {:name (:screenshot p) :content (:b64 png)}))
-                                 pins))
+                file-groups (file-chunks (vec (keep (fn [p]
+                                                      (when-let [png (:png p)]
+                                                        {:name (:screenshot p) :content (:b64 png)
+                                                         :size (:size png) :index (:index p)}))
+                                                    pins)))
+                files (mapv #(dissoc % :size :index) (first file-groups))
                 topics [(str (:topic-prefix cfg) "/" (:project-slug cfg)) (:project-slug cfg)]
                 recipients (resolve-recipients cfg viewer)
                 inbox-res (when send-inbox?
@@ -900,7 +922,17 @@
                                     (messages-rpc! (:messages-socket cfg)
                                       {:operation "link" :id tid :folder (:project-root cfg)})
                                     (catch _ nil)))
-                                {:ok true :id (get sent "id") :thread tid :topic (get sent "topic")})
+                                (let [later (when (seq tid)
+                                              (vec (for [g (rest file-groups)]
+                                                     (try
+                                                       (messages-rpc! (:messages-socket cfg)
+                                                         {:operation "send" :reply tid
+                                                          :body (str "Screenshots for pins " (screenshot-range g) ".")
+                                                          :files (mapv #(dissoc % :size :index) g)})
+                                                       true
+                                                       (catch _ false)))))]
+                                  (cond-> {:ok true :id (get sent "id") :thread tid :topic (get sent "topic")}
+                                    (some false? later) (assoc :screenshot_followups_failed (count (filter false? later))))))
                               (catch e {:ok false :error (ex-message e)})))
                 thread-id (get inbox-res :thread)
                 batch-id (or (not-empty thread-id)

@@ -172,7 +172,20 @@
     (check! "click selects the form" (= "x" (sel-text s2)) (sel-text s2))
     (check! "click again widens it" (= "(+ x 1)" (sel-text s3)) (sel-text s3)))
   (check! "a clicked command runs" (= "f" (sel-text (ed/handle-event (press st "j") [:ed/run :nav/next]))))
-  (check! "the wheel scrolls" (= 2 (:top (ed/handle-event (fresh (str/join "\n" (map (fn [i] (str "(def a" i " " i ")")) (range 12)))) [:ed/scroll {:dy 2}])))))
+  (check! "the wheel scrolls" (= 2 (:top (ed/handle-event (fresh (str/join "\n" (map (fn [i] (str "(def a" i " " i ")")) (range 12)))) [:ed/scroll {:dy 2}]))))
+  (let [m (ed/handle-event st [:ed/menu {:row 1 :col 5}])]
+    (check! "right-click selects and opens a menu" (and (= "x" (sel-text m)) (= {:row 1 :col 5} (:menu m))) [(sel-text m) (:menu m)])
+    (check! "hover leaves the menu open" (some? (:menu (ed/handle-event m [:ed/hover {:row 0 :col 0}]))))
+    (check! "anything else closes it" (nil? (:menu (ed/handle-event m [:ed/key (key-ev "j")])))))
+  (let [d (ed/handle-event st [:ed/double {:row 1 :col 7}])]
+    (check! "double-click starts typing there" (and (= :insert (:mode d)) (= [19] (:carets d))) [(:mode d) (:carets d)]))
+  (check! "a breadcrumb selects its form" (= "(+ x 1)" (sel-text (ed/handle-event st [:ed/select [14 21]])))
+          (sel-text (ed/handle-event st [:ed/select [14 21]])))
+  (let [s4 (-> st (press "j") (press "d"))
+        h (ed/handle-event s4 [:ed/scrub 0])]
+    (check! "a history row shows that version" (and (= :history (:mode h)) (= 0 (:scrub h))) [(:mode h) (:scrub h)])
+    (check! "restoring it brings the file back" (= (:src st) (:src (ed/handle-event h [:ed/restore])))
+            (:src (ed/handle-event h [:ed/restore])))))
 
 (println (str "editor: " @pass " passed, " @fail " failed"))
 (when (pos? @fail) (ec.sys/exit 1))

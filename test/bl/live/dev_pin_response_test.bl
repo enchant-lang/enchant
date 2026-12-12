@@ -60,3 +60,12 @@
         (is (= {} (lookup {"key" "cancel-order"})))
         (is (= 4 (:line (lookup {"key" "change-order"})))))
       (finally (File/rm_rf! root)))))
+
+(deftest screenshots-split-into-sends-the-station-accepts
+  (let [shot (fn [i n] {:name (str "pin-" i ".png") :size n :index i})
+        many (pin/file-chunks (mapv #(shot % 800000) (range 1 13)))]
+    (is (= [5 5 2] (mapv count many)))
+    (is (= ["#1–#5" "#6–#10" "#11–#12"] (mapv pin/screenshot-range many)))
+    (is (= [1 2] (mapv count (pin/file-chunks [(shot 1 4000000) (shot 2 4000000) (shot 3 100)]))))
+    (is (= [1 1] (mapv count (pin/file-chunks [(shot 1 4000000) (shot 2 4000000)]))))
+    (is (= [] (pin/file-chunks [])))))

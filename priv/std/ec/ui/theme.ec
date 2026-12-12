@@ -96,7 +96,9 @@
    :keyword [:inks :info] :string [:inks :success] :regex [:inks :success] :char [:inks :success]
    :number [:inks :warning] :literal [:inks :warning] :comment [:inks :text-3] :delim [:inks :text-3]
    :prefix [:inks :accent] :error [:inks :danger] :gutter [:inks :text-3] :gutter-cur [:inks :accent]
-   :dim [:inks :text-3] :caret [:surfaces :base] :strong [:inks :text]})
+   :dim [:inks :text-3] :caret [:surfaces :base] :strong [:inks :text]
+   ;; gutter marks: a line changed since the save, added, or holding an error
+   :changed [:inks :warning] :added [:inks :success]})
 
 (defn code-ink
   "The text color for a code role."

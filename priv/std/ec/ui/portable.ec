@@ -94,8 +94,8 @@
     "    const pre = root.querySelector('pre[data-code-key]'); if (!pre || !ws || ws.readyState !== 1) return;\n"
     "    const cs = getComputedStyle(pre), lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.45;\n"
     "    const rows = Math.max(5, Math.floor(pre.clientHeight / lh)), cols = Math.max(20, Math.floor(pre.clientWidth / (parseFloat(cs.fontSize) * 0.6)) - Number(pre.dataset.gutter || 0) - 1);\n"
-    "    const v = rows + 'x' + cols; if (v === lastViewport) return; lastViewport = v;\n"
-    "    send('viewport', pre.dataset.codeKey, JSON.stringify({rows: rows, cols: cols}));\n"
+    "    const v = rows + 'x' + cols + 'x' + window.innerWidth; if (v === lastViewport) return; lastViewport = v;\n"
+    "    send('viewport', pre.dataset.codeKey, JSON.stringify({rows: rows, cols: cols, page: Math.floor(window.innerWidth / (parseFloat(cs.fontSize) * 0.6))}));\n"
     "  }\n"
     "  window.addEventListener('resize', function(){ lastViewport = ''; reportViewport(); });\n"
     "  const keyNames = {ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Escape:'esc',Enter:'enter',Backspace:'backspace',Tab:'tab',PageUp:'pgup',PageDown:'pgdn',Home:'home',End:'end',Delete:'delete'};\n"
@@ -128,6 +128,14 @@
     "    const cw = parseFloat(getComputedStyle(pre).fontSize) * 0.6;\n"
     "    return {pre: pre, row: Number(rowEl.dataset.row), col: Math.floor((e.clientX - rowEl.getBoundingClientRect().left) / cw) - Number(pre.dataset.gutter || 0)};\n"
     "  }\n"
+    "  root.addEventListener('contextmenu', function(e){\n"
+    "    const c = cellAt(e); if (!c || !c.pre.dataset.evMenu) return;\n"
+    "    e.preventDefault(); send('cell', c.pre.dataset.evMenu, JSON.stringify({row: c.row, col: c.col}));\n"
+    "  });\n"
+    "  root.addEventListener('dblclick', function(e){\n"
+    "    const c = cellAt(e); if (!c || !c.pre.dataset.evDbl) return;\n"
+    "    e.preventDefault(); send('cell', c.pre.dataset.evDbl, JSON.stringify({row: c.row, col: c.col}));\n"
+    "  });\n"
     "  let lastHover = '', hoverFrame = 0;\n"
     "  root.addEventListener('mousemove', function(e){\n"
     "    if (hoverFrame) return; const ev = e;\n"
@@ -198,7 +206,7 @@
       (= kind "viewport")
       (let [m (try (ec.json/decode val) (catch _ {}))]
         (when (and (string? tstr) (int? (get m "rows")))
-          (swap! layout/code-viewports assoc (keyword tstr) {:rows (get m "rows") :cols (get m "cols" 100)})
+          (swap! layout/code-viewports assoc (keyword tstr) {:rows (get m "rows") :cols (get m "cols" 100) :page (get m "page")})
           (live/touch! session)))
       (= kind "key")
       (when-let [term (try (read-string tstr) (catch _ nil))]
