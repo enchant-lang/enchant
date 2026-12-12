@@ -455,8 +455,12 @@
                             (:muted pal) 1)))
       (doseq [r layout]
         (let [w (get-in st [:windows (:wid r)])
-              wx (:x r) wy (:y r) ww (:w r) wh (:h r)]
-          (when (and w (> (+ wx ww) 0) (< wx vw))
+              ox (:x r) wy (:y r) wh (:h r)
+              ;; Windows scrolled left stop at the work area (the sidebar's edge).
+              x0 (wm/work-x st)
+              wx (max ox x0)
+              ww (- (+ ox (:w r)) wx)]
+          (when (and w (> ww 0) (< wx vw))
             ;; Focus Aura SDF Glow Shader
             (if (= (:id w) fid)
               (sh/render-focus-aura! fb wx wy ww wh th cfg)
@@ -464,7 +468,7 @@
             ;; Window background + Zero-copy wl_shm client buffer blit
             (ec.gfx/fill-rect fb wx wy ww wh 0xff0b1120)
             (when-let [c (get-in st [:clients (:fd w)])]
-              (blit-surface-tree! state-atom fb (:fd w) c (:surf-id w) wx wy wx wy ww wh now-ms))
+              (blit-surface-tree! state-atom fb (:fd w) c (:surf-id w) ox wy wx wy ww wh now-ms))
             ;; First-Party Frozen-Tint Shader when window's ecinit cgroup is frozen!
             (when (:frozen? w)
               (sh/render-frozen-overlay! fb wx wy ww wh t cfg))))))

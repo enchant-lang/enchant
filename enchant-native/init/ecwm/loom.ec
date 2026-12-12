@@ -147,13 +147,19 @@
   []
   (some? (env "ENCHANT_FONT_SANS")))
 
+(defn- pixel-glyphs
+  "The pixel font has no status glyphs; ASCII stand-ins."
+  [s]
+  (reduce (fn [t [g r]] (str/replace t g r)) (str s)
+          [["○" "o"] ["◉" "*"] ["✓" "v"] ["⚡" "!"] ["⚠" "!"] ["⏸" "="] ["▶" ">"] ["•" "*"] ["…" ".."] ["·" "-"]]))
+
 (defn- text!
   "Text whose box starts at (x, y)."
   [fb x y s color kind px clip]
   (let [[cx cy cw ch] clip]
     (if (aa?)
       (ec.gfx/draw-text-aa fb x y s color kind px cx cy cw ch)
-      (ec.gfx/draw-text-clipped fb x (+ y 2) s color 1 cx cy cw ch))))
+      (ec.gfx/draw-text-clipped fb x (+ y 2) (pixel-glyphs s) color 1 cx cy cw ch))))
 
 (defn- text-w [s kind px]
   (if (aa?) (:w (ec.gfx/measure-text s kind px)) (* 8 (count s))))
