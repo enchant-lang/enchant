@@ -6,7 +6,8 @@
 ;; a project can add its own.
 (ns ^:native ec.code.lessons
   (:require [clojure.string :as str]
-            [ec.code.syntax :as sx]))
+            [ec.code.syntax :as sx]
+            [ec.code.org :as org]))
 
 (def kinds
   {:list "A list. Enchant calls its first form with the rest as arguments."
@@ -183,6 +184,7 @@
 (defn card
   "The words for the selected node: {:kind :title :lesson :place :head}."
   [tree id]
+  (if (org/org-tree? tree) (org/card tree id)
   (let [n (sx/node tree id) k (:kind n)
         t (when (contains? sx/leaf-kinds k) (sx/text tree id))
         h (sx/head-text tree id)]
@@ -194,7 +196,7 @@
                  (when (= :symbol k) (symbol-lesson tree id))
                  (get kinds k))
      :place (place tree id)
-     :head h}))
+     :head h})))
 
 (def tips
   "Short notes the editor shows once, when what you just did has a better move."

@@ -1,5 +1,11 @@
 ;; ec.code.editor — a modal, structural editor for Enchant, as data.
 ;;
+;; It edits Org documents (.org, .ec.org, .bl.org) as structure too: the tree
+;; then comes from ec.code.org, sections are the forms, and Org commands
+;; (Tab folds, t TODO, , priority, < > promote/demote, J K move a subtree,
+;; o new headline, x checkbox) replace the Lisp-only ones. `:lang` in the
+;; state says which.
+;;
 ;; The selection is always a form (or a run of sibling forms). Normal mode
 ;; moves it through the tree and changes the tree; insert mode types text and
 ;; keeps every delimiter paired, so the file stays balanced at every step.
@@ -21,7 +27,8 @@
             [ec.code.history :as hist]
             [ec.code.views :as views]
             [ec.code.lessons :as lessons]
-            [ec.code.deduce :as deduce]))
+            [ec.code.deduce :as deduce]
+            [ec.code.org :as org]))
 
 ;; ── the tree of the current text ────────────────────────────────────────
 
@@ -29,22 +36,27 @@
 
 (defonce ^:private tree-cache (atom nil))
 
-(defn tree-of
-  "The tree of `src`, read once per distinct text."
-  [src]
-  (let [c @tree-cache]
-    (if (and c (= (:src c) src))
-      c
-      (let [t (sx/read-tree src)] (reset! tree-cache t) t))))
+(defn- lang-of [t] (or (:lang t) :enchant))
 
-(defn tree [st] (tree-of (:src st)))
+(defn tree-of
+  "The tree of `src` in `lang` (:enchant or :org), read once per distinct
+   text. Without `lang`, the language of the tree read last."
+  ([src] (tree-of src (if-let [c @tree-cache] (lang-of c) :enchant)))
+  ([src lang]
+   (let [c @tree-cache]
+     (if (and c (= (:src c) src) (= (lang-of c) lang))
+       c
+       (let [t (if (= lang :org) (org/read-tree src) (sx/read-tree src))] (reset! tree-cache t) t)))))
+
+(defn tree [st] (tree-of (:src st) (or (:lang st) :enchant)))
+(defn org? [st] (= :org (:lang st)))
 
 (defn tree-after
   "The tree of `new-src`, made from `old-src`'s tree and the `change`
    between them: only the top-level form the change touched is read again."
   [old-src ch new-src]
   (let [c @tree-cache]
-    (if (and c (= (:src c) old-src) (seq ch))
+    (if (and c (= (:src c) old-src) (seq ch) (not= :org (lang-of c)))
       (let [t (sx/reread c new-src ch)] (reset! tree-cache t) t)
       (tree-of new-src))))
 
@@ -58,18 +70,24 @@
     [0 0]))
 
 (defn init
-  "Editor state for `src` read from `path` (nil for a scratch buffer)."
-  [src path]
-  (let [t (tree-of src)]
-    {:src src :path path :saved-hash (hist/digest src) :saved-src src
+  "Editor state for `src` read from `path` (nil for a scratch buffer).
+   `opts`: :lang (:enchant or :org; by default from the path) and
+   :history? (false keeps the edit history in memory only)."
+  ([src path] (init src path {}))
+  ([src path opts]
+  (let [lang (or (:lang opts) (if (org/org-path? path) :org :enchant))
+        t (tree-of src lang)]
+    {:src src :path path :saved-hash (hist/digest src) :saved-src src :lang lang :folds #{}
      :sel (first-form-span t) :extra [] :mode :normal :carets [] :insert nil
      :pending [] :count nil :register ""
-     :msg {:text "Arrows or h j k l walk the forms · space opens the menu · ? shows every key" :tone :quiet}
+     :msg {:text (if (= lang :org)
+                   "Arrows walk the sections · Tab folds · t cycles TODO · space opens the menu · ? shows every key"
+                   "Arrows or h j k l walk the forms · space opens the menu · ? shows every key") :tone :quiet}
      :tip nil :tips-shown #{} :flash nil
      :prompt nil :search nil :jumps [] :eval nil :panel :card :scrub nil :top 0
      :streak nil :last-cmd nil
-     :hist (hist/open path src)
-     :views (views/mark-saved (views/step (views/empty-views) t))}))
+     :hist (hist/open (when-not (false? (:history? opts)) path) src)
+     :views (views/mark-saved (views/step (views/empty-views) t))})))
 
 (defn dirty? [st] (not= (hist/digest (:src st)) (:saved-hash st)))
 
@@ -127,7 +145,7 @@
           src1 (ops/apply-change src0 ch)
           t1 (tree-after src0 ch src1)
           spans (touched-spans ch)
-          lay (ops/reindent-forms t1 spans)
+          lay (if (org? st) [] (ops/reindent-forms t1 spans))
           src2 (if (seq lay) (ops/apply-change src1 lay) src1)
           t2 (if (seq lay) (tree-after src1 lay src2) t1)
           steps (filterv seq [ch lay])
@@ -135,6 +153,7 @@
           flash (when-let [f (:flash result)] (ops/map-span lay f))
           forms (concat (names-touched t2 (mapv (fn [s] (ops/map-span lay s)) spans)))]
       (-> st
+          (assoc :folds (set (map (fn [p] (ops/map-pos ch p :left)) (:folds st))))
           (assoc :src src2
                  :sel (if sel (snap t2 sel) (snap t2 [0 0]))
                  :extra [] :flash flash
@@ -283,6 +302,7 @@
   "The splice and new caret offset (relative to `p`) for typing `c` at `p`,
    or {:move n} to step over, or {:refuse tip}."
   [t src p c]
+  (if (org/org-tree? t) {:splice [p p c] :caret (count c)}
   (let [ctx (caret-context t p)]
     (case (:in ctx)
       :comment {:splice [p p c] :caret (count c)}
@@ -308,10 +328,12 @@
                 {:splice [p (:close-start cn) ""] :caret 1 :skip true}
                 {:move (- (:end cn) p) :skip true}))
             {:splice [p p c] :caret 1 :stray true}))
-        :else {:splice [p p c] :caret (count c)}))))
+        :else {:splice [p p c] :caret (count c)})))))
 
 (defn- backspace-at [t src p]
-  (if (<= p 0) {:refuse nil}
+  (cond (<= p 0) {:refuse nil}
+        (org/org-tree? t) {:splice [(dec p) p ""] :caret 0 :at (dec p)}
+        :else
     (let [id (sx/deepest t (dec p) p) n (sx/node t id) k (:kind n)]
       (cond
         (and (or (sx/coll-node? n) (sx/prefix? n)) (< (dec p) (:open-end n)) (>= (dec p) (:start n)))
@@ -352,8 +374,28 @@
       (some :skip acts) (tip :closer-skipped)
       (some :stray acts) (tip :closer-stray))))
 
+(defn- org-newline-at
+  ;; Org: a newline that keeps the line's indentation, and continues a list
+  ;; item with a new bullet of the same kind
+  [st]
+  (let [src (:src st)
+        ch (ops/normalize (mapv (fn [p] (let [ls (inc (or (str/last-index-of src "\n" (max 0 (dec p))) -1))
+                                              ls (if (and (pos? p) (= "\n" (subs src (dec p) p))) p ls)
+                                              line (subs src ls p)
+                                              bullet (re-find #"^(\s*)([-+]|\d+[.)])\s+(\[[ X-]\]\s+)?" line)
+                                              ind (or (re-find #"^[ \t]*" line) "")]
+                                          [p p (str "\n" (if bullet (str (nth bullet 1) (nth bullet 2) " " (when (nth bullet 3) "[ ] ")) ind))]))
+                                (:carets st)))
+        src1 (ops/apply-change src ch)]
+    (tree-after src ch src1)
+    (-> st
+        (assoc :src src1 :carets (mapv (fn [p] (ops/map-pos ch p :right)) (:carets st)))
+        (assoc-in [:insert :typed?] true)
+        (update-in [:insert :steps] conj ch))))
+
 (defn- newline-at [st]
   ;; a newline, then the indentation the new line belongs at
+  (if (org? st) (org-newline-at st)
   (let [src (:src st) t (tree st)
         ch1 (ops/normalize (mapv (fn [p] (let [ws (count (or (re-find #"^[ \t]*" (subs src p (min (count src) (+ p 200)))) ""))]
                                            [p (+ p ws) "\n"]))
@@ -369,7 +411,7 @@
     (-> st
         (assoc :src src2 :carets (mapv (fn [q] (ops/map-pos ch2 q :right)) carets1))
         (assoc-in [:insert :typed?] true)
-        (update-in [:insert :steps] (fn [s] (filterv seq (conj s ch1 ch2)))))))
+        (update-in [:insert :steps] (fn [s] (filterv seq (conj s ch1 ch2))))))))
 
 (declare leave-insert*)
 
@@ -381,7 +423,7 @@
     ;; opened a place to type and typed nothing: leave no trace
     (-> st (assoc :src (get-in st [:insert :before]) :mode :normal :carets [] :sel (get-in st [:insert :sel-before])
                   :insert nil :msg nil))
-    (balance-or-leave st)))
+    (if (org? st) (leave-insert* st) (balance-or-leave st))))
 
 (defn- leave-insert* [st]
   (let [ins (:insert st) t (tree st)
@@ -390,16 +432,17 @@
         ;; the form just typed: the one ending at the caret, else around it
         id (when (and caret (pos? caret)) (sx/deepest t (dec caret) caret))
         spans (mapcat (fn [ch] (touched-spans ch)) steps)
-        lay (when (seq steps) (ops/reindent-forms t [[(max 0 (dec (or caret 0))) (or caret 0)]]))
+        lay (when (and (seq steps) (not (org? st))) (ops/reindent-forms t [[(max 0 (dec (or caret 0))) (or caret 0)]]))
         src2 (if (seq lay) (ops/apply-change (:src st) lay) (:src st))
         t2 (if (seq lay) (tree-after (:src st) lay src2) t)
         sel (if (and id (pos? id))
               (let [n (sx/node t id)] (ops/map-span (or lay []) [(:start n) (:end n)]))
               (ops/map-span (or lay []) [(or caret 0) (or caret 0)]))
         all-steps (filterv seq (conj (vec steps) lay))
-        why (if (seq all-steps) (deduce/explain (:before ins) src2) {:op :insert :label (:label ins) :steps []})
+        why (if (and (seq all-steps) (not (org? st))) (deduce/explain (:before ins) src2) {:op :insert :label (:label ins) :steps []})
         why (if (= :none (:op why)) {:op :insert :label (:label ins) :steps []} why)
-        st (assoc st :src src2 :mode :normal :carets [] :insert nil :sel (snap t2 sel) :extra [] :balance nil
+        folds (reduce (fn [fs ch] (set (map (fn [p] (ops/map-pos ch p :left)) fs))) (:folds st) all-steps)
+        st (assoc st :src src2 :mode :normal :carets [] :insert nil :sel (snap t2 sel) :extra [] :balance nil :folds folds
                   :msg (when (seq all-steps) {:text (str (if (:found? why) "Recorded as: " "") (:label why)) :tone (if (:found? why) :done :quiet)}))]
     (if (or (empty? all-steps) (= (:before ins) src2))
       (cond-> (advance-views st) (seq all-steps) (assoc :msg {:text "Nothing changed." :tone :quiet}))
@@ -653,9 +696,66 @@
     (assoc (warn st "Unsaved changes. `space w` saves; `space Q` (or Ctrl-q again) quits without saving.") :last-cmd :quit-armed)
     (assoc st :app/quit? true)))
 
+;; ── Org ─────────────────────────────────────────────────────────────────
+
+(defn- org-op! [st f op]
+  (let [r (f (tree st) (:sel st))]
+    (commit st r {:op op :label (or (:label r) (name op))})))
+
+(defn- org-new-heading [st]
+  (let [r (org/new-heading (tree st) (:sel st))]
+    (enter-insert st {:change (:change r)} [(:caret r)] "New headline")))
+
+(defn- org-fold [st]
+  (let [t (tree st) sid (org/fold-target t (:sel st))]
+    (if (nil? sid)
+      (say st "Select a headline (or anything under one) to fold it." :quiet)
+      (let [n (sx/node t sid) p (:start n) folded? (contains? (:folds st) p)]
+        (-> st
+            (assoc :folds (if folded? (disj (:folds st) p) (conj (:folds st) p)) :sel [(:start n) (:end n)] :extra [])
+            (say (if folded? "Unfolded." "Folded. Tab opens it again; Shift-Tab folds or opens everything.") :quiet))))))
+
+(defn- org-fold-all [st]
+  (let [t (tree st)
+        foldable (filter (fn [n] (some (fn [c] (not= :heading (:kind (sx/node t c)))) (:children n))) (org/sections t))]
+    (if (seq (:folds st))
+      (say (assoc st :folds #{}) "Everything unfolded." :quiet)
+      (say (assoc st :folds (set (map :start foldable))) "Every section folded: Tab opens one, Shift-Tab opens all." :quiet))))
+
+(def org-commands
+  "The commands of Org documents."
+  [{:id :org/fold :keys ["tab"] :group :structure :label "Fold / unfold section" :langs #{:org}
+    :doc "Hide or show what is under the selected headline." :run org-fold}
+   {:id :org/fold-all :keys ["shift-tab" "z"] :group :structure :label "Fold / unfold everything" :langs #{:org}
+    :doc "Fold every section to its headline, or open them all again." :run org-fold-all}
+   {:id :org/todo :keys ["t"] :group :edit :label "Cycle TODO state" :langs #{:org} :repeat true
+    :doc "Step the headline through the states #+TODO declares, then back to none." :run (fn [st] (org-op! st org/cycle-todo :todo))}
+   {:id :org/priority :keys [","] :group :edit :label "Cycle priority" :langs #{:org} :repeat true
+    :doc "Step the headline's priority through A, B, C and none." :run (fn [st] (org-op! st org/cycle-priority :priority))}
+   {:id :org/promote :keys ["<" "alt-left"] :group :structure :label "Promote subtree" :langs #{:org} :repeat true
+    :doc "Take a star off the headline and every headline under it." :run (fn [st] (org-op! st (fn [t sel] (org/shift-level t sel -1)) :promote))}
+   {:id :org/demote :keys [">" "alt-right"] :group :structure :label "Demote subtree" :langs #{:org} :repeat true
+    :doc "Add a star to the headline and every headline under it." :run (fn [st] (org-op! st (fn [t sel] (org/shift-level t sel 1)) :demote))}
+   {:id :org/move-up :keys ["K" "alt-up"] :group :edit :label "Move section up" :langs #{:org} :repeat true
+    :doc "Swap the section, with everything under it, with the one before." :run (fn [st] (org-op! st (fn [t sel] (org/move-section t sel -1)) :move))}
+   {:id :org/move-down :keys ["J" "alt-down"] :group :edit :label "Move section down" :langs #{:org} :repeat true
+    :doc "Swap the section, with everything under it, with the one after." :run (fn [st] (org-op! st (fn [t sel] (org/move-section t sel 1)) :move))}
+   {:id :org/new-heading :keys ["o" "alt-enter"] :group :insert :label "New headline" :langs #{:org}
+    :doc "Open a headline at the same level after this section and type its title." :run org-new-heading}
+   {:id :org/checkbox :keys ["x"] :group :edit :label "Tick checkbox" :langs #{:org}
+    :doc "Tick or untick the list item's checkbox (adds one when it has none)." :run (fn [st] (org-op! st org/toggle-checkbox :checkbox))}])
+
+(def enchant-only
+  "Commands that only make sense on Enchant code."
+  #{:nav/definition :sel/all-uses :ins/head :ins/tail :ins/below :ins/above :edit/wrap-call
+    :edit/drag-down :edit/drag-up :struct/slurp :struct/barf :struct/slurp-back :struct/barf-back
+    :struct/raise :struct/wrap-paren :struct/wrap-bracket :struct/wrap-brace :struct/splice
+    :struct/to-paren :struct/to-bracket :struct/to-brace :struct/discard :struct/thread
+    :struct/thread-last :run/eval :run/load})
+
 ;; ── commands, as data ───────────────────────────────────────────────────
 
-(def commands
+(def base-commands
   [{:id :nav/next :keys ["l" "right" "alt-n"] :group :move :label "Next form" :repeat true
     :doc "Select the next form at the same level." :run (fn [st] (nav-sibling st 1))}
    {:id :nav/prev :keys ["h" "left" "alt-p"] :group :move :label "Previous form" :repeat true
@@ -774,24 +874,40 @@
   [[:move "Move"] [:select "Select"] [:insert "Type"] [:edit "Edit"] [:structure "Structure"]
    [:history "History"] [:run "Run"] [:file "File"] [:help "Help"]])
 
+(def commands
+  "Every command, each tagged with the languages it applies to (:langs, nil
+   for all)."
+  (vec (concat (map (fn [c] (if (contains? enchant-only (:id c)) (assoc c :langs #{:enchant}) c)) base-commands)
+               org-commands)))
+
+(defn commands-for [lang]
+  (filterv (fn [c] (or (nil? (:langs c)) (contains? (:langs c) (or lang :enchant)))) commands))
+
 (def by-id (into {} (map (fn [c] [(:id c) c]) commands)))
 
+(defn- keymap-of [lang] (into {} (for [c (commands-for lang) k (:keys c)] [k (:id c)])))
+
+(def keymaps {:enchant (keymap-of :enchant) :org (keymap-of :org)})
+
 (def keymap
-  "Key sequence (keys joined by spaces) → command id, for normal mode."
-  (into {} (for [c commands k (:keys c)] [k (:id c)])))
+  "Key sequence (keys joined by spaces) → command id, for normal mode (Enchant)."
+  (:enchant keymaps))
+
+(defn keymap-for [lang] (get keymaps (or lang :enchant) keymap))
 
 (defn keys-for [id] (:keys (get by-id id)))
 
 (defn continuations
   "The commands reachable after the keys pressed so far: [[next-key label] …]."
-  [pending]
+  ([pending] (continuations pending :enchant))
+  ([pending lang]
   (let [pre (str (str/join " " pending) " ")]
     (vec (distinct
            (keep (fn [[k id]]
                    (when (str/starts-with? k pre)
                      (let [rest-k (subs k (count pre)) nxt (first (str/split rest-k #" "))]
                        [nxt (if (= nxt rest-k) (:label (get by-id id)) (str (str/join " " (conj pending nxt)) " …"))])))
-                 (sort-by key keymap))))))
+                 (sort-by key (keymap-for lang))))))))
 
 (defn search-step [st delta]
   (let [q (get-in st [:search :q])
@@ -807,6 +923,12 @@
 (defn applicable
   "The commands worth suggesting for the selection, by what it is."
   [st]
+  (if (org? st)
+    (let [k (:kind (sx/node (tree st) (sel-node st)))]
+      (vec (keep by-id (concat (when (contains? #{:section :heading :todo :priority :title :tags} k)
+                                 [:org/fold :org/todo :org/priority :org/promote :org/demote :org/move-down :org/new-heading])
+                               (when (contains? #{:item :list} k) [:org/checkbox])
+                               [:edit/change :edit/delete]))))
   (let [t (tree st) id (sel-node st) n (sx/node t id) k (:kind n)
         h (sx/head-text t id)
         nested? (and (= :list k) (not (contains? sx/special-heads h))
@@ -817,7 +939,7 @@
                  (when (and nested? (not (contains? #{"->" "->>"} h))) [:struct/thread])
                  (if (sx/coll-node? n) [:nav/in :struct/slurp :struct/barf :struct/splice :ins/head]
                    (when (contains? #{:symbol :keyword} k) [:sel/all-uses :nav/definition :edit/change]))
-                 [:struct/raise :edit/wrap-call :edit/drag-down :run/eval :edit/delete])))))
+                 [:struct/raise :edit/wrap-call :edit/drag-down :run/eval :edit/delete]))))))
 
 ;; ── keys ────────────────────────────────────────────────────────────────
 
@@ -854,9 +976,9 @@
     :else
     (let [seq-keys (conj (:pending st) ch)
           k (str/join " " seq-keys)]
-      (if-let [id (get keymap k)]
+      (if-let [id (get (keymap-for (:lang st)) k)]
         (run-command (assoc st :pending [] :count nil) id (:count st))
-        (if (seq (continuations seq-keys))
+        (if (seq (continuations seq-keys (:lang st)))
           (assoc st :pending seq-keys)
           (-> st (assoc :pending [] :count nil)
               (say (str "Nothing on `" k "` here.") :quiet)
@@ -884,7 +1006,7 @@
       "backspace" (assoc-in st [:prompt :text] (if (empty? txt) txt (subs txt 0 (dec (count txt)))))
       "enter" (case (:kind pr)
                 :search (search-step (assoc st :mode :normal :prompt nil :search {:q txt}) 1)
-                :palette (let [hits (palette-hits txt) c (get hits (min (or (:cursor pr) 0) (dec (count hits))))]
+                :palette (let [hits (palette-hits txt (:lang st)) c (get hits (min (or (:cursor pr) 0) (dec (count hits))))]
                            (if c (run-command (assoc st :mode :normal :prompt nil) (:id c) nil)
                              (assoc st :mode :normal :prompt nil))))
       ("down" "ctrl-n" "tab") (update-in st [:prompt :cursor] (fn [c] (inc (or c 0))))
@@ -896,11 +1018,12 @@
 
 (defn palette-hits
   "Commands whose label or doc mention every word of `q`."
-  [q]
+  ([q] (palette-hits q :enchant))
+  ([q lang]
   (let [ws (remove str/blank? (str/split (str/lower-case (str q)) #" "))]
     (vec (filter (fn [c] (let [hay (str/lower-case (str (:label c) " " (:doc c) " " (name (:group c))))]
                            (every? (fn [w] (str/includes? hay w)) ws)))
-                 commands))))
+                 (commands-for lang))))))
 
 (defn- history-key [st ch]
   (let [n (count (:records (:hist st))) k (or (:scrub st) n)]
@@ -916,19 +1039,75 @@
       ("esc" "q" "space") (assoc st :mode :normal :scrub nil :panel :card :msg nil)
       st)))
 
+;; ── folding: which lines show ───────────────────────────────────────────
+;;
+;; `:folds` holds the start offsets of folded Org sections. With folds, the
+;; screen shows only the visible lines; `:top` stays a real line number and
+;; rows map to lines through `visible-lines`.
+
+(defonce ^:private visible-memo (atom nil))
+
+(defn visible-lines
+  "The line numbers on screen, in order, or nil when every line shows."
+  [st t]
+  (when (and (org? st) (seq (:folds st)))
+    (let [k [(:src t) (:folds st)] m @visible-memo]
+      (if (and m (= (:k m) k)) (:v m)
+        (let [hidden (org/hidden-lines t (:folds st))
+              v (filterv (fn [l] (not (contains? hidden l))) (range (sx/line-count t)))]
+          (reset! visible-memo {:k k :v v}) v)))))
+
+(defn folded-line?
+  "Does line `ln` hold the headline of a folded section?"
+  [st t ln]
+  (and (seq (:folds st)) (contains? (:folds st) (sx/line-start t ln))))
+
+(defn- vis-index
+  "Where line `ln` falls among the visible lines `vis` (the nearest visible
+   line at or before it)."
+  [vis ln]
+  (loop [lo 0 hi (dec (count vis))]
+    (if (>= lo hi) lo
+      (let [mid (quot (+ lo hi 1) 2)]
+        (if (<= (nth vis mid) ln) (recur mid hi) (recur lo (dec mid)))))))
+
+(defn row-line
+  "The line shown at screen row `row`."
+  [st t row]
+  (if-let [vis (visible-lines st t)]
+    (nth vis (min (dec (count vis)) (+ (vis-index vis (or (:top st) 0)) row)) nil)
+    (+ (or (:top st) 0) row)))
+
+(defn- reveal
+  "Unfold the sections that hide the selection or the caret."
+  [st]
+  (if (empty? (:folds st)) st
+    (let [t (tree st)
+          p (if (= :insert (:mode st)) (or (first (:carets st)) 0) (first (:sel st)))
+          ln (sx/line-of t (min p (:len t)))
+          keep (set (filter (fn [f] (not (contains? (org/hidden-lines t #{f}) ln))) (:folds st)))]
+      (if (= keep (:folds st)) st (assoc st :folds keep)))))
+
 (defn- keep-visible
   "Scroll so the selection (or the caret) stays on screen."
   [st]
-  (let [t (tree st)
+  (let [st (reveal st)
+        t (tree st)
+        vis (visible-lines st t)
         p (if (= :insert (:mode st)) (or (first (:carets st)) 0) (first (:sel st)))
         ln (sx/line-of t (min p (:len t)))
         h (max 5 (:rows @viewport))
-        top (or (:top st) 0)
+        ;; work in row space: indexes into the visible lines
+        n (if vis (count vis) (sx/line-count t))
+        idx (fn [l] (if vis (vis-index vis l) l))
+        at (fn [i] (if vis (nth vis (max 0 (min (dec n) i))) i))
+        r (idx ln)
+        top (idx (or (:top st) 0))
         margin (min 3 (quot h 4))
-        top (cond (< ln (+ top margin)) (max 0 (- ln margin))
-                  (> ln (- (+ top h) margin 1)) (max 0 (- (+ ln margin 1) h))
+        top (cond (< r (+ top margin)) (max 0 (- r margin))
+                  (> r (- (+ top h) margin 1)) (max 0 (- (+ r margin 1) h))
                   :else top)]
-    (assoc st :top (max 0 (min top (max 0 (- (sx/line-count t) 3)))))))
+    (assoc st :top (at (max 0 (min top (max 0 (- n 3))))))))
 
 (defn handle-key
   "One key event, in whatever mode the editor is in."
@@ -945,15 +1124,15 @@
     (keep-visible st)))
 
 (defn handle-click [st {:keys [row col]}]
-  (keep-visible (click st (+ (or (:top st) 0) row) col)))
+  (keep-visible (click st (row-line st (tree st) row) col)))
 
 ;; ── the mouse ───────────────────────────────────────────────────────────
 
 (defn offset-at
   "The file offset under (row, col) of the visible code, or nil past the end."
   [st row col]
-  (let [t (tree st) line (+ (or (:top st) 0) row)]
-    (when (and (>= row 0) (< line (sx/line-count t)))
+  (let [t (tree st) line (when (>= row 0) (row-line st t row))]
+    (when (and line (>= row 0) (< line (sx/line-count t)))
       (let [ls (sx/line-start t line) le (sx/line-end t line) p (+ ls (max 0 col))]
         (when (< p le) p)))))
 
@@ -968,8 +1147,12 @@
 (defn scroll
   "Scroll the code by `dy` lines, leaving the selection where it is."
   [st dy]
-  (let [n (sx/line-count (tree st))]
-    (assoc st :top (max 0 (min (max 0 (- n 3)) (+ (or (:top st) 0) dy))) :hover nil)))
+  (let [t (tree st) vis (visible-lines st t)]
+    (if vis
+      (let [i (max 0 (min (max 0 (- (count vis) 3)) (+ (vis-index vis (or (:top st) 0)) dy)))]
+        (assoc st :top (nth vis i) :hover nil))
+      (let [n (sx/line-count t)]
+        (assoc st :top (max 0 (min (max 0 (- n 3)) (+ (or (:top st) 0) dy))) :hover nil)))))
 
 (defn paste-text
   "Text from the clipboard: typed in at the carets, or a new form after the selection."
@@ -1010,7 +1193,8 @@
       :ed/hover (if (:menu st) st (hover st x))
       :ed/scroll (scroll st (or (:dy x) 0))
       :ed/goto (if (contains? #{:normal :select} (:mode st)) (goto st x) st)
-      :ed/run (if (and (= :normal (:mode st)) (get by-id x))
+      :ed/run (if (and (= :normal (:mode st)) (get by-id x)
+                       (let [ls (:langs (get by-id x))] (or (nil? ls) (contains? ls (or (:lang st) :enchant)))))
                 (keep-visible (run-command (assoc st :pending [] :count nil :panel :card) x nil)) st)
       :ed/choose (if (= :balance (:mode st)) (keep-visible (if (= x :all) (balance-all st) (choose-fix st x))) st)
       :ed/keep-typing (if (= :balance (:mode st)) (balance-key st "esc") st)

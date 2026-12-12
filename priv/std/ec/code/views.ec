@@ -14,7 +14,8 @@
 (ns ^:native ec.code.views
   (:require [clojure.string :as str]
             [ec.dbsp :as dbsp]
-            [ec.code.syntax :as sx]))
+            [ec.code.syntax :as sx]
+            [ec.code.org :as org]))
 
 (defn- form-row [tree id]
   (let [n (sx/node tree id) t (subs (:src tree) (:start n) (:end n))]
@@ -25,7 +26,9 @@
 (defn rows
   "One row per top-level form of `tree`."
   [tree]
-  (mapv (fn [id] (form-row tree id)) (sx/forms tree 0)))
+  (if (org/org-tree? tree)
+    (org/outline-rows tree)
+    (mapv (fn [id] (form-row tree id)) (sx/forms tree 0))))
 
 (defn- row-key [r] [(:name r) (:hash r)])
 

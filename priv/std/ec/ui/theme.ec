@@ -98,7 +98,14 @@
    :prefix [:inks :accent] :error [:inks :danger] :gutter [:inks :text-3] :gutter-cur [:inks :accent]
    :dim [:inks :text-3] :caret [:surfaces :base] :strong [:inks :text]
    ;; gutter marks: a line changed since the save, added, or holding an error
-   :changed [:inks :warning] :added [:inks :success]})
+   :changed [:inks :warning] :added [:inks :success]
+   ;; Org documents (ec.code.org)
+   :org-stars [:inks :text-3] :org-h1 [:inks :accent] :org-h2 [:inks :info] :org-h3 [:inks :success]
+   :org-h4 [:inks :text] :org-todo [:inks :danger] :org-done [:inks :success] :org-done-title [:inks :text-3]
+   :org-priority [:inks :warning] :org-tags [:inks :text-3] :org-meta [:inks :text-3]
+   :org-keyword-value [:inks :text-2] :org-property [:inks :info] :org-block [:inks :success]
+   :org-table [:inks :info] :org-bullet [:inks :accent] :link [:inks :info] :timestamp [:inks :warning]
+   :checkbox [:inks :warning] :code [:inks :success] :bold [:inks :text]})
 
 (defn code-ink
   "The text color for a code role."
