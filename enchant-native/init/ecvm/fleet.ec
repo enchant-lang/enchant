@@ -197,14 +197,13 @@
         img (str state-dir "/jobs/" jid ".erofs")]
     (swap! fleet update-in [:jobs jid] merge {:id jid :state :imaging :cmd cmd} (when-not (get-in @fleet [:jobs jid :t0]) {:t0 (now-us)}))
     (fact! jid :job/requested {:cmd cmd :tree tree})
-    (spawn-helper! :imager [ec "run" ecvm "image-dir" ":src" tree ":out" img]
-                   {:on-image
-                    (fn [ev]
-                      (job! jid assoc :state :starting :image-ms (:ms ev))
-                      (let [wrapped (str "ecvm-work && cd /work && ( " cmd " )")
-                            id (launch! (template-snap template) wrapped
-                                        (cond-> {:parent nil :generation 0 :work img :job jid}
-                                          allow (assoc :allow allow)))]
+    (let [start (fn [ev]
+                  (job! jid assoc :state :starting :image-ms (:ms ev))
+                  (let [wrapped (if tree (str "ecvm-work && cd /work && ( " cmd " )") cmd)
+                        id (launch! (template-snap template) wrapped
+                                    (cond-> {:parent nil :generation 0 :job jid}
+                                      tree (assoc :work img)
+                                      allow (assoc :allow allow)))]
                         (if id
                           (do (job! jid assoc :state :running :vm id)
                               (update-vm! id assoc :on-result
@@ -216,7 +215,11 @@
                                               ;; one-shot: the VM goes away with its result
                                               (ec.os/kill (:pid vm) 9)
                                               (update-vm! id assoc :state :killed)))))
-                          (job! jid assoc :state :failed :error "no standby VM"))))})))
+                          (job! jid assoc :state :failed :error "no standby VM"))))]
+      ;; a folder becomes a work disk first; a bare command starts at once
+      (if tree
+        (spawn-helper! :imager [ec "run" ecvm "image-dir" ":src" tree ":out" img] {:on-image start})
+        (start {:ms 0})))))
 
 ;; ── Templates ───────────────────────────────────────────────────────────
 
