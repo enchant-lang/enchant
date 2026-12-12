@@ -65,3 +65,10 @@ outside source control. This document records the design and acceptance goals.
 Start with [[file:../../examples/studio/README.md][The garden line]]. Read the [[file:one-change.ec.org][monograph]] and [[file:2026-12-12.ec.org][journal]] as Org, or pass either to examples/studio/run node --file from the repository root. Each has its own named Enchant cells.
 
 The shipped prototype shares the reader, structural choices and inverse changes. It has two host interfaces. The browser rehearses a catalog in a tab. Native Studio embeds Enchant Edit and handles disk history. The current mention graph, three structural commands and closed arithmetic checks leave binding resolution, general refactoring and arbitrary evaluation to future work.
+
+* One browser workspace for code and Org
+=ec.code.web= mounts =ec.code.desk= on an Enchant browser node. A plain file has a single cell spanning the buffer. An Org catalog gives each cell a reader span, including separate anchors for insertion after results. The same Enchant selection walk, command menu and review operate on either representation. =loom.motif.editor= derives light and dark paint roles from Loom systems. The workspace motif owns controls. The DOM bridge measures the caret and returns focus.
+
+=ec.code.flow= and =ec.code.rehearsal= run in WASM. They splice blocks, select forms and replay changes locally. =ec.code.surface/preview= is a native, pathless adapter over Enchant Edit. Its input is source, a reader node and an allowed command. Its reply includes the original text, changed lines, forward steps, inverse steps and a new projection. Reject stale selections. Check both directions before recording one undo step. A harness can exercise the adapter directly without browser coordinates. Node numbers belong to a particular read of the source.
+
+Typing stays local. Explicit re-reading of Org sends the whole draft. A form command sends just the current code. Neither operation grants file or evaluator access. The native host retains those capabilities under its own authority.

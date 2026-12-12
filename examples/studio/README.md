@@ -10,11 +10,38 @@ The launcher needs the [local providers](#who-owns-each-step) below.
 
 Click or tap the words themselves. The caret stays in the page, including inside highlighted code. Edit the cover, headings, task labels, prose, decisions, matrix labels, recorded results and code. Use the chevron to fold a section and the checkbox to change a task. Document, Code and Focus share the same fields.
 
-Click away or press **Ctrl/⌘ + Enter** to keep a change. **Esc** cancels it. Enter adds a line in prose and code. While typing, the browser owns selection, composition and undo. Outside a field, use **Ctrl/⌘ + Z** and **Ctrl/⌘ + Shift + Z** to undo and redo document changes.
+Click away or press **Ctrl/⌘ + Enter** to keep a change. **Esc** cancels it. While typing, the browser owns selection, composition and undo. Outside a field, use **Ctrl/⌘ + Z** and **Ctrl/⌘ + Shift + Z** to undo and redo document changes.
 
 **Source** is editable too. Change one field there and the corresponding view updates locally. For broader changes, keep editing the full source or choose **Refresh views**. This sends your current copy to the connected server for a fresh reader pass. The reply goes only to this tab. It recomputes the arithmetic examples without evaluating arbitrary code. Refresh accepts up to 32,768 characters and 32 code cells. The original file stays unchanged.
 
 **Source → Download copy** saves the current Org text locally, including while offline. Download before reloading the practice tab.
+
+## Write in blocks
+
+**Enter** splits a paragraph at the caret, carries on a checklist, or starts text below a heading. **Shift + Enter** inserts a soft line break in prose. Enter still inserts a line in code. Backspace removes an empty paragraph, task or heading you just inserted.
+
+Choose **+** beside a row to insert there. **+ Block** or **Ctrl/⌘ + K** in Document adds at the end. Type **/** in an empty paragraph to turn it into text, a heading, a to-do, an Enchant cell, a decision or a note. Filter by typing, move with ↑ and ↓, press Enter to choose or Esc to close.
+
+## Work on a program
+
+Open **pricing.ec** next to **garden.ec.org**. Each file keeps its own edits and undo history. Select **receipt** in Definitions. Alt-click a nested form, or use the direction buttons to move through the tree. Try **Ctrl/⌘ + K**, type **wrap**, and preview a bracket wrap. Check the lines that would change, then apply or discard. Open **Code** in the garden and try the same tools on a cell.
+
+Click code to type. After changing it, use **Re-read code** to update the tree. Focus the frame to use **h j k l** for previous, child, parent and next, **/** to find a form, or **Space** for commands. Searching uses the current syntax tree. Re-reading and command previews send the active file or cell (up to 65,536 characters) to the connected reader. The browser checks the forward and inverse edits before applying a preview.
+
+![A standalone program in the garden](../../docs/enchant-edit/pricing.png)
+
+Choose **Theme** for Garden, Loom, Ledger, Reactor or Pebble. Each supports light and dark modes. The browser remembers your appearance across both files and on reload. Download edits before reloading.
+
+![Reactor at night](../../docs/enchant-edit/reactor.png)
+
+Run the same browser workspace from the repository root with your own file.
+
+```sh
+./bin/ec run examples/enchant_edit.ec -- --target web --port 4189 --file examples/enchant_edit/pricing.ec
+examples/studio/run node 4188 --file examples/studio/garden.ec.org
+```
+
+The first command needs only the Enchant checkout. For Org use the second launcher with the providers below. GUI, terminal, mixed targets, login-gated sessions and REPL sessions retain the portable host. Set ENCHANT_EDIT_CLASSIC=1 for its disk and evaluation commands in the standalone web editor. Only serve trusted material to trusted users.
 
 ## Ride the line
 
@@ -62,7 +89,7 @@ The demo requires the native binary used by bin/ec and trusted local checkouts. 
 
 ## Boundaries and next steps
 
-All registered templates are available for insertion. Decisions, questions, checkboxes, headings, matrix values and code have specialized interactions. Other blocks use simpler line or source views. Dynamic providers, Ensemble activation, remote synchronization and cell evaluation stay outside the demo. Use the source pane for unsupported constructs. Large documents currently rebuild the projection on each committed edit.
+On the native Studio host all registered templates are available for insertion. Decisions, questions, checkboxes, headings, matrix values and code have specialized interactions. Other blocks use simpler line or source views. Dynamic providers, Ensemble activation, remote synchronization and cell evaluation stay outside the demo. Use the source pane for unsupported constructs. Large documents currently rebuild the projection on each committed edit.
 
 Document history lives in .enchant/edit-history keyed by file path. Check History for the storage mode. A store that cannot open falls back to memory. Save before closing. The UI reopens disk content and reconstructs matching undo history. The draft itself is transient.
 

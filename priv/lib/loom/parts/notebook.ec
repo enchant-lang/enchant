@@ -28,7 +28,7 @@
 ;; value when the user leaves the field or finishes with Ctrl/Command+Enter.
 (defn inline [term label content multiline]
   (let [empty (= "" content)
-        attrs {:contenteditable "plaintext-only" :data-ev-commit term :role "textbox"
+        attrs {:id (str "ink-" term) :contenteditable "plaintext-only" :data-ev-commit term :role "textbox"
                :aria-label label :aria-multiline (if multiline "true" "false")
                :spellcheck "false" :class "ink"}]
     [:span (if empty (assoc attrs :data-empty "true") attrs) (if empty "​" content)]))

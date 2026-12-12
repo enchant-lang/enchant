@@ -1,16 +1,23 @@
-(ns studio.desk (:require [loom.parts.notebook :as part] [loom.motif.notebook :as motif] [ec.code.rehearsal :as r] [ec.code.change :as delta]))
+(ns ec.code.desk (:require [loom.motif.workspace :as ui] [loom.parts.notebook :as part] [loom.motif.notebook :as motif] [ec.code.rehearsal :as r] [ec.code.change :as delta]))
 
 (defn button [term value label style]
   (part/action term value label style))
-(defn rich-code [c]
-  (let [src (:code c)]
-    (loop [todo (:paint c) pos 0 result [:code {}]]
-      (if (empty? todo)
-        (if (< pos (count src)) (conj result (delta/slice src pos)) result)
-        (let [[a b role id] (first todo)
-              next (if (< pos a) (conj result (delta/slice src pos a)) result)]
-          (recur (rest todo) b
-            (conj next [:span {:class (str "syntax-" (name role))} (delta/slice src a b)])))))))
+(defn rich-code
+  ([c] (rich-code c nil nil))
+  ([c a b]
+   ;; Emit the selection as one mark, retaining every space and comment.
+   (let [src (:code c)]
+     (loop [todo (:paint c) pos 0 result [:code {}]]
+       (if (empty? todo)
+         (if (< pos (count src)) (conj result (delta/slice src pos)) result)
+         (let [[x y role id] (first todo)
+               next (if (< pos x) (conj result (delta/slice src pos x)) result)]
+           (cond
+             (< x pos) (recur (rest todo) pos result)
+             (and a (= x a) (> b a))
+             (recur (rest todo) b (conj next [:mark {:id "selected-form"} (delta/slice src a b)]))
+             :else (recur (rest todo) y
+                     (conj next [:span {:class (str "syntax-" (name role))} (delta/slice src x y)])))))))))
 (defn words [s f fallback multi]
   (if f (part/inline (:id f) (:label f) (r/value s f) multi) (or fallback " ")))
 (defn title [s c] (if (:heading c) (r/value s (:heading c)) (:title c)))
@@ -33,19 +40,20 @@
    (into [:div {:class "list"}] (mapv (fn [c] (item s c)) (:cells s)))
    [:footer {} (str (count (:past s)) (if (= 1 (count (:past s))) " local edit" " local edits"))]])
 (defn source [s c]
-  (let [src (r/code s) id (:cursor s) bounds (get (:tree c) id)
+  (let [src (r/code s) parsed (r/parsed s) id (:cursor s) bounds (get (:tree parsed) id)
         a (get bounds 0) b (get bounds 1)]
-    [:section {:class "surface" :data-ev-keydown "key" :tabindex "0" :aria-label "Form navigator"}
+    [:section {:class "surface" :data-ev-space "true" :data-ev-keydown "key" :tabindex "0" :aria-label "Form navigator"}
      [:div {:class "row"}
-      [:small {} (str "ENCHANT   /   " (:id c))]
-      [:small {:class "typing-hint"} (if (:protected c) "Protected cell" "Click to type · Esc cancels")]]
-     [:pre {} (code-ink c
-       (if (or (r/changed s c) (nil? bounds) (= src "") (= a b)) src
-         (into [:code {}]
-           (concat (if (> a 0) [[:span {} (delta/slice src 0 a)]] [])
-                   [[:mark {} (delta/slice src a b)]]
-                   (if (< b (count src)) [[:span {} (delta/slice src b)]] [])))))]
-     (if (r/changed s c)
+      [:small {} (str "ENCHANT   /   " (if (:plain s) (:title c) (:id c)))]
+      [:small {:class "typing-hint"} (if (:protected c) "Protected cell" "Type directly · Alt-click selects a form")]]
+     [:div {:class "source-lines"}
+      (if (:plain s)
+        [:pre {:class "numbers" :aria-hidden "true"}
+         (reduce (fn [v n] (str v (if (= n 0) "" "\n") (inc n))) "" (range (count (ec.str/split src "\n"))))]
+        [:span {}])
+      [:pre {:class "buffer" :data-ev-locate "form"}
+       (code-ink c (if (or (nil? bounds) (= src "") (= a b)) src (rich-code parsed a b)))]]
+     (if (empty? (:tree (r/parsed s)))
        [:small {} (if (r/learned-edit s) "Recognized rewrite" "Typed draft · unchecked")]
        [:div {:class "moves"}
         (button "move" 0 "h   Prev" "chip") (button "move" 1 "j   In" "chip")
@@ -136,13 +144,13 @@
     (case (:kind row)
       :heading
       [:div {:class "section-title"}
-       (part/disclosure i (r/value s (:caption row)) (not (get (:collapsed s) (str i))))
-       [:h2 {} (words s (:caption row) (:title row) false)]
+       (part/disclosure (:key row) (r/value s (:caption row)) (not (get (:collapsed s) (:key row))))
+       [:h2 {:data-ev-split (str i)} (words s (:caption row) (:title row) true)]
        (if f (chip s f) [:span {}])]
-      :paragraph [:p {:class "prose"} (words s f (:text row) true)]
-      :task [:div {:class "task-line"}
+      :paragraph [:p {:class "prose" :data-ev-split (str i)} (words s f (:text row) true)]
+      :task [:div {:class "task-line" :data-ev-split (str i)}
              (part/task (:id f) (r/value s (:caption row)) (not (= "[ ]" (r/value s f))))
-             (words s (:caption row) (:title row) false)]
+             (words s (:caption row) (:title row) true)]
       :block [:section {:class "decision"}
               [:div {:class "row"} [:small {} (:label row)] (if f (chip s f) [:span {}])]
               [:h3 {} (words s (:caption row) (:title row) false)] [:p {} (words s (:body row) (:text row) true)]]
@@ -164,11 +172,17 @@
   (loop [i 0 hidden 0 result [:section {:class "story"}
                                [:div {:class "cover"} [:small {} (if (= "The garden line" (:title s)) "FIELD NOTES     /     RABAT" "FIELD NOTES")]
                                 [:h1 {} (words s (:cover s) (:title s) false)]]]]
-    (if (>= i (count (:rows s))) result
+    (if (>= i (count (:rows s)))
+      (conj result [:div {:class "append"} (button "panel" "add" "+ Add block" "outline")
+                     [:small {} "Enter for a new block · Shift Enter for a line"]])
       (let [row (get (:rows s) i) level (:level row)
             skip (and (> hidden 0) (or (nil? level) (> level hidden)))
-            hide (if skip hidden (if (and level (get (:collapsed s) (str i))) level 0))]
-        (recur (inc i) hide (if skip result (conj result (document-row s row i))))))))
+            hide (if skip hidden (if (and level (get (:collapsed s) (:key row))) level 0))]
+        (recur (inc i) hide (if skip result (conj result
+          [:div (if (:new row) {:class "block-row" :data-ev-remove (str i)} {:class "block-row"})
+           [:button {:type "button" :class "plus" :aria-label (str "Add after block " (inc i))
+                     :data-ev-click "plus" :value (str i)} "+"]
+           (document-row s row i)])))))))
 
 (defn raw-source [s]
   [:section {:class "paper raw"}
@@ -193,7 +207,7 @@
     [:section {:class "paper"} [:h2 {} "Agent handoff"]
      [:p {} "Reproduce this preview with the same Enchant Edit operations. The trial is read-only."]
      [:pre {} (str "prototypes/folio/run agent context " (:file s) " " (:id c))]
-     (if (or (:refreshed s) (r/unchecked s) (some (fn [x] (:field x)) (:past s)))
+     (if (or (:refreshed s) (r/unchecked s) (some (fn [x] (or (:field x) (= :block (:op x)))) (:past s)))
        [:p {} "The trial covers structural commands. Use Source for a copy that includes draft or field edits."]
        [:pre {} (str "prototypes/folio/run agent trial " (:file s)
                 (if (seq (:past s))
@@ -209,41 +223,79 @@
         [:article {} [:h2 {} (words s (:heading x) (:title x) false)] [:p {} (description s x)]
          [:pre {} (cell-code s x)]
          (button "choose" (:index x) "Explore form" "outline")]) (r/visible s)))
-    [:article {:class "work"} [:small {} (str "PASSAGE  " (inc (:focus s)) "   /   " (count (:cells s)))]
-     [:h1 {} (words s (:heading c) (:title c) false)] [:p {:class "lead"} (description s c)]
-     (source s c) (comparison s c)]))
+    [:article {:class "work"}
+     (if (:plain s)
+       [:div {:class "file-header"} [:small {} "ENCHANT SOURCE"] [:h1 {} (:title c)]]
+       [:div {:class "passage"} [:small {} (str "PASSAGE  " (inc (:focus s)) "   /   " (count (:cells s)))]
+        [:h1 {} (words s (:heading c) (:title c) false)] [:p {:class "lead"} (description s c)]])
+     (ui/bar s)
+     (ui/preview s)
+     (source s c)
+     (if (or (:proposal s) (:plain s)) [:div {}] (comparison s c))]))
 (defn render [s]
   (let [c (r/current s)]
-    [:div {:class "desk" :data-page (:page s) :data-ev-undo "undo" :data-ev-redo "redo"}
-     [:header {} [:div {:class "brand"} [:b {} "✳"] [:strong {} "Enchant Edit"]]
-      [:span {:class "file"} (first (reverse (ec.str/split (:file s) "/")))]
+    [:div {:class (if (:plain s) "desk plain" "desk") :data-theme (:theme s) :data-mode (:mode s) :data-page (:page s) :data-ev-palette (if (= "Document" (:page s)) "add" (if (= "Explore" (:page s)) "tools" "")) :data-ev-undo "undo" :data-ev-redo "redo"}
+     [:header {:id "edit-top"} [:div {:class "brand"} [:b {} "✳"] [:strong {} "Enchant Edit"]]
+      (if (:sample? s)
+        [:div {:class "files" :role "group" :aria-label "Open files"}
+         (part/choice "file" "book" "garden.ec.org" (if (:plain s) "code" "book"))
+         (part/choice "file" "code" "pricing.ec" (if (:plain s) "code" "book"))]
+        [:span {:class "file"} (first (reverse (ec.str/split (:file s) "/")))])
       [:div {:class "history"}
+       (button "panel" "theme" "◐ Theme" "theme-button")
        (if (seq (:past s)) (button "undo" "" "↶ Undo" "quiet") [:span {} "↶ Undo"])
        (if (seq (:future s)) (button "redo" "" "↷ Redo" "quiet") [:span {} "↷ Redo"])]]
      [:div {:class "bar"}
       (motif/switcher "Workspace" "page" (cond
+        (:plain s) [["Explore" "Code"] ["Source" "Source"] ["Review" "Review"]]
         (:raw s) [["Source" "Source"] ["Review" "Review"]]
         (empty? (:cells s)) [["Document" "Document"] ["Source" "Source"] ["Review" "Review"]]
         :else [["Document" "Document"] ["Explore" "Code"] ["Read" "Focus"] ["Source" "Source"] ["Review" "Review"] ["Agent" "Agent"]]) (:page s))
+      (if (and (= "Document" (:page s)) (not (:raw s)))
+        (button "panel" "add" "+ Block" "add-button") [:span {}])
+      (if (:plain s) [:button {:class "outline" :type "button" :data-download-text "plain-source"
+                               :download (:title s)} "Download ↓"] [:span {}])
       [:span {:class "local"} [:span {:class "idle"} "●  Practice copy · click text to edit"]
        [:span {:class "pending-edit"} "Click away or Ctrl / ⌘ ↵ to keep · Esc to cancel"]]]
-     (if (or (:raw s) (r/unchecked s) (and (= "Source" (:page s)) (seq (:past s)) (not= (:original s) (r/document-source s))))
+     (if (:plain s) [:span {:id "plain-source" :hidden "hidden"} (r/document-source s)] [:span {}])
+     (ui/panel s)
+     (if (and (not (:plain s)) (or (:raw s) (r/unchecked s) (and (= "Source" (:page s)) (seq (:past s)) (not= (:original s) (r/document-source s)))))
        [:div {:class "refresh"}
         [:span {:role "status"} (or (:notice s) "Refresh sends this copy to the server for reading only.")]
         (button "reread" "" "Refresh views" "outline")]
        [:div {}])
      (cond
+       (:plain s) [:main {} (ui/outline s) (pane s c) (ui/inspection s)]
        (:raw s) [:main {:class "raw-mode"} (if (= "Review" (:page s)) (review s) (raw-source s))]
        (empty? (:cells s)) [:main {:class "raw-mode"} (pane s c)]
        :else [:main {} (rail s) (pane s c) (evidence s c)])]))
+(defn appearance []
+  (let [raw (try (ec.storage/get "enchant-edit:appearance") (catch _ nil))]
+    (if raw (ec.bytes/term-decode raw) {:theme "garden" :mode "light"})))
 (defn view [ctx]
   (let [catalog (get-in ctx [:world :book :catalog])]
-    (if catalog (render (or (get-in ctx [:locals :editor]) (r/initial catalog)))
+    (if catalog (render (merge (or (get-in ctx [:locals :editor]) (r/initial catalog))
+                               {:sample? (:sample catalog)}
+                               (or (get-in ctx [:locals :appearance]) (appearance))))
       [:p {} "Opening your notebook…"])))
 (defn handle [kind term value st]
   (let [s (or (get-in st [:locals :editor])
               (r/initial (get-in (ec.image/current-world (:image st)) [:book :catalog])))]
     (cond
+      (= term "file")
+      (let [catalog (get-in (ec.image/current-world (:image st)) [:book :catalog])
+            other (or (get-in st [:locals :other])
+                      (r/initial (assoc (:sample catalog) :themes (:themes catalog))))]
+        (if (and (:sample catalog) (not= (= value "code") (if (:plain s) true false)))
+          {:locals {:editor other :other (assoc s :panel nil :proposal nil :hint nil)}
+           :reveal-id "edit-top"}
+          (ui/effect s)))
+      (or (= term "theme") (= term "mode"))
+      (let [choice (if (= term "theme")
+                     {:theme value :mode (some #(when (= value (first %)) (get % 2)) (:themes s))}
+                     (assoc (or (get-in st [:locals :appearance]) (appearance)) :mode value))]
+        (ec.storage/put! "enchant-edit:appearance" (ec.bytes/term-encode choice))
+        {:locals {:appearance choice}})
       (and (= :answer kind) (= term "reread"))
       {:locals {:editor (r/refresh s value)}}
       (= "reread" term)
@@ -251,6 +303,8 @@
         {:query "reread" :payload (r/document-source s)
          :locals {:editor (assoc s :notice "Reading your copy…")}}
         {:locals {:editor (assoc s :notice "Offline · reconnect to refresh. You can still edit.")}})
-      :else {:locals {:editor (if (= kind :commit)
-                                (r/commit-inline (assoc s :notice nil) term value)
-                                (r/event s term value))}})))
+      :else (or (ui/handle s kind term value (:connected? st))
+                (let [base (assoc s :panel nil :proposal nil :hint nil)]
+                  (ui/effect (if (= kind :commit)
+                               (r/commit-inline (assoc base :notice nil) term value)
+                               (r/event base term value))))))))

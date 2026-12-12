@@ -1,15 +1,11 @@
-(ns studio.atlas (:require [studio.fields :as fields] [studio.document :as studio] [ec.code.workspace :as w] [ec.code.notebook :as book]
+(ns studio.atlas (:require [ec.code.surface :as surface] [studio.fields :as fields] [studio.document :as studio] [ec.code.workspace :as w] [ec.code.notebook :as book]
                     [ec.code.witness :as witness] [ec.code.syntax :as sx] [clojure.string :as str]))
 
-(defn graph [t]
-  (mapv (fn [n] [(:start n) (:end n) (or (:parent n) 0) (sx/forms t (:id n))])
-        (mapv #(sx/node t %) (range (:count t)))))
-
 (defn projection [source projection file]
-  (let [doc (:book projection) rows (fields/project source projection)
+  (let [doc (:book projection) rows (fields/anchored source projection)
         id-counts (frequencies (map :id (:cells doc)))
         cover (fields/cover source projection) choices (cond-> (fields/fields rows) cover (conj cover)) checks (witness/run doc)]
-    {:cover cover :title (:title projection) :rows rows :fields choices :original source
+    {:newline (if (str/includes? source "\r\n") "\r\n" "\n") :cover cover :title (:title projection) :rows rows :fields choices :original source
      :basis (:basis doc) :file file :checks checks :program (witness/program doc)
      :cells
      (mapv (fn [i c]
@@ -34,7 +30,7 @@
                   (not= 1 (get id-counts (:id c)))))
                 :blank blank :span (if blank [position position] (studio/body-range projection c))
                 :crlf (str/ends-with? (:header c) "\r") :id (:id c) :title (or (:title h) (:id c)) :summary prose :paragraph (:field paragraph)
-                :code (:code c) :paint (sx/paint t) :tree (graph t) :options options
+                :code (:code c) :paint (sx/paint t) :tree (surface/graph t) :balanced (sx/balanced? t) :options options
                 :start (or (when-let [[a b] (:range (first options))] (sx/deepest t a b))
                            (first (sx/forms t 0)) 0)
                 :line (inc (:code-from c)) :impact (vec (mapcat identity (book/impact doc (:id c))))}))

@@ -285,6 +285,8 @@
       (commit-local! (:datoms eff))
       (when (not (:navigate eff))
         (render-and-patch!)))
+    (when (:reveal-id eff) (dom/dispatch-event! "live:reveal" (:reveal-id eff)))
+    (when (:focus-id eff) (dom/dispatch-event! "live:focus" (:focus-id eff)))
     eff))
 
 (defn on-dom-event!

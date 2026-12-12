@@ -68,7 +68,7 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict'), fs
  await edit('.prose .ink','Garden 🌿');
  await edit('.cover .ink','New trip','Escape');
  assert.equal(await p.locator('.cover h1').textContent(),'The garden line');
- await edit('.section-title .ink','Saturday','Enter');
+ await edit('.section-title .ink','Saturday','Control+Enter');
  await edit('.task-line .ink','Menu');
  await edit('.decision h3 .ink','Seating plan');
  await edit('.decision p .ink','Keep the seats.\nBring tea.');

@@ -344,10 +344,87 @@ window.EnchantDOMPatch = function(root, op, idx, path, a, b) {
     // the last LF as a placeholder and appends another on paste/Enter.
     if (el.getAttribute("aria-multiline") === "true") el.append(document.createElement("br"));
   }, true);
+  document.addEventListener("live:reveal", e => {
+    const node = document.getElementById(e.detail);
+    if (node && root.contains(node)) node.scrollIntoView({block:"nearest",inline:"nearest"});
+  });
+  document.addEventListener("live:focus", e => {
+    queueMicrotask(() => {
+      const field = document.getElementById(e.detail);
+      if (!field || !root.contains(field)) return;
+      field.focus({preventScroll:true});
+      if (field.isContentEditable) getSelection()?.collapse(field, 0);
+      field.scrollIntoView({block:"nearest",inline:"nearest"});
+    });
+  });
+  const offsetIn = (field, node, offset) => {
+    if (!node || !field.contains(node)) return 0;
+    const r = document.createRange();
+    r.selectNodeContents(field);
+    r.setEnd(node, offset);
+    return Array.from(r.toString()).length;
+  };
+  document.addEventListener("mousedown", e => {
+    const field = e.target.closest("[data-ev-locate]");
+    if (!field || !e.altKey) return;
+    const at = document.caretPositionFromPoint?.(e.clientX,e.clientY);
+    if (!at) return;
+    e.preventDefault();
+    const position = offsetIn(field,at.offsetNode,at.offset);
+    field.blur();
+    fire("locate",field.dataset.evLocate,position);
+  });
   document.addEventListener("keydown", e => {
     const el = editable(e.target);
     if (e.isComposing || e.keyCode === 229) return;
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+        (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      const list = e.target.closest("[data-arrow-list]");
+      if (list && root.contains(list)) {
+        const items = [...list.querySelectorAll("input,button:not(:disabled)")];
+        const i = items.indexOf(e.target);
+        if (i >= 0) {
+          e.preventDefault();
+          items[(i + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length].focus();
+          return;
+        }
+      }
+    }
+    if (el && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      const row = el.closest("[data-ev-split]");
+      const session = editing.get(el);
+      const removable = row?.closest("[data-ev-remove]");
+      if (removable && session && !el.textContent && e.key === "Backspace") {
+        e.preventDefault();
+        session.cancel = true;
+        el.blur();
+        fire("remove",removable.dataset.evRemove,"");
+        return;
+      }
+      if (row && session && (e.key === "Enter" || (e.key === "/" && !el.textContent))) {
+        e.preventDefault();
+        const selection = getSelection(), range = selection?.rangeCount && selection.getRangeAt(0);
+        const a = range ? offsetIn(el,range.startContainer,range.startOffset) : 0;
+        const b = range ? offsetIn(el,range.endContainer,range.endOffset) : a;
+        session.cancel = true;
+        const chars = Array.from(el.textContent);
+        el.blur();
+        if (e.key === "/") fire("menu",row.dataset.evSplit,"");
+        else fire("split",row.dataset.evSplit,a+"\n"+chars.slice(0,a).concat(chars.slice(b)).join(""));
+        return;
+      }
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const palette = root.querySelector("[data-ev-palette]")?.dataset.evPalette;
+      if (!palette) return;
+      e.preventDefault();
+      el?.blur();
+      fire("palette",palette,"");
+      return;
+    }
     if (!el) {
+      const escape = e.key === "Escape" && root.querySelector("[data-ev-escape]");
+      if (escape) { e.preventDefault(); fire("keydown",escape.dataset.evEscape,""); return; }
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.target.isContentEditable ||
           e.target.matches?.("input,textarea,select")) return;
       const key = e.key.toLowerCase();
@@ -446,6 +523,7 @@ window.EnchantDOMPatch = function(root, op, idx, path, a, b) {
       e.preventDefault();
       fire("keydown.enter", el.getAttribute("data-ev-keydown.enter"), "value" in el ? el.value : e.key);
     } else if (el.hasAttribute("data-ev-keydown")) {
+      if (e.target === el && e.key === " " && el.hasAttribute("data-ev-space")) e.preventDefault();
       fire("keydown", el.getAttribute("data-ev-keydown"), e.key);
     }
   });
