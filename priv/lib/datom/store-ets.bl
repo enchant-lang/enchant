@@ -133,8 +133,10 @@
           ;; ETS function value is correctly refused by Source invocation.
           step (fn [key] (if descending? (ets/prev table key) (ets/next table key)))
           bound (if descending? hi lo)
-          start (if after (step after)
-                  (if (seq (ets/lookup table bound)) bound (step bound)))
+          start (if (some? after) (step after)
+                  (if (some? bound)
+                    (if (seq (ets/lookup table bound)) bound (step bound))
+                    (if descending? (ets/last table) (ets/first table))))
           inside? (fn [k]
                     (and (not (end-of-table? k))
                          (or (nil? lo) (not (erlang/< k lo)))
