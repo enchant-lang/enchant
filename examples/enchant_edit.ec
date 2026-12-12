@@ -5,7 +5,11 @@
 ;;   ./bin/ec run examples/enchant_edit.ec -- --target gui --file x.ec
 ;;   ./bin/ec run examples/enchant_edit.ec -- --target web --port 4040
 ;;
-;; The selection is always a whole form. Normal mode moves through the tree
+;; Web opens the Loom workspace. ENCHANT_EDIT_CLASSIC=1 retains the portable
+;; host for disk writes and evaluation. Login-gated and combined targets
+;; always use that host. The browser node has no file-write or eval route.
+;;
+;; In the modal host the selection is always a whole form. Normal mode moves through the tree
 ;; (h j k l, arrows, Alt-o/i/n/p) and reshapes it (> < r W T m s …); insert
 ;; mode types text with every delimiter kept in pairs. Every edit is a
 ;; transaction in a durable bitemporal history (`space h`), and the outline,
@@ -46,9 +50,15 @@
   "Open the file and run. On the Web, ENCHANT_EDIT_ALLOW_LOGIN (comma-separated
    Tailscale logins) names who may use the page: it can save files and run code."
   [opts]
-  (reset! STATE (open-state (or (:file opts) sample-path)))
-  (let [allow (ec.sys/env "ENCHANT_EDIT_ALLOW_LOGIN")]
-    (portable/run! (app-spec) (cond-> opts allow (assoc :allow-logins (clojure.string/split allow #","))))))
+  (let [allow (ec.sys/env "ENCHANT_EDIT_ALLOW_LOGIN")
+        path (or (:file opts) sample-path)]
+    (if (and (= [:web] (:targets opts)) (not allow) (not (:repl-port opts))
+             (not (:repl-socket opts)) (not (ec.sys/env "ENCHANT_EDIT_CLASSIC"))
+             (not (ec.sys/env "ENCHANT_EDIT_LIBRARY"))
+             (not (clojure.string/ends-with? path ".org")) (ec.fs/exists? path))
+      (do (require 'ec.code.web) (ec.code.web/file! path (:port opts)))
+      (do (reset! STATE (open-state path))
+          (portable/run! (app-spec) (cond-> opts allow (assoc :allow-logins (clojure.string/split allow #","))))))))
 
 (when-not (or (= "1" (ec.sys/env "ENCHANT_EDIT_LIBRARY")) (some? (live/current-session)))
   (start! (portable/parse-cli-args (or (ec.sys/argv) []))))

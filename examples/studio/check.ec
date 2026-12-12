@@ -1,5 +1,6 @@
 (ns studio.check
- (:require [studio.atlas :as atlas] [ec.code.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
+ (:require [ec.code.flow :as flow] [ec.code.surface :as surface]
+           [studio.atlas :as atlas] [ec.code.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
            [ec.code.history :as hist] [ec.image :as image] [ec.ui.live :as live]
            [ec.ui.tui :as tui] [ec.ui.portable :as portable] [studio.spanned :as tm]))
 (defn check [label ok]
@@ -97,3 +98,29 @@
 (check "Empty cell gets its own line, preserving CRLF"
   (= (str/replace blank-cell "#+end_src" "(+ 1\r\n 2)\r\n#+end_src") (r/document-source filled)))
 (check "Empty cell undo restores the exact fences" (= blank-cell (r/document-source (r/travel filled true))))
+
+(def added (flow/insert start 1 "task" nil "Reserve"))
+(check "Insert at paragraph boundary and undo"
+  (and (= (str/replace garden "sunset.\n" "sunset.\n- [ ] Reserve\n") (r/document-source added))
+       (= garden (r/document-source (r/travel added true)))))
+(def promise-row (count (take-while #(not= "promise" (:id %)) (:rows start))))
+(check "Keep the cell and result adjacent"
+  (str/includes? (r/document-source (flow/insert start promise-row "paragraph" nil "Next"))
+                 "#+RESULTS: promise\n: true\n\nNext\n"))
+(check "New blocks follow file line endings"
+  (str/includes? (r/document-source (flow/insert blank-start 0 "note" nil "a\nb"))
+                 "#+begin_note\r\na\r\nb\r\n#+end_note\r\n"))
+(def pricing (r/initial (surface/plain (ec.fs/read "examples/enchant_edit/pricing.ec") "pricing.ec")))
+(def receipt (some #(when (= "receipt" (:name %)) (:id %)) (:outline (r/current pricing))))
+(def focused (assoc pricing :cursor receipt))
+(def request {:src (r/code focused) :node receipt :action ":struct/wrap-bracket"})
+(def wrap (surface/preview request nil nil))
+(def applied (r/apply-tool (r/editor-answer focused wrap)))
+(check "Replay structural edit and indentation together"
+  (and (> (count (:steps wrap)) 1) (= (:after wrap) (r/code applied))
+       (= (r/code pricing) (r/code (r/travel applied true)))))
+(check "Ignore stale selections and broken inverses"
+  (and (nil? (:proposal (r/editor-answer (assoc focused :cursor 0) wrap)))
+       (= (r/code pricing) (r/code (r/apply-tool (r/editor-answer focused (assoc wrap :reverse-steps [])))))))
+(check "No file commands through the preview endpoint"
+  (= :unsupported (:error (surface/preview (assoc request :action ":file/save") nil nil))))

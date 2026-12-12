@@ -1,15 +1,16 @@
 ;; Portable Enchant Edit state. Native and browser callers use the same
 ;; reader-produced candidates. Refresh boundaries retain the previous index.
-(ns ec.code.rehearsal (:require [ec.code.experiment :as experiment] [ec.code.change :as delta] [ec.code.selection :as sel]))
+(ns ec.code.rehearsal (:require [ec.code.flow :as flow] [ec.code.experiment :as experiment] [ec.code.change :as delta] [ec.code.selection :as sel]))
 
 (defn current [s] (get (:cells s) (:focus s)))
 (defn code [s] (let [c (current s)] (or (get (:edits s) (:id c)) (:code c))))
 (defn initial [catalog]
-  {:cover (:cover catalog) :original (:original catalog) :rows (:rows catalog) :title (:title catalog)
+  {:plain (:plain catalog) :actions (:actions catalog) :themes (:themes catalog)
+   :newline (or (:newline catalog) "\n") :cover (:cover catalog) :original (:original catalog) :rows (:rows catalog) :title (:title catalog)
    :fields (:fields catalog) :spans (:spans catalog) :values {} :collapsed {}
    :cells (:cells catalog) :basis (:basis catalog) :file (:file catalog)
    :checks (:checks catalog) :program (:program catalog) :focus 0 :variant 0 :edits {} :past [] :future []
-   :page "Document" :step 0 :fold "All" :cursor (:start (first (:cells catalog)))})
+   :page (if (:plain catalog) "Explore" "Document") :step 0 :fold "All" :cursor (:start (first (:cells catalog)))})
 (defn option [s] (get (:options (current s)) (:variant s)))
 (defn exact [s]
   (let [c (current s)]
@@ -66,9 +67,9 @@
                               new (if (and new (:blank slot) (not= "" new)) (str new "\n") new)]
                           (if (and new a)
                             (conj xs [a b (if (:crlf slot)
-                              (reduce (fn [acc ch] (str acc (if (= ch "\n") "\r\n" ch))) "" (seq new))
+                              (flow/line-endings new "\r\n")
                               new)]) xs))) [] (:spans s))]
-    (delta/apply-change (:original s) edits)))
+    (delta/apply-change (:original s) (flow/merge-edits s edits))))
 
 (defn document-source [s] (or (:raw s) (projected-source s)))
 
@@ -124,15 +125,25 @@
   (let [from (if undo :past :future) to (if undo :future :past)
         stack (get s from) r (get stack (dec (count stack)))]
     (cond
+      (= :block (:op r))
+      (assoc (merge s (if undo (:prior-blocks r) (:next-blocks r))) :page "Document"
+             from (subvec stack 0 (dec (count stack))) to (conj (get s to) r))
       (= :source (:op r))
       (assoc s :raw (if undo (:prior r) (:after r)) :page "Source"
              from (subvec stack 0 (dec (count stack))) to (conj (get s to) r))
       r
       (let [base (if (:field r) s (reset-focus s (:focus r)))
+            base (if (:steps r)
+                   (assoc base :parsed (assoc (or (:parsed base) {}) (:id r)
+                                              (if undo (:prior-tree r) (:next-tree r)))
+                               :cursor (if undo (:prior-cursor r) (:next-cursor r)))
+                   base)
             src (if (:field r) (value s (:field r)) (code base))
             table (if (:field r) :values :edits)
             before (if undo (:after r) (:before r)) after (if undo (:before r) (:after r))
-            value (delta/apply-change src (if undo (:inverse r) (:change r)))]
+            value (if (:steps r)
+                    (reduce delta/apply-change src (if undo (:reverse-steps r) (:steps r)))
+                    (delta/apply-change src (if undo (:inverse r) (:change r))))]
         (if (and (= src before) (= value after))
           (assoc base from (subvec stack 0 (dec (count stack))) to (conj (get s to) r)
                  table (assoc (get s table) (:id r) value))
@@ -149,7 +160,7 @@
       (or (nil? rec) (not= (:original catalog) (document-source s))) (assoc s :notice nil)
       :else
       (let [before (assoc s :past [] :future [] :notice nil)
-            next (assoc (initial catalog) :refreshed true)
+            next (assoc (initial catalog) :refreshed true :actions (:actions s) :themes (:themes s))
             step (assoc rec :before-read before :after-read next)]
         (assoc next :past (conj (subvec past 0 i) step))))))
 
@@ -161,9 +172,46 @@
       (and (not undo) (:after-read rec))
       (assoc (:after-read rec) :past (conj (:past s) rec) :future (subvec stack 0 i))
       :else (travel-one s undo))))
+(defn parsed [s]
+  (let [c (current s) update (get (:parsed s) (:id c))]
+    (if (changed s c)
+      (when (= (code s) (:code update)) update)
+      c)))
 (defn move [s dir]
-  (if (changed s (current s)) s
-    (assoc s :cursor (sel/walk (:tree (current s)) (:cursor s) dir))))
+  (if-let [t (:tree (parsed s))]
+    (assoc s :cursor (sel/walk t (:cursor s) dir) :proposal nil)
+    s))
+(defn locate [s pos]
+  (let [tree (:tree (parsed s))]
+    (loop [id 0]
+      (let [child (some (fn [i] (let [[a b] (get tree i)]
+                                 (when (and (<= a pos) (< pos b)) i)))
+                        (get (get tree id) 3))]
+        (if child (recur child) (if (= id 0) s (assoc s :cursor id :proposal nil)))))))
+(defn editor-answer [s result]
+  (cond
+    (:error result) (assoc s :hint "Choose a form, or re-read the code and try again.")
+    (or (not= (:before result) (code s))
+        (and (:node result) (not= (:node result) (:cursor s)))) (assoc s :hint "Selection changed · try again")
+    (nil? (:action result))
+    (assoc s :parsed (assoc (or (:parsed s) {}) (:id (current s)) (:parsed result))
+             :cursor (get-in result [:parsed :start]) :hint "Updated form tree")
+    (= (:after result) (code s)) (assoc s :cursor (:target result) :proposal nil
+                                      :hint (or (:message result) "No change at this form"))
+    :else (assoc s :proposal result :hint nil)))
+(defn apply-tool [s]
+  (let [p (:proposal s) c (current s)]
+    (if (and p (= (:before p) (code s)) (= (:node p) (:cursor s)) (not (:protected c))
+             (= (:after p) (reduce delta/apply-change (:before p) (:steps p)))
+             (= (:before p) (reduce delta/apply-change (:after p) (:reverse-steps p))))
+      (let [next (edit-code s c (:after p)) stack (:past next) i (dec (count stack))]
+        (assoc next :cursor (:target p) :proposal nil :hint (:label p)
+                    :past (assoc stack i (assoc (get stack i) :label (:label p)
+                                 :prior-tree (parsed s) :next-tree (:parsed p)
+                                 :prior-cursor (:cursor s) :next-cursor (:target p)
+                                 :steps (:steps p) :reverse-steps (:reverse-steps p)))
+                    :parsed (assoc (or (:parsed s) {}) (:id c) (:parsed p))))
+      s)))
 (defn learned-edit [s]
   (let [c (current s)]
     (some #(when (= (:after %) (code s)) %) (:options c))))

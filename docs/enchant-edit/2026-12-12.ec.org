@@ -44,3 +44,10 @@ Switching to a separate text box broke the connection between reading and editin
 An early full-source paste added an extra newline. Chromium used the last newline for its caret. The browser regression now compares an entire pasted document and the downloaded bytes, including the ending. It also verifies that a second tab cannot see a refreshed draft, then disconnects the browser to exercise the rest of the editing path.
 
 Source edits that cross the original spans stay in full-source mode until the reader can rebuild them. Refresh is explicit. Its response has to match the current text, and undo carries the preceding reader index across the change. A second tab continues to see the original. The browser can also download an offline Org copy without refreshing.
+
+* The second file
+The small fare calculation concealed a bug. In pricing.ec, wrapping receipt in brackets also indents the body. Replaying the first edit alone failed to produce the promised text. The browser now checks the complete sequence in both directions and undoes it as one action.
+
+A second useful test was typing a checklist. Enter chose To-do and then leaked through to the new field, leaving an extra line in Org. The browser walkthrough now checks downloaded or projected source as well as focus. It splits beside a seedling emoji, continues a task and returns to the original document with undo.
+
+Run =examples/studio/run check= for the reader and transaction cases. With Chromium and Playwright available, pass the garden URL, the standalone web editor URL and a private screenshot directory to =node prototypes/folio/measure/workspace.cjs=. Review both files at phone and desktop widths.

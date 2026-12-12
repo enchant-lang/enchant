@@ -15,11 +15,11 @@
   (let [row (doc/row d i) text (:text row) box (tm/span-checkbox row)]
     (cond
       (or (str/blank? text) (str/starts-with? text "#+")) nil
-      box {:kind :task :title (:text box)
+      box {:line i :kind :task :title (:text box)
            :caption (field-at src d i "Task" (:text-from box) (:text-to box) []) :field (field-at src d i (:text box)
              (:box-from box) (:box-to box) ["[ ]" "[X]"])}
       :else (let [a (doc/pos d i)]
-              {:kind :paragraph :text text :field (slot src "Paragraph" [a (+ a (count text))] [])}))))
+              {:line i :kind :paragraph :text text :field (slot src "Paragraph" [a (+ a (count text))] [])}))))
 
 (defn matrix [src d sp spec title]
   (let [first-row (:code-from sp) options (:cell-enum spec)]
@@ -45,7 +45,7 @@
           :result (for [i (range (inc from) to)
                         :let [line (doc/line d i) a (doc/pos d i)]
                         :when (not (str/blank? line))]
-                    {:kind :result :body (slot src "Recorded result"
+                    {:line i :kind :result :body (slot src "Recorded result"
                       [(+ a (if (str/starts-with? line ": ") 2 0)) (+ a (count line))] [])})
           :block
           (let [spec (kit/spec-of lang) a (attrs/attr-map (attrs/read-attrs (doc/line d from)))
@@ -56,8 +56,8 @@
                 status (when (:status-opts spec)
                          (some #(when (= "status" (:key %)) %) (tm/span-header-attrs (doc/row d from))))]
             (if (and (not (:open? sp)) (= :matrix (:family spec)))
-              [(assoc (matrix src d sp spec title) :caption caption)]
-              [{:kind :block :title title :caption caption
+              [(assoc (matrix src d sp spec title) :caption caption :from from)]
+              [{:kind :block :from from :title title :caption caption
                 :body (when-let [span (and (not (:open? sp)) code-from code-to (doc/body-range d sp))]
                         (slot src "Block text" span [])) :label (or (:label spec) lang)
                 :text (str/join "\n" (subvec (:lines d) (or code-from from) (or code-to to)))
@@ -77,3 +77,20 @@
 (defn fields [rows]
   (vec (mapcat (fn [r] (keep identity (concat [(:field r) (:caption r) (:body r)]
                           (map #(or (:field %) (:caption %)) (mapcat identity (:rows r)))))) rows)))
+
+;; Anchor insertions at the next physical line, outside fences and results.
+(defn anchored [src d]
+  (let [rows (project src d)
+        after (fn [i] (or (get (:starts d) i) (count src)))
+        ends (into {} (map (fn [sp] [(:from sp) (after (:to sp))]) (:blocks d)))
+        cells (into {} (for [sp (:blocks d) :when (contains? #{:cell :result} (:kind sp))]
+                         [(:id sp) (after (:to sp))]))]
+    (mapv (fn [i r]
+            (let [k (:kind r)
+                  line (:line r)]
+              (assoc r :anchor (cond (= k :cell) (get cells (:id r))
+                                     (or (= k :block) (= k :matrix)) (get ends (:from r))
+                                     (number? line) (after (inc line))
+                                     :else (count src))
+                       :key (str "row-" i))))
+          (range (count rows)) rows)))

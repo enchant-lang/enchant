@@ -1,10 +1,9 @@
 (ns pricing
   (:require [clojure.string :as str]))
 
-;; Prices for a small shop. Open this file in the editor and try:
-;;   j / k / h / l   walk the tree        >  <   pull in / push out a form
-;;   T               pipeline ⇄ nested    e      evaluate a form
-;;   ?               every key
+;; Prices for a small shop. Try selecting invoice-total.
+;; Follow the nested calls, then preview a pipeline.
+;; The receipt below uses the same line items.
 
 (def tax-rate 0.2)
 
