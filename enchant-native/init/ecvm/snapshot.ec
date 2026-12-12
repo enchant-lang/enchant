@@ -1,0 +1,124 @@
+;; ecvm/snapshot.ec — capture and restore a whole VM.
+;;
+;; A snapshot directory holds:
+;;   mem.bin      guest RAM, sparse (all-zero pages are holes)
+;;   <blob>.bin   KVM state structs, treated as opaque bytes
+;;   state.edn    MSR values, device state, layout, lineage
+;;
+;; Restore maps guest RAM MAP_PRIVATE from a base file, so every VM shares
+;; the base's pages (and its warm page cache) and copies a page only when it
+;; writes. A snapshot of a restored VM stores only its dirty pages (a delta)
+;; plus the base it came from: forks of forks stay one level deep.
+(ns ecvm.snapshot
+  (:require [clojure.string :as str]
+            [ecvm.kvm :as k]
+            [ecvm.cpio :as cpio]))
+
+(def VCPU-BLOBS
+  [[:regs k/GET-REGS k/SET-REGS k/SZ-REGS]
+   [:sregs k/GET-SREGS k/SET-SREGS k/SZ-SREGS]
+   [:fpu k/GET-FPU k/SET-FPU k/SZ-FPU]
+   [:xsave k/GET-XSAVE k/SET-XSAVE k/SZ-XSAVE]
+   [:xcrs k/GET-XCRS k/SET-XCRS k/SZ-XCRS]
+   [:lapic k/GET-LAPIC k/SET-LAPIC k/SZ-LAPIC]
+   [:mp-state k/GET-MP-STATE k/SET-MP-STATE k/SZ-MPSTATE]
+   [:events k/GET-VCPU-EVENTS k/SET-VCPU-EVENTS k/SZ-EVENTS]
+   [:debugregs k/GET-DEBUGREGS k/SET-DEBUGREGS k/SZ-DEBUGREGS]])
+
+;; Firecracker's restore order: CPUID first (done by the caller), then
+;; mp_state, regs, sregs, xsave, xcrs, debugregs, lapic, msrs, events.
+(def RESTORE-ORDER [:mp-state :regs :sregs :fpu :xsave :xcrs :debugregs :lapic])
+
+(defn write-file! [path bytes]
+  (let [fd (ec.kvm/open path :create)]
+    (ec.kvm/pwrite fd 0 bytes)
+    (ec.kvm/close fd)))
+
+;; ── MSRs ────────────────────────────────────────────────────────────────
+
+(defn msr-index-list [kvm]
+  (let [[r b] (ec.kvm/ioctl kvm k/GET-MSR-INDEX-LIST (ec.bytes/pack [:u32 1024 :zero 4096]))]
+    (k/check! "GET_MSR_INDEX_LIST" r)
+    (let [n (ec.bytes/u32 b 0)]
+      (vec (ec.bytes/unpack b 4 (vec (repeat n :u32)))))))
+
+(defn msrs-struct [pairs]
+  (ec.bytes/pack (into [:u32 (count pairs) :u32 0]
+                       (mapcat (fn [[i v]] [:u32 i :u32 0 :u64 v]) pairs))))
+
+;; Read MSRs one at a time and keep only those this vCPU can read.
+(defn read-msrs [kvm vcpu]
+  (vec (keep (fn [idx]
+               (let [[r b] (ec.kvm/ioctl vcpu k/GET-MSRS (msrs-struct [[idx 0]]))]
+                 (when (= r 1) [idx (ec.bytes/u64 b 16)])))
+             (msr-index-list kvm))))
+
+;; ── VM-level interrupt state ────────────────────────────────────────────
+
+(defn get-irqchip [vmfd chip]
+  (k/call-struct! vmfd k/GET-IRQCHIP (ec.bytes/pack [:u32 chip :zero (- k/SZ-IRQCHIP 4)]) "GET_IRQCHIP"))
+
+;; ── Capture ─────────────────────────────────────────────────────────────
+
+(defn device-state [d]
+  (cond-> {:name (:name d) :t (:t d)}
+    (:path d) (assoc :path (:path d))))
+
+(defn save! [vm dir extra]
+  (let [t0 (ec.kvm/mono-ns)
+        _ (ec.fs/mkdir-p dir)
+        vcpu (:vcpu vm)
+        [mem-bytes extents] (ec.kvm/mem-save (:mem vm) (str dir "/mem.bin"))
+        _ (doseq [[nm getter _ size] VCPU-BLOBS]
+            (write-file! (str dir "/" (name nm) ".bin") (k/get-struct vcpu getter size (str "GET " nm))))
+        _ (doseq [chip [0 1 2]]
+            (write-file! (str dir "/irqchip" chip ".bin") (get-irqchip (:vm vm) chip)))
+        _ (write-file! (str dir "/pit2.bin") (k/get-struct (:vm vm) k/GET-PIT2 k/SZ-PIT2 "GET_PIT2"))
+        _ (write-file! (str dir "/clock.bin") (k/get-struct (:vm vm) k/GET-CLOCK k/SZ-CLOCK "GET_CLOCK"))
+        state {:version 1
+               :mem-size (:mem-size vm)
+               ;; set when mem.bin is a delta over this base file
+               :base (ec.kvm/mem-source (:mem vm))
+               :extents extents
+               :msrs (read-msrs (:kvm vm) vcpu)
+               :uart (:uart vm)
+               :devices (mapv device-state (:devs vm))
+               :parent (:snapshot-of vm)
+               :taken-ns (ec.kvm/now-ns)
+               :extra extra}]
+    (write-file! (str dir "/state.edn") (ec.bytes/pack [:bytes (pr-str state)]))
+    {:dir dir :mem-bytes mem-bytes :ms (/ (- (ec.kvm/mono-ns) t0) 1e6)}))
+
+;; ── Restore ─────────────────────────────────────────────────────────────
+
+(defn map-memory [dir state]
+  (if-let [base (:base state)]
+    (let [mem (ec.kvm/mem-open base (:mem-size state))]
+      (ec.kvm/mem-apply! mem (str dir "/mem.bin") (:extents state))
+      mem)
+    (ec.kvm/mem-open (str dir "/mem.bin") (:mem-size state))))
+
+(defn load-state [dir]
+  (read-string (ec.bytes/to-string (cpio/file-bytes (str dir "/state.edn")))))
+
+(defn blob [dir nm] (cpio/file-bytes (str dir "/" (name nm) ".bin")))
+
+;; vm must already have its VM fd, irqchip, PIT and vCPU (with CPUID set).
+(defn restore-cpu! [vm dir state]
+  (let [vcpu (:vcpu vm)]
+    (doseq [nm RESTORE-ORDER]
+      (let [[_ _ setter _] (first (filter (fn [b] (= (first b) nm)) VCPU-BLOBS))]
+        (k/call-struct! vcpu setter (blob dir nm) (str "SET " nm))))
+    (let [pairs (:msrs state)
+          [r _] (ec.kvm/ioctl vcpu k/SET-MSRS (msrs-struct pairs))]
+      (when-not (= r (count pairs))
+        (throw (ex-info "SET_MSRS stopped early" {:set r :of (count pairs) :at (nth pairs (max 0 r) nil)}))))
+    (k/call-struct! vcpu k/SET-VCPU-EVENTS (blob dir :events) "SET events")
+    (doseq [chip [0 1 2]]
+      (k/call-struct! (:vm vm) k/SET-IRQCHIP (blob dir (str "irqchip" chip)) "SET_IRQCHIP"))
+    (k/call-struct! (:vm vm) k/SET-PIT2 (blob dir :pit2) "SET_PIT2")
+    (k/call-struct! (:vm vm) k/SET-CLOCK
+                    ;; flags must be 0 on SET_CLOCK
+                    (k/put-u32 (blob dir :clock) 8 0)
+                    "SET_CLOCK")
+    vm))
