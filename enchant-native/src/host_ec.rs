@@ -522,6 +522,7 @@ fn json_encode_into(v: &Value, out: &mut String) -> Result<(), String> {
 }
 
 struct JsonParser<'a> {
+    source: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -529,6 +530,7 @@ struct JsonParser<'a> {
 impl<'a> JsonParser<'a> {
     fn new(s: &'a str) -> Self {
         Self {
+            source: s,
             bytes: s.as_bytes(),
             pos: 0,
         }
@@ -649,8 +651,10 @@ impl<'a> JsonParser<'a> {
                 out.push(b as char);
                 self.pos += 1;
             } else {
-                let rem = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
+                // The input is already UTF-8. Check the cursor boundary
+                // without validating the rest of the document again.
+                let rem = self.source.get(self.pos..)
+                    .ok_or_else(|| "invalid UTF-8 in JSON string".to_string())?;
                 let ch = rem.chars().next().unwrap();
                 out.push(ch);
                 self.pos += ch.len_utf8();
@@ -7988,6 +7992,18 @@ pub(crate) fn etf_decode_bytes(raw: &[u8]) -> Result<Value, String> {
 #[cfg(test)]
 mod host_perf_tests {
     use super::*;
+
+    #[test]
+    fn json_cursor_preserves_multibyte_strings_and_escape_boundaries() {
+        let value = "éل日本😶e\u{301}\"\n\\".repeat(4096);
+        let encoded = json_encode(&Value::string(&value)).unwrap();
+        assert_eq!(json_decode(&encoded).unwrap().as_str_owned(), Some(value));
+        let escaped = r#""λ\uD83D\uDE00\t京""#;
+        assert_eq!(json_decode(escaped).unwrap().as_str_owned().unwrap(), "λ😀\t京");
+        // A malformed escape can leave the byte cursor inside a scalar.
+        assert_eq!(json_decode(r#""\é""#).unwrap_err(), "invalid UTF-8 in JSON string");
+        assert!(json_decode("\"λ").is_err());
+    }
 
     #[test]
     fn stat_to_map_uses_cached_shape_and_preserves_all_fields() {
