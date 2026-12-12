@@ -21,7 +21,7 @@
 ;; isolation: a tenant allowed raw sockets (`:net` capability) could forge a
 ;; sibling's statement, so a realm host that runs untrusted tenants denies
 ;; them `:net` and leaves them `ec.api` as their only way out.
-(ns ec.api.identity
+(ns ^:native ec.api.identity
   (:require [clojure.string :as str]))
 
 (defn- proc-link [pid what]

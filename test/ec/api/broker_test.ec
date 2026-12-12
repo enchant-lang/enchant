@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [bl.json :as json]
             [ec.api :as api]
+            [ec.api.policy :as routes]
             [ec.api.station :as station]
             [ec.api.broker :as broker]))
 
@@ -122,6 +123,14 @@
                              :pool ["fake-key"] :dlp :block :auth {:header "x-api-key"}}
                    "nogrant" {:upstream (str "http://127.0.0.1:" UP) :pool ["fake-key"]}}
                   extra-routes)})
+
+(let [load-policy (routes/loader POLICY nil)]
+  (check "missing policy denies all routes" (and (:policy-error (load-policy)) (empty? (:routes (load-policy)))))
+  (ec.fs/write POLICY "[]")
+  (check "invalid policy never selects personal routes" (:policy-error (load-policy))))
+(check "omitted restrictions allow requests" (routes/allowed? {} :get "/user"))
+(doseq [spec [{:paths []} {:apis {}} {:operations nil}]]
+  (check (str "empty restriction denies requests " spec) (not (routes/allowed? spec :get "/user"))))
 
 (ec.fs/write POLICY (pr-str (policy {})))
 (broker/use-policy! POLICY)

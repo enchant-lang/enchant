@@ -8,7 +8,7 @@
 ;; Ingress: replies are scrubbed of the broker's own secrets. A streamed
 ;; reply keeps a tail of (longest secret − 1) bytes back between chunks, so a
 ;; secret split across two chunks is still caught.
-(ns ec.api.dlp
+(ns ^:native ec.api.dlp
   (:require [clojure.string :as str]))
 
 (def MARK "[REDACTED]")

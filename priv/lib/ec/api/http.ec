@@ -4,7 +4,7 @@
 ;; bytes from socket to upstream and back (`ec.bytes/*`), so a chunk boundary
 ;; inside a UTF-8 character, an audio stream or a multipart upload passes
 ;; through unchanged.
-(ns ec.api.http
+(ns ^:native ec.api.http
   (:require [clojure.string :as str]
             [bl.json :as json]))
 

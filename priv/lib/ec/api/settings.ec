@@ -1,4 +1,4 @@
-(ns ec.api.settings
+(ns ^:native ec.api.settings
   (:require [ec.api.broker :as broker] [ec.api.calendar :as cal] [ec.api.station :as station]
             [ec.ui.portable :as ui] [clojure.string :as str]
             [loom.parts :as p] [loom.motif.connections :as cx]))

@@ -1,5 +1,5 @@
 ;; Fixture installation for the terminal and the Loom Settings app.
-(ns ec.api.demo
+(ns ^:native ec.api.demo
   (:require [ec.api.access :as access]
             [datom :as d]
             [veritas :as v]

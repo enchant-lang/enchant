@@ -51,11 +51,14 @@
 
 ;; 5. Root help & per-command help via Loom
 (let [root (cli/render-root-help "ec" {:color? false})
+      api  (cli/render-command-help "ec" "api" {:color? false})
       ask  (cli/render-command-help "ec" "ask" {:color? false})
       bad  (cli/render-command-help "ec" "chekc" {:color? false})]
   (assert-true "root has QUICK START" (str/includes? root "QUICK START"))
   (assert-true "root has REPL-FIRST WORKFLOW" (str/includes? root "REPL-FIRST WORKFLOW"))
   (assert-true "root indents lint" (str/includes? root "\n  lint "))
+  (assert-true "api listed" (str/includes? root "\n  api "))
+  (assert-true "api help lists grants" (and (:ok api) (str/includes? (:text api) "grant")))
   (assert-true "ask help ok" (:ok ask))
   (assert-true "ask help has SUBCOMMANDS" (str/includes? (:text ask) "SUBCOMMANDS:"))
   (assert-true "bad cmd fails" (not (:ok bad)))

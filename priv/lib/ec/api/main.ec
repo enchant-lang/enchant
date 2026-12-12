@@ -1,5 +1,5 @@
 ;; ec/api/main.ec — the `ec api` entry point (see ec.api.cli/USAGE).
-(ns ec.api.main (:require [ec.api.cli :as cli]))
+(ns ^:native ec.api.main (:require [ec.api.cli :as cli]))
 (let [args (vec (ec.sys/argv))]
   (if (contains? #{["settings" "--demo"] ["settings" "--demo" "--managed"]} args)
     (do (require '[ec.api.demo :as demo])

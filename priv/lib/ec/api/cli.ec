@@ -1,5 +1,5 @@
 ;; ec/api/cli.ec — `ec api …`: connect services, grant programs, run the broker.
-(ns ec.api.cli
+(ns ^:native ec.api.cli
   (:require [clojure.string :as str]
             [ec.api.broker :as broker]
             [ec.api.identity :as identity]
@@ -176,7 +176,11 @@ From any SDK:    base URL  http://127.0.0.1:PORT/<route>  or the Unix socket, an
 (defn main [argv]
   (let [[cmd & args] argv
         isolated? (or (ec.fs/exists? "/etc/enchant/isolated") (some #{"--station"} args))
-        path (or (flag args "--policy" nil) (ec.sys/env "ENCHANT_API_POLICY"))]
+        explicit-policy (flag args "--policy" nil)
+        path (or explicit-policy (ec.sys/env "ENCHANT_API_POLICY"))]
+    (when (and (some #{"--policy"} args)
+               (or (str/blank? explicit-policy) (str/starts-with? explicit-policy "--")))
+      (die "ec api: --policy requires a file path"))
     (when (and isolated? (contains? #{"login" "connect" "register" "disconnect"} cmd))
       (die "Manage these connections in ec api settings --station."))
     (broker/use-policy! path)

@@ -1,4 +1,4 @@
-(ns ec.api.calendar
+(ns ^:native ec.api.calendar
   (:require [bl.json :as json] [credential.store :as store]
             [credential.flow :as flow] [ec.api.broker :as broker]))
 

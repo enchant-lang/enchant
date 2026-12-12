@@ -1,6 +1,6 @@
 ;; A bounded read-only prototype. All host values come from the fixture host.
 ;; No network, credential or identity assertions cross the application interface.
-(ns ec.api.access
+(ns ^:native ec.api.access
   (:require [veritas :as v]
             [datom :as d]
             [connector.observation :as obs]))

@@ -12,7 +12,7 @@
 ;; A refusal comes back as data with the exact command that fixes it:
 ;;
 ;;   {:error :not-granted :message "not granted: run  ec api grant github script:/…/app.ec"}
-(ns ec.api
+(ns ^:native ec.api
   (:refer-clojure :exclude [get])
   (:require [ec.api.wire :as wire]))
 

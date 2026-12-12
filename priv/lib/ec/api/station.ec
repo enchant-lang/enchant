@@ -1,4 +1,4 @@
-(ns ec.api.station
+(ns ^:native ec.api.station
   (:require [bl.json :as json] [credential.flow :as flow] [ec.api.calendar :as calendar] [ec.api.wire :as wire]))
 
 ;; Station identifies the caller from the Unix peer. No configurable socket

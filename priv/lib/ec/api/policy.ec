@@ -19,7 +19,7 @@
 ;; needs its own.
 ;;
 ;; The value is re-read when the file changes (mtime), never mid-request.
-(ns ec.api.policy
+(ns ^:native ec.api.policy
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
             [ec.api.catalog :as catalog]))
@@ -79,8 +79,13 @@
             cur @state]
         (if (and cur (= stamp (:stamp cur)))
           (:policy cur)
-          (let [p (build (when policy-path (read-edn policy-path))
-                         (when services-path (read-edn services-path)))]
+          ;; An explicit policy must never fall back to the personal catalog.
+          (let [p (if policy-path
+                    (let [config (read-edn policy-path)]
+                      (if (and (map? config) (map? (:routes config)))
+                        (build config nil)
+                        (assoc (build {} nil) :policy-error true)))
+                    (build nil (when services-path (read-edn services-path))))]
             (reset! state {:stamp stamp :policy p})
             p))))))
 
@@ -111,10 +116,10 @@
   (let [p (path-only path)
         m (str/upper-case (name method))]
     (cond
-      (:operations spec) (boolean (some #(= p %) (or (get (:operations spec) m)
+      (contains? spec :operations) (boolean (some #(= p %) (or (get (:operations spec) m)
                                                     (get (:operations spec) (keyword (str/lower-case m))))))
-      (seq (:apis spec)) (boolean (api-for spec p))
-      (seq (:paths spec)) (boolean (some #(str/starts-with? p %) (:paths spec)))
+      (contains? spec :apis) (boolean (api-for spec p))
+      (contains? spec :paths) (boolean (some #(str/starts-with? p %) (:paths spec)))
       :else true)))
 
 (defn uid-routes

@@ -63,8 +63,8 @@ Use a separate route and a single connection for each test identity.
 
 Ora's vault leases, provider recovery, accounting and interception remain in
 its gateway. Keep managed workloads there. Policy reload relies on modification
-timestamps. Unreadable policy files can select the personal catalog and empty
-path lists can allow all paths. A UID route grant applies to every program of
+timestamps. An unreadable policy prevents startup or disables routes on reload.
+Empty path or API lists deny access. Omit restrictions to allow all paths. A UID route grant applies to every program of
 that UID. Signed program grants add authority independently.
 
 ## Realm labels

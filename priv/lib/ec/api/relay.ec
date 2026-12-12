@@ -7,7 +7,7 @@
 ;;
 ;; Commitment: once the first reply byte is written, the request is never
 ;; replayed — a retry policy (provider plugins) runs only before that point.
-(ns ec.api.relay
+(ns ^:native ec.api.relay
   (:require [clojure.string :as str]
             [ec.api.http :as http]
             [ec.api.dlp :as dlp]))

@@ -8,7 +8,7 @@
 ;; Audit lines are JSON (the format Station already reads): metadata only —
 ;; uid, program, route, method, path without query, status, sizes, DLP hits —
 ;; never a query string, a body or a credential.
-(ns ec.api.events
+(ns ^:native ec.api.events
   (:require [bl.json :as json]))
 
 (def NAME :ec-api-events)

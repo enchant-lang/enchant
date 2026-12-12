@@ -937,6 +937,29 @@ fn cmd_run_source(
     for p in extra_paths.iter().rev() {
         rt.add_load_path(p.clone());
     }
+    eval_script(&mut rt, script)
+}
+
+// Broker commands own credentials. Load only the runtime's modules, without
+// inheriting project aliases, env.ec or the current directory's load paths.
+fn cmd_api(core: &Path, args: &[String]) -> Result<(), String> {
+    let priv_dir = core.parent().and_then(Path::parent)
+        .ok_or_else(|| format!("api: missing runtime directory for {}", core.display()))?;
+    let script = priv_dir.join("lib/ec/api/main.ec");
+    if !script.is_file() {
+        return Err(format!("api: missing broker entry point {}", script.display()));
+    }
+    host_ec::set_script_argv(args.to_vec());
+    host_ec::set_process_program(&script);
+    let mut rt = macro_eval::EvalRuntime::new(false);
+    rt.world.write().unwrap().load_paths.clear();
+    rt.add_builtin_paths(priv_dir, true);
+    rt.add_load_path(priv_dir.join("boot"));
+    rt.boot_standard_env(core)?;
+    eval_script(&mut rt, &script)
+}
+
+fn eval_script(rt: &mut macro_eval::EvalRuntime, script: &Path) -> Result<(), String> {
     let src = literate::load_source_bytes(script)?;
     let mut ra = reader::ReaderArena::new();
     let forms = reader::Reader::read_all(&src, &mut ra)
@@ -1759,19 +1782,7 @@ fn main() {
                 Ok(())
             }
         }
-        "api" => {
-            // `ec api …` — the per-user API broker (priv/lib/ec/api/*.ec).
-            let core_p = discover_core_bl(core_override.as_deref());
-            let entry = core_p
-                .parent()
-                .and_then(|boot| boot.parent())
-                .map(|priv_dir| priv_dir.join("lib/ec/api/main.ec"))
-                .filter(|p| p.is_file());
-            match entry {
-                Some(p) => cmd_run_source(&p, &extra_paths, &extra_aliases, core_override.as_deref(), raw_sub_args.to_vec()),
-                None => Err(format!("{} api: cannot find priv/lib/ec/api/main.ec next to {}", cli_name, core_p.display())),
-            }
-        }
+        "api" => cmd_api(&discover_core_bl(core_override.as_deref()), raw_sub_args),
         "bench" => cmd_bench(&cli_name, raw_sub_args),
         "dev" => cmd_dev(&cli_name, raw_sub_args, core_override.as_deref()),
         // Backwards-compatible legacy top-level aliases

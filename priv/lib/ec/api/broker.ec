@@ -29,7 +29,7 @@
 ;; policy file (`ec api serve --policy FILE`, the service-gateway's
 ;; policy.edn) the broker is in system mode: routes and uid grants come from
 ;; that file, listeners from its :listen, and it is re-read when it changes.
-(ns ec.api.broker
+(ns ^:native ec.api.broker
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
             [auth]
@@ -530,6 +530,8 @@
         sock (or (get-in pol [:listen :unix]) (sock-path))
         tcp (get-in pol [:listen :tcp])
         shared? (> (count (allowed-uids pol own)) 1)]
+    (when (:policy-error pol)
+      (throw (ex-info "Cannot load API policy with a routes map" {:path policy-path})))
     (when (and resolver (or policy-path shared? tcp))
       (throw (ex-info "The personal vault requires a single-user broker" {})))
     (events/start! (audit-path pol))
