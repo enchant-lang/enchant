@@ -2020,11 +2020,6 @@ fn cmd_exec_ecimg(args: &[String]) -> Result<(), String> {
     host_ec::set_script_argv(script_args);
     let bytes = std::fs::read(img_path).map_err(|e| format!("read {}: {}", img_path, e))?;
     let mut rt = ecimg::load_ecimg(&bytes)?;
-    // `*command-line-args*` is a def evaluated when the image was built, so
-    // it holds the builder's (empty) argv. Rebind it to this run's arguments.
-    let _ = rt.eval_source(
-        b"(do (in-ns 'core) (def *command-line-args* (let [a (ec.sys/argv)] (when (seq a) (apply list a)))) (in-ns 'user))",
-    );
     let trimmed = expr.trim();
     // Fast path: bare qualified entry symbol (e.g. `els/main` or `--entry=els/main`)
     // invokes the compiled closure directly without booting the UTF-8 reader or AST evaluator.
@@ -2044,6 +2039,18 @@ fn cmd_exec_ecimg(args: &[String]) -> Result<(), String> {
             .resolve_symbol(value::intern_atom(sym))
             .ok_or_else(|| format!("exec-image: entry symbol '{}' not found", sym))?;
         let _ = rt.apply_value(&entry_fn, &[])?;
+        return Ok(());
+    }
+    // `*command-line-args*` is a def evaluated when the image was built, so it
+    // holds the builder's (empty) argv. Bind this run's arguments around the
+    // entry expression. Re-def'ing the var in `core` instead breaks dispatch of
+    // every function loaded from the image (FunctionClauseError on main/0).
+    if expr.contains("*command-line-args*") {
+        let wrapped = format!(
+            "(let [*command-line-args* (let [a (ec.sys/argv)] (when (seq a) (apply list a)))] {})",
+            expr
+        );
+        let _ = rt.eval_source(wrapped.as_bytes())?;
         return Ok(());
     }
     let _ = rt.eval_source(expr.as_bytes())?;
