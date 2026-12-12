@@ -1,0 +1,24 @@
+#+title: The first weekend
+#+TODO: TODO NEXT | DONE
+
+* NEXT Open the garden terrace
+A quiet Saturday service for twelve guests in Rabat.
+- [X] Confirm the menu
+- [ ] Send the invitations
+
+#+begin_decision :id seating :title "Saturday seating" :status proposed
+Open at 18:30 and reserve two places for walk-ins.
+#+end_decision
+
+#+begin_matrix :title "Service readiness"
+Station | Friday | Saturday
+Kitchen | y | y
+Terrace | y | ~
+#+end_matrix
+
+* TODO Check the price
+#+begin_src enchant :id c1
+(+ (* 12 150) 200)
+#+end_src
+#+RESULTS: c1
+: 2000
