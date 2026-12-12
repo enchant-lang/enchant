@@ -3452,7 +3452,7 @@ extern "C" fn ec_jit_count_borrowed(coll_bits: u64) -> u64 {
     let n: i64 = if c.is_nil() || c.is_empty_list() {
         0
     } else if c.is_short_str() {
-        c.short_str_bytes().1 as i64
+        c.as_str(&mut [0; 5]).map_or(0, |s| s.chars().count() as i64)
     } else if let Some(h) = c.as_heap() {
         match &h.payload {
             crate::value::HeapPayload::Vec(xs) => xs.len() as i64,
@@ -3526,8 +3526,25 @@ extern "C" fn ec_jit_nth_borrowed(coll_bits: u64, idx_bits: u64) -> u64 {
 }
 
 #[cfg(target_arch = "x86_64")]
+fn string_item_bits(s: &str, index: usize) -> u64 {
+    match s.chars().nth(index) {
+        Some(ch) => {
+            // One scalar is at most four bytes, so its representation is
+            // immediate. No reference to a temporary heap allocation escapes.
+            let v = crate::value::Value::string(ch.encode_utf8(&mut [0; 4]));
+            debug_assert!(v.is_short_str());
+            v.raw_bits()
+        }
+        None => VJIT_NIL,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_first_borrowed(coll_bits: u64) -> u64 {
     let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    if let Some(s) = c.as_str(&mut [0; 5]) {
+        return string_item_bits(s, 0);
+    }
     if let Some(h) = c.as_heap() {
         match &h.payload {
             crate::value::HeapPayload::Vec(xs) => xs.first().map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
@@ -3543,6 +3560,9 @@ extern "C" fn ec_jit_first_borrowed(coll_bits: u64) -> u64 {
 #[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_second_borrowed(coll_bits: u64) -> u64 {
     let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    if let Some(s) = c.as_str(&mut [0; 5]) {
+        return string_item_bits(s, 1);
+    }
     if let Some(h) = c.as_heap() {
         match &h.payload {
             crate::value::HeapPayload::Vec(xs) => xs.get(1).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
@@ -3683,7 +3703,9 @@ extern "C" fn ec_jit_map_get_borrowed(m_bits: u64, k_bits: u64) -> u64 {
 extern "C" fn ec_jit_contains_borrowed(m_bits: u64, k_bits: u64) -> u64 {
     let m = unsafe { crate::value::Value::from_raw_bits_borrowed(m_bits) };
     let k = unsafe { crate::value::Value::from_raw_bits_borrowed(k_bits) };
-    let has = if let Some(h) = m.as_heap() {
+    let has = if let Some(s) = m.as_str(&mut [0; 5]) {
+        k.as_int().is_some_and(|i| i >= 0 && (i as usize) < s.chars().count())
+    } else if let Some(h) = m.as_heap() {
         match &h.payload {
             crate::value::HeapPayload::ShapeMap { shape, .. } => {
                 k.as_atom().and_then(|ka| crate::value::shape_slot(*shape, ka)).is_some()

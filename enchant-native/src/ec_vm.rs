@@ -1353,7 +1353,8 @@ impl<'a> BcCompiler<'a> {
                 "max" if args.len() == 2 => return self.emit_binary(args, dst, Op::Max),
                 "min" if args.len() == 2 => return self.emit_binary(args, dst, Op::Min),
                 "conj" if args.len() == 2 => return self.emit_binary(args, dst, Op::ConjMove),
-                "nth" if args.len() == 2 => return self.emit_binary(args, dst, Op::Nth),
+                // Explicit nth must signal bounds errors. Reserve unchecked Op::Nth
+                // for destructuring (nil padding) and bounded compiler loops.
                 "starts-with?" | "String/starts_with?" | "ec.str/starts-with?" if args.len() == 2 => {
                     return self.emit_binary(args, dst, Op::StrStartsWith)
                 }
@@ -2801,7 +2802,14 @@ fn exec_bc_loop(
             }
             Op::NotEmpty(dst, src) => {
                 let v = &rt.vm_regs[bp + src as usize];
-                rt.vm_regs[bp + dst as usize] = if value_is_empty(v) {
+                rt.vm_regs[bp + dst as usize] = if matches!(v.payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    let original = v.clone();
+                    if rt.call_builtin("seq", std::slice::from_ref(&original))?.is_truthy() {
+                        original
+                    } else {
+                        Value::nil()
+                    }
+                } else if value_is_empty(v) {
                     Value::nil()
                 } else {
                     v.clone()
@@ -3199,7 +3207,7 @@ fn exec_bc_loop(
                     let out = Value::cons(item, coll.unwrap_meta().clone());
                     if meta.is_nil() { out } else { out.with_meta(meta) }
                 } else {
-                    coll.vec_conj(item)
+                    rt.call_builtin("conj", &[coll, item])?
                 };
                 pc += 1;
             }
@@ -3225,7 +3233,9 @@ fn exec_bc_loop(
                     Some(HeapPayload::Tuple(xs)) => {
                         key.as_int().map_or(false, |i| i >= 0 && (i as usize) < xs.len())
                     }
-                    _ => false,
+                    _ => coll.as_str(&mut [0; 5]).is_some_and(|s| {
+                        key.as_int().is_some_and(|i| i >= 0 && (i as usize) < s.chars().count())
+                    }),
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(hit);
                 pc += 1;
@@ -3433,7 +3443,7 @@ fn exec_bc_loop(
                     let out = Value::cons(item, coll.unwrap_meta().clone());
                     if meta.is_nil() { out } else { out.with_meta(meta) }
                 } else {
-                    coll.vec_conj(item)
+                    rt.call_builtin("conj", &[coll, item])?
                 };
                 pc += 1;
             }
@@ -3488,8 +3498,7 @@ fn exec_bc_loop(
                     Some(HeapPayload::Vec(xs)) => xs.first().cloned().unwrap_or_else(Value::nil),
                     Some(HeapPayload::Tuple(xs)) => xs.first().cloned().unwrap_or_else(Value::nil),
                     Some(HeapPayload::Cons(hd, _)) => hd.clone(),
-                    None => Value::nil(),
-                    Some(_) => rt.seq_first(&cv)?,
+                    _ => rt.seq_first(&cv)?,
                 };
                 rt.vm_regs[bp + dst as usize] = res;
                 pc += 1;
@@ -3506,8 +3515,7 @@ fn exec_bc_loop(
                             rt.seq_first(tl)?
                         }
                     }
-                    None => Value::nil(),
-                    Some(_) => {
+                    _ => {
                         let r = rt.seq_rest(&cv)?;
                         rt.seq_first(&r)?
                     }
@@ -3533,10 +3541,9 @@ fn exec_bc_loop(
                         Value::vec(cv.set_elems())
                     }
                     Some(HeapPayload::Tuple(xs)) => Value::vec(xs.to_vec()),
-                    Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_)) => {
+                    None | Some(HeapPayload::Str { .. } | HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_)) => {
                         Value::vec(rt.seq_to_vec_forced(&cv)?)
                     }
-                    None => Value::vec(vec![]),
                     Some(_) => {
                         let mut out = Vec::new();
                         let mut cur = cv;
@@ -4272,6 +4279,55 @@ fn is_eager_vm_builtin(full_name: &str, short_name: &str) -> bool {
 mod call_builtin_tests {
     use super::*;
     use crate::ecimg::{load_ecimg, save_ecimg_with_options, ImageOptions};
+
+    #[test]
+    fn sequence_operations_survive_image_shaking_and_promotion() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let mut rt = EvalRuntime::new(false);
+                rt.boot_standard_env(std::path::Path::new("")).unwrap();
+                rt.eval_source(r#"
+                  (ns sequence.demo)
+                  (defn a [s] (first s))
+                  (defn b [s] (second s))
+                  (defn c [s] (contains? s 1))
+                  (defn v [s] (vec s))
+                  (defn item [s i] (nth s i))
+                  (defn n [s] (count s))
+                  (defn sample [s]
+                    [(a s) (b s) (c s) (v s) (item s 1) (n s)])
+                  (defn probe []
+                    [(sample "aλ") (sample "xλ🙂")
+                     (vec (not-empty (lazy-seq (list 1))))
+                     (not-empty (lazy-seq nil))
+                     (vec (eduction (map inc) [1 4 2]))
+                     (reduce + 0 (eduction (map inc) [1 4 2]))
+                     (try (item [1] 1) (catch Exception e :bounds))
+                     (try (item [1] -1) (catch Exception e :negative))
+                     (let [[x y] [1]] [x y])])
+                "#.as_bytes()).unwrap();
+                let expect = "[[a λ true [a λ] λ 2] [x λ true [x λ 🙂] λ 3] [1] nil [2 5 3] 10 :bounds :negative [1 nil]]";
+                let opts = ImageOptions {
+                    shake: true,
+                    roots: vec!["sequence.demo/probe".into()],
+                    compile_bytecode: true,
+                    strip_bytecode_ast: true,
+                    optimize_ast: true,
+                    ..Default::default()
+                };
+                let (bytes, _) = save_ecimg_with_options(&mut rt, &opts).unwrap();
+                let mut loaded = load_ecimg(&bytes).unwrap();
+                for i in 0..80 {
+                    let v = loaded.eval_source(b"(sequence.demo/probe)").unwrap();
+                    assert_eq!(v.to_string(), expect, "invocation {}", i + 1);
+                }
+                assert_eq!(rt.eval_source(b"(sequence.demo/probe)").unwrap().to_string(), expect);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[test]
     fn vec_realizes_lazy_heads_and_cons_tails_after_promotion() {

@@ -249,6 +249,12 @@ impl<'a> Shaker<'a> {
     }
 
     fn trace_val(&mut self, def_ns: &str, v: &Value, trace_syms: bool) {
+        // The two native dispatches on :eduction resolve their callees by
+        // name at runtime. Neither call appears in the user's bytecode.
+        if v.as_atom().is_some_and(|id| id == intern_atom("eduction")) {
+            self.mark_ns_var("ec.lazy", intern_atom("eduction-seq"));
+            self.mark_ns_var("ec.lazy", intern_atom("eduction-reduce"));
+        }
         if trace_syms {
             if let Some(sym) = v.as_symbol() {
                 self.trace_symbol(def_ns, sym);

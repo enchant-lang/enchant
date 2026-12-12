@@ -2403,6 +2403,10 @@ impl EvalRuntime {
             if forced.is_nil() || forced.is_empty_list() {
                 break;
             }
+            if let Some(s) = forced.as_str(&mut [0; 5]) {
+                out.extend(s.chars().map(|ch| Value::string(ch.encode_utf8(&mut [0; 4]))));
+                break;
+            }
             if let Some(p) = forced.payload_ref() {
                 match p {
                     HeapPayload::Cons(hd, tl) => {
@@ -6343,6 +6347,10 @@ impl EvalRuntime {
                     };
                 }
                 let i = idx as usize;
+                if let Some(HeapPayload::Vec(xs)) = args[0].payload_ref() {
+                    return xs.get(i).cloned().or_else(|| args.get(2).cloned())
+                        .ok_or_else(|| format!("nth index out of bounds: {}", idx));
+                }
                 let mut cur = args[0].clone();
                 for _ in 0..i {
                     let f = self.force_lazy(&cur)?;
