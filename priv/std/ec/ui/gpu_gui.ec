@@ -129,6 +129,41 @@
            (let [lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))]
              (ec.gfx/fill-rect fb-id rx ry rw (theme/scale-px 1 sc) lcol))
 
+           ;; A program-styled code surface: rows of [text ink fill bold?] runs
+           (= kind :code)
+           (let [[fk px _] (layout/font-spec-for metrics (assoc ir :type :mono))
+                 cw-px (max 1 (or (:w (try (ec.gfx/measure-text "MMMMMMMMMM" fk px) (catch _ nil))) (* 10 (:char-w nd))))
+                 cw-px (/ (double cw-px) 10.0)
+                 tm (try (ec.gfx/measure-text "Ag" fk px) (catch _ {:h px}))
+                 y-off (quot (max 0 (- lh (or (:h tm) px))) 2)
+                 g (or (:gutter nd) 0)
+                 x0 (+ ix (int (* g cw-px)))
+                 clipped (fn [x y w hh] (let [x1 (max x icx) y1 (max y icy)
+                                              x2 (min (+ x w) (+ icx icw)) y2 (min (+ y hh) (+ icy ich))]
+                                          (when (and (< x1 x2) (< y1 y2)) [x1 y1 (- x2 x1) (- y2 y1)])))
+                 rows (or (:rows nd) [])]
+             (loop [i 0]
+               (when (and (< i (count rows)) (< (* i lh) ih))
+                 (let [r (nth rows i) y (+ iy (* i lh))]
+                   (when-let [rb (theme/code-fill th (:fill r))]
+                     (when-let [[a b c2 d] (clipped ix y iw lh)] (ec.gfx/fill-rect fb-id a b c2 d (theme/rgb->argb rb))))
+                   (when (pos? g)
+                     (let [num (str (or (:n r) "")) nx (+ ix (int (* (- g 1 (count num)) cw-px)))]
+                       (ec.gfx/draw-text-aa fb-id nx (+ y y-off) num
+                                            (theme/rgb->argb (theme/code-ink th (if (:cur? r) :gutter-cur :gutter)))
+                                            fk px icx icy icw ich)))
+                   (loop [runs (:runs r) col 0]
+                     (when (seq runs)
+                       (let [[txt ink fill _] (first runs) txt (str txt) n (count txt)
+                             x (+ x0 (int (* col cw-px)))]
+                         (when-let [fb (theme/code-fill th fill)]
+                           (when-let [[a b c2 d] (clipped x y (int (+ 0.999 (* n cw-px))) lh)]
+                             (ec.gfx/fill-rect fb-id a b c2 d (theme/rgb->argb fb))))
+                         (ec.gfx/draw-text-aa fb-id x (+ y y-off) txt (theme/rgb->argb (theme/code-ink th ink))
+                                              fk px icx icy icw ich)
+                         (recur (rest runs) (+ col n)))))
+                   (recur (inc i))))))
+
            (or (= kind :text) (= kind :leaf))
            (let [lines (or (:lines nd) [])
                  [fk px _] (layout/font-spec-for metrics ir)
