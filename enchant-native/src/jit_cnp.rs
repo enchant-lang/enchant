@@ -2757,6 +2757,42 @@ mod gen_pinned_tests {
 
     #[test]
     #[cfg(target_arch = "x86_64")]
+    fn empty_predicate_matches_evaluator_and_deopts_for_runtime_values() {
+        use crate::value::Value;
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).unwrap();
+        rt.eval_source(b"(ns jit.empty.test) (defn vacant [v] (empty? v))").unwrap();
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let v = &w.ns_vars["jit.empty.test"][&crate::value::intern_atom("vacant")];
+            match v.payload_ref().unwrap() {
+                crate::value::HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected closure"),
+            }
+        };
+        let uf = rt.get_user_fn_cached(fid);
+        let bc = crate::ec_vm::compile_user_fn(&mut rt, &uf).unwrap();
+        let jit = compile_bc_value_x64(&bc.arities[0], 0).unwrap();
+        let run = |v: &Value| {
+            let arg = v.raw_bits() as i64;
+            let mut deopt = 0u64;
+            let epoch = crate::macro_eval::REDEF_EPOCH.as_ptr() as *const u64;
+            let out = (jit.fn_ptr)(&arg, &mut deopt, epoch);
+            (deopt, out as u64)
+        };
+        for v in [Value::nil(), Value::empty_list(), Value::vec(vec![]),
+                  Value::bool(false), Value::bool(true), Value::int(0),
+                  Value::keyword("k"), Value::string(""), Value::string("hello world")] {
+            let expected = rt.call_builtin("empty?", std::slice::from_ref(&v)).unwrap();
+            assert_eq!(run(&v), (0, expected.raw_bits()));
+        }
+        assert_eq!(run(&Value::alloc_lazy_realized(Value::nil())).0, 1);
+        assert_eq!(run(&Value::atom_cell(Value::nil())).0, 1);
+        assert_eq!(rt.eval_source(b"(jit.empty.test/vacant false)").unwrap(), Value::bool(false));
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
     fn jit_compiles_linear_buf_ops_in_value_mode_with_deopt_guards() {
         let mut rt = crate::macro_eval::EvalRuntime::new(false);
         let core_p = std::path::Path::new("priv/boot/core.bl");
@@ -3450,6 +3486,15 @@ extern "C" fn ec_jit_get_kw_borrowed(map_bits: u64, atom_id: u32) -> u64 {
 extern "C" fn ec_jit_count_borrowed(coll_bits: u64) -> u64 {
     let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
     crate::value::Value::int(crate::ec_vm::value_count(&c) as i64).raw_bits()
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_empty_borrowed(coll_bits: u64) -> u64 {
+    let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    // Both tagged booleans are nonzero. Zero requests VM execution.
+    crate::ec_vm::empty_without_runtime(&c)
+        .map(|b| crate::value::Value::bool(b).raw_bits())
+        .unwrap_or(0)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -4254,11 +4299,11 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             }
             Op::IsEmpty(dst, sr) => {
                 emit_load(&mut b.code, sr, 7);
-                emit_call_abs(&mut b.code, ec_jit_count_borrowed as *const () as usize);
-                // r11 holds VJIT_TAG_INT (which is boxed 0)
-                b.code.extend_from_slice(&[0x4C, 0x39, 0xD8]);         // cmp rax, r11
-                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);         // sete al
-                emit_bool_al_to_rax(&mut b.code);
+                emit_call_abs(&mut b.code, ec_jit_empty_borrowed as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
+                b.code.extend_from_slice(&[0x0F, 0x84]);       // je deopt
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
                 emit_store_rax(&mut b.code, dst);
             }
             Op::ToBool(dst, sr) => {

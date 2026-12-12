@@ -2061,8 +2061,13 @@ pub(crate) fn value_count(v: &Value) -> usize {
 }
 
 #[inline]
-fn value_is_empty(v: &Value) -> bool {
-    value_count(v) == 0
+pub(crate) fn empty_without_runtime(v: &Value) -> Option<bool> {
+    // Lazy sequences need forcing. Atom references may be transients,
+    // whose editability and contents must be checked by the evaluator.
+    if v.is_atom_ref() || matches!(v.payload_ref(), Some(HeapPayload::LazySeq(_))) {
+        return None;
+    }
+    Some(EvalRuntime::is_forced_empty(v))
 }
 
 struct VmFrame {
@@ -2771,11 +2776,12 @@ fn exec_bc_loop(
             }
             Op::IsEmpty(dst, src) => {
                 let sv = &rt.vm_regs[bp + src as usize];
-                let b = if matches!(sv.payload_ref(), Some(HeapPayload::LazySeq(_))) {
-                    let v = sv.clone();
-                    rt.call_builtin("empty?", &[v])?.is_truthy()
-                } else {
-                    value_is_empty(sv)
+                let b = match empty_without_runtime(sv) {
+                    Some(b) => b,
+                    None => {
+                        let v = sv.clone();
+                        rt.call_builtin("empty?", &[v])?.is_truthy()
+                    }
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(b);
                 pc += 1;
@@ -2813,7 +2819,7 @@ fn exec_bc_loop(
                     } else {
                         Value::nil()
                     }
-                } else if value_is_empty(v) {
+                } else if value_count(v) == 0 {
                     Value::nil()
                 } else {
                     v.clone()
