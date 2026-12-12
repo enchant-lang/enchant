@@ -754,13 +754,18 @@
                   (= (inc after-paint) (:root-count capture))
                   (= "pop" (:last-transition capture))))))
 
-(doseq [module ["shaders" "wayland" "wm" "shell" "gl_shell"]]
+(doseq [module ["shaders" "wayland" "wm" "loom" "shell" "gl_shell"]]
   (ec.sys/load-file (str "enchant-native/init/ecwm/" module ".ec")))
 (let [st {:width 1440 :height 900 :theme :night :workspace :all :control? true :copilot? true
           :focused 7 :order [7] :windows {7 {:id 7 :title "Notes"}}}
       gl (ecwm.gl-shell/render-bar-gl! st (:width st) (:height st))
       flat (ecwm.gl-shell/render-bar-gl! (assoc-in st [:shader-cfg :glass?] false) (:width st) (:height st))
-      hits (ecwm.shell/render! (ec.gfx/create (:width st) (:height st)) st)]
+      fb (ec.gfx/create (:width st) (:height st))
+      native-hits (ecwm.shell/render-native! fb st)
+      hits (ecwm.shell/render! fb st)]
+  (assert! "native glass islands expose window focus and shader controls"
+           (and (some #(= [:focus 7] (:action %)) native-hits)
+                (some #(= [:toggle-shader :glass?] (:action %)) native-hits)))
   (assert! "both compositor renderers expose the same positioned window and panel actions"
            (and (= hits (:hits gl) (:hits flat)) (some #(= [:focus 7] (:action %)) hits)
                 (some #(= [:toggle-shader :glass?] (:action %)) hits)))

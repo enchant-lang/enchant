@@ -495,7 +495,7 @@
                                          :glow (sh/with-alpha (:accent pal) 0xcc) :spread 10})))
 
     ;; 3. Pure-Enchant Noctalia Bar, Control Center & Harness Copilot Overlay
-    (swap! state-atom assoc :hits (shell/render! fb st))
+    (swap! state-atom assoc :hits (shell/render-native! fb st))
 
     ;; 4. First-Party Post-Process Night-Light Shader
     (sh/render-post-process! fb vw vh th cfg)

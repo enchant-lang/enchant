@@ -248,6 +248,14 @@
     @hits))
 
 (defn render!
+  "Paint the shared Loom scenes with the same hit rectangles as OpenGL and web."
+  [fb st]
+  (let [frames (scenes st)]
+    (doseq [frame frames]
+      (scene/paint-items! fb (:items frame)))
+    (vec (mapcat :hits frames))))
+
+(defn render-native!
   "Draw the shell over the composited windows; returns its hit rectangles,
    topmost last."
   [fb st]
