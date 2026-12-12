@@ -589,6 +589,19 @@ impl EvalRuntime {
             for &k in w.multimethods.keys() {
                 self.multi_syms.insert(k);
             }
+            // Redefinition discards bytecode across the shared world. A
+            // successful promotion also marked this evaluator's counter as
+            // exhausted. Re-arm only invalidated functions, leaving failed
+            // compilation attempts alone and avoiding a permanent fallback
+            // to interpreting (and re-expanding) macros on every call.
+            for ((calls, old), new) in self.fn_hot_calls.iter_mut()
+                .zip(&self.bc_cache)
+                .zip(&w.bc_fns)
+            {
+                if old.is_some() && new.is_none() {
+                    *calls = 0;
+                }
+            }
             self.bc_cache = w.bc_fns.clone();
             self.cache_ver = ver;
         }

@@ -4295,6 +4295,31 @@ mod call_builtin_tests {
     }
 
     #[test]
+    fn hot_caller_recompiles_after_each_redefinition() {
+        let mut rt = EvalRuntime::new(true);
+        rt.eval_source(b"(ns vm.reload) (def OFFSET 0) (defn add-offset [x] (+ x OFFSET))").unwrap();
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let caller = &w.ns_vars["vm.reload"][&intern_atom("add-offset")];
+            match &caller.as_heap().unwrap().payload {
+                HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected a closure"),
+            }
+        };
+        for offset in 0..3 {
+            if offset != 0 {
+                rt.eval_source(format!("(def OFFSET {offset})").as_bytes()).unwrap();
+                assert!(rt.get_bc_fn_cached(fid).is_none());
+            }
+            for _ in 0..8 {
+                let value = rt.eval_source(b"(add-offset 40)").unwrap();
+                assert_eq!(value.as_int(), Some(40 + offset));
+            }
+            assert!(rt.get_bc_fn_cached(fid).is_some(), "lost bytecode at offset {offset}");
+        }
+    }
+
+    #[test]
     fn load_var_resolves_across_namespaces_and_invalidates_on_redef() {
         let mut rt = EvalRuntime::new(true);
         let src = br#"
