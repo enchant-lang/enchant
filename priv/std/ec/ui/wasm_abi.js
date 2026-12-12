@@ -329,7 +329,72 @@ window.EnchantDOMPatch = function(root, op, idx, path, a, b) {
     return params.toString();
   };
 
+  // An inline editor owns its DOM during composition, selection and local undo.
+  // Restore the rendered children before Enchant diffs the committed value.
+  const editing = new WeakMap();
+  const editable = target => target?.closest?.('[contenteditable="plaintext-only"][data-ev-commit]');
+  document.addEventListener("focus", e => {
+    const el = editable(e.target);
+    if (!el) return;
+    const empty = el.hasAttribute("data-empty");
+    editing.set(el, {children: Array.from(el.childNodes, n => n.cloneNode(true)),
+                     value: empty ? "" : el.textContent});
+    if (empty) el.replaceChildren();
+    // Give the final caret its own line box. Otherwise Chromium borrows
+    // the last LF as a placeholder and appends another on paste/Enter.
+    if (el.getAttribute("aria-multiline") === "true") el.append(document.createElement("br"));
+  }, true);
+  document.addEventListener("keydown", e => {
+    const el = editable(e.target);
+    if (e.isComposing || e.keyCode === 229) return;
+    if (!el) {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.target.isContentEditable ||
+          e.target.matches?.("input,textarea,select")) return;
+      const key = e.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      const attr = key === "y" || e.shiftKey ? "data-ev-redo" : "data-ev-undo";
+      const term = e.target.closest?.("[" + attr + "]")?.getAttribute(attr)
+        || (e.target === document.body && root.querySelector("[" + attr + "]")?.getAttribute(attr));
+      if (term) { e.preventDefault(); fire("keydown", term, ""); }
+      return;
+    }
+    if (e.key === "Escape" || (e.key === "Enter" &&
+        (e.ctrlKey || e.metaKey || el.getAttribute("aria-multiline") !== "true"))) {
+      e.preventDefault();
+      if (e.key === "Escape" && editing.has(el)) editing.get(el).cancel = true;
+      el.blur();
+    }
+  });
+  document.addEventListener("blur", e => {
+    const el = editable(e.target), session = editing.get(el);
+    if (!session) return;
+    editing.delete(el);
+    let value = el.textContent;
+    // Blink may replace the trailing BR with a separate caret-only LF
+    // when a multiline paste ends in a line break.
+    if (value.endsWith("\n\n") && el.lastChild?.data === "\n")
+      value = value.slice(0, -1);
+    if (el.getAttribute("aria-multiline") !== "true")
+      value = value.replace(/[\r\n]+/g, " ");
+    el.replaceChildren(...session.children);
+    if (!session.cancel && value !== session.value && el.isConnected)
+      fire("commit", el.getAttribute("data-ev-commit"), value);
+  }, true);
+
   document.addEventListener("click", (e) => {
+    const download = e.target.closest("[data-download-text]");
+    if (download && e.isTrusted) {
+      const source = document.getElementById(download.getAttribute("data-download-text"));
+      if (!source) return;
+      const text = source.querySelector("[data-empty]") ? "" : source.textContent;
+      const url = URL.createObjectURL(new Blob([text], {type:"text/plain;charset=utf-8"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = download.getAttribute("download") || "copy.txt";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
     const nav = e.target.closest("[data-ev-navigate]");
     if (nav) {
       e.preventDefault();
@@ -374,6 +439,7 @@ window.EnchantDOMPatch = function(root, op, idx, path, a, b) {
     else fire("submit", form.getAttribute("data-ev-submit"), serializeForm(form));
   });
   document.addEventListener("keydown", (e) => {
+    if (editable(e.target)) return;
     const el = e.target && e.target.closest && e.target.closest("[data-ev-keydown],[data-ev-keydown\\.enter]");
     if (!el) return;
     if (e.key === "Enter" && !e.shiftKey && el.hasAttribute("data-ev-keydown.enter")) {

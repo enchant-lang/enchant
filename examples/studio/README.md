@@ -6,11 +6,21 @@ The launcher needs the [local providers](#who-owns-each-step) below.
 
 ![The garden line in Document](../../docs/enchant-edit/garden-doc.png)
 
+## Edit where you read
+
+Click or tap the words themselves. The caret stays in the page, including inside highlighted code. Edit the cover, headings, task labels, prose, decisions, matrix labels, recorded results and code. Use the chevron to fold a section and the checkbox to change a task. Document, Code and Focus share the same fields.
+
+Click away or press **Ctrl/⌘ + Enter** to keep a change. **Esc** cancels it. Enter adds a line in prose and code. While typing, the browser owns selection, composition and undo. Outside a field, use **Ctrl/⌘ + Z** and **Ctrl/⌘ + Shift + Z** to undo and redo document changes.
+
+**Source** is editable too. Change one field there and the corresponding view updates locally. For broader changes, keep editing the full source or choose **Refresh views**. This sends your current copy to the connected server for a fresh reader pass. The reply goes only to this tab. It recomputes the arithmetic examples without evaluating arbitrary code. Refresh accepts up to 32,768 characters and 32 code cells. The original file stays unchanged.
+
+**Source → Download copy** saves the current Org text locally, including while offline. Download before reloading the practice tab.
+
 ## Ride the line
 
 1. In **Document**, change **proposed**, check the invitations and click the opening paragraph to rewrite it. Change one **Ready** cell at the bottom. Open **Source** to see exactly which values moved. **Review** and undo those edits.
 2. In **Code**, move the slider from 3 to 4. Fourteen becomes eighteen. Step through the five calculations and reset the example. On a narrow screen the calculation sits below the editor.
-3. Choose **Teach by typing** on the fare. Type `(defn fare [km] (-> 2 (* km) inc))` and choose **Learn this edit**. Or use **Find similar** on the preview. Inspect **The return trip** and apply it. The same operation uses 4 in that cell.
+3. Replace the fare in place with `(defn fare [km] (-> 2 (* km) inc))`. Click away and choose **Find similar**. You can also try it directly from the preview. Inspect **The return trip** and apply it. The same operation uses 4 in that cell.
 4. Use **Focus → Edited** for the result. Select **fare** in Code and switch to **Focus → Impact**. Only fare, pair and promise remain. These links follow symbol mentions.
 5. Open **Agent** for a local read-only reproduction. A structural trial covers the selected operations. Use **Source** to copy a document with prose or arbitrary drafts.
 

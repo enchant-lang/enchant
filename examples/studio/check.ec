@@ -78,3 +78,22 @@
   (= garden (r/document-source (-> mixed (r/event "undo" "") (r/event "undo" "")))))
 (check "Impact omits unrelated services"
   (= ["fare" "pair" "promise"] (mapv :id (r/visible (r/event start "fold" "Impact")))))
+
+(def renamed (r/commit-inline start "source" (str/replace garden "The garden line" "旅 🌿")))
+(check "Source to title without a new reader pass"
+  (and (nil? (:raw renamed)) (= "旅 🌿" (r/value renamed (:cover renamed)))))
+(def written (r/commit-inline renamed "code-0" "(defn fare [km] (+ 3 km))"))
+(def written-src (r/document-source written))
+(def reread (r/refresh written (atlas/catalog written-src (d/project written-src) "garden.ec.org")))
+(check "Re-read computes fresh evidence" (= 12 (get-in reread [:checks 0 :actual])))
+(check "Stale reader reply leaves a newer draft intact"
+  (= written-src (r/document-source (r/refresh written (atlas/catalog garden (d/project garden) "garden.ec.org")))))
+(check "Undo and redo cross the new index"
+  (and (= (r/document-source renamed) (r/document-source (r/travel reread true)))
+       (= written-src (r/document-source (r/travel (r/travel reread true) false)))))
+(def blank-cell "#+title: Test\r\n#+begin_src enchant :id blank\r\n#+end_src\r\n")
+(def blank-start (r/initial (atlas/catalog blank-cell (d/project blank-cell) "test.ec.org")))
+(def filled (r/commit-inline blank-start "code-0" "(+ 1\n 2)"))
+(check "Empty cell gets its own line, preserving CRLF"
+  (= (str/replace blank-cell "#+end_src" "(+ 1\r\n 2)\r\n#+end_src") (r/document-source filled)))
+(check "Empty cell undo restores the exact fences" (= blank-cell (r/document-source (r/travel filled true))))

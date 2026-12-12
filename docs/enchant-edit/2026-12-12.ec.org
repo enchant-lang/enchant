@@ -37,3 +37,10 @@ A three kilometre ticket costs seven. Keep the fee inside the function when tryi
 #+begin_src enchant :id fare-check
 (= 7 (fare 3))
 #+end_src
+
+* Editing on the page
+Switching to a separate text box broke the connection between reading and editing. The garden now has 29 text regions with their own source locations, plus the choice and task controls. The browser keeps the native selection while typing. On blur it hands Enchant a single change. Esc restores the original markup. Ctrl or Command with Enter finishes a multiline edit.
+
+An early full-source paste added an extra newline. Chromium used the last newline for its caret. The browser regression now compares an entire pasted document and the downloaded bytes, including the ending. It also verifies that a second tab cannot see a refreshed draft, then disconnects the browser to exercise the rest of the editing path.
+
+Source edits that cross the original spans stay in full-source mode until the reader can rebuild them. Refresh is explicit. Its response has to match the current text, and undo carries the preceding reader index across the change. A second tab continues to see the original. The browser can also download an offline Org copy without refreshing.

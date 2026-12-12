@@ -15,7 +15,8 @@
   (let [row (doc/row d i) text (:text row) box (tm/span-checkbox row)]
     (cond
       (or (str/blank? text) (str/starts-with? text "#+")) nil
-      box {:kind :task :title (:text box) :field (field-at src d i (:text box)
+      box {:kind :task :title (:text box)
+           :caption (field-at src d i "Task" (:text-from box) (:text-to box) []) :field (field-at src d i (:text box)
              (:box-from box) (:box-to box) ["[ ]" "[X]"])}
       :else (let [a (doc/pos d i)]
               {:kind :paragraph :text text :field (slot src "Paragraph" [a (+ a (count text))] [])}))))
@@ -27,7 +28,7 @@
                    (mapv (fn [{:keys [idx from to text]}]
                            (if (and (> i first-row) (pos? idx) (some #{text} options))
                              {:field (field-at src d i "Readiness" from to options)}
-                             {:text text}))
+                             {:caption (field-at src d i "Table cell" from to [])}))
                          (tm/span-pipe-row (doc/row d i))))
                  (range first-row (:code-to sp)))}))
 
@@ -37,24 +38,42 @@
       (let [{:keys [kind from to lang id code-from code-to]} sp]
         (case kind
           :heading (let [h (doc/heading d sp)]
-                     [{:kind :heading :title (:title h) :level (:level sp)
+                     [{:kind :heading :title (:title h) :line from :caption (slot src "Heading" (:title-range h) []) :level (:level sp)
                        :field (when (:state h) (slot src "Task state" (:token h) (:choices h)))}])
           :prose (keep #(paragraph src d %) (range from to))
           :cell [{:kind :cell :id id}]
-          :result [{:kind :result :text (str/join " " (subvec (:lines d) (inc from) to))}]
+          :result (for [i (range (inc from) to)
+                        :let [line (doc/line d i) a (doc/pos d i)]
+                        :when (not (str/blank? line))]
+                    {:kind :result :body (slot src "Recorded result"
+                      [(+ a (if (str/starts-with? line ": ") 2 0)) (+ a (count line))] [])})
           :block
           (let [spec (kit/spec-of lang) a (attrs/attr-map (attrs/read-attrs (doc/line d from)))
                 title (or (:title a) (:label spec) lang)
+                attr (some #(when (= "title" (:key %)) %) (tm/span-header-attrs (doc/row d from)))
+                caption (when (and attr (not (:open? sp)))
+                          (field-at src d from "Block title" (:val-from attr) (:val-to attr) []))
                 status (when (:status-opts spec)
                          (some #(when (= "status" (:key %)) %) (tm/span-header-attrs (doc/row d from))))]
             (if (and (not (:open? sp)) (= :matrix (:family spec)))
-              [(matrix src d sp spec title)]
-              [{:kind :block :title title :label (or (:label spec) lang)
+              [(assoc (matrix src d sp spec title) :caption caption)]
+              [{:kind :block :title title :caption caption
+                :body (when-let [span (and (not (:open? sp)) code-from code-to (doc/body-range d sp))]
+                        (slot src "Block text" span [])) :label (or (:label spec) lang)
                 :text (str/join "\n" (subvec (:lines d) (or code-from from) (or code-to to)))
                 :field (when (and status (not (:open? sp)))
                          (field-at src d from title (:val-from status) (:val-to status)
                                    (:status-opts spec)))}]))
           []))) (:blocks d))))
 
+(defn cover [src d]
+  (some (fn [i]
+          (let [line (doc/line d i) a (doc/pos d i)]
+            (when (and (str/starts-with? (str/lower-case line) "#+title:")
+                       (str/ends-with? line (:title d)))
+              (slot src "Document title" [(+ a (- (count line) (count (:title d)))) (+ a (count line))] []))))
+        (mapcat #(when (= :prose (:kind %)) (range (:from %) (:to %))) (:blocks d))))
+
 (defn fields [rows]
-  (vec (mapcat (fn [r] (if (:field r) [(:field r)] (keep :field (mapcat identity (:rows r))))) rows)))
+  (vec (mapcat (fn [r] (keep identity (concat [(:field r) (:caption r) (:body r)]
+                          (map #(or (:field %) (:caption %)) (mapcat identity (:rows r)))))) rows)))

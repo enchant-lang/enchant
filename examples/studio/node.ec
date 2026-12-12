@@ -3,7 +3,6 @@
 (def path (or (ec.sys/env "FOLIO_FILE") "examples/studio/garden.ec.org"))
 (def source (ec.fs/read path))
 (def data (atlas/catalog source (studio/project source) path))
-(when (empty? (:cells data)) (throw "Choose a notebook with Enchant cells"))
 (defn screen [ctx] (studio.desk/view ctx))
 (defn handle [kind term val st] (studio.desk/handle kind term val st))
 (defn asset [path mime] {:status 200 :headers {"content-type" mime} :resp-body (ec.fs/read path)})
@@ -14,11 +13,20 @@
     (some #{p} ["/inter-400.woff2" "/inter-600.woff2" "/ibm-plex-mono-400.woff2" "/newsreader-500.woff2" "/newsreader-italic-400.woff2"])
     (asset (str "priv/lib/live/edit/assets/fonts" p) "font/woff2")
     :else nil))
+;; Explicit refresh only. Never execute the draft, read a requested path,
+;; persist the catalog or put personal edits in the shared image.
+(defn reread [text _viewer _tenant]
+  (if (and (string? text) (<= (count text) 32768))
+    (let [d (studio/project text) cells (get-in d [:book :cells])]
+      (cond
+        (> (count cells) 32) {:error :too-large}
+        :else (atlas/catalog text d path)))
+    {:error :too-large}))
 (def server
   (app/mount! {:port (first (ec.str/parse-int (first (ec.sys/argv))))
-               :assets assets
+               :assets assets :queries {"reread" reread}
                :title "Enchant Edit" :style (str (ec.fs/read "priv/lib/loom/motif/notebook.css") (ec.fs/read "examples/studio/desk.css"))
-               :storage-key (str "studio-v4-" (:basis data))
+               :storage-key (str "studio-v6-" (:basis data))
                :tenant (fn [_ _] "default") :intents-only? true
                :seed-datoms [[:add :book :catalog data]]
                :view screen :on-event handle

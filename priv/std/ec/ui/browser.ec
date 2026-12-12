@@ -274,6 +274,9 @@
                                 l0)
                            c1 (assoc cur :locals l1)]
                        (if (contains? eff :status) (assoc c1 :status (:status eff)) c1)))))
+    (when (and (:query eff) (:connected? st))
+      (ec.ws/send-bin! (ec.bytes/term-encode
+                         {:op :query :name (:query eff) :payload (:payload eff)})))
     (when (:navigate eff)
       (navigate! (:navigate eff) true))
     (when (:intent eff)
@@ -414,6 +417,8 @@
     (let [msg (ec.bytes/term-decode etf-bytes)
           op  (:op msg)]
       (cond
+        (and (= op :answer) (:on-event @STATE))
+        (handle-custom-event! @STATE :answer (:name msg) (:payload msg))
         (= op :dom-mount)  (apply-dom-mount! msg)
         (= op :dom-patch)  (apply-dom-patch! msg)
         (= op :dom-style)  (do (dom/set-style! (or (:style msg) "")) {:styled true})

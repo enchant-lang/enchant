@@ -20,3 +20,12 @@
 .state,.task{cursor:pointer}
 .task:hover,.state:hover,.disclosure:hover{outline:2px solid #d8eadd}
 @media(prefers-reduced-motion:reduce){button{transition:none}}
+.ink{white-space:pre-wrap;overflow-wrap:anywhere;cursor:text;caret-color:currentColor;border-radius:4px;min-width:1ch}
+.ink:hover{background:#79b99714;box-shadow:0 1px 0 #74ad9588}
+.ink:focus{outline:2px solid #69b799;outline-offset:3px;background:#76cba00a;box-shadow:none}
+.ink[data-empty]:not(:focus):after{content:attr(aria-label);font-style:italic;opacity:.6}
+.ink::selection,.ink *::selection{background:#fcd39b;color:#123b34}
+.ink:focus mark{color:inherit;background:transparent}
+.task-line{display:flex;align-items:center;gap:9px}
+.task-line .task{align-self:center}
+.task-line .task.done+.ink{color:var(--muted)}

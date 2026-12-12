@@ -11,12 +11,20 @@
               next (if (< pos a) (conj result (delta/slice src pos a)) result)]
           (recur (rest todo) b
             (conj next [:span {:class (str "syntax-" (name role))} (delta/slice src a b)])))))))
-(defn description [s c]
-  (if (:paragraph c) (r/value s (:paragraph c)) (or (:summary c) " ")))
+(defn words [s f fallback multi]
+  (if f (part/inline (:id f) (:label f) (r/value s f) multi) (or fallback " ")))
+(defn title [s c] (if (:heading c) (r/value s (:heading c)) (:title c)))
+(defn description [s c] (words s (:paragraph c) (:summary c) true))
+(defn code-ink [c content]
+  (if (and (:span c) (not (:protected c)))
+    (part/inline (str "code-" (:index c)) (str "Code · " (:id c)) content true)
+    content))
+(defn cell-code [s c]
+  (code-ink c (cond (r/changed s c) (get (:edits s) (:id c)) (= "" (:code c)) "" :else (rich-code c))))
 (defn item [s c]
   (button "choose" (:index c)
     [:span {} [:small {} (str (inc (:index c)) "  /  " (:id c))]
-     [:strong {} (:title c)]
+     [:strong {} (title s c)]
      [:i {} (if (r/changed s c) "Edited" (str "Line " (:line c)))]]
     (if (= (:index c) (:focus s)) "item chosen" "item")))
 (defn rail [s]
@@ -30,21 +38,15 @@
     [:section {:class "surface" :data-ev-keydown "key" :tabindex "0" :aria-label "Form navigator"}
      [:div {:class "row"}
       [:small {} (str "ENCHANT   /   " (:id c))]
-      (if (:draft s) (button "cancel" "" "Cancel typing" "chip")
-        (button "edit" "" (if (and (r/option s) (not (r/changed s c))) "Teach by typing" "Type") "chip"))]
-     (if (:draft s)
-       [:textarea {:aria-label "Edit this example" :spellcheck "false" :data-ev-input "draft"
-                   :rows "3"} (:draft s)]
-       [:pre {} (if (or (r/changed s c) (nil? bounds) (= src ""))
-                  [:code {} (if (= src "") " " src)]
-                  [:code {} [:span {} (if (= a 0) "​" (delta/slice src 0 a))]
-                   [:mark {} (delta/slice src a b)]
-                   [:span {} (if (= b (count src)) "​" (delta/slice src b))]])])
-     (if (or (:draft s) (r/changed s c))
-       (if (:draft s)
-         (if (= (:draft s) src) [:small {} (if (r/option s) "Try typing the green example below" "Type to change this cell")]
-           (button "scratch" "" "Keep as unchecked draft" "chip"))
-         [:small {} "Undo to explore another path"])
+      [:small {:class "typing-hint"} (if (:protected c) "Protected cell" "Click to type · Esc cancels")]]
+     [:pre {} (code-ink c
+       (if (or (r/changed s c) (nil? bounds) (= src "") (= a b)) src
+         (into [:code {}]
+           (concat (if (> a 0) [[:span {} (delta/slice src 0 a)]] [])
+                   [[:mark {} (delta/slice src a b)]]
+                   (if (< b (count src)) [[:span {} (delta/slice src b)]] [])))))]
+     (if (r/changed s c)
+       [:small {} (if (r/learned-edit s) "Recognized rewrite" "Typed draft · unchecked")]
        [:div {:class "moves"}
         (button "move" 0 "h   Prev" "chip") (button "move" 1 "j   In" "chip")
         (button "move" 2 "k   Out" "chip") (button "move" 3 "l   Next" "chip")])]))
@@ -53,7 +55,9 @@
     (cond
       (r/changed s c)
       [:section {:class "paper"} [:h3 {} "Original"] [:pre {} (:code c)]
-       (button "undo" "" "Undo latest edit" "outline")]
+       [:div {:class "row"}
+        (button "undo" "" "Undo latest edit" "outline")
+        (if (r/learned-edit s) (button "learn-edited" "" "Find similar →" "primary") [:span {}])]]
       after
       [:section {:class "paper"}
        [:div {:class "row"} [:h3 {} "Rewrite the body"]
@@ -62,15 +66,9 @@
        [:p {} (:help choice)]
        [:pre {:class "after"} after]
        [:div {:class "row"}
-        (if (:draft s)
-          (button "learn" "" "Learn this edit" "primary")
-          (if (:verified choice) (button "apply" "" "Apply to copy" "primary")
-            [:strong {} "Checks unresolved"]))
-        (if (:draft s) [:small {} "Exact replay"] (button "learn" "" "Find similar →" "quiet"))]]
-      (:draft s)
-      [:section {:class "paper"} [:h3 {} "Teach by example"]
-       [:p {} "Try typing the example below, or keep your own version as a local draft."]
-       [:pre {} (or (:after (r/option s)) "No supported rewrite here")]]
+        (if (:verified choice) (button "apply" "" "Apply to copy" "primary")
+          [:strong {} "Checks unresolved"])
+        (button "learn" "" "Find similar →" "quiet")]]
       :else [:section {:class "paper"} [:h3 {} "Explore this form"]
              [:p {} "Use the direction keys on the code to inspect its structure. No supported pipeline rewrite here."]])))
 (defn witness [w]
@@ -103,12 +101,12 @@
         checks (if (:probe s) [(:probe s)] (or (:checks choice) (:checks s)))]
     [:aside {}
      [:h3 {} "Live example"]
-     [:p {} (cond (:probe s) "What if · original program"
-                           (:draft s) "Original only · typing a draft"
-                           (r/unchecked s) "Original only · draft unchecked"
+     [:p {:class "scope"} (cond (:probe s) "What if · last read program"
+                           (r/unchecked s) "Draft unchecked · showing last read"
                            (and choice (not (some (fn [id] (= (:id (first checks)) id)) (:impact c)))) "This example is outside the selected path"
                            choice "Testing this rewrite alone"
-                           :else "From the original notebook")]
+                           :else (if (:refreshed s) "From your refreshed copy" "From the original notebook"))]
+     [:p {:class "pending-edit"} "Typing · this calculation predates your edit"]
      (experiment s)
      (if (seq checks) (into [:div {}] (mapv witness checks)) [:p {} "No numerical examples"])
      (playback s (first checks))
@@ -127,7 +125,7 @@
         [:small {} "Before"] [:pre {} (if (= "" (:before x)) " " (:before x))]
         [:small {} "After"] [:pre {:class "after"} (if (= "" (:after x)) " " (:after x))]]) (:past s)))
      [:p {} "No edits yet. Choose Code to try a transformation."])
-   (button "page" "Explore" "Back to editor" "primary")])
+   (button "page" (cond (:raw s) "Source" (empty? (:cells s)) "Document" :else "Explore") "Back to editor" "primary")])
 (defn chip [s f]
   (let [x (r/value s f) caption (get {"y" "Ready" "~" "Review" "n" "Blocked"} x x)
         tone (get {"accepted" "ok" "DONE" "ok" "y" "ok" "n" "danger" "proposed" "pending" "~" "pending"} x "default")]
@@ -138,49 +136,52 @@
     (case (:kind row)
       :heading
       [:div {:class "section-title"}
-       (part/disclosure i (:title row) (not (get (:collapsed s) (str i))))
+       (part/disclosure i (r/value s (:caption row)) (not (get (:collapsed s) (str i))))
+       [:h2 {} (words s (:caption row) (:title row) false)]
        (if f (chip s f) [:span {}])]
-      :paragraph (if (= (:id f) (:id (:writing-field s)))
-        [:div {:class "rewrite"}
-         [:input {:aria-label "Edit paragraph" :value (:writing s) :data-ev-input "text-input"
-                  :data-ev-keydown.enter "commit-text" :type "text"}]
-         [:div {:class "row"} (button "discard-text" "" "Cancel" "quiet")
-          (button "commit-text" "" "Keep paragraph" "primary")]]
-        (button "text" (:id f) (if (= "" (r/value s f)) "Add words…" (r/value s f)) "prose"))
-      :task (part/task (:id f) (:title row) (= "[X]" (r/value s f)))
+      :paragraph [:p {:class "prose"} (words s f (:text row) true)]
+      :task [:div {:class "task-line"}
+             (part/task (:id f) (r/value s (:caption row)) (not (= "[ ]" (r/value s f))))
+             (words s (:caption row) (:title row) false)]
       :block [:section {:class "decision"}
               [:div {:class "row"} [:small {} (:label row)] (if f (chip s f) [:span {}])]
-              [:h3 {} (:title row)] [:p {} (or (:text row) " ")]]
+              [:h3 {} (words s (:caption row) (:title row) false)] [:p {} (words s (:body row) (:text row) true)]]
       :matrix [:section {:class "matrix"}
-               [:h3 {} (:title row)]
+               [:h3 {} (words s (:caption row) (:title row) false)]
                [:table {}
                 (into [:tbody {}] (mapv (fn [cells]
-                  (into [:tr {}] (mapv (fn [x] [:td {} (if (:field x) (chip s (:field x)) (:text x))]) cells)))
+                  (into [:tr {}] (mapv (fn [x] [:td {} (if (:field x) (chip s (:field x)) (words s (:caption x) (:text x) false))]) cells)))
                   (:rows row)))]]
-      :result [:p {:class "recorded"} (str "Recorded result   ·   " (:text row))]
+      :result [:p {:class "recorded"} [:span {} "Recorded result   ·   "] (words s (:body row) "" false)]
       :cell (let [c (some (fn [cell] (when (= (:id cell) (:id row)) cell)) (:cells s))]
               [:div {:class "inline-code"}
                [:div {:class "row"} [:small {} (str "ENCHANT    /    " (:id c))]
                 (button "choose" (:index c) "Open in editor ↗" "open-code")]
-               [:pre {} (if (r/changed s c) (get (:edits s) (:id c)) (rich-code c))]])
+               [:pre {} (cell-code s c)]])
       [:div {}])))
 
 (defn reading [s]
   (loop [i 0 hidden 0 result [:section {:class "story"}
                                [:div {:class "cover"} [:small {} (if (= "The garden line" (:title s)) "FIELD NOTES     /     RABAT" "FIELD NOTES")]
-                                [:h1 {} (:title s)]]]]
+                                [:h1 {} (words s (:cover s) (:title s) false)]]]]
     (if (>= i (count (:rows s))) result
       (let [row (get (:rows s) i) level (:level row)
             skip (and (> hidden 0) (or (nil? level) (> level hidden)))
             hide (if skip hidden (if (and level (get (:collapsed s) (str i))) level 0))]
         (recur (inc i) hide (if skip result (conj result (document-row s row i))))))))
 
+(defn raw-source [s]
+  [:section {:class "paper raw"}
+   [:div {:class "row"} [:h2 {} "Notebook source"]
+    [:button {:type "button" :class "outline" :data-download-text "notebook-source"
+              :download (first (reverse (ec.str/split (:file s) "/")))} "Download copy ↓"]]
+   [:p {} (if (:raw s) "Structure changed · refresh to rebuild the document, or keep editing here."
+              "Edit directly. Ctrl or ⌘ + Enter to finish · Esc to cancel.")]
+   [:pre {:id "notebook-source"} (part/inline "source" "Notebook source" (r/document-source s) true)]])
 (defn pane [s c]
   (case (:page s)
     "Document" (reading s)
-    "Source" [:section {:class "paper raw"} [:h2 {} "Notebook source"]
-              [:p {} "Your current copy, including changes to fields and code."]
-              [:pre {:tabindex "0"} (r/document-source s)]]
+    "Source" (raw-source s)
     "Review" (review s)
     "Matches"
     [:section {:class "paper"}
@@ -192,7 +193,7 @@
     [:section {:class "paper"} [:h2 {} "Agent handoff"]
      [:p {} "Reproduce this preview with the same Enchant Edit operations. The trial is read-only."]
      [:pre {} (str "prototypes/folio/run agent context " (:file s) " " (:id c))]
-     (if (or (r/unchecked s) (some (fn [x] (:field x)) (:past s)))
+     (if (or (:refreshed s) (r/unchecked s) (some (fn [x] (:field x)) (:past s)))
        [:p {} "The trial covers structural commands. Use Source for a copy that includes draft or field edits."]
        [:pre {} (str "prototypes/folio/run agent trial " (:file s)
                 (if (seq (:past s))
@@ -205,24 +206,36 @@
                  ["Checks" "Checks"] ["Edited" "Edited"]] (:fold s))
            (if (seq (r/visible s)) [:div {}] [:p {} "No cells in this view yet."])]
       (mapv (fn [x]
-        [:article {} [:h2 {} (:title x)] [:p {} (description s x)]
-         [:pre {} (get (:edits s) (:id x) (:code x))]
+        [:article {} [:h2 {} (words s (:heading x) (:title x) false)] [:p {} (description s x)]
+         [:pre {} (cell-code s x)]
          (button "choose" (:index x) "Explore form" "outline")]) (r/visible s)))
     [:article {:class "work"} [:small {} (str "PASSAGE  " (inc (:focus s)) "   /   " (count (:cells s)))]
-     [:h1 {} (:title c)] [:p {:class "lead"} (description s c)]
+     [:h1 {} (words s (:heading c) (:title c) false)] [:p {:class "lead"} (description s c)]
      (source s c) (comparison s c)]))
 (defn render [s]
   (let [c (r/current s)]
-    [:div {:class (str "desk " (if (:draft s) "drafting" (if (:writing-field s) "writing" ""))) :data-page (:page s) }
+    [:div {:class "desk" :data-page (:page s) :data-ev-undo "undo" :data-ev-redo "redo"}
      [:header {} [:div {:class "brand"} [:b {} "✳"] [:strong {} "Enchant Edit"]]
       [:span {:class "file"} (first (reverse (ec.str/split (:file s) "/")))]
       [:div {:class "history"}
        (if (seq (:past s)) (button "undo" "" "↶ Undo" "quiet") [:span {} "↶ Undo"])
        (if (seq (:future s)) (button "redo" "" "↷ Redo" "quiet") [:span {} "↷ Redo"])]]
      [:div {:class "bar"}
-      (motif/switcher "Workspace" "page" [["Document" "Document"] ["Explore" "Code"] ["Read" "Focus"] ["Source" "Source"] ["Review" "Review"] ["Agent" "Agent"]] (:page s))
-      [:span {:class "local"} (if (or (:draft s) (:writing-field s)) "Finish or cancel typing" "●  Practice copy")]]
-     [:main {} (rail s) (pane s c) (evidence s c)]]))
+      (motif/switcher "Workspace" "page" (cond
+        (:raw s) [["Source" "Source"] ["Review" "Review"]]
+        (empty? (:cells s)) [["Document" "Document"] ["Source" "Source"] ["Review" "Review"]]
+        :else [["Document" "Document"] ["Explore" "Code"] ["Read" "Focus"] ["Source" "Source"] ["Review" "Review"] ["Agent" "Agent"]]) (:page s))
+      [:span {:class "local"} [:span {:class "idle"} "●  Practice copy · click text to edit"]
+       [:span {:class "pending-edit"} "Click away or Ctrl / ⌘ ↵ to keep · Esc to cancel"]]]
+     (if (or (:raw s) (r/unchecked s) (and (= "Source" (:page s)) (seq (:past s)) (not= (:original s) (r/document-source s))))
+       [:div {:class "refresh"}
+        [:span {:role "status"} (or (:notice s) "Refresh sends this copy to the server for reading only.")]
+        (button "reread" "" "Refresh views" "outline")]
+       [:div {}])
+     (cond
+       (:raw s) [:main {:class "raw-mode"} (if (= "Review" (:page s)) (review s) (raw-source s))]
+       (empty? (:cells s)) [:main {:class "raw-mode"} (pane s c)]
+       :else [:main {} (rail s) (pane s c) (evidence s c)])]))
 (defn view [ctx]
   (let [catalog (get-in ctx [:world :book :catalog])]
     (if catalog (render (or (get-in ctx [:locals :editor]) (r/initial catalog)))
@@ -230,4 +243,14 @@
 (defn handle [kind term value st]
   (let [s (or (get-in st [:locals :editor])
               (r/initial (get-in (ec.image/current-world (:image st)) [:book :catalog])))]
-    {:locals {:editor (r/event s term value)}}))
+    (cond
+      (and (= :answer kind) (= term "reread"))
+      {:locals {:editor (r/refresh s value)}}
+      (= "reread" term)
+      (if (:connected? st)
+        {:query "reread" :payload (r/document-source s)
+         :locals {:editor (assoc s :notice "Reading your copy…")}}
+        {:locals {:editor (assoc s :notice "Offline · reconnect to refresh. You can still edit.")}})
+      :else {:locals {:editor (if (= kind :commit)
+                                (r/commit-inline (assoc s :notice nil) term value)
+                                (r/event s term value))}})))
