@@ -348,7 +348,7 @@ pub fn value_to_string_loose(v: &Value) -> String {
 // 3. Zero-Dependency RFC 8259 JSON Encoder & Decoder (`ec.json/*`)
 // ============================================================================
 
-fn escape_json_str(s: &str, out: &mut String) {
+pub(crate) fn escape_json_str(s: &str, out: &mut String) {
     out.push('"');
     for ch in s.chars() {
         match ch {

@@ -10021,7 +10021,11 @@ pub fn pr_str_val(v: &Value) -> String {
         }
     }
     if let Some(s) = v.as_str_owned() {
-        return format!("{:?}", s);
+        // Rust Debug can emit \u{301} or \0. The Enchant reader accepts
+        // four-digit Unicode escapes and the standard JSON escapes.
+        let mut out = String::with_capacity(s.len() + 2);
+        crate::host_ec::escape_json_str(&s, &mut out);
+        return out;
     }
     if let Some(p) = v.payload_ref() {
         match p {
@@ -10070,6 +10074,18 @@ pub fn pr_str_val(v: &Value) -> String {
 #[cfg(test)]
 mod readable_list_tests {
     use super::*;
+
+    #[test]
+    fn pr_str_roundtrips_decomposed_text_and_control_characters() {
+        let mut runtime = EvalRuntime::new(true);
+        runtime.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).unwrap();
+        let controls: String = (0u8..=31).map(char::from).collect();
+        for text in ["a\u{301}", "e\u{301}te\u{301}", "🧑\u{200d}💻", "\\u{301}\"\\", &controls] {
+            let source = pr_str_val(&Value::string(text));
+            let value = runtime.eval_source(source.as_bytes()).unwrap();
+            assert_eq!(value.as_str_owned().as_deref(), Some(text), "{source:?}");
+        }
+    }
 
     #[test]
     fn pr_str_preserves_string_literals_in_executable_lists() {
