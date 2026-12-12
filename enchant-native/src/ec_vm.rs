@@ -1996,6 +1996,7 @@ fn value_count(v: &Value) -> usize {
             | HeapPayload::SortedMap { .. } => v.map_len(),
             HeapPayload::Set(n) => n.count,
             HeapPayload::SortedSet { elems, .. } => elems.len(),
+            HeapPayload::Bytes { len, .. } => *len as usize,
             HeapPayload::Cons(_, _) => {
                 let mut n = 0;
                 let mut cur = v.clone();
