@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+# Keep the experimental web protocol scoped to this process.
+lib=$(mktemp -d)
+trap 'rm -rf "$lib"' EXIT
+mkdir -p "$lib/priv/std/ec"
+cp -R priv/std/ec/ui "$lib/priv/std/ec/"
+patch -s -d "$lib" -p1 < prototypes/folio/editor.patch
+if [[ ${1:-web} == tailnet ]]; then
+  patch -s -d "$lib" -p1 < prototypes/folio/tailnet.patch
+  export BL_DEV_PIN=0
+  unset FOLIO_FILE
+  set -- web "${PORT:?work serve must set PORT}"
+fi
+export ENCHANT_EDIT_LIBRARY=1 ENCHANT_EDIT_NO_EVAL=1 FOLIO_EDITOR="examples/enchant_edit.ec"
+paths=(-p "$lib/priv/std" -p prototypes/folio)
+case ${1:-web} in
+  profile) unset FOLIO_FILE; ./bin/ec run "${paths[@]}" prototypes/folio/measure/profile.ec ;;
+  test) unset FOLIO_FILE
+        ENCHANT_EDIT_NO_EVAL=0 ./bin/ec run "${paths[@]}" "test/ec/code/editor_test.ec"
+        ./bin/ec run "${paths[@]}" prototypes/folio/check.ec ;;
+  trace) shift; ./bin/ec run "${paths[@]}" prototypes/folio/trace.ec -- "$@" ;;
+  repl) ./bin/ec repl "${paths[@]}" -i prototypes/folio/lab.ec ;;
+  web|tui) ./bin/ec run "${paths[@]}" prototypes/folio/start.ec -- --target "${1:-web}" --port "${2:-4141}" ;;
+  *) echo "usage: $0 [web [port]|tui|repl|test|profile|trace [file cell command...]]" >&2; exit 2 ;;
+esac

@@ -122,25 +122,39 @@
   (ui/button {:variant :subtle :size :sm :disabled disabled
               :aria-label aria :on-click ev} label))
 
+(defn failures-at
+  "Every refutation at this step, in ledger order."
+  [run at]
+  (filter (fn [c] (and (= at (:step c)) (= :refuted (:verdict c)))) (:claims run)))
+
+(defn next-failure
+  "Cycle through failed steps in time order, even for a verdict-sorted ledger."
+  [run at]
+  (let [n (count (:steps run))
+        bad (sort (for [c (:claims run)
+                        :when (and (= :refuted (:verdict c)) (integer? (:step c))
+                                   (<= 1 (:step c)) (<= (:step c) n))]
+                    (:step c)))]
+    (or (first (filter (fn [i] (> i at)) bad)) (first bad))))
+
 (defn transport-bar
   "Playback transport: ⏮ rewind · ◀ prev · ▶/⏸ play · ▶ next · ⏭ live, plus a
    danger 'jump to failure' when the run is refuted. Buttons emit closed event
-   terms the socket forwards. `at` scopes prev/next bounds; `n-fail` is the step
-   to jump to (or nil)."
+   terms the socket forwards. The failure button wraps after the last failure."
   [run at]
   (let [n (count (:steps run))
-        first-fail (:step (first (filter (fn [c] (= :refuted (:verdict c))) (:claims run))))]
+        failure (next-failure run at)]
     (b/row {:gap :2 :align :center}
       (t-btn "⏮" [:assign :at 1] (<= at 1) "rewind to start")
       (t-btn "◀" [:assign :at (max 1 (dec at))] (<= at 1) "previous step")
       (t-btn "▶" [:intent :play {}] false "play")
       (t-btn "▸" [:assign :at (min n (inc at))] (>= at n) "next step")
       (t-btn "⏭" [:assign :at n] (>= at n) "jump to present")
-      (when first-fail
+      (when failure
         (ui/button {:variant :danger :size :sm
-                    :aria-label "jump to first failure"
-                    :on-click [:assign :at first-fail]}
-          (str "✗ jump to failure"))))))
+                    :aria-label "jump to next failure"
+                    :on-click [:assign :at failure]}
+          (str "✗ failure · " failure))))))
 
 ;; ════════════════════════════════════════════════════════════════════
 ;; 5. playhead — where am I in time
@@ -270,7 +284,7 @@
   (b/col {:gap :1}
     (if (empty? (:claims run))
       (ui/prose {:tone :muted} "no claims in this run")
-      (for [c (:claims run)] (with-meta (claim-row c) {:key (str "claim-" (:step c))})))))
+      (map-indexed (fn [i c] (with-meta (claim-row c) {:key (str "claim-" i)})) (:claims run)))))
 
 ;; ════════════════════════════════════════════════════════════════════
 ;; 9. witness-card — a refuted claim's falsifying world (payoff #1)
@@ -420,7 +434,7 @@
    "else if(k==='ArrowRight'){stop();go('next');}"
    "else if(k==='Home'){stop();go('to start');}"
    "else if(k==='End'){stop();go('to end');}"
-   "else if(k==='f'){go('jump to first failure');}"
+   "else if(k==='f'){go('jump to next failure');}"
    "else if(k===' '){e.preventDefault();"
    "var v=document.querySelector('video[data-media-seek]');if(v){stop();if(v.paused)v.play().catch(function(){});else v.pause();return;}"
    "if(t){stop();}"
@@ -433,7 +447,7 @@
    line, or the legend becomes folklore."
   []
   (b/row {:gap :3 :wrap true :align :center :pad [:2 :3] :radius :md :bg :surface-2}
-    (for [[k d] [["←/→" "step"] ["space" "play"] ["f" "jump to fail"]
+    (for [[k d] [["←/→" "step"] ["space" "play"] ["f" "next failure"]
                  ["Home/End" "ends"]]]
       (b/row {:key k :gap :1 :align :center}
         [:kbd {:class (t/sx {:font-family (t/tok :font :mono) :font-size (t/text :xs)

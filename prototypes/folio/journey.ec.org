@@ -1,0 +1,25 @@
+#+title: A ride to the sea
+
+* TODO What does the ride cost?
+A ticket costs two coins per kilometre and one coin to board. Follow the arithmetic from the inside out.
+#+begin_src enchant :id fare
+(defn fare [km] (inc (* 2 km)))
+#+end_src
+
+** Two seats
+The second passenger pays the same fare.
+#+begin_src enchant :id pair
+(defn pair [km] (* 2 (fare km)))
+#+end_src
+
+* A promise to the passengers
+At three kilometres a pair of tickets must cost fourteen coins.
+#+begin_src enchant :id promise
+(= 14 (pair 3))
+#+end_src
+
+* On the way back
+The ferry follows its own tariff. Try the impact view to see which passages matter for a fare change.
+#+begin_src enchant :id ferry
+(defn ferry [bikes] (+ 5 (* bikes 3)))
+#+end_src

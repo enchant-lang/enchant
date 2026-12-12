@@ -11,6 +11,16 @@
             [loom.motif :as motif]
             [loom.systems :as systems]))
 
+;; ── Code surfaces ───────────────────────────────────────────────────────────
+;;
+;; A `[:code-surface {:rows [...] :gutter n}]` part draws text a program has
+;; already styled: each row is {:n "12" :cur? bool :runs [[text ink fill bold?] …]}
+;; where ink and fill are role keywords (see `ec.ui.theme/code-ink`). Layout
+;; records the rows and columns each surface really got, so the program can
+;; window its text to what fits.
+
+(defonce code-viewports (atom {}))
+
 ;; ── Default Target Metrics ──────────────────────────────────────────────────
 
 (def tui-metrics
@@ -407,12 +417,22 @@
                      (cond (number? g) g (= g true) 1 :else 0))
           cw       (char-width metrics ir)
           lh       (line-height metrics ir)
+          is-code? (= tag :code-surface)
           is-ta?   (or (= tag :textarea) (and (:region-mode attrs) (= :pre-wrap (:white-space ir))))
           is-inp?  (= tag :input)
           is-hr?   (or (= tag :hr) (:hr? ir))
           text-only? (and (not is-ta?) (not is-inp?) (not is-hr?)
                           (or (empty? raw-kids) (all-text-children? raw-kids)))]
       (cond
+        is-code?
+        (let [rows (or (:rows attrs) [])]
+          {:kind :code :path path :key (or (:key attrs) (:id attrs) path)
+           :tag tag :attrs attrs :ir ir :rows rows :gutter (or (:gutter attrs) 0)
+           :pad pad :bw bw :gap 0 :children []
+           :pref-w (+ pl pr (* 2 bw) (* (+ (or (:gutter attrs) 0) 40) cw))
+           :pref-h (+ pt pb (* 2 bw) (* (max 1 (count rows)) lh))
+           :grow (if (pos? grow-v) grow-v 1)})
+
         is-hr?
         (let [sc (double (or (:scale metrics) 1.0))]
           {:kind :hr :path path :key (:key attrs) :tag tag :attrs attrs :ir ir
@@ -606,7 +626,7 @@
         iw    (max 0 (- w pl pr (* 2 bw)))
         ih    (max 0 (- h pt pb (* 2 bw)))
         my-clip (intersect-rect clip [x y w h])
-        inner-clip (if (or (:scroll? ir) (= kind :textarea) (= kind :input))
+        inner-clip (if (or (:scroll? ir) (= kind :textarea) (= kind :input) (= kind :code))
                      (intersect-rect my-clip [ix iy iw ih])
                      my-clip)
         scroll-y (if (and (:scroll? ir) (:key node))
@@ -647,7 +667,10 @@
                                           (= kind :textarea)
                                           (= kind :input)
                                           (= tag :button)))}]
-    (swap! out-atom conj entry)
+    (swap! out-atom conj (if (= kind :code) (assoc entry :rows (:rows node) :gutter (:gutter node)) entry))
+    (when (and (= kind :code) (:key node))
+      (swap! code-viewports assoc (:key node)
+             {:rows (max 1 (quot ih (max 1 lh))) :cols (max 1 (- (quot iw (max 1 cw)) (:gutter node)))}))
     (when (= kind :container)
       (let [all-kids  (:children node)
             kids      (vec (remove (fn [k] (:floating? (:ir k))) all-kids))

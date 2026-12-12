@@ -169,6 +169,29 @@
                                  iclip (or ring-ink (:fg c)) (:bg c) (:bold? c) (:dim? c))
                 (recur (inc i)))))
 
+          (= kind :code)
+          (let [g (or (:gutter nd) 0)
+                lines (or (:rows nd) [])]
+            (loop [i 0]
+              (when (and (< i (count lines)) (< i ih))
+                (let [r (nth lines i) py (+ iy i)]
+                  (when-let [rb (theme/code-fill th (:fill r))]
+                    (fill-rect! grid-t cols rows [ix py iw 1] iclip rb))
+                  (when (pos? g)
+                    (let [num (str (or (:n r) ""))
+                          pad (apply str (repeat (max 0 (- g 1 (count num))) " "))]
+                      (draw-text-line! grid-t cols rows ix py (str pad num) iclip
+                                       (theme/code-ink th (if (:cur? r) :gutter-cur :gutter)) nil (:cur? r) false)
+                      (when-let [m (:mark r)]
+                        (draw-text-line! grid-t cols rows ix py "▎" iclip (theme/code-ink th m) nil false false))))
+                  (loop [runs (:runs r) x (+ ix g)]
+                    (when (seq runs)
+                      (let [[txt ink fill bold?] (first runs) txt (str txt)]
+                        (draw-text-line! grid-t cols rows x py txt iclip (theme/code-ink th ink)
+                                         (theme/code-fill th fill) (boolean bold?) false)
+                        (recur (rest runs) (+ x (count txt))))))
+                  (recur (inc i))))))
+
           (= kind :input)
           (let [r (first (:rows (ed/cell-viewport nd ui-state 1 1)))
                 value (:text r) caret (:caret r) [a b] (:selection r)
@@ -461,6 +484,13 @@
               (when k
                 (live/focus! session k))
               (cond
+                (and (= kind :code) (:on-click-cell attrs))
+                (let [[ix iy _ _] (:inner nd)
+                      cw (max 1 (or (:char-w nd) 1)) lh (max 1 (or (:line-h nd) 1))]
+                  (live/dispatch! session (conj (:on-click-cell attrs)
+                                                {:row (quot (- my iy) lh)
+                                                 :col (- (quot (- mx ix) cw) (or (:gutter nd) 0))})))
+
                 (contains? #{:textarea :input} kind)
                 (let [pos (ed/cell-offset nd @ui-atom 1 1 mx my)]
                   (swap! ui-atom
@@ -524,6 +554,16 @@
                                               :text (:text res)})))
                 :ok))]
         (cond
+          ;; A part that owns the keyboard (`:on-key`) receives every key
+          ;; while focus is not in a text field: modal editors, games, …
+          (and (= (:type ev) :key) (not in-ed?)
+               (or (get-in fnd [:attrs :on-key])
+                   (some (fn [nd] (get-in nd [:attrs :on-key])) nodes)))
+          (let [term (or (get-in fnd [:attrs :on-key])
+                         (some (fn [nd] (get-in nd [:attrs :on-key])) nodes))]
+            (live/dispatch! session (conj term (select-keys ev [:key :ch :ctrl? :alt? :shift?])))
+            (if (:app/quit? @(:state session)) :quit :ok))
+
           (and (get-in fnd [:attrs :region-mode]) (= k :esc))
           (do (live/finish-edit! session fk false) :ok)
           (and (get-in fnd [:attrs :region-mode]) (= k :enter)

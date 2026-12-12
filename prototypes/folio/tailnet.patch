@@ -1,0 +1,11 @@
+--- a/priv/std/ec/ui/portable.ec
++++ b/priv/std/ec/ui/portable.ec
+@@ -314,6 +314,2 @@
+-              (and (= m "POST") (= p "/repl"))
+-              (let [body (str (or (:body conn) ""))
+-                    res  (live/eval-code! session body)]
+-                {:status  (if (:ok res) 200 400)
+-                 :headers {"content-type" "application/json; charset=utf-8"}
+-                 :resp-body (ec.json/encode {:ok (:ok res) :text (:text res)})})
++              (= p "/repl")
++              {:status 404 :headers {"content-type" "text/plain"} :resp-body "Disabled"}

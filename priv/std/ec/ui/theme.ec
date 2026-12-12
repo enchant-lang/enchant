@@ -83,6 +83,47 @@
               theme (assoc base :editor editor)]
           (swap! palettes assoc k theme) theme))))
 
+;; ── Code: syntax roles and selection fills, from the Loom tokens ──────────
+
+(defn mix
+  "`a` moved toward `b` by `t` (0..1)."
+  [a b t]
+  (when (and a b)
+    (mapv (fn [x y] (int (+ x (* t (- y x))))) a b)))
+
+(def ^:private code-inks
+  {:symbol [:inks :text] :plain [:inks :text] :head [:inks :accent] :special [:inks :danger]
+   :keyword [:inks :info] :string [:inks :success] :regex [:inks :success] :char [:inks :success]
+   :number [:inks :warning] :literal [:inks :warning] :comment [:inks :text-3] :delim [:inks :text-3]
+   :prefix [:inks :accent] :error [:inks :danger] :gutter [:inks :text-3] :gutter-cur [:inks :accent]
+   :dim [:inks :text-3] :caret [:surfaces :base] :strong [:inks :text]
+   ;; gutter marks: a line changed since the save, added, or holding an error
+   :changed [:inks :warning] :added [:inks :success]})
+
+(defn code-ink
+  "The text color for a code role."
+  [theme role]
+  (if (vector? role) role (get-in theme (get code-inks role [:inks :text]))))
+
+(defn code-fill
+  "The background for a code fill role, or nil for none."
+  [theme role]
+  (let [base (get-in theme [:surfaces :base]) in (fn [k t] (mix base (get-in theme [:inks k]) t))]
+    (case role
+      nil nil
+      :sel (in :accent 0.30)
+      :sel-strong (in :accent 0.42)
+      :parent (in :accent 0.07)
+      :hover (in :accent 0.14)
+      :extra (in :info 0.26)
+      :flash (in :success 0.24)
+      :match (in :warning 0.22)
+      :error (in :danger 0.22)
+      :caret (get-in theme [:inks :accent])
+      :line (get-in theme [:surfaces :inset])
+      :past (in :warning 0.08)
+      (if (vector? role) role nil))))
+
 (defn rgb->argb
   "Pack `[r g b]` + alpha (0..255) into a 32-bit 0xAARRGGBB integer."
   ([rgb] (rgb->argb rgb 255))

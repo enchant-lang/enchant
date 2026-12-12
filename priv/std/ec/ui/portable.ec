@@ -16,6 +16,7 @@
             [ec.ui.android :as android]
             [ec.ui.app :as app]
             [ec.ui.diff :as diff]
+            [ec.ui.layout :as layout]
             [ec.ui.live    :as live]
             [ec.ui.theme   :as theme]
             [ec.ui.tui     :as tui]))
@@ -23,10 +24,12 @@
 ;; ── Portable Hiccup -> Web HTML/CSS Compiler ────────────────────────────────
 
 (defn- web-projection [session]
-  (let [revision @(:rev session) compiled (web/compile-tree (live/render-hiccup session :web))]
+  (let [revision @(:rev session)
+        _ (reset! web/theme-id @(:theme session))
+        compiled (web/compile-tree (live/render-hiccup session :web))]
     {:tree (assoc-in (:tree compiled) [1 :data-shortcuts]
                      (ec.json/encode (web/shortcuts)))
-     :css (str (theme/theme->web-css @(:theme session)) "\n" (:css compiled))
+     :css (str (theme/theme->web-css @(:theme session)) "\n" (web/base-css @(:theme session)) "\n" (:css compiled))
      :theme @(:theme session) :rev revision}))
 
 (defn render-web-frame [session]
@@ -74,7 +77,7 @@
     "          if (!window.EnchantDOMPatch(root,codes[op],insert ? x : move ? y : 0,path.join('.'),insert ? y : x,insert ? z : y)) throw Error('DOM path missing');\n"
     "        }\n"
     "        window.Live.syncRegions(root);\n"
-    "        root.dataset.rev = msg.rev; synced = true;\n"
+    "        root.dataset.rev = msg.rev; synced = true; reportViewport();\n"
     "      } catch(e) { console.error(e); ws.send(JSON.stringify({kind:'sync',viewer,resume:true,rev:null})); }\n"
     "    };\n"
     "    ws.onclose = function(){ setTimeout(connect, 500); };\n"
@@ -89,6 +92,80 @@
     "  root.addEventListener('input', function(e){\n"
     "    const el = e.target.closest('[data-ev-input]');\n"
     "    if (el) send('input', el.getAttribute('data-ev-input'), el.value);\n"
+    "  });\n"
+    "  let lastViewport = '';\n"
+    "  function reportViewport(){\n"
+    "    const pre = root.querySelector('pre[data-code-key]'); if (!pre || !ws || ws.readyState !== 1) return;\n"
+    "    const cs = getComputedStyle(pre), lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.45;\n"
+    "    const rows = Math.max(5, Math.floor(pre.clientHeight / lh)), cols = Math.max(20, Math.floor(pre.clientWidth / (parseFloat(cs.fontSize) * 0.6)) - Number(pre.dataset.gutter || 0) - 1);\n"
+    "    const v = rows + 'x' + cols + 'x' + window.innerWidth; if (v === lastViewport) return; lastViewport = v;\n"
+    "    send('viewport', pre.dataset.codeKey, JSON.stringify({rows: rows, cols: cols, page: Math.floor(window.innerWidth / (parseFloat(cs.fontSize) * 0.6))}));\n"
+    "  }\n"
+    "  window.addEventListener('resize', function(){ lastViewport = ''; reportViewport(); });\n"
+    "  const keyNames = {ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Escape:'esc',Enter:'enter',Backspace:'backspace',Tab:'tab',PageUp:'pgup',PageDown:'pgdn',Home:'home',End:'end',Delete:'delete'};\n"
+    "  document.addEventListener('keydown', function(e){\n"
+    "    const owner = root.querySelector('[data-ev-key]');\n"
+    "    if (!owner || e.isComposing || /^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) return;\n"
+    "    const t0 = e.composedPath ? e.composedPath()[0] : e.target;\n"
+    "    if (t0 && (t0.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t0.tagName))) return;\n"
+    "    const pin = window.__loomPin && window.__loomPin.getState ? window.__loomPin.getState() : null;\n"
+    "    if (pin && (pin.picking || pin.panel)) return;\n"
+    "    if (e.altKey && /^[phPH]$/.test(e.key)) return;\n"
+    "    if ((e.ctrlKey || e.metaKey) && /^[vV]$/.test(e.key) && root.querySelector('pre[data-ev-paste]')) return;\n"
+    "    if (['Shift','Control','Alt','Meta','CapsLock'].includes(e.key)) return;\n"
+    "    const special = keyNames[e.key];\n"
+    "    const ev = special ? {key: (e.shiftKey && special==='tab') ? 'shift-tab' : special} : {key:'char', ch: e.key};\n"
+    "    if (e.ctrlKey || e.metaKey) ev.ctrl = true; if (e.altKey) ev.alt = true;\n"
+    "    e.preventDefault(); e.stopImmediatePropagation();\n"
+    "    send('key', owner.getAttribute('data-ev-key'), JSON.stringify(ev));\n"
+    "  }, true);\n"
+    "  root.addEventListener('click', function(e){\n"
+    "    const pre = e.target.closest('[data-ev-cell]'); const rowEl = e.target.closest('[data-row]');\n"
+    "    if (!pre || !rowEl) return;\n"
+    "    const cw = parseFloat(getComputedStyle(pre).fontSize) * 0.6;\n"
+    "    const col = Math.floor((e.clientX - rowEl.getBoundingClientRect().left) / cw) - Number(pre.dataset.gutter || 0);\n"
+    "    send('cell', pre.getAttribute('data-ev-cell'), JSON.stringify({row: Number(rowEl.dataset.row), col: col}));\n"
+    "  });\n"
+    "  function cellAt(e){\n"
+    "    const pre = e.target.closest('pre[data-code-key]'); const rowEl = e.target.closest('[data-row]');\n"
+    "    if (!pre || !rowEl) return null;\n"
+    "    const cw = parseFloat(getComputedStyle(pre).fontSize) * 0.6;\n"
+    "    return {pre: pre, row: Number(rowEl.dataset.row), col: Math.floor((e.clientX - rowEl.getBoundingClientRect().left) / cw) - Number(pre.dataset.gutter || 0)};\n"
+    "  }\n"
+    "  root.addEventListener('contextmenu', function(e){\n"
+    "    const c = cellAt(e); if (!c || !c.pre.dataset.evMenu) return;\n"
+    "    e.preventDefault(); send('cell', c.pre.dataset.evMenu, JSON.stringify({row: c.row, col: c.col}));\n"
+    "  });\n"
+    "  root.addEventListener('dblclick', function(e){\n"
+    "    const c = cellAt(e); if (!c || !c.pre.dataset.evDbl) return;\n"
+    "    e.preventDefault(); send('cell', c.pre.dataset.evDbl, JSON.stringify({row: c.row, col: c.col}));\n"
+    "  });\n"
+    "  let lastHover = '', hoverFrame = 0;\n"
+    "  root.addEventListener('mousemove', function(e){\n"
+    "    if (hoverFrame) return; const ev = e;\n"
+    "    hoverFrame = requestAnimationFrame(function(){ hoverFrame = 0;\n"
+    "      const c = cellAt(ev); const pre = c ? c.pre : root.querySelector('pre[data-ev-hover]');\n"
+    "      if (!pre || !pre.dataset.evHover) return;\n"
+    "      const v = c ? c.row + ':' + c.col : 'out'; if (v === lastHover) return; lastHover = v;\n"
+    "      send('cell', pre.dataset.evHover, JSON.stringify(c ? {row: c.row, col: c.col} : {row: -1, col: -1}));\n"
+    "    });\n"
+    "  });\n"
+    "  root.addEventListener('mouseleave', function(){ const pre = root.querySelector('pre[data-ev-hover]'); if (pre && lastHover !== 'out') { lastHover = 'out'; send('cell', pre.dataset.evHover, JSON.stringify({row: -1, col: -1})); } }, true);\n"
+    "  let wheelAcc = 0;\n"
+    "  root.addEventListener('wheel', function(e){\n"
+    "    const pre = e.target.closest('pre[data-ev-scroll]'); if (!pre) return;\n"
+    "    e.preventDefault();\n"
+    "    const lh = parseFloat(getComputedStyle(pre).lineHeight) || 20;\n"
+    "    wheelAcc += e.deltaMode === 1 ? e.deltaY * lh : e.deltaY;\n"
+    "    const lines = Math.trunc(wheelAcc / lh); if (!lines) return; wheelAcc -= lines * lh; lastHover = '';\n"
+    "    send('cell', pre.dataset.evScroll, JSON.stringify({dy: lines}));\n"
+    "  }, {passive: false});\n"
+    "  document.addEventListener('paste', function(e){\n"
+    "    const pre = root.querySelector('pre[data-ev-paste]'); if (!pre) return;\n"
+    "    const t0 = e.composedPath ? e.composedPath()[0] : e.target;\n"
+    "    if (t0 && (t0.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t0.tagName))) return;\n"
+    "    const text = (e.clipboardData || window.clipboardData).getData('text'); if (!text) return;\n"
+    "    e.preventDefault(); send('input', pre.dataset.evPaste, text);\n"
     "  });\n"
     "  root.addEventListener('keydown', function(e){\n"
     "    if (e.defaultPrevented || e.isComposing) return;\n"
@@ -128,6 +205,23 @@
   (let [kind (or (get msg "kind") (:kind msg))
         tstr (or (get msg "term") (:term msg))
         val  (or (get msg "value") (:value msg) "")]
+    (cond
+      ;; how many rows and columns of code the page really shows
+      (= kind "viewport")
+      (let [m (try (ec.json/decode val) (catch _ {}))]
+        (when (and (string? tstr) (int? (get m "rows")))
+          (swap! layout/code-viewports assoc (keyword tstr) {:rows (get m "rows") :cols (get m "cols" 100) :page (get m "page")})
+          (live/touch! session)))
+      (= kind "key")
+      (when-let [term (try (read-string tstr) (catch _ nil))]
+        (let [m (try (ec.json/decode val) (catch _ {}))]
+          (live/dispatch! session (conj term {:key (keyword (get m "key" "char")) :ch (get m "ch")
+                                              :ctrl? (boolean (get m "ctrl")) :alt? (boolean (get m "alt"))}))))
+      (= kind "cell")
+      (when-let [term (try (read-string tstr) (catch _ nil))]
+        (let [m (try (ec.json/decode val) (catch _ {}))]
+          (live/dispatch! session (conj term (into {} (map (fn [[k v]] [(keyword k) v]) m))))))
+      :else
     (if (= kind "region")
       (let [term (if (vector? tstr) tstr [tstr]) tag (first term)]
         (when (string? tag)
@@ -136,7 +230,7 @@
         (when-let [term (try (read-string tstr) (catch _ nil))]
           (live/dispatch! session (if (= kind "input")
                                     (if (vector? term) (conj term val) [term val])
-                                    term)))))))
+                                    term))))))))
 
 (defonce ^:private web-topic-seq (atom 0))
 
@@ -173,11 +267,18 @@
         abi (app/read-text-safe "priv/std/ec/ui/wasm_abi.js")
         push! (fn [rev] (ec.pubsub/broadcast topic [:ec.ui/frame rev]))
         _     (live/subscribe! session :web-ws push!)
+        allowed (set (remove str/blank? (:allow-logins opts)))
         handler
         (fn [conn]
           (let [p (:path conn)
-                m (or (:method conn) "GET")]
+                m (or (:method conn) "GET")
+                login (get (:headers conn) "tailscale-user-login")]
             (cond
+              ;; An app that can run code or write files names who may use it;
+              ;; anyone else (or a request without an identity) is refused.
+              (and (seq allowed) (not (contains? allowed login)))
+              {:status 403 :headers {"content-type" "text/plain"} :resp-body "Not yours."}
+
               (= p "/__ec/loom-fold.js")
               {:status 200 :headers {"content-type" "text/javascript"} :resp-body fold-js}
               (= p "/__ec/wasm_abi.js")
@@ -231,7 +332,21 @@
                   {:status  200
                    :headers {"content-type" "text/html; charset=utf-8"}
                    :resp-body (render-web-document session (some? (:new-view opts)))}))))
-        srv (ec.http/serve! host port handler)
+        ;; The owner's dev pin (pin a spot, say what is wrong, send it to an
+        ;; agent) wraps the page in development, as for every Enchant server.
+        pinned (if (and (not= "release" (ec.sys/env "BEAM_LISP_IMAGE"))
+                        (not= "0" (ec.sys/env "BL_DEV_PIN")))
+                 (try (ec.sys/ensure-loaded "live.dev-pin")
+                      ((ec.ns/fetch "live.dev-pin" "wrap-plug") handler)
+                      (catch _ handler))
+                 handler)
+        ;; who may use the page is decided before anything else answers
+        gated (if (seq allowed)
+                (fn [conn] (if (contains? allowed (get (:headers conn) "tailscale-user-login"))
+                             (pinned conn)
+                             {:status 403 :headers {"content-type" "text/plain"} :resp-body "Not yours."}))
+                pinned)
+        srv (ec.http/serve! host port gated)
         _ (when-let [world (:observe opts)]
             (add-watch world topic (fn [_ _ old next]
                                      (when (not= (:next-tx old) (:next-tx next))

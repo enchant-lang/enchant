@@ -1,0 +1,54 @@
+;; examples/enchant_edit.ec — a structural, modal editor for Enchant.
+;;
+;;   ./bin/ec run examples/enchant_edit.ec -- --file src/my/code.ec
+;;   ./bin/ec run examples/enchant_edit.ec                       (opens a sample)
+;;   ./bin/ec run examples/enchant_edit.ec -- --target gui --file x.ec
+;;   ./bin/ec run examples/enchant_edit.ec -- --target web --port 4040
+;;
+;; The selection is always a whole form. Normal mode moves through the tree
+;; (h j k l, arrows, Alt-o/i/n/p) and reshapes it (> < r W T m s …); insert
+;; mode types text with every delimiter kept in pairs. Every edit is a
+;; transaction in a durable bitemporal history (`space h`), and the outline,
+;; the "changed since save" marks and "used by" lists are kept by deltas.
+;; Press `?` for every key.
+(ns enchant-edit
+  (:require [clojure.string]
+            [ec.ui.live :as live]
+            [ec.ui.portable :as portable]
+            [ec.code.editor :as ed]
+            [ec.code.view :as view]))
+
+(def sample-path "examples/enchant_edit/pricing.ec")
+
+(defn on-event [st ev]
+  ;; an event that fails leaves the state as it was, and says why
+  (try (do (when (ec.sys/env "ENCHANT_EDIT_TRACE") (binding [*out* *err*] (println "ev" (pr-str ev) (:mode st)))) (ed/handle-event st ev))
+       (catch e (binding [*out* *err*] (println "enchant-edit: event" (pr-str ev) "failed:" (str e))) st)))
+
+(defn open-state [path]
+  (let [src (if (and path (ec.fs/exists? path)) (ec.fs/read path) "")]
+    (ed/init src path)))
+
+(def STATE
+  (or (when-let [s (live/current-session)] (when (= (:id s) :enchant-edit) (:state s)))
+      (atom nil)))
+
+(defn app-spec []
+  {:id :enchant-edit
+   :ns 'enchant-edit
+   :title "Enchant Edit"
+   :state-atom STATE
+   :initial-focus :code
+   :view (fn [s] (view/screen s (or (:ui/target s) :tui)))
+   :on-event (fn [s ev] (on-event s ev))})
+
+(defn start!
+  "Open the file and run. On the Web, ENCHANT_EDIT_ALLOW_LOGIN (comma-separated
+   Tailscale logins) names who may use the page: it can save files and run code."
+  [opts]
+  (reset! STATE (open-state (or (:file opts) sample-path)))
+  (let [allow (ec.sys/env "ENCHANT_EDIT_ALLOW_LOGIN")]
+    (portable/run! (app-spec) (cond-> opts allow (assoc :allow-logins (clojure.string/split allow #","))))))
+
+(when-not (or (= "1" (ec.sys/env "ENCHANT_EDIT_LIBRARY")) (some? (live/current-session)))
+  (start! (portable/parse-cli-args (or (ec.sys/argv) []))))
