@@ -15,21 +15,19 @@
 (defn- truthy-const? [x]
   (and (not (nil? x)) (not= x false)))
 
-;; A literal can describe an eduction. Calling vec, keys or vals on it
-;; would run the transducer while reading syntax. Detach the literal
-;; tag before traversing the entries and restore it as data.
-(defn- map-syntax [x]
+;; Realizing an eduction runs the transducer. Rebuilding a tagged
+;; literal after detaching its tag can also reorder visible entries.
+(defn- eduction-form? [x]
   (let [kind (get x :__type)]
-    (if (and (keyword? kind) (= kind :eduction))
-      (conj (vec (dissoc x :__type)) [:__type kind])
-      (vec x))))
+    (and (keyword? kind) (= kind :eduction))))
 
 ;; A binding may denote a callable at run time. A symbol in a pattern
 ;; can conservatively block a fold, even when the value is unknown.
 (defn- binding-scope [m x]
   (cond
     (symbol? x) (assoc m x true)
-    (map? x) (reduce binding-scope m (map-syntax x))
+    ;; The literal keyword tag introduces no symbols in a pattern.
+    (map? x) (reduce binding-scope m (vec (if (eduction-form? x) (dissoc x :__type) x)))
     (sequential? x) (reduce binding-scope m x)
     :else m))
 
@@ -45,9 +43,12 @@
             acc
             (recur (+ i 1) (conj acc (optimize-form-at (nth form i) nd scope)))))
 
+        ;; Preserve both the deferred computation and its entry order.
+        (and (map? form) (eduction-form? form)) form
+
         ;; Maps: optimize keys and values
         (map? form)
-        (let [entries (map-syntax form)]
+        (let [entries (vec form)]
           (loop [i 0 acc {}]
             (if (>= i (count entries))
               acc

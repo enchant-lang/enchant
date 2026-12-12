@@ -2701,9 +2701,10 @@ mod shake_make_closure_tests {
                   (ns tagged.demo)
                   (defn data []
                     (let [obj {:__type :eduction :xforms [] :coll [[1 2] [3 4]]}]
-                      [(:__type obj) (:coll obj) (get obj 1)]))
+                      [(:__type obj) (:coll obj) (get obj 1)
+                       (first obj) (second obj) (last obj)]))
                 "#).unwrap();
-                let expected = "[:eduction [[1 2] [3 4]] nil]";
+                let expected = "[:eduction [[1 2] [3 4]] nil [:__type :eduction] [:xforms []] [:coll [[1 2] [3 4]]]]";
                 assert_eq!(rt.eval_source(b"(tagged.demo/data)").unwrap().to_string(), expected);
                 let opts = ImageOptions {
                     shake: true,
