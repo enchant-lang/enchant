@@ -64,7 +64,7 @@
 (defn commit
   "Record an edit: `steps` are the changes made, in order, from `before` (the
    source they were made on). Returns the history with it on the undo stack."
-  [hist {:keys [op label by steps before after sel-before sel-after forms]}]
+  [hist {:keys [op label by steps before after sel-before sel-after forms typed deduced]}]
   (if (empty? (filter seq steps))
     hist
     (let [inverse (loop [ss steps src before acc ()]
@@ -73,6 +73,8 @@
           record {:kind :edit :op op :label label :by (or by "you") :at (now-ms)
                   :steps steps :inverse inverse :sel-before sel-before :sel-after sel-after
                   :forms (vec (distinct forms)) :hash-before (digest before) :hash-after (digest after)}
+          ;; typed by hand: what the keys said, and the operations found in it
+          record (cond-> record typed (assoc :typed typed) (seq deduced) (assoc :deduced deduced))
           hist (transact hist record nil)]
       (assoc hist :undo (conj (:undo hist) (peek (:records hist))) :redo []))))
 

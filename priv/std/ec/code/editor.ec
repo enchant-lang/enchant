@@ -20,7 +20,8 @@
             [ec.code.ops :as ops]
             [ec.code.history :as hist]
             [ec.code.views :as views]
-            [ec.code.lessons :as lessons]))
+            [ec.code.lessons :as lessons]
+            [ec.code.deduce :as deduce]))
 
 ;; ── the tree of the current text ────────────────────────────────────────
 
@@ -238,7 +239,12 @@
         id (or (sx/node-at t p) (when (> p ls) (sx/node-at t (dec p))))]
     (cond
       (= :insert (:mode st)) st
-      (and id (pos? id)) (assoc (select-id st id) :mode (if (= :select (:mode st)) :normal (:mode st)) :msg nil)
+      (and id (pos? id))
+      (let [n (sx/node t id)
+            ;; clicking the selection again widens it to the form around
+            id (if (and (= [(:start n) (:end n)] (:sel st)) (:parent n) (not (sx/root? (sx/node t (:parent n)))))
+                 (:parent n) id)]
+        (assoc (select-id st id) :mode (if (= :select (:mode st)) :normal (:mode st)) :msg nil))
       :else (select-line st line 1))))
 
 (defn- jump [st span]
@@ -300,7 +306,7 @@
               (if (str/blank? gap)
                 {:splice [p (:close-start cn) ""] :caret 1 :skip true}
                 {:move (- (:end cn) p) :skip true}))
-            {:refuse :closer-skipped}))
+            {:splice [p p c] :caret 1 :stray true}))
         :else {:splice [p p c] :caret (count c)}))))
 
 (defn- backspace-at [t src p]
@@ -310,8 +316,7 @@
         (and (or (sx/coll-node? n) (sx/prefix? n)) (< (dec p) (:open-end n)) (>= (dec p) (:start n)))
         (if (and (sx/coll-node? n) (= (:open-end n) (:close-start n)))
           {:splice [(:start n) (:end n) ""] :caret 0 :at (:start n)}
-          (if (sx/prefix? n) {:splice [(:start n) (:open-end n) ""] :caret 0 :at (:start n)}
-            {:refuse :closer-refused}))
+          {:splice [(:start n) (:open-end n) ""] :caret 0 :at (:start n)})
         (and (sx/coll-node? n) (:close-start n) (>= (dec p) (:close-start n)))
         {:move -1}
         (contains? #{:string :regex} k)
@@ -343,7 +348,8 @@
         st (if (seq ch) (-> st (update-in [:insert :steps] conj ch) (assoc-in [:insert :typed?] true)) st)]
     (cond-> st
       (and refused (keyword? refused)) (tip refused)
-      (some :skip acts) (tip :closer-skipped))))
+      (some :skip acts) (tip :closer-skipped)
+      (some :stray acts) (tip :closer-stray))))
 
 (defn- newline-at [st]
   ;; a newline, then the indentation the new line belongs at
@@ -366,13 +372,15 @@
 
 (declare leave-insert*)
 
+(declare balance-or-leave)
+
 (defn- leave-insert [st]
   (if (and (not (get-in st [:insert :typed?])) (not= (:src st) (get-in st [:insert :before]))
            (not (str/starts-with? (str (get-in st [:insert :label])) "Change")))
     ;; opened a place to type and typed nothing: leave no trace
     (-> st (assoc :src (get-in st [:insert :before]) :mode :normal :carets [] :sel (get-in st [:insert :sel-before])
                   :insert nil :msg nil))
-    (leave-insert* st)))
+    (balance-or-leave st)))
 
 (defn- leave-insert* [st]
   (let [ins (:insert st) t (tree st)
@@ -388,21 +396,94 @@
               (let [n (sx/node t id)] (ops/map-span (or lay []) [(:start n) (:end n)]))
               (ops/map-span (or lay []) [(or caret 0) (or caret 0)]))
         all-steps (filterv seq (conj (vec steps) lay))
-        st (assoc st :src src2 :mode :normal :carets [] :insert nil :sel (snap t2 sel) :extra [] :msg nil)]
-    (if (empty? all-steps)
-      (advance-views st)
+        why (if (seq all-steps) (deduce/explain (:before ins) src2) {:op :insert :label (:label ins) :steps []})
+        why (if (= :none (:op why)) {:op :insert :label (:label ins) :steps []} why)
+        st (assoc st :src src2 :mode :normal :carets [] :insert nil :sel (snap t2 sel) :extra [] :balance nil
+                  :msg (when (seq all-steps) {:text (str (if (:found? why) "Recorded as: " "") (:label why)) :tone (if (:found? why) :done :quiet)}))]
+    (if (or (empty? all-steps) (= (:before ins) src2))
+      (cond-> (advance-views st) (seq all-steps) (assoc :msg {:text "Nothing changed." :tone :quiet}))
       (-> st
-          (assoc :hist (hist/commit (:hist st) {:op :insert :label (:label ins) :steps all-steps
+          (assoc :hist (hist/commit (:hist st) {:op (:op why) :label (:label why) :steps all-steps
+                                               :typed (:label ins) :deduced (mapv (fn [x] (dissoc x :sel)) (:steps why))
                                                :before (:before ins) :after src2
                                                :sel-before (:sel-before ins) :sel-after (:sel st)
                                                :forms (names-touched t2 [(:sel st)])}))
           (advance-views)))))
 
+(defn- apply-in-insert
+  "Apply `change` to the text being typed, as one more step of it."
+  [st change]
+  (let [src (:src st) ch (ops/normalize change) src1 (ops/apply-change src ch)]
+    (tree-after src ch src1)
+    (-> st (assoc :src src1 :carets (mapv (fn [p] (ops/map-pos ch p :right)) (:carets st)))
+        (update-in [:insert :steps] conj ch)
+        (assoc-in [:insert :typed?] true))))
+
+;; ── pairing delimiters ──────────────────────────────────────────────────
+;;
+;; Typing may leave a delimiter unpaired. On the way back to normal mode (or
+;; on save) the editor pairs it: when one fix pairs everything and keeps
+;; every form, it is taken and said; otherwise the fixes are offered, best
+;; first, and `1`–`4` or a click picks one.
+
+(defn- balance-choices [st then]
+  (let [probs (deduce/problems (:src st))
+        fs (deduce/fixes (:src st) (first (:carets st)))]
+    (assoc st :mode :balance :pending [] :count nil
+           :balance {:then then :fixes (vec fs) :problem (first probs) :count (count probs)}
+           :msg {:text (:what (first probs)) :tone :warn})))
+
+(defn- balance-or-leave [st]
+  (let [before-n (count (deduce/problems (get-in st [:insert :before])))
+        now-n (count (deduce/problems (:src st)))]
+    (if (<= now-n before-n)
+      (leave-insert* st)
+      (let [f (first (deduce/fixes (:src st) (first (:carets st))))]
+        (if (and f (:sure? f))
+          (let [st2 (leave-insert* (apply-in-insert st (:change f)))]
+            (assoc st2 :msg {:text (str "Paired: " (str/replace (:label f) "`" "") " · " (get-in st2 [:msg :text])) :tone :done}))
+          (balance-choices st :leave))))))
+
+(declare save*)
+
+(defn- choose-fix [st i]
+  (let [b (:balance st) f (get (:fixes b) i)]
+    (cond
+      (nil? f) st
+      (= :leave (:then b)) (balance-or-leave (assoc (apply-in-insert st (:change f)) :mode :insert :balance nil))
+      :else
+      (let [st2 (commit (assoc st :mode :normal :balance nil) {:change (:change f) :sel (:sel st)}
+                        {:op :balance :label (str/replace (:label f) "`" "")})]
+        (if (seq (deduce/problems (:src st2))) (balance-choices st2 (:then b)) (save* st2))))))
+
+(defn- balance-all [st]
+  (let [b (:balance st) r (deduce/auto-balance (:src st) (first (:carets st)))]
+    (if (empty? (:changes r)) (warn st "No fix pairs these delimiters. Edit them by hand: Esc keeps typing.")
+      (if (= :leave (:then b))
+        (balance-or-leave (assoc (reduce apply-in-insert st (:changes r)) :mode :insert :balance nil))
+        (let [st2 (commit (assoc st :mode :normal :balance nil)
+                          {:change [[0 (count (:src st)) (:src r)]] :sel (:sel st)}
+                          {:op :balance :label (str "Pair " (count (:changes r)) " delimiters")})]
+          (if (seq (deduce/problems (:src st2))) (balance-choices st2 (:then b)) (save* st2)))))))
+
+(defn- balance-key [st ch]
+  (let [b (:balance st)]
+    (cond
+      (re-matches #"[1-9]" ch) (choose-fix st (dec (read-string ch)))
+      (= ch "a") (balance-all st)
+      (= ch "!") (if (= :leave (:then b)) (leave-insert* (assoc st :mode :insert :balance nil))
+                   (save* (assoc st :mode :normal :balance nil)))
+      (contains? #{"esc" "i"} ch)
+      (if (= :leave (:then b))
+        (assoc st :mode :insert :balance nil :msg {:text "Typing again. Esc offers the fixes once more." :tone :quiet})
+        (assoc st :mode :normal :balance nil :msg {:text "Not saved." :tone :quiet}))
+      :else st)))
+
 (defn insert-key
   "One key in insert mode."
   [st chord]
   (cond
-    (= chord "esc") (tip (leave-insert st) :insert-exit)
+    (= chord "esc") (let [s2 (leave-insert st)] (if (= :normal (:mode s2)) (tip s2 :insert-exit) s2))
     (= chord "enter") (newline-at st)
     (= chord "backspace") (apply-at-carets st (fn [t src p] (backspace-at t src p)))
     (= chord "tab") (apply-at-carets st (fn [_ _ p] {:splice [p p "  "] :caret 2}))
@@ -456,7 +537,7 @@
       :wrap-call (enter-insert st {:change [[(:a u) (:a u) "( "] [(:b u) (:b u) ")"]]} [(inc (:a u))] "Wrap in a call"))))
 
 (defn- yank [st]
-  (say (assoc st :register (span-text st (:sel st))) (str "Yanked " (count (span-text st (:sel st))) " characters. `p` pastes after, `P` before.")))
+  (say (assoc st :register (span-text st (:sel st))) (str "Copied " (count (span-text st (:sel st))) " characters. `p` pastes after, `P` before.")))
 
 (defn- occurrences [st]
   (let [t (tree st) spans (ops/occurrences t (:sel st))]
@@ -548,7 +629,14 @@
         (say (if (:ok r) (str "Loaded " (count forms) " forms into the running image.") "Loading stopped at an error: it is in the card.")
              (if (:ok r) :done :warn))))))
 
-(defn save [st]
+(defn save
+  "Write the file, first offering to pair any unpaired delimiter."
+  [st]
+  (if (seq (deduce/problems (:src st)))
+    (balance-choices st :save)
+    (save* st)))
+
+(defn save* [st]
   (if-let [p (:path st)]
     (try
       (ec.fs/write p (:src st))
@@ -571,9 +659,9 @@
     :doc "Select the next form at the same level." :run (fn [st] (nav-sibling st 1))}
    {:id :nav/prev :keys ["h" "left" "alt-p"] :group :move :label "Previous form" :repeat true
     :doc "Select the previous form at the same level." :run (fn [st] (nav-sibling st -1))}
-   {:id :nav/out :keys ["k" "up" "alt-o"] :group :move :label "Out" :repeat true
+   {:id :nav/out :keys ["k" "up" "alt-o"] :group :move :label "Out to the enclosing form" :repeat true
     :doc "Select the form around this one." :run nav-out}
-   {:id :nav/in :keys ["j" "down" "alt-i"] :group :move :label "In" :repeat true
+   {:id :nav/in :keys ["j" "down" "alt-i"] :group :move :label "Into its first item" :repeat true
     :doc "Select the first form inside this one." :run nav-in}
    {:id :nav/walk :keys ["w"] :group :move :label "Next in reading order" :repeat true
     :doc "Walk every form, at any depth, as you would read them." :run (fn [st] (nav-walk st 1))}
@@ -618,51 +706,51 @@
    {:id :edit/wrap-call :keys ["W"] :group :edit :label "Wrap in a call" :doc "Put the selection in a new list and type its head: x → (f x)." :run (fn [st] (insert-around st :wrap-call))}
 
    {:id :edit/delete :keys ["d"] :group :edit :label "Delete" :doc "Cut the selection, with the space around it." :run cut}
-   {:id :edit/yank :keys ["y"] :group :edit :label "Yank" :doc "Copy the selection." :run yank}
-   {:id :edit/paste-after :keys ["p"] :group :edit :label "Paste after" :doc "Paste what was yanked as the next form."
+   {:id :edit/yank :keys ["y"] :group :edit :label "Copy" :doc "Copy the selection." :run yank}
+   {:id :edit/paste-after :keys ["p"] :group :edit :label "Paste after" :doc "Paste what was copied as the next form."
     :run (fn [st] (commit st (ops/paste (tree st) (:sel st) (:register st) :after) {:op :paste :label "Paste"}))}
-   {:id :edit/paste-before :keys ["P"] :group :edit :label "Paste before" :doc "Paste what was yanked before the selection."
+   {:id :edit/paste-before :keys ["P"] :group :edit :label "Paste before" :doc "Paste what was copied before the selection."
     :run (fn [st] (commit st (ops/paste (tree st) (:sel st) (:register st) :before) {:op :paste :label "Paste"}))}
-   {:id :edit/replace :keys ["R"] :group :edit :label "Replace with yanked" :doc "Replace the selection with what was yanked."
+   {:id :edit/replace :keys ["R"] :group :edit :label "Replace with copied" :doc "Replace the selection with what was copied."
     :run (fn [st] (commit st (ops/replace-with (tree st) (:sel st) (:register st)) {:op :replace :label "Replace"}))}
    {:id :edit/duplicate :keys ["+"] :group :edit :label "Duplicate" :doc "Copy the selection right after itself." :run (fn [st] (op! st ops/duplicate "Duplicate" :duplicate))}
    {:id :edit/drag-down :keys ["J"] :group :edit :label "Move later" :repeat true :doc "Swap the selection with the form after it." :run (fn [st] (commit st (ops/drag (tree st) (:sel st) 1) {:op :drag :label "Move later"}))}
    {:id :edit/drag-up :keys ["K"] :group :edit :label "Move earlier" :repeat true :doc "Swap the selection with the form before it." :run (fn [st] (commit st (ops/drag (tree st) (:sel st) -1) {:op :drag :label "Move earlier"}))}
 
-   {:id :struct/slurp :keys [">" "ctrl-right"] :group :structure :label "Slurp" :repeat true
-    :doc "Pull the next form into this collection: (a b) c → (a b c)." :run (fn [st] (op! st ops/slurp-forward "Slurp" :slurp))}
-   {:id :struct/barf :keys ["<" "ctrl-left"] :group :structure :label "Barf" :repeat true
-    :doc "Push this collection's last form out: (a b c) → (a b) c." :run (fn [st] (op! st ops/barf-forward "Barf" :barf))}
-   {:id :struct/slurp-back :keys ["g <"] :group :structure :label "Slurp backward" :repeat true
-    :doc "Pull the form before into this collection: a (b c) → (a b c)." :run (fn [st] (op! st ops/slurp-backward "Slurp backward" :slurp-back))}
-   {:id :struct/barf-back :keys ["g >"] :group :structure :label "Barf backward" :repeat true
-    :doc "Push this collection's first form out before it: (a b c) → a (b c)." :run (fn [st] (op! st ops/barf-backward "Barf backward" :barf-back))}
-   {:id :struct/raise :keys ["r"] :group :structure :label "Raise"
-    :doc "Replace the form around the selection with the selection: (f (g x)) → (g x)." :run (fn [st] (op! st ops/raise "Raise" :raise))}
+   {:id :struct/slurp :keys [">" "ctrl-right"] :group :structure :label "Pull in next form" :repeat true
+    :doc "Move the closing bracket past the next form, taking it inside: (a b) c → (a b c). Also called slurp." :run (fn [st] (op! st ops/slurp-forward "Pull in next form" :slurp))}
+   {:id :struct/barf :keys ["<" "ctrl-left"] :group :structure :label "Push out last form" :repeat true
+    :doc "Move the closing bracket back before the last form, leaving it outside: (a b c) → (a b) c. Also called barf." :run (fn [st] (op! st ops/barf-forward "Push out last form" :barf))}
+   {:id :struct/slurp-back :keys ["g <"] :group :structure :label "Pull in previous form" :repeat true
+    :doc "Move the opening bracket before the previous form: a (b c) → (a b c)." :run (fn [st] (op! st ops/slurp-backward "Pull in previous form" :slurp-back))}
+   {:id :struct/barf-back :keys ["g >"] :group :structure :label "Push out first form" :repeat true
+    :doc "Move the opening bracket past the first form, leaving it before: (a b c) → a (b c)." :run (fn [st] (op! st ops/barf-backward "Push out first form" :barf-back))}
+   {:id :struct/raise :keys ["r"] :group :structure :label "Replace parent with this"
+    :doc "Keep only the selection in place of the form around it: (f (g x)) → (g x). Also called raise." :run (fn [st] (op! st ops/raise "Replace parent with this form" :raise))}
    {:id :struct/wrap-paren :keys ["m s (" "m s )"] :group :structure :label "Surround with ( )" :doc "Wrap the selection in a list." :run (fn [st] (commit st (ops/wrap (tree st) (:sel st) "(" ")") {:op :wrap :label "Wrap in ( )"}))}
    {:id :struct/wrap-bracket :keys ["m s [" "m s ]"] :group :structure :label "Surround with [ ]" :doc "Wrap the selection in a vector." :run (fn [st] (commit st (ops/wrap (tree st) (:sel st) "[" "]") {:op :wrap :label "Wrap in [ ]"}))}
    {:id :struct/wrap-brace :keys ["m s {" "m s }"] :group :structure :label "Surround with { }" :doc "Wrap the selection in a map." :run (fn [st] (commit st (ops/wrap (tree st) (:sel st) "{" "}") {:op :wrap :label "Wrap in { }"}))}
-   {:id :struct/splice :keys ["m d"] :group :structure :label "Remove surrounding"
-    :doc "Remove the delimiters around the selection, keeping what is inside." :run (fn [st] (op! st ops/splice "Remove delimiters" :splice))}
+   {:id :struct/splice :keys ["m d"] :group :structure :label "Unwrap"
+    :doc "Remove the brackets around the selection, keeping what is inside: (f (g x)) → (f g x). Also called splice." :run (fn [st] (op! st ops/splice "Unwrap" :splice))}
    {:id :struct/to-paren :keys ["m r ("] :group :structure :label "Make it a list" :doc "Change the delimiters to ( )." :run (fn [st] (commit st (ops/change-delimiter (tree st) (:sel st) "(" ")") {:op :redelimit :label "Make it a list"}))}
    {:id :struct/to-bracket :keys ["m r ["] :group :structure :label "Make it a vector" :doc "Change the delimiters to [ ]." :run (fn [st] (commit st (ops/change-delimiter (tree st) (:sel st) "[" "]") {:op :redelimit :label "Make it a vector"}))}
    {:id :struct/to-brace :keys ["m r {"] :group :structure :label "Make it a map" :doc "Change the delimiters to { }." :run (fn [st] (commit st (ops/change-delimiter (tree st) (:sel st) "{" "}") {:op :redelimit :label "Make it a map"}))}
-   {:id :struct/discard :keys ["#"] :group :structure :label "Toggle #_"
-    :doc "Turn the form off for the reader with #_, or back on." :run (fn [st] (op! st ops/toggle-discard "Toggle #_" :discard))}
-   {:id :struct/thread :keys ["T"] :group :structure :label "Thread / unthread"
-    :doc "Rewrite nested calls as (-> x f g), or back. Reads top to bottom."
+   {:id :struct/discard :keys ["#"] :group :structure :label "Turn off / on (#_)"
+    :doc "Keep the form on the page but skip it when the code is read (#_), or turn it back on." :run (fn [st] (op! st ops/toggle-discard "Turn off / on (#_)" :discard))}
+   {:id :struct/thread :keys ["T"] :group :structure :label "Pipeline ⇄ nested calls"
+    :doc "Rewrite nested calls as a pipeline that reads top to bottom, (-> x f g), or turn a pipeline back into nested calls."
     :run (fn [st] (let [t (tree st) id (sel-node st)]
                     (if (contains? #{"->" "->>"} (sx/head-text t id))
-                      (op! st ops/unthread "Unthread" :unthread)
+                      (op! st ops/unthread "Rewrite as nested calls" :unthread)
                       (let [a (ops/thread t (:sel st) "->") b (ops/thread t (:sel st) "->>")
                             ;; the arrow whose chain reads further wins
                             depth (fn [r] (if (:error r) 0 (count (re-seq #"\n|\) \(| [a-z]" (str (get-in r [:change 0 2]))))))
-                            pick (cond (:error a) [b "Thread last (->>)"] (:error b) [a "Thread first (->)"]
-                                       (> (depth b) (depth a)) [b "Thread last (->>)"] :else [a "Thread first (->)"])]
+                            pick (cond (:error a) [b "Rewrite as a pipeline (->>)"] (:error b) [a "Rewrite as a pipeline (->)"]
+                                       (> (depth b) (depth a)) [b "Rewrite as a pipeline (->>)"] :else [a "Rewrite as a pipeline (->)"])]
                         (commit st (first pick) {:op :thread :label (second pick)})))))}
-   {:id :struct/thread-last :keys ["alt-t"] :group :structure :label "Thread last (->>)"
-    :doc "Rewrite nested calls through their last argument: (->> xs (map f) (filter g))."
-    :run (fn [st] (commit st (ops/thread (tree st) (:sel st) "->>") {:op :thread :label "Thread last (->>)"}))}
+   {:id :struct/thread-last :keys ["alt-t"] :group :structure :label "Pipeline through last argument (->>)"
+    :doc "Rewrite nested calls as a pipeline through their last argument: (->> xs (map f) (filter g))."
+    :run (fn [st] (commit st (ops/thread (tree st) (:sel st) "->>") {:op :thread :label "Rewrite as a pipeline (->>)"}))}
 
    {:id :hist/undo :keys ["u"] :group :history :label "Undo" :doc "Undo the last edit (as a new, recorded transaction)." :run do-undo}
    {:id :hist/redo :keys ["U"] :group :history :label "Redo" :doc "Redo what was undone." :run do-redo}
@@ -720,7 +808,8 @@
   [st]
   (let [t (tree st) id (sel-node st) n (sx/node t id) k (:kind n)
         h (sx/head-text t id)
-        nested? (and (= :list k) (some (fn [c] (= :list (:kind (sx/node t c)))) (rest (sx/forms t id))))]
+        nested? (and (= :list k) (not (contains? sx/special-heads h))
+                     (some (fn [c] (= :list (:kind (sx/node t c)))) (rest (sx/forms t id))))]
     (vec (keep by-id
                (concat
                  (when (contains? #{"->" "->>"} h) [:struct/thread])
@@ -850,8 +939,72 @@
              :select (select-key st ch)
              :prompt (prompt-key st ch)
              :history (history-key st ch)
+             :balance (balance-key st ch)
              (normal-key st ch))]
     (keep-visible st)))
 
 (defn handle-click [st {:keys [row col]}]
   (keep-visible (click st (+ (or (:top st) 0) row) col)))
+
+;; ── the mouse ───────────────────────────────────────────────────────────
+
+(defn offset-at
+  "The file offset under (row, col) of the visible code, or nil past the end."
+  [st row col]
+  (let [t (tree st) line (+ (or (:top st) 0) row)]
+    (when (and (>= row 0) (< line (sx/line-count t)))
+      (let [ls (sx/line-start t line) le (sx/line-end t line) p (+ ls (max 0 col))]
+        (when (< p le) p)))))
+
+(defn hover
+  "Remember what the mouse is over (nil when it leaves the code)."
+  [st {:keys [row col]}]
+  (let [p (when (and row (>= row 0)) (offset-at st row col))
+        id (when p (sx/node-at (tree st) p))
+        h (when (and id (pos? id)) {:id id :row row :col col :p p})]
+    (if (= (:id h) (:id (:hover st))) st (assoc st :hover h))))
+
+(defn scroll
+  "Scroll the code by `dy` lines, leaving the selection where it is."
+  [st dy]
+  (let [n (sx/line-count (tree st))]
+    (assoc st :top (max 0 (min (max 0 (- n 3)) (+ (or (:top st) 0) dy))) :hover nil)))
+
+(defn paste-text
+  "Text from the clipboard: typed in at the carets, or a new form after the selection."
+  [st text]
+  (case (:mode st)
+    :insert (apply-in-insert st (mapv (fn [p] [p p text]) (:carets st)))
+    :normal (commit st (ops/paste (tree st) (:sel st) text :after) {:op :paste :label "Paste"})
+    st))
+
+(defn goto
+  "Select the top-level form starting at `p` and bring it near the top."
+  [st p]
+  (let [t (tree st) sel (snap t [p (inc p)]) ln (sx/line-of t (first sel))
+        h (max 5 (:rows @viewport)) top (or (:top st) 0)
+        n (sx/line-count t)
+        end-ln (sx/line-of t (max (first sel) (dec (second sel))))
+        ;; scroll only when the definition is not already in view
+        top (cond (<= n h) 0
+                  (and (>= ln top) (< end-ln (+ top h))) top
+                  :else (max 0 (- ln 2)))]
+    (assoc st :sel sel :mode :normal :pending [] :msg nil :extra [] :top top)))
+
+(defn handle-event
+  "Every event the editor's screen sends: keys, clicks, the mouse, commands."
+  [st ev]
+  (let [[k x] (if (vector? ev) ev [ev nil])]
+    (case k
+      :ed/key (handle-key st x)
+      :ed/click (if (= :balance (:mode st)) st (handle-click st x))
+      :ed/hover (hover st x)
+      :ed/scroll (scroll st (or (:dy x) 0))
+      :ed/goto (if (contains? #{:normal :select} (:mode st)) (goto st x) st)
+      :ed/run (if (and (= :normal (:mode st)) (get by-id x))
+                (keep-visible (run-command (assoc st :pending [] :count nil :panel :card) x nil)) st)
+      :ed/choose (if (= :balance (:mode st)) (keep-visible (if (= x :all) (balance-all st) (choose-fix st x))) st)
+      :ed/keep-typing (if (= :balance (:mode st)) (balance-key st "esc") st)
+      :ed/leave-as-is (if (= :balance (:mode st)) (balance-key st "!") st)
+      :ed/paste (keep-visible (paste-text st (str x)))
+      st)))

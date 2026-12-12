@@ -21,12 +21,9 @@
 (def sample-path "examples/enchant_edit/pricing.ec")
 
 (defn on-event [st ev]
-  (case (if (vector? ev) (first ev) ev)
-    :ed/key (ed/handle-key st (second ev))
-    :ed/click (ed/handle-click st (second ev))
-    :ed/goto (let [p (second ev)]
-               (assoc st :sel (ed/snap (ed/tree st) [p (inc p)]) :mode :normal :pending [] :msg nil))
-    st))
+  ;; an event that fails leaves the state as it was, and says why
+  (try (do (when (ec.sys/env "ENCHANT_EDIT_TRACE") (binding [*out* *err*] (println "ev" (pr-str ev) (:mode st)))) (ed/handle-event st ev))
+       (catch e (binding [*out* *err*] (println "enchant-edit: event" (pr-str ev) "failed:" (str e))) st)))
 
 (defn open-state [path]
   (let [src (if (and path (ec.fs/exists? path)) (ec.fs/read path) "")]

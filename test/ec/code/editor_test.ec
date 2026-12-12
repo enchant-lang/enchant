@@ -124,5 +124,55 @@
   (let [s2 (press s "]" "]" "e")]
     (check! "e evaluates the form" (= "49" (get-in s2 [:eval :text])) (:eval s2))))
 
+(println "== typing freely, paired on the way out")
+(let [st (fresh "(defn f [x]\n  (+ x 1))")
+      s1 (press st "j" "l" "l" "l" "A" "]" "x")]
+  (check! "a closer with nothing to close is typed" (str/includes? (:src s1) "1]x)") (:src s1))
+  (let [s2 (press s1 "esc")]
+    (check! "Esc offers the fixes" (= :balance (:mode s2)) (:mode s2))
+    (check! "the problem is named" (str/includes? (get-in s2 [:balance :problem :what]) "closes nothing"))
+    (let [s3 (press s2 "1")]
+      (check! "choosing a fix pairs and leaves insert" (and (= :normal (:mode s3)) (balanced? s3)) [(:mode s3) (:src s3)])
+      (check! "the edit is named by its shape" (= "Change 1 → 1x in f" (:label (peek (:records (:hist s3))))) (:label (peek (:records (:hist s3)))))))
+  (let [s4 (press s1 "esc" "esc")]
+    (check! "Esc again keeps typing" (= :insert (:mode s4))))
+  (let [s5 (press s1 "esc" "!")]
+    (check! "! leaves it unpaired" (and (= :normal (:mode s5)) (not (balanced? s5))))))
+
+(let [st (fresh "(f (+ x 1) y)")
+      ;; delete the `)` after 1 and type one after y: a slurp, typed by hand
+      s1 (press st "j" "l" "A" "backspace")]
+  (let [s2 (press (assoc s1 :carets [(dec (count (:src s1)))]) ")" "esc")]
+    (check! "a sure fix is taken without asking" (= :normal (:mode s2)) [(:mode s2) (:src s2)])))
+
+(println "== typed edits found as operations")
+(let [st (fresh "(f (+ x 1) y)")
+      ;; type the slurp by hand: remove the `)` after 1, add one after y
+      s1 (assoc st :mode :insert :carets [10] :insert {:before (:src st) :steps [] :sel-before (:sel st) :label "Insert"})
+      s1 (-> s1 (assoc :src "(f (+ x 1 y))") (assoc-in [:insert :steps] [[[9 10 ""] [12 12 ")"]]]) (assoc-in [:insert :typed?] true) (assoc :carets [12]))
+      s2 (press s1 "esc")]
+  (check! "a hand-typed slurp is recorded as one" (= "Pull in next form" (:label (peek (:records (:hist s2))))) (:label (peek (:records (:hist s2)))))
+  (check! "and keeps its keystrokes' name" (= "Insert" (:typed (peek (:records (:hist s2)))))))
+
+(println "== save offers to pair")
+(let [st (assoc (fresh "(def a (f 1)") :path nil)
+      s1 (press st "ctrl-s")]
+  (check! "save asks first" (= :balance (:mode s1)) (:mode s1))
+  (let [s2 (press s1 "1")]
+    (check! "the fix is an edit of its own" (and (balanced? s2) (= :balance (:op (peek (:records (:hist s2))))))
+            [(:src s2) (:op (peek (:records (:hist s2))))])))
+
+(println "== the mouse")
+(let [st (fresh "(defn f [x]\n  (+ x 1))\n\n(def y 2)")
+      s1 (ed/handle-event st [:ed/hover {:row 1 :col 3}])]
+  (check! "hover finds the form under the mouse" (= "+" (subs (:src s1) (get-in s1 [:hover :p]) (inc (get-in s1 [:hover :p])))))
+  (check! "hover off the code clears it" (nil? (:hover (ed/handle-event s1 [:ed/hover {:row -1 :col -1}]))))
+  (let [s2 (ed/handle-event st [:ed/click {:row 1 :col 5}])
+        s3 (ed/handle-event s2 [:ed/click {:row 1 :col 5}])]
+    (check! "click selects the form" (= "x" (sel-text s2)) (sel-text s2))
+    (check! "click again widens it" (= "(+ x 1)" (sel-text s3)) (sel-text s3)))
+  (check! "a clicked command runs" (= "f" (sel-text (ed/handle-event (press st "j") [:ed/run :nav/next]))))
+  (check! "the wheel scrolls" (= 2 (:top (ed/handle-event (fresh (str/join "\n" (map (fn [i] (str "(def a" i " " i ")")) (range 12)))) [:ed/scroll {:dy 2}])))))
+
 (println (str "editor: " @pass " passed, " @fail " failed"))
 (when (pos? @fail) (ec.sys/exit 1))

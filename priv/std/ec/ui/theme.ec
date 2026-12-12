@@ -112,6 +112,7 @@
       :sel (in :accent 0.30)
       :sel-strong (in :accent 0.42)
       :parent (in :accent 0.07)
+      :hover (in :accent 0.14)
       :extra (in :info 0.26)
       :flash (in :success 0.24)
       :match (in :warning 0.22)

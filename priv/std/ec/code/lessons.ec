@@ -134,12 +134,14 @@
                               {:how :local :head h :at (:start (sx/node tree bv))})))))]
             (if hit (assoc hit :line (inc (sx/line-of tree (:at hit)))) (recur (:parent an)))))))))
 
-(defn- defined-here [tree name]
+(defn defined-here [tree name]
   (some (fn [top] (when (= name (sx/def-name tree top)) {:line (inc (sx/line-of tree (:start (sx/node tree top))))
                                                           :head (sx/head-text tree top)}))
         (sx/forms tree 0)))
 
-(defn- runtime-doc [name]
+(defn runtime-doc
+  "The running image's doc and arglists for `name`, or nil."
+  [name]
   (try
     (let [[ns-s short] (if (str/includes? name "/") (str/split name #"/") ["clojure.core" name])
           ns-s (case ns-s "str" "clojure.string" ns-s)
@@ -196,10 +198,55 @@
 
 (def tips
   "Short notes the editor shows once, when what you just did has a better move."
-  {:closer-skipped "Closing delimiters are kept for you: typing one moves past it. Parentheses can't come unbalanced here."
+  {:closer-skipped "Closing delimiters are kept for you: typing one moves past it."
+   :closer-stray "That closer has nothing to close yet. Type on: Esc pairs it for you, or offers the ways to."
    :closer-refused "Backspace stepped over a closing delimiter instead of deleting it. To remove a whole form, press Esc then `d`."
    :many-sibling-steps "`w` and `b` walk every form in reading order, at any depth."
    :delete-then-paste "`J` and `K` move a form among its neighbours in one step."
    :manual-wrap "`W` wraps the selection in a new call and puts you at its head."
    :unbound "Nothing is on that key here. `space` opens the menu, `?` explains every key."
    :insert-exit "Esc leaves insert mode. The form you just typed stays selected."})
+
+;; ── what a definition says about itself ─────────────────────────────────
+
+(defn- unquote-string [s]
+  (let [s (str s) body (if (and (>= (count s) 2) (str/starts-with? s "\"")) (subs s 1 (dec (count s))) s)]
+    (-> body (str/replace "\\n" "\n") (str/replace "\\\"" "\""))))
+
+(defn def-info
+  "What the top-level definition `id` says about itself:
+   {:head :name :role :doc :arglists [\"[day]\" …] :value :line :pure?}, or nil."
+  [tree id]
+  (let [h (sx/head-text tree id) nm (sx/def-name tree id)]
+    (when nm
+      (let [fs (sx/forms tree id)
+            name-node (sx/node tree (second fs))
+            after (vec (drop 2 fs))
+            kind (fn [f] (:kind (sx/node tree f)))
+            doc-id (when (and (> (count after) 1) (= :string (kind (first after)))) (first after))
+            body (vec (remove (fn [f] (or (= f doc-id) (= :map (kind f)))) after))
+            fn? (contains? #{"defn" "defn-" "defmacro"} h)
+            v (first body)
+            arglists (when fn?
+                       (case (kind v)
+                         :vector [(sx/text tree v)]
+                         :list (vec (keep (fn [f] (when (= :list (kind f))
+                                                    (when-let [g (first (sx/forms tree f))]
+                                                      (when (= :vector (kind g)) (sx/text tree g)))))
+                                          body))
+                         []))]
+        {:head h :name nm
+         :role (case h ("defn" "defn-") "Function" "defmacro" "Macro" ("def" "defonce") "Value"
+                 "defmulti" "Multimethod" "defprotocol" "Protocol" "defrecord" "Record" "Definition")
+         :private? (= "defn-" h)
+         :pure? (and (= :meta (:kind name-node)) (str/includes? (sx/text tree (second fs)) ":pure"))
+         :doc (when doc-id (unquote-string (sx/text tree doc-id)))
+         :arglists arglists
+         :value (when (and (not fn?) (seq body)) (sx/text tree (last body)))
+         :line (inc (sx/line-of tree (:start (sx/node tree id))))}))))
+
+(defn call-shape
+  "How a call to `nm` with parameter vector `params` reads: `(rate-for day)`."
+  [nm params]
+  (let [inner (str/trim (subs params 1 (max 1 (dec (count params)))))]
+    (str "(" nm (when-not (str/blank? inner) (str " " inner)) ")")))

@@ -2,8 +2,8 @@
   (:require [clojure.string :as str]))
 
 ;; Prices for a small shop. Open this file in the editor and try:
-;;   j / k / h / l   walk the tree        >  <   slurp and barf
-;;   T               thread nested calls  e      evaluate a form
+;;   j / k / h / l   walk the tree        >  <   pull in / push out a form
+;;   T               pipeline ⇄ nested    e      evaluate a form
 ;;   ?               every key
 
 (def tax-rate 0.2)

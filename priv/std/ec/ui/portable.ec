@@ -29,7 +29,7 @@
         compiled (web/compile-tree (live/render-hiccup session :web))]
     {:tree (assoc-in (:tree compiled) [1 :data-shortcuts]
                      (ec.json/encode (web/shortcuts)))
-     :css (str (theme/theme->web-css @(:theme session)) "\n" (:css compiled))
+     :css (str (theme/theme->web-css @(:theme session)) "\n" (web/base-css @(:theme session)) "\n" (:css compiled))
      :theme @(:theme session) :rev revision}))
 
 (defn render-web-frame [session]
@@ -73,7 +73,7 @@
     "          if (!window.EnchantDOMPatch(root,codes[op],insert ? x : move ? y : 0,path.join('.'),insert ? y : x,insert ? z : y)) throw Error('DOM path missing');\n"
     "        }\n"
     "        window.Live.syncRegions(root);\n"
-    "        root.dataset.rev = msg.rev; synced = true;\n"
+    "        root.dataset.rev = msg.rev; synced = true; reportViewport();\n"
     "      } catch(e) { console.error(e); ws.send(JSON.stringify({kind:'sync',rev:-1})); }\n"
     "    };\n"
     "    ws.onclose = function(){ setTimeout(connect, 500); };\n"
@@ -107,6 +107,7 @@
     "    const pin = window.__loomPin && window.__loomPin.getState ? window.__loomPin.getState() : null;\n"
     "    if (pin && (pin.picking || pin.panel)) return;\n"
     "    if (e.altKey && /^[phPH]$/.test(e.key)) return;\n"
+    "    if ((e.ctrlKey || e.metaKey) && /^[vV]$/.test(e.key) && root.querySelector('pre[data-ev-paste]')) return;\n"
     "    if (['Shift','Control','Alt','Meta','CapsLock'].includes(e.key)) return;\n"
     "    const special = keyNames[e.key];\n"
     "    const ev = special ? {key: (e.shiftKey && special==='tab') ? 'shift-tab' : special} : {key:'char', ch: e.key};\n"
@@ -120,6 +121,39 @@
     "    const cw = parseFloat(getComputedStyle(pre).fontSize) * 0.6;\n"
     "    const col = Math.floor((e.clientX - rowEl.getBoundingClientRect().left) / cw) - Number(pre.dataset.gutter || 0);\n"
     "    send('cell', pre.getAttribute('data-ev-cell'), JSON.stringify({row: Number(rowEl.dataset.row), col: col}));\n"
+    "  });\n"
+    "  function cellAt(e){\n"
+    "    const pre = e.target.closest('pre[data-code-key]'); const rowEl = e.target.closest('[data-row]');\n"
+    "    if (!pre || !rowEl) return null;\n"
+    "    const cw = parseFloat(getComputedStyle(pre).fontSize) * 0.6;\n"
+    "    return {pre: pre, row: Number(rowEl.dataset.row), col: Math.floor((e.clientX - rowEl.getBoundingClientRect().left) / cw) - Number(pre.dataset.gutter || 0)};\n"
+    "  }\n"
+    "  let lastHover = '', hoverFrame = 0;\n"
+    "  root.addEventListener('mousemove', function(e){\n"
+    "    if (hoverFrame) return; const ev = e;\n"
+    "    hoverFrame = requestAnimationFrame(function(){ hoverFrame = 0;\n"
+    "      const c = cellAt(ev); const pre = c ? c.pre : root.querySelector('pre[data-ev-hover]');\n"
+    "      if (!pre || !pre.dataset.evHover) return;\n"
+    "      const v = c ? c.row + ':' + c.col : 'out'; if (v === lastHover) return; lastHover = v;\n"
+    "      send('cell', pre.dataset.evHover, JSON.stringify(c ? {row: c.row, col: c.col} : {row: -1, col: -1}));\n"
+    "    });\n"
+    "  });\n"
+    "  root.addEventListener('mouseleave', function(){ const pre = root.querySelector('pre[data-ev-hover]'); if (pre && lastHover !== 'out') { lastHover = 'out'; send('cell', pre.dataset.evHover, JSON.stringify({row: -1, col: -1})); } }, true);\n"
+    "  let wheelAcc = 0;\n"
+    "  root.addEventListener('wheel', function(e){\n"
+    "    const pre = e.target.closest('pre[data-ev-scroll]'); if (!pre) return;\n"
+    "    e.preventDefault();\n"
+    "    const lh = parseFloat(getComputedStyle(pre).lineHeight) || 20;\n"
+    "    wheelAcc += e.deltaMode === 1 ? e.deltaY * lh : e.deltaY;\n"
+    "    const lines = Math.trunc(wheelAcc / lh); if (!lines) return; wheelAcc -= lines * lh; lastHover = '';\n"
+    "    send('cell', pre.dataset.evScroll, JSON.stringify({dy: lines}));\n"
+    "  }, {passive: false});\n"
+    "  document.addEventListener('paste', function(e){\n"
+    "    const pre = root.querySelector('pre[data-ev-paste]'); if (!pre) return;\n"
+    "    const t0 = e.composedPath ? e.composedPath()[0] : e.target;\n"
+    "    if (t0 && (t0.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t0.tagName))) return;\n"
+    "    const text = (e.clipboardData || window.clipboardData).getData('text'); if (!text) return;\n"
+    "    e.preventDefault(); send('input', pre.dataset.evPaste, text);\n"
     "  });\n"
     "  root.addEventListener('keydown', function(e){\n"
     "    if (e.defaultPrevented || e.isComposing) return;\n"
@@ -174,7 +208,7 @@
       (= kind "cell")
       (when-let [term (try (read-string tstr) (catch _ nil))]
         (let [m (try (ec.json/decode val) (catch _ {}))]
-          (live/dispatch! session (conj term {:row (get m "row" 0) :col (get m "col" 0)}))))
+          (live/dispatch! session (conj term (into {} (map (fn [[k v]] [(keyword k) v]) m))))))
       :else
     (if (= kind "region")
       (let [term (if (vector? tstr) tstr [tstr]) tag (first term)]

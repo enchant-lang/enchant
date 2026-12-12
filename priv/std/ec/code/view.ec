@@ -2,10 +2,10 @@
 ;;
 ;;   ┌ file · dirty ───────────────────────────────────── edits · history ┐
 ;;   │ definitions │ code (the selected form lit, its parent's delimiters │
-;;   │  outline    │ marked, errors, matches, carets)      │ form card:    │
-;;   │  + changes  │                                       │ what it is,   │
-;;   │             │                                       │ where it sits,│
-;;   │             │                                       │ what to try   │
+;;   │  by kind,   │ marked, errors, matches, carets; the  │ inspector:    │
+;;   │  arguments, │ form under the mouse tinted, with a   │ what it is,   │
+;;   │  changes    │ card about it floating by)            │ its doc, what │
+;;   │             │                                       │ to do with it │
 ;;   └ MODE  path › to › form            message           keys · L:C ────┘
 ;;
 ;; The code is drawn by a `:code-surface` part: rows of runs the view styles
@@ -19,47 +19,30 @@
             [ec.code.history :as hist]
             [ec.code.views :as views]
             [ec.code.lessons :as lessons]
-            [ec.code.editor :as ed]))
+            [ec.code.editor :as ed]
+            [ec.code.parts :as p]))
 
 ;; ── small parts ─────────────────────────────────────────────────────────
+;; (the reusable ones are in ec.code.parts)
 
-(defonce ^:private target-a (atom :tui))
-(defn- glyph
-  "A symbol the target's font can draw (the GPU font is ASCII only)."
-  [k]
-  (if (= :gui @target-a)
-    (get {:brand ">" :dot "*" :ell "..." :sep ">" :tip "*" :more ">" :here ">"} k "?")
-    (get {:brand "◆" :dot "●" :ell "…" :sep "›" :tip "✦" :more "›" :here "▸"} k "?")))
-
-(defn- tx [opts & body] (into [:span opts] body))
-(defn- row [opts & kids] (into [:row (merge {:gap 0} opts)] (remove nil? kids)))
-(defn- col
-  "A column. Bare spans become rows: a column of inline spans would otherwise
-   flow together as one paragraph."
-  [opts & kids]
-  (into [:stack (merge {:gap 0} opts)]
-        (map (fn [k] (if (and (vector? k) (= :span (first k))) [:row {} k] k)) (remove nil? kids))))
-(defn- spacer [] [:row {:grow 1} ""])
-
-(defn- clip [s n] (let [s (str s) e (glyph :ell)] (if (> (count s) n) (str (subs s 0 (max 0 (- n (count e)))) e) s)))
+(def ^:private tx p/tx)
+(def ^:private row p/row)
+(def ^:private col p/col)
+(def ^:private spacer p/spacer)
+(def ^:private clip p/clip)
+(def ^:private glyph p/glyph)
+(def ^:private key-label p/key-label)
 (defn- clip-left [s n] (let [s (str s) e (glyph :ell)] (if (> (count s) n) (str e (subs s (- (count s) (- n (count e))))) s)))
-
-(defn- key-label [k]
-  (-> k (str/replace "space" "␣") (str/replace "alt-" "⌥") (str/replace "ctrl-" "^")
-      (str/replace "right" "→") (str/replace "left" "←") (str/replace "up" "↑") (str/replace "down" "↓")))
-
-(defn- kbd
-  "A key, as a chip. `w` pads it so labels after chips line up."
-  ([k] (tx {:paint [:neutral :soft]} (str " " (key-label k) " ")))
-  ([k w] (let [l (key-label k)] (tx {:paint [:neutral :soft]} (str " " l (apply str (repeat (max 0 (- w (count l) 1)) " ")))))))
+(defn- kbd ([k] (p/chip k)) ([k w] (p/chip k w)))
 
 (def ^:private mode-paint
   {:normal [:accent :solid] :insert [:success :solid] :select [:info :solid]
-   :prompt [:warning :solid] :history [:warning :solid]})
+   :prompt [:warning :solid] :history [:warning :solid] :balance [:danger :solid]})
 
 (defn- mode-name [st]
   (case (:mode st)
     :prompt (if (= :palette (get-in st [:prompt :kind])) "COMMAND" "SEARCH")
+    :balance "PAIR"
     (str/upper-case (name (:mode st)))))
 
 ;; ── code rows ───────────────────────────────────────────────────────────
@@ -79,7 +62,7 @@
         last-ln (min (dec n-lines) (+ top h -1))
         a (sx/line-start t top) b (sx/line-end t (max top last-ln))
         toks (sx/paint t a b)
-        insert? (= :insert (:mode st))
+        insert? (or (= :insert (:mode st)) (and (= :balance (:mode st)) (seq (:carets st))))
         past? (some? (:scrub st))
         sel (when-not (or insert? past?) (:sel st))
         sel-id (when sel (:id (ops/unit t sel)))
@@ -93,6 +76,10 @@
                        (when-not (str/blank? q) (map (fn [[x y]] [x y :match]) (ops/search t q))))
                      (when-let [f (and (not past?) (:flash st))] [[(first f) (second f) :flash]])
                      (when-not past? (map (fn [[x y]] [x y :extra]) (:extra st)))
+                     (when-let [hid (and (not insert?) (not past?) (get-in st [:hover :id]))]
+                       (when-let [hn (sx/node t hid)]
+                         (when-not (and sel (<= (first sel) (:start hn)) (>= (second sel) (:end hn)))
+                           [[(:start hn) (:end hn) :hover]])))
                      (when sel [[(first sel) (second sel) :sel]])
                      (when insert? (map (fn [p] [p (inc p) :caret]) (:carets st)))))
         ;; bold delimiters: the selection's own, and its parent's in accent
@@ -126,7 +113,7 @@
                      (if (empty? (rest cs)) acc
                        (let [x (first cs) y (second cs)
                              fill (covering line-fills x)
-                             fill (if (and (contains? #{:sel :extra :flash} fill) (< x indent-end)) nil fill)
+                             fill (if (and (contains? #{:sel :extra :flash :hover} fill) (< x indent-end)) nil fill)
                              bold (covering line-strong x)
                              ink (cond (= fill :caret) :caret bold bold :else (or (covering line-toks x) :plain))]
                          (recur (rest cs) (if (< x y) (conj acc [(subs line (- x ls) (- y ls)) ink fill (boolean bold)]) acc)))))
@@ -136,61 +123,106 @@
                  (conj out {:n (str (inc ln)) :cur? (= ln cur-ln) :runs runs
                             :fill (cond past? :past (= ln cur-ln) :line :else nil)})))))))
 
-;; ── side panels ─────────────────────────────────────────────────────────
+;; ── definitions ───────────────────────────────────────────────────────
 
-(defn- section [title & kids]
-  (apply col {:gap 0} (tx {:ink :text-3 :fade true} title) kids))
+(defn- def-card
+  "A definition, as a card: what it is, how it is called, its doc, what the
+   compiler knows of it and who uses it. Shown in the inspector and by the
+   mouse."
+  [st t top w & [{:keys [compact? note]}]]
+  (let [info (lessons/def-info t top)
+        row-info (some (fn [r] (when (= (:id r) top) r)) (:rows (:views st)))
+        nm (:name info)
+        facts (when (and row-info (not= :insert (:mode st))) (views/facts (:views st) t row-info))
+        callers (views/callers (:views st) nm)
+        change (get (views/changes (:views st)) nm)
+        live (when (not (ed/dirty? st)) (hist/live-since (:hist st) (hist/digest (:src st))))
+        ret (when (and (:ret-tag facts) (not= "Unknown" (:ret-tag facts))) (:ret-tag facts))]
+    (col {:gap (if compact? 6 10)}
+      (row {:gap 8 :align :center}
+        (p/tag (:role info) (if (= "Value" (:role info)) :info :accent))
+        (tx {:ink :text-3 :type :small} (str "line " (:line info)))
+        (spacer)
+        (case change
+          :new (tx {:ink :success :type :small} "new")
+          :changed (tx {:ink :warning :type :small} "changed")
+          (when-not compact?
+            (if live (tx {:ink :success :type :small} (str "live " (hist/ago live))) (tx {:ink :text-3 :type :small} "saved")))))
+      (tx {:ink :text :type :title} (clip nm (- w 2)))
+      (when (seq (:arglists info))
+        (apply col {:gap 2}
+          (for [a (:arglists info)] (p/code (clip (lessons/call-shape nm a) w) {:ink :accent}))))
+      (when-let [v (:value info)] (p/code (clip (str "= " v) w)))
+      (when-let [d (:doc info)] (p/prose d {:ink :text-2}))
+      (when (or (seq facts) (:pure? info) ret)
+        (row {:gap 6 :align :center}
+          (if (or (:pure facts) (:pure? info)) (p/tag "pure" :success) (when (seq facts) (p/tag "effects" :warning)))
+          (when ret (tx {:ink :text-2 :type :small} (str "returns " ret)))))
+      (if (seq callers)
+        (p/prose (str "Used by " (str/join ", " (map (fn [c] (str "`" c "`")) callers))) {:ink :text-2})
+        (when-not compact? (tx {:ink :text-3 :type :small} "Not used elsewhere in this file")))
+      (when note (tx {:ink :text-3 :type :small} note)))))
 
-(defn- para [s w & [opts]]
-  ;; one span: layout wraps it to whatever width the panel really has
-  [:stack {} [:span (merge {:ink :text-2} opts) (str s)]])
+(def ^:private role-words
+  {:list "List" :vector "Vector" :map "Map" :set "Set" :fn "Function literal" :symbol "Symbol"
+   :keyword "Keyword" :string "String" :regex "Pattern" :number "Number" :char "Character"
+   :literal "Literal" :comment "Comment" :discard "Turned off" :quote "Quoted" :syntax-quote "Template"
+   :deref "Deref" :meta "Metadata" :error "Unpaired" :root "File"})
 
-(defn- form-card [st t w]
+(defn- ns-title
+  "The name an `(ns …)` form gives, without its metadata."
+  [t id]
+  (when-let [f (second (sx/forms t id))]
+    (let [f (if (= :meta (:kind (sx/node t f))) (last (sx/forms t f)) f)]
+      (when f (sx/text t f)))))
+
+(defn- form-role
+  "What the selected form is, in a word, and its title: [role title mono?]."
+  [t id c]
+  (let [n (sx/node t id) h (:head c)]
+    (cond
+      (= "ns" h) ["Namespace" (or (ns-title t id) "ns") false]
+      (and h (sx/def-name t id)) [(:role (lessons/def-info t id)) (sx/def-name t id) false]
+      (and h (contains? sx/special-heads h)) ["Form" (str "(" h " …)") true]
+      h ["Call" (str "(" h " …)") true]
+      :else [(get role-words (:kind c) (str/capitalize (name (:kind c)))) (:title c) true])))
+
+(defn- inspector
+  "The selected form: what it is, where it sits, what it means here, and
+   what can be done with it."
+  [st t w]
   (let [id (ed/sel-node st)
         c (lessons/card t id)
         u (ed/sel-unit st)
         run? (and (:i u) (not= (:i u) (:j u)))
         top (sx/top-level t id)
-        row-info (some (fn [r] (when (= (:id r) top) r)) (:rows (:views st)))
-        nm (when row-info (sx/def-name t top))
-        facts (when (and row-info nm (= id top) (not= :insert (:mode st))) (views/facts (:views st) t row-info))
-        callers (when nm (views/callers (:views st) nm))
-        sym (when (= :symbol (:kind c)) (sx/text t id))
-        users (when sym (views/callers (:views st) sym))
-        change (when nm (get (views/changes (:views st)) nm))
-        live (when (and nm (not (ed/dirty? st))) (hist/live-since (:hist st) (hist/digest (:src st))))]
-    (col {:gap 16}
-      (col {}
-        (row {:gap 8}
-          (tx {:paint [:accent :soft]} (str " " (str/upper-case (name (if run? :forms (:kind c)))) " "))
-          (tx {:ink :text :type :heading} (clip (if run? (str (inc (- (:j u) (:i u))) " forms") (:title c)) (- w 12))))
-        (when (:place c) (tx {:ink :text-3} (clip (:place c) w))))
-      (when (:lesson c) (para (:lesson c) w))
-      (when (or facts nm)
-        (section "DEFINITION"
-          (when nm
-            (row {:gap 8}
-              (tx {:ink :text} (clip nm (- w 14)))
-              (case change
-                :new (tx {:ink :success} "new")
-                :changed (tx {:ink :warning} "changed")
-                (if live (tx {:ink :success} (str "live " (hist/ago live))) (tx {:ink :text-3} "saved")))))
-          (when (seq facts)
-            (row {:gap 8}
-              (if (:pure facts) (tx {:ink :success} "pure ✓") (tx {:ink :text-3} "effects"))
-              (when (and (:ret-tag facts) (not= "Unknown" (:ret-tag facts)))
-                (tx {:ink :text-2} (str "returns " (:ret-tag facts))))))
-          (when (seq callers)
-            (tx {:ink :text-2} (clip (str "used by " (str/join ", " callers)) w)))))
-      (when (and sym (seq users) (not= sym nm))
-        (section "USED IN" (tx {:ink :text-2} (clip (str/join ", " users) w))))
+        top-def? (and (= id top) (sx/def-name t top) (not= "ns" (sx/head-text t top)))
+        [role title mono?] (form-role t id c)
+        ;; a name in a definition, or a use of one in this file: its card
+        ref (when-let [nm (cond (= :symbol (:kind c)) (sx/text t id)
+                                (and (:head c) (not (contains? sx/special-heads (:head c)))) (:head c))]
+              (some (fn [f] (when (and (= nm (sx/def-name t f)) (not= "ns" (sx/head-text t f))) f)) (sx/forms t 0)))]
+    (col {:gap 18}
+      (if top-def?
+        (def-card st t top w)
+        (col {:gap 8}
+          (row {:gap 8 :align :center}
+            (p/tag (if run? "Forms" role) :accent)
+            (when (:place c) (p/prose (clip (:place c) (- w 12)) {:ink :text-3 :type :small})))
+          (if mono?
+            (p/code (clip (if run? (str (inc (- (:j u) (:i u))) " forms") title) w) {:ink :text :type :mono})
+            (tx {:ink :text :type :title} (clip title w)))
+          (when (:lesson c) (p/prose (:lesson c)))))
+      (when (and ref (not top-def?))
+        (col {:gap 8} (p/caption "Defined here") (def-card st t ref w {:compact? true})))
       (when-let [e (:eval st)]
-        (section (if (:ok e) "RESULT" "ERROR")
-          (para (clip (str/trim (:text e)) (* 3 w)) w {:ink (if (:ok e) :success :danger)})))
-      (section "TRY"
-        (apply col {}
-          (for [cmd (take 5 (ed/applicable st))]
-            (row {:gap 8} (kbd (first (:keys cmd)) 4) (tx {:ink :text-2} (clip (:label cmd) (- w 7))))))))))
+        (col {:gap 6}
+          (p/caption (if (:ok e) "Result" "Error"))
+          (p/code (clip (str/trim (:text e)) (* 3 w)) {:ink (if (:ok e) :success :danger)})))
+      (col {:gap 2}
+        (p/caption "Actions")
+        (apply col {:gap 1}
+          (for [cmd (take 6 (ed/applicable st))] (p/action cmd {:w w})))))))
 
 (def ^:private prefix-names
   {"m" "match and surround" "m s" "surround with" "m r" "change delimiters to"
@@ -198,90 +230,170 @@
 
 (defn- which-key [st w]
   (let [pend (:pending st) here (str/join " " pend)]
-    (col {:gap 8}
-      (row {:gap 8}
-        (tx {:paint [:accent :solid]} (str " " (str/join " " (map key-label pend)) " "))
+    (col {:gap 10}
+      (row {:gap 8 :align :center}
+        (kbd here)
         (tx {:ink :text :type :heading} (get prefix-names here "then")))
-      (apply col {}
+      (apply col {:gap 1}
         (for [[k label] (ed/continuations pend)
               :let [sub (str here " " k)]]
-          (row {:gap 8} (kbd k 4)
+          (row {:gap 10 :align :center :pad (if (p/web?) [2 6] 0)} (kbd k 4)
                (tx {:ink (if (contains? prefix-names sub) :accent :text-2)}
                    (clip (if (contains? prefix-names sub) (str (get prefix-names sub) " " (glyph :ell)) label) (- w 7)))))))))
 
 (defn- help-panel [st w]
   (apply col {:gap 16}
-    (tx {:ink :text :type :heading} "Every key")
+    (tx {:ink :text :type :title} "Every key")
     (for [[g title] ed/groups
           :let [cs (filter (fn [c] (= g (:group c))) ed/commands)]
           :when (seq cs)]
-      (section (str/upper-case title)
-        (apply col {}
-          (for [c cs]
-            (row {:gap 8}
-              (tx {:ink :accent} (clip (str/join " " (map key-label (take 2 (:keys c)))) 11))
-              (spacer)
-              (tx {:ink :text-2} (clip (:label c) (- w 13))))))))))
+      (col {:gap 2}
+        (p/caption title)
+        (apply col {:gap 1}
+          (for [c cs] (p/action c {:w w})))))))
 
 (defn- history-panel [st w]
   (let [rs (:records (:hist st)) n (count rs) k (or (:scrub st) n)]
-    (col {:gap 8}
-      (row {:gap 8} (tx {:ink :text :type :heading} "History") (spacer)
-           (tx {:ink :text-3} (str n " transaction" (when (not= 1 n) "s"))))
-      (para (cond (= k n) "This is now. `k` steps back through time; Enter restores the file as it was then, as a new edit."
-                  (zero? k) "As the file was opened. Enter restores it (as a new edit); Esc returns to now."
-                  :else (str "As it was after #" k ". Enter restores it (as a new edit); Esc returns to now."))
-            w {:ink :text-3})
-      (apply col {}
+    (col {:gap 10}
+      (row {:gap 8} (tx {:ink :text :type :title} "History") (spacer)
+           (tx {:ink :text-3 :type :small} (str n " edit" (when (not= 1 n) "s"))))
+      (p/prose (cond (= k n) "This is now. `k` steps back through time; Enter restores the file as it was then, as a new edit."
+                     (zero? k) "As the file was opened. Enter restores it (as a new edit); Esc returns to now."
+                     :else (str "As it was after #" k ". Enter restores it (as a new edit); Esc returns to now."))
+               {:ink :text-3})
+      (apply col {:gap 1}
         (for [i (range (dec n) (max -1 (- n 30)) -1)
               :let [r (nth rs i) here? (= (inc i) k)]]
-          (row {:gap 8 :surface (when here? :selected)}
-            (tx {:ink (if here? :accent :text-3)} (str (if here? (glyph :here) " ") (inc i)))
+          (row {:gap 8 :surface (when here? :selected) :pad (if (p/web?) [2 6] 0) :rounded true}
+            (tx {:ink (if here? :accent :text-3) :type :mono} (str (if here? (glyph :here) " ") (inc i)))
             (tx {:ink (case (:kind r) :live :success :undo :warning :redo :warning :text)} (clip (:label r) (- w 18)))
             (spacer)
-            (tx {:ink :text-3} (hist/ago (:at r))))))
-      (row {:gap 8 :surface (when (zero? k) :selected)}
-        (tx {:ink (if (zero? k) :accent :text-3)} (str (if (zero? k) (glyph :here) " ") "0"))
+            (tx {:ink :text-3 :type :small} (hist/ago (:at r))))))
+      (row {:gap 8 :surface (when (zero? k) :selected) :pad (if (p/web?) [2 6] 0)}
+        (tx {:ink (if (zero? k) :accent :text-3) :type :mono} (str (if (zero? k) (glyph :here) " ") "0"))
         (tx {:ink :text-3} "As opened")))))
 
 (defn- palette-panel [st w]
   (let [pr (:prompt st) hits (ed/palette-hits (:text pr)) cur (min (or (:cursor pr) 0) (max 0 (dec (count hits))))]
-    (col {:gap 8}
-      (row {:gap 8} (tx {:ink :text :type :heading} "Commands") (spacer) (tx {:ink :text-3} (str (count hits))))
-      (apply col {}
+    (col {:gap 10}
+      (row {:gap 8} (tx {:ink :text :type :title} "Commands") (spacer) (tx {:ink :text-3 :type :small} (str (count hits))))
+      (apply col {:gap 1}
         (for [[i c] (map-indexed vector (take 18 hits))]
-          (row {:gap 8 :surface (when (= i cur) :selected)}
+          (row {:gap 8 :surface (when (= i cur) :selected) :pad (if (p/web?) [3 6] 0) :rounded true :align :center
+                :on-click [:ed/run (:id c)] :title (:doc c)}
             (tx {:ink (if (= i cur) :accent :text)} (clip (:label c) (- w 10)))
             (spacer)
-            (tx {:ink :text-3} (key-label (first (:keys c))))))))))
+            (kbd (first (:keys c)))))))))
+
+(defn- balance-panel
+  "Typing (or the file) left a delimiter unpaired: the problem, and the ways
+   to pair it, best first."
+  [st w]
+  (let [b (:balance st) pr (:problem b) fs (:fixes b) leave? (= :leave (:then b))]
+    (col {:gap 14}
+      (row {:gap 8 :align :center}
+        (p/tag "Unpaired" :danger)
+        (when (> (:count b) 1) (tx {:ink :text-3 :type :small} (str (:count b) " delimiters"))))
+      (p/prose (:what pr) {:ink :text})
+      (when (seq fs)
+        (col {:gap 4}
+          (p/caption "Fix it")
+          (apply col {:gap 2}
+            (concat
+              (map-indexed (fn [i f] (p/choice i (:label f) {:w w :best? (zero? i)
+                                                              :hint (when (pos? (:left f)) (str (:left f) " still unpaired after"))}))
+                           fs)
+              (when (> (:count b) 1)
+                [(row {:gap 10 :pad (if (p/web?) [4 6] 0) :align :center :rounded true :on-click [:ed/choose :all] :key :choice-all}
+                   (kbd "a") (tx {:ink :text-2} "Pair them all, best fix first"))])))))
+      (col {:gap 2}
+        (row {:gap 10 :pad (if (p/web?) [3 6] 0) :align :center :rounded true :on-click [:ed/keep-typing] :key :choice-keep}
+          (kbd "esc") (tx {:ink :text-2} (if leave? "Keep typing" "Don't save yet")))
+        (row {:gap 10 :pad (if (p/web?) [3 6] 0) :align :center :rounded true :on-click [:ed/leave-as-is] :key :choice-as-is}
+          (kbd "!") (tx {:ink :text-3} (if leave? "Leave it unpaired" "Save it as it is")))))))
 
 (defn- tip-box [st w]
   (when-let [k (:tip st)]
     (when-let [s (get lessons/tips k)]
-      (row {:gap 8 :surface :inset :pad [8 8]}
-        (tx {:ink :warning} "✦")
-        (para s (- w 4) {:ink :text})))))
+      (row {:gap 8 :surface :inset :pad [8 8] :rounded true}
+        (tx {:ink :warning} (glyph :tip))
+        (p/prose s {:ink :text})))))
+
+;; ── the card by the mouse ───────────────────────────────────────────────
+
+(defn hover-card
+  "What the form under the mouse means, as a small card: the function a
+   `defn` (or a use of a name) defines, a local's binding, a core
+   function's doc. Nil for forms that need no words."
+  [st t w]
+  (when-let [h (:hover st)]
+    (let [id (:id h) n (sx/node t id)]
+      (when (and n (= :symbol (:kind n)))
+        (let [nm (sx/text t id)
+              par (:parent n) top (sx/top-level t id)
+              head? (and par (= id (first (sx/forms t par))))
+              ;; `defn` itself, or the name it defines: the function, not the macro
+              def-here (when (and (= par top) (sx/def-name t top) (not= "ns" (sx/head-text t top))
+                                  (or head? (= nm (sx/def-name t top))))
+                         top)
+              local (when-not def-here (lessons/binding-of t id))
+              def-there (when-not (or def-here local)
+                          (some (fn [f] (when (and (= nm (sx/def-name t f)) (not= "ns" (sx/head-text t f))) f)) (sx/forms t 0)))
+              rt (when-not (or def-here local def-there) (lessons/runtime-doc nm))
+              special (get lessons/heads nm)]
+          (cond
+            def-here (def-card st t def-here w {:compact? true
+                                                :note (when head? (str/replace (or (get lessons/heads (sx/head-text t top)) "") "`" ""))})
+            def-there (def-card st t def-there w {:compact? true})
+            local (col {:gap 6}
+                    (row {:gap 8 :align :center} (p/tag (if (= :param (:how local)) "Parameter" "Local") :info)
+                         (tx {:ink :text-3 :type :small} (str "line " (:line local))))
+                    (p/code nm {:ink :text})
+                    (p/prose (if (= :param (:how local))
+                               (str "What a caller passes to `" (or (:owner local) (:head local)) "`.")
+                               (str "Bound by `" (:head local) "`; it exists only inside that form."))))
+            (or rt special)
+            (col {:gap 6}
+              (row {:gap 8 :align :center}
+                (p/tag (if (contains? sx/special-heads nm) "Form" "Core") :neutral)
+                (when-let [al (:arglists rt)] (p/code (clip (pr-str al) (- w 10)) {:ink :text-3})))
+              (p/code nm {:ink :accent})
+              (p/prose (or special (first (str/split (str (:doc rt)) #"\n\n")))))
+            :else nil))))))
 
 ;; ── outline ─────────────────────────────────────────────────────────────
 
+(defn- def-glyph [head]
+  (cond (contains? #{"defn" "defn-"} head) [:fn :accent]
+        (= "defmacro" head) [:macro :warning]
+        (contains? #{"def" "defonce"} head) [:val :info]
+        (= "comment" head) [:note :text-3]
+        :else [:other :text-3]))
+
 (defn- outline [st t w h]
-  (let [rows (:rows (:views st))
+  (let [rows (remove (fn [r] (= "ns" (:head r))) (views/rows t))
         changes (views/changes (:views st))
         here (sx/top-level t (ed/sel-node st))
         errs (set (keep (fn [e] (sx/top-level t (:id e))) (sx/errors t)))
         idx (or (sx/position (mapv :id rows) here) 0)
         start (max 0 (min (- idx (quot h 2)) (- (count rows) h)))
         shown (take h (drop start rows))]
-    (apply col {:gap 0}
+    (apply col {:gap (if (p/web?) 1 0)}
       (for [r shown
             :let [here? (= (:id r) here)
                   ch (get changes (:name r))
-                  mark (cond (contains? errs (:id r)) ["!" :danger] (= ch :new) ["+" :success]
-                             (= ch :changed) ["●" :warning] :else [" " :text-3])]]
-        (row {:gap 8 :surface (when here? :selected) :on-click [:ed/goto (:start r)] :key (keyword (str "def-" (:id r)))}
-          (tx {:ink (second mark)} (first mark))
-          (tx {:ink (if here? :accent (if (= "ns" (:head r)) :text-3 :text)) :type (when here? :heading)}
-             (clip (:name r) (- w 4))))))))
+                  info (when (and (:head r) (str/starts-with? (:head r) "def")) (lessons/def-info t (:id r)))
+                  args (:arglists info)
+                  detail (cond (= 1 (count args)) (first args)
+                               (seq args) (str (count args) " arities")
+                               :else nil)
+                  mark (cond (contains? errs (:id r)) [(glyph :warn) :danger] (= ch :new) ["+" :success]
+                             (= ch :changed) [(glyph :dot) :warning] :else nil)
+                  [g tone] (def-glyph (:head r))]]
+        (p/nav-item {:glyph-k g :tone tone :nm (if (= "comment" (:head r)) "comment" (:name r)) :detail detail
+                     :here? here? :mark mark :w w
+                     :event [:ed/goto (:start r)] :key (keyword (str "def-" (:id r)))
+                     :title (or (:doc info) (when info (str (:role info) " · line " (:line info))))})))))
 
 ;; ── bars ────────────────────────────────────────────────────────────────
 
@@ -307,7 +419,7 @@
           (when i (tx {:ink :text-3} (subs p 0 (inc i))))
           (tx {:ink :text :type :heading} (if i (subs p (inc i)) p))))
       (when (ed/dirty? st) (tx {:ink :warning} (str (glyph :dot) " unsaved")))
-      (when-let [nm (sx/ns-name-of t)] (tx {:ink :text-3} (str "ns " nm)))
+      (when-let [nm (some (fn [f] (when (= "ns" (sx/head-text t f)) (ns-title t f))) (sx/forms t 0))] (tx {:ink :text-3} (str "ns " nm)))
       (spacer)
       (when (seq (sx/errors t)) (tx {:ink :danger} (str (count (sx/errors t)) " unbalanced")))
       (when (seq (:extra st)) (tx {:ink :info} (str (inc (count (:extra st))) " selections")))
@@ -329,7 +441,7 @@
         (tx {:ink :text-3} (clip-left (crumbs t st) 60)))
       (spacer)
       (when (and msg (not prompt))
-        (tx {:ink (case (:tone msg) :warn :warning :done :success :quiet :text-3 :text-2)} (clip (:text msg) 70)))
+        (p/prose (clip (:text msg) 90) {:ink (case (:tone msg) :warn :warning :done :success :quiet :text-3 :text-2) :nowrap true}))
       (when (seq (:pending st)) (tx {:ink :accent} (str/join " " (map key-label (:pending st)))))
       (when (:count st) (tx {:ink :accent} (str (:count st) "×")))
       (tx {:ink :text-3} (str (inc ln) ":" (inc cl))))))
@@ -365,8 +477,9 @@
 (defn screen
   "The whole editor for state `st` on `target` (:tui, :gui or :web)."
   [st target]
-  (reset! target-a target)
-  (let [past? (some? (:scrub st))
+  (reset! p/target target)
+  (let [web? (= target :web)
+        past? (some? (:scrub st))
         src (if past? (hist/source-as-of (:hist st) (:src st) (:scrub st)) (:src st))
         t (ed/tree-of src)
         vp (get @layout/code-viewports :code {:rows 40 :cols 100})
@@ -377,28 +490,41 @@
         cols (if (= target :tui) (terminal-cols target) 160)
         ;; narrow terminals give the code the room: the outline goes first
         outline? (>= cols 118)
-        side-w (cond (>= cols 150) 42 (>= cols 118) 38 :else 34)
-        outline-w 24
+        side-w (cond web? 40 (>= cols 150) 42 (>= cols 118) 38 :else 34)
+        outline-w (if web? 30 24)
         px (fn [n] (if (= target :tui) n (* n 9)))
         live-t (ed/tree st)
         cw (- side-w 2)
         side (cond
-               (= :prompt (:mode st)) (if (= :palette (get-in st [:prompt :kind])) (palette-panel st cw) (form-card st live-t cw))
+               (= :balance (:mode st)) (balance-panel st cw)
+               (= :prompt (:mode st)) (if (= :palette (get-in st [:prompt :kind])) (palette-panel st cw) (inspector st live-t cw))
                (seq (:pending st)) (which-key st cw)
                (= :history (:panel st)) (history-panel st cw)
                (= :help (:panel st)) (help-panel st cw)
-               :else (form-card st live-t cw))]
+               :else (inspector st live-t cw))
+        pop (when (and web? (not past?) (contains? #{:normal :select} (:mode st)) (:hover st))
+              (when-let [body (hover-card st live-t 44)]
+                {:row (:row (:hover st)) :col (:col (:hover st)) :rows h :body body}))
+        ns-name (some (fn [f] (when (= "ns" (sx/head-text live-t f)) (ns-title live-t f))) (sx/forms live-t 0))]
     (col {:key :editor-root :surface :frame :grow 1 :height :full}
       (top-bar st live-t)
       (row {:grow 1 :gap (px 1) :align :stretch}
         (when outline?
-          (col {:width (px outline-w) :surface :sunken :pad [0 8] :gap 0}
-            (row {:gap 8} (tx {:ink :text-3} "DEFINITIONS") (spacer) (tx {:ink :text-3} (str (count (:rows (:views st))))))
-            (outline st live-t (- outline-w 2) (max 4 (- h 2)))))
-        [:code-surface {:key :code :rows (truncate-rows (code-rows st src t top h) (max 10 (:cols vp))) :gutter gutter :grow 1 :look {:type :mono}
-                        :surface (if past? :sunken :base)
-                        :on-key [:ed/key] :on-click-cell [:ed/click]}]
-        (col {:width (px side-w) :surface :sunken :pad [0 8] :gap 16}
+          (col {:width (px outline-w) :surface :sunken :pad (if web? [12 8] [0 1]) :gap (if web? 10 0) :overflow :auto}
+            (row {:gap 8 :pad (if web? [0 8] 0) :align :center}
+              (if ns-name
+                (col {:gap 0} (p/caption "Namespace") (tx {:ink :text :type :heading} (clip ns-name (- outline-w 4))))
+                (p/caption "Definitions"))
+              (spacer)
+              (tx {:ink :text-3 :type :small} (str (count (remove (fn [r] (= "ns" (:head r))) (:rows (:views st)))))))
+            ;; on the Web an outline row is taller than a code row
+            (outline st live-t (- outline-w 2) (max 4 (if web? (int (* 0.68 (- h 4))) (- h 2))))))
+        [:code-surface (cond-> {:key :code :rows (truncate-rows (code-rows st src t top h) (max 10 (:cols vp))) :gutter gutter :grow 1 :look {:type :mono}
+                                :surface (if past? :sunken :base)
+                                :on-key [:ed/key] :on-click-cell [:ed/click]
+                                :on-hover-cell [:ed/hover] :on-scroll [:ed/scroll] :on-paste [:ed/paste]}
+                         pop (assoc :popover pop))]
+        (col {:width (px side-w) :surface :sunken :pad (if web? [14 12] [0 1]) :gap 16 :overflow :auto}
           side
           (spacer)
           (tip-box st cw)))
