@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Mirror only the saved practice document, never the owner's working copy.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+base="$PWD/.local/studio"
+doc=practice.ec.org
+[[ -f "$base/practice-saved" ]] || { echo "Save the practice file first." >&2; exit 1; }
+read -r tx digest < <(cat "$base/practice-saved"; echo)
+[[ "$tx" =~ ^[0-9]+$ && "$digest" =~ ^[0-9a-f]{64}$ ]]
+repo="$base/jj-practice"
+if command -v jj >/dev/null; then
+  jj_bin=$(command -v jj)
+else
+  jj_bin="$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths nixpkgs#jujutsu)/bin/jj"
+fi
+if [[ ! -d "$repo/.jj" ]]; then
+  [[ ! -e "$repo" ]] || exit 1
+  "$jj_bin" git init "$repo"
+fi
+cd "$repo"
+run_jj() { "$jj_bin" --config 'user.name="Studio demo"' --config 'user.email="studio@localhost"' "$@"; }
+cd "$base"
+printf '%s  %s\n' "$digest" "$doc" | sha256sum --check --status || { echo "Saved hash changed." >&2; exit 1; }
+cd "$repo"
+if ! cmp -s "$base/$doc" "$doc"; then
+  cp "$base/$doc" "$doc"
+  printf '%s  %s\n' "$digest" "$doc" | sha256sum --check --status
+  run_jj commit -m "Weekend · ec.image transaction $tx" -m "Source-SHA256: $digest" "$doc"
+fi
+run_jj log -r '@-' -T 'change_id ++ " " ++ commit_id ++ "\n" ++ description'
