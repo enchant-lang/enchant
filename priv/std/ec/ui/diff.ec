@@ -56,8 +56,21 @@
     (if (= (first old-cs) (first new-cs)) [] [[:text path (str (first new-cs))]])
     (reconcile path old-cs new-cs)))
 
+(defn- extract-json-str [raw key]
+  (let [needle (str "\"" key "\"")
+        parts  (ec.str/split (str (or raw "")) needle)]
+    (when (> (count parts) 1)
+      (let [after (ec.str/trim (second parts))]
+        (when (ec.str/starts-with? after ":")
+          (let [v (ec.str/trim (ec.str/subs after 1 (count after)))]
+            (when (ec.str/starts-with? v "\"")
+              (first (ec.str/split (ec.str/subs v 1 (count v)) "\"")))))))))
+
 (defn- region-id [raw]
-  (let [spec (ec.json/decode raw)] {:kind (get spec "kind") :id (get spec "id")}))
+  (let [spec (try (ec.json/decode raw) (catch _ nil))]
+    (if (map? spec)
+      {:kind (get spec "kind") :id (get spec "id")}
+      {:kind (extract-json-str raw "kind") :id (extract-json-str raw "id")})))
 
 (defn diff-at [path old-node new-node]
   (let [a (attrs old-node) b (attrs new-node)

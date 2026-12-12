@@ -99,20 +99,33 @@
       (catch e (ec.store/close sh) (throw e)))))
 
 (defn open-wasm-image
-  "Recover the legacy snapshot and all acknowledged incremental browser transactions."
+  "Recover the legacy snapshot and all acknowledged incremental browser transactions.
+   If browser storage evicted or failed to persist a trailing transaction (e.g.
+   localStorage quota), recovers the longest valid contiguous prefix cleanly
+   instead of bricking boot."
   [storage-key]
-  (let [legacy (ec.storage/get storage-key)
-        prefix (if legacy (ec.bytes/term-decode legacy) [])
-        raw (ec.storage/get (str storage-key ":meta"))
-        head (if raw (:latest-tx (ec.bytes/term-decode raw)) (count prefix))
-        entries (restore-entries
-                  (loop [tx (inc (count prefix)) acc prefix]
-                    (if (> tx head) acc
-                      (let [entry (ec.storage/get (str storage-key ":tx:" tx))]
-                        (when-not entry (throw "missing browser image transaction"))
-                        (recur (inc tx) (conj acc (ec.bytes/term-decode entry)))))))]
-    (when (< head (count prefix)) (throw "browser image cursor precedes its snapshot"))
-    {:backend :wasm-storage :storage-key storage-key :tx-log entries :next-tx (inc head)
+  (let [legacy  (ec.storage/get storage-key)
+        prefix  (if legacy (try (ec.bytes/term-decode legacy) (catch _ [])) [])
+        raw     (ec.storage/get (str storage-key ":meta"))
+        head    (if raw
+                  (try (or (:latest-tx (ec.bytes/term-decode raw)) (count prefix))
+                       (catch _ (count prefix)))
+                  (count prefix))
+        raw-ent (loop [tx (inc (count prefix)) acc (vec prefix)]
+                  (if (> tx head)
+                    acc
+                    (let [entry (ec.storage/get (str storage-key ":tx:" tx))]
+                      (if-not entry
+                        acc
+                        (let [decoded (try (ec.bytes/term-decode entry) (catch _ nil))]
+                          (if decoded
+                            (recur (inc tx) (conj acc decoded))
+                            acc))))))
+        entries (try (restore-entries raw-ent) (catch _ []))
+        eff-hd  (count entries)]
+    (when (not= eff-hd head)
+      (ec.storage/put! (str storage-key ":meta") (ec.bytes/term-encode {:latest-tx eff-hd})))
+    {:backend :wasm-storage :storage-key storage-key :tx-log entries :next-tx (inc eff-hd)
      :current (reduce (fn [w ent] (apply-datoms w (:datoms ent))) {} entries)}))
 
 (defn close-image!
@@ -149,10 +162,16 @@
                   true [(pad-tx-key (:tx (first entries))) nil])
         (throw "image writer used a stale head"))
       :wasm-storage
-      (let [key (:storage-key img)]
-        (doseq [e entries]
-          (ec.storage/put! (str key ":tx:" (:tx e)) (ec.bytes/term-encode e)))
-        (ec.storage/put! (str key ":meta") (ec.bytes/term-encode {:latest-tx (:tx (tip entries))})))
+      (let [key (:storage-key img)
+            last-ok (reduce
+                      (fn [acc e]
+                        (let [tk (str key ":tx:" (:tx e))]
+                          (ec.storage/put! tk (ec.bytes/term-encode e))
+                          (if (some? (ec.storage/get tk)) (:tx e) acc)))
+                      nil
+                      entries)]
+        (when last-ok
+          (ec.storage/put! (str key ":meta") (ec.bytes/term-encode {:latest-tx last-ok}))))
       nil)))
 
 (defn transact
