@@ -55,7 +55,9 @@
         (json (vec (filter (fn [f] (> (:tx f) since)) (:facts @fleet/journal)))))
       (and (= m "POST") (= p "/api/jobs"))
       (let [b (body-of conn)
-            jid (str "job-" (ec.sys/unique-id))]
+            jid (str "job-" (ec.kvm/now-ns))]
+        ;; visible at once, so a client polling right after this POST finds it
+        (swap! fleet/fleet assoc-in [:jobs jid] {:id jid :state :queued :t0 (fleet/now-us)})
         (swap! fleet/inbox conj {:op "job" :jid jid :cmd (get b "cmd") :tree (get b "tree")
                                  :template (get b "template") :allow (get b "allow")})
         (json {:id jid}))

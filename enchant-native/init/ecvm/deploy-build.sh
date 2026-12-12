@@ -45,6 +45,7 @@ if [ ! -s "$keyf" ]; then
 fi
 ssh "$HOST" 'mkdir -p ~/.config/ecvm && umask 077 && cat > ~/.config/ecvm/key' < "$keyf"
 bind=$(ssh "$HOST" "ip -4 -o addr show tailscale0 | awk '{print \$4}' | cut -d/ -f1")
+ssh "$HOST" "echo http://$bind:8790 > ~/.config/ecvm/url"   # for `work run --vm` on the station
 
 ssh "$HOST" "cat > ~/.config/systemd/user/ecvmd.service" <<UNIT
 [Unit]

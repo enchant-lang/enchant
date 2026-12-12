@@ -195,7 +195,7 @@
 (defn cmd-job [{:keys [jid cmd tree template allow]}]
   (let [{:keys [ec ecvm state-dir]} @config
         img (str state-dir "/jobs/" jid ".erofs")]
-    (swap! fleet assoc-in [:jobs jid] {:id jid :state :imaging :cmd cmd :t0 (now-us)})
+    (swap! fleet update-in [:jobs jid] merge {:id jid :state :imaging :cmd cmd} (when-not (get-in @fleet [:jobs jid :t0]) {:t0 (now-us)}))
     (fact! jid :job/requested {:cmd cmd :tree tree})
     (spawn-helper! :imager [ec "run" ecvm "image-dir" ":src" tree ":out" img]
                    {:on-image
