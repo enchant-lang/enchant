@@ -5301,16 +5301,17 @@
          ([result input]
           (rf result (f (vswap! iv inc) input)))))))
   ([f coll]
-   (letfn [(step [idx s]
-             (lazy-seq
-               (when-let [s (seq s)]
-                 (cons (f idx (first s)) (step (inc idx) (rest s))))))]
-     (if (ec.val/lazy-seq? coll)
-       (step 0 coll)
-       (loop [idx 0 s (seq coll) acc []]
-         (if s
-           (recur (inc idx) (next s) (conj acc (f idx (first s))))
-           (apply list acc)))))))
+   ;; letfn owns an atom for recursive calls. Eager inputs never use it.
+   (if (ec.val/lazy-seq? coll)
+     (letfn [(step [idx s]
+               (lazy-seq
+                 (when-let [s (seq s)]
+                   (cons (f idx (first s)) (step (inc idx) (rest s))))))]
+       (step 0 coll))
+     (loop [idx 0 s (seq coll) acc []]
+       (if s
+         (recur (inc idx) (next s) (conj acc (f idx (first s))))
+         (apply list acc))))))
 
 (defn keep-indexed
   ([f]
@@ -5325,20 +5326,21 @@
               result
               (rf result v))))))))
   ([f coll]
-   (letfn [(step [idx s]
-             (lazy-seq
-               (when-let [s (seq s)]
-                 (let [v (f idx (first s))]
-                   (if (nil? v)
-                     (step (inc idx) (rest s))
-                     (cons v (step (inc idx) (rest s))))))))]
-     (if (ec.val/lazy-seq? coll)
-       (step 0 coll)
-       (loop [idx 0 s (seq coll) acc []]
-         (if s
-           (let [v (f idx (first s))]
-             (recur (inc idx) (next s) (if (nil? v) acc (conj acc v))))
-           (apply list acc)))))))
+   ;; letfn owns an atom for recursive calls. Eager inputs never use it.
+   (if (ec.val/lazy-seq? coll)
+     (letfn [(step [idx s]
+               (lazy-seq
+                 (when-let [s (seq s)]
+                   (let [v (f idx (first s))]
+                     (if (nil? v)
+                       (step (inc idx) (rest s))
+                       (cons v (step (inc idx) (rest s))))))))]
+       (step 0 coll))
+     (loop [idx 0 s (seq coll) acc []]
+       (if s
+         (let [v (f idx (first s))]
+           (recur (inc idx) (next s) (if (nil? v) acc (conj acc v))))
+         (apply list acc))))))
 
 (defn distinct
   ([]
