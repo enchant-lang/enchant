@@ -10,6 +10,9 @@
 ;;
 ;; The selected session itself shows in the stage window: a terminal running
 ;; `loom-mux attach --stage` (ECWM_LOOM_STAGE), which follows the rail cursor.
+;; loom-mux has one client at a time, so the stage opens by itself only while
+;; no terminal is attached; opening a session from the sidebar opens it anyway
+;; (the desktop takes over, as attaching from another terminal would).
 (ns ecwm.loom
   (:require [clojure.string :as str]
             [ecwm.shaders :as sh]))
@@ -88,15 +91,6 @@
                   (send! state-atom q now)))
             (swap! state-atom update :loom assoc :buf buf)))))))
 
-(defn act!
-  "Send a gesture to loom-mux (queued behind a request in flight)."
-  [state-atom msg]
-  (when (enabled? @state-atom)
-    (let [msg (assoc msg :op "desktop-act")]
-      (if (fd @state-atom)
-        (swap! state-atom assoc-in [:loom :queued] msg)
-        (send! state-atom msg (ec.time/monotonic))))))
-
 (defn- reap!
   "Collect launchers that exited (each `desktop run` returns at once)."
   []
@@ -113,19 +107,37 @@
 (defn- stage-window? [st]
   (some (fn [w] (= (:app-id w) stage-app-id)) (vals (:windows st))))
 
+(defn ensure-stage!
+  "Open the stage window unless one is up. Unasked (`take?` false) only while
+   no loom-mux client is attached: never take over someone's terminal."
+  [state-atom now take?]
+  (let [st @state-atom lm (:loom st) m (:model lm)]
+    (when (and (:stage-cmd lm) m
+               (not (get m "stage-client"))
+               (or take? (not (get m "client")))
+               (not (stage-window? st))
+               (>= (- now (:stage-ms lm)) (if take? 1500 stage-retry-ms)))
+      (swap! state-atom assoc-in [:loom :stage-ms] now)
+      (launch! ["/bin/sh" "-c" (:stage-cmd lm)]))))
+
+(defn act!
+  "Send a gesture to loom-mux (queued behind a request in flight)."
+  [state-atom msg]
+  (when (enabled? @state-atom)
+    (when (= (get msg :act) "open") (ensure-stage! state-atom (ec.time/monotonic) true))
+    (let [msg (assoc msg :op "desktop-act")]
+      (if (fd @state-atom)
+        (swap! state-atom assoc-in [:loom :queued] msg)
+        (send! state-atom msg (ec.time/monotonic))))))
+
 (defn tick!
   "Poll the rail; keep the stage window open."
   [state-atom now]
-  (let [st @state-atom lm (:loom st)]
+  (let [lm (:loom @state-atom)]
     (when lm
       (when (and (nil? (:fd lm)) (>= (- now (:sent-ms lm)) poll-ms))
         (send! state-atom {:op "desktop-view" :rev (:rev lm)} now))
-      (when (and (:stage-cmd lm) (:model lm)
-                 (not (get-in lm [:model "stage-client"]))
-                 (not (stage-window? st))
-                 (>= (- now (:stage-ms lm)) stage-retry-ms))
-        (swap! state-atom assoc-in [:loom :stage-ms] now)
-        (launch! ["/bin/sh" "-c" (:stage-cmd lm)]))
+      (ensure-stage! state-atom now false)
       (reap!))))
 
 ;; ── Drawing ─────────────────────────────────────────────────────────────────
