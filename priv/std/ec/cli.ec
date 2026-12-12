@@ -209,9 +209,27 @@
                "{cli} check --json src/"]
     :aliases []}
 
+   {:name "mem"
+    :group :check
+    :summary "Sample Linux memory and gate retention in a native probe"
+    :description "Observe a PID or repeatedly invoke a trusted file's final zero-argument function. Limits apply to sampled peak growth above the warmed baseline. A breach exits nonzero."
+    :usage "{cli} mem (--pid PID | --probe FILE) [OPTIONS]"
+    :supports-json true
+    :options [{:short nil :long "--pid" :arg "PID" :description "Read process metrics from procfs"}
+              {:short nil :long "--probe" :arg "FILE" :description "Execute a trusted, quiet workload"}
+              {:short nil :long "--warmup" :arg "N" :description "Unmeasured probe calls (default 1)"}
+              {:short nil :long "--iterations" :arg "N" :description "Probe calls per window (default 1)"}
+              {:short nil :long "--interval-ms" :arg "N" :description "PID sampling interval (default 100)"}
+              {:short nil :long "--samples" :arg "N" :description "Windows after baseline (default 1)"}
+              {:short nil :long "--max-growth" :arg "KEY=N" :description "Maximum peak growth per metric (repeatable)"}
+              {:short nil :long "--json" :arg nil :description "Emit ec.mem.v1"}]
+    :subcommands []
+    :examples ["{cli} mem --pid 123 --samples 30 --json"
+               "{cli} mem --probe tick.ec --iterations 100 --max-growth live-atoms=0"]
+    :aliases []}
    {:name "lint"
     :group :check
-    :summary "Static linter (including datalog N+1 read detection)"
+    :summary "Static linter for datalog reads and loop retention risks"
     :description "Scans ANF definitions for static anti-patterns such as datalog reads inside loops (`datalog/n+1-read`)."
     :usage "{cli} lint [--json] <paths...>"
     :supports-json true

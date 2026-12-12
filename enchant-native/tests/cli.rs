@@ -34,3 +34,41 @@ fn checked_in_man_page_matches_enchant_generator() {
     ).unwrap();
     assert_eq!(checked_in, generated);
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn memory_pid_and_invalid_budgets() {
+    let pid = std::process::id().to_string();
+    let result = ec(&["mem", "--pid", &pid, "--interval-ms", "1", "--json"]);
+    assert!(result.status.success());
+    let report = String::from_utf8(result.stdout).unwrap();
+    assert!(report.contains("\"schema\":\"ec.mem.v1\""));
+    assert!(report.contains("\"swap-kib\":"));
+    assert!(!report.contains("live-atoms"));
+    for bad in ["live-atoms=0", "rss-kib=-1", "rss-kib", "unknown=0"] {
+        assert!(!ec(&["mem", "--pid", &pid, "--max-growth", bad]).status.success());
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn memory_probe_gates_peak_even_after_release() {
+    let dir = std::env::temp_dir().join(format!("ec-probe-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("probe.ec");
+    std::fs::write(&path, "(let [slot (atom nil)] (fn [] (if @slot (do (ec.atom/dispose! @slot) (reset! slot nil)) (reset! slot (atom 1)))))").unwrap();
+    let run = |budget| ec(&["mem", "--probe", path.to_str().unwrap(), "--samples", "2",
+                            "--warmup", "0", "--json", "--max-growth", budget]);
+    let failed = run("live-atoms=0");
+    let passed = run("live-atoms=1");
+    std::fs::write(&path, "(defn risky [] (loop [] (atom 1) (gensym) (recur)))").unwrap();
+    let lint = ec(&["lint", "--json", path.to_str().unwrap()]);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    let findings = String::from_utf8(lint.stdout).unwrap();
+    assert!(findings.contains("memory/loop-cell"));
+    assert!(findings.contains("memory/loop-gensym"));
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stdout).contains("\"exceeded\":{\"live-atoms\":0}"));
+    assert!(passed.status.success());
+}

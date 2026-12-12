@@ -300,6 +300,16 @@ fn scan_lint_nplus1(
             let mut next_d = loop_depth;
             if let AnfNode::Global { name, .. } = arena.node(callee) {
                 let n = arena.sym_str(name);
+                if loop_depth > 0 && matches!(n, "atom" | "gensym" | "volatile!") {
+                    let (line, _) = li.line_col(arena.span(id).start);
+                    out.push(LintFinding {
+                        rule: if n == "gensym" { "memory/loop-gensym" } else { "memory/loop-cell" },
+                        file: file.to_string(),
+                        line,
+                        fn_name: fname.to_string(),
+                        detail: format!("Check lifetime of `{n}` in repeated code with ec mem --probe"),
+                    });
+                }
                 if matches!(n, "map" | "mapv" | "filter" | "reduce" | "doseq" | "for" | "mapcat") {
                     next_d = loop_depth.saturating_add(1);
                 }

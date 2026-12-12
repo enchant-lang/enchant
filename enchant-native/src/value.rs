@@ -591,6 +591,8 @@ struct AtomHub {
     slots: Vec<AtomSlot>,
     free: Vec<u32>,
     live: usize,
+    allocations: u64,
+    peak: usize,
 }
 
 impl AtomHub {
@@ -599,6 +601,8 @@ impl AtomHub {
             slots: Vec::with_capacity(256),
             free: Vec::new(),
             live: 0,
+            allocations: 0,
+            peak: 0,
         }
     }
 }
@@ -646,6 +650,8 @@ pub fn atom_alloc(init: Value, realm_id: u64) -> Value {
         (idx, 1)
     };
     hub.live += 1;
+    hub.allocations += 1;
+    hub.peak = hub.peak.max(hub.live);
     encode_atom_ref(gen, slot)
 }
 
@@ -778,6 +784,19 @@ pub fn dispose_realm_atoms(realm_id: u64) -> usize {
     }
     drop(to_drop);
     count
+}
+
+/// Snapshot under one hub lock. No heap walk or per-allocation event log.
+pub fn retention_stats() -> [(&'static str, i64); 5] {
+    let names = atom_count();
+    let hub = atom_hub().lock().unwrap();
+    [
+        ("interned-names", names as i64),
+        ("live-atoms", hub.live as i64),
+        ("peak-atoms", hub.peak as i64),
+        ("atom-allocations", hub.allocations as i64),
+        ("atom-capacity", hub.slots.capacity() as i64),
+    ]
 }
 
 pub fn atom_live_count() -> usize {

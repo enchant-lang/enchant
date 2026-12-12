@@ -1,0 +1,40 @@
+(ns ec.runtime.retention-test
+  (:require [ec.mem.scope :as scope]
+            [ec.logic.evidence :as evidence]
+            [ec.logic.version-space :as space]))
+
+(let [before (:live-atoms (ec.mem/stats))
+      fact (letfn [(f [n] (if (zero? n) 1 (* n (f (dec n)))))] f)]
+  (assert (= 120 (fact 5)))
+  (assert (= [1 nil 2 false] (vec (distinct [1 nil 1 2 nil false]))))
+  (assert (= [0 1 2] (vec (take 3 (distinct (range))))))
+  (assert (= 42 (scope/with-cell 41 (fn [a] (swap! a inc)))))
+  (assert (try (scope/with-cell 0 (fn [_] (throw "boom"))) false (catch _ true)))
+  (assert (= before (:live-atoms (ec.mem/stats)))))
+
+(let [a (evidence/observe evidence/empty-bank :a [1 1] 0)
+      b (evidence/observe a :b [1] 0)
+      bad (evidence/observe b :c [1] 1)]
+  (assert (= a (evidence/observe a :a [1] 0)))
+  (assert (= :insufficient (:reason (evidence/explain a 1 2))))
+  (assert (= :contradiction (:reason (evidence/explain bad 1 2))))
+  (assert (= :abstain (:decision (evidence/consult bad [1] 2))))
+  (assert (= 0 (:label (evidence/consult b [2 1] 2))))
+  (assert (= [1 1] (space/restrictions bad 0)))
+  (assert (= b (evidence/withdraw bad :c)))
+  (assert (= b (evidence/withdraw b :missing)))
+  (assert (= a (evidence/withdraw (evidence/observe b :b [2] 1) :b)))
+  (assert (= evidence/empty-bank (evidence/withdraw a :a))))
+
+(let [any (space/certificate [0 1] 1 0 0)
+      yes (space/certificate [0 1] 1 1 0)
+      no (space/certificate [0 1] 1 0 1)
+      bad (space/certificate [0 1] 1 1 1)]
+  (assert (= :contradiction (:reason (space/classify {0 bad 1 yes} 1))))
+  (assert (= :underdetermined (:reason (space/classify {0 any 1 no} 1))))
+  (assert (= 0 (:label (space/classify {0 yes 1 no} 1)))))
+
+(assert (= 5 (scope/with-cell 0
+               (fn [a]
+                 (scope/turn-loop
+                   (if (< (swap! a inc) 5) (recur) @a))))))

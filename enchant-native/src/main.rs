@@ -60,6 +60,7 @@ mod web_ec;
 mod workbench;
 mod macro_eval;
 mod mem;
+mod mem_cli;
 mod native_store;
 mod digest;
 mod byte_buf;
@@ -1578,6 +1579,7 @@ fn main() {
                 Err(format!("usage: {} serve [--port N] [-p <dir>]... <app.ec|app.bl> [-- args...]", cli_name))
             }
         }
+        "mem" => mem_cli::run(&sub_args, &discover_core_bl(core_override.as_deref()), &extra_paths),
         "watch" => {
             let core_p = discover_core_bl(core_override.as_deref());
             workbench::cmd_watch(raw_sub_args, Path::new("."), &core_p)

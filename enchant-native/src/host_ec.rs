@@ -6103,7 +6103,9 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("fbip-reuse-hits"), Value::int(crate::value::FBIP_REUSE_HITS.load(Ordering::Relaxed) as i64));
             m = m.map_assoc(Value::keyword("fbip-clones"), Value::int(crate::value::FBIP_CLONES.load(Ordering::Relaxed) as i64));
             m = m.map_assoc(Value::keyword("immortal-objects"), Value::int(crate::value::IMMORTAL_OBJECTS.load(Ordering::Relaxed) as i64));
-            m = m.map_assoc(Value::keyword("live-atoms"), Value::int(crate::value::atom_live_count() as i64));
+            for (key, count) in crate::value::retention_stats() {
+                m = m.map_assoc(Value::keyword(key), Value::int(count));
+            }
             m = m.map_assoc(Value::keyword("live-procs"), Value::int(procs().live_count() as i64));
             m
         }
