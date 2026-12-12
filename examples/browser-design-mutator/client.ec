@@ -531,11 +531,13 @@
                    (:error (:status ctx)))
         minting? (and (some? req) (= (:target req) "prebake"))
         st-phase (cond ctx-err "error"
+                       (= (:status-phase locals) "error") "error"
                        (= (:status-phase locals) "busy") "busy"
                        minting? "busy"
                        :else "ready")
         st-text  (cond
                    ctx-err (str ctx-err)
+                   (= (:status-phase locals) "error") (or (:status-text locals) "WebGPU engine error")
                    (= (:status-phase locals) "busy") (or (:status-text locals) "Running embedded WebGPU model…")
                    (and (= cap 10) (>= q-cnt 10)) (str "Deck 10/10 ready — instant 0ms switches & reloads (" (or (:system rec) "ledger") " · " (or (:mode rec) "light") ")")
                    (and (> cap 0) (< q-cnt cap)) (str "Deck " q-cnt "/" cap " ready — minting replacement on WebGPU…")

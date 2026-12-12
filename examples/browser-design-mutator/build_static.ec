@@ -353,11 +353,111 @@ self.onmessage = async (ev) => {
 (def ^:private WEBGPU-REGION-JS
   "(function () {
   const SEP = '\\u001f';
+  const MODELS = {
+    'qwen3-0.6b':   { id: 'onnx-community/Qwen3-0.6B-ONNX',        gpu: 'q4f16', wasm: 'q4', noThink: true,  single: false, temp: 0.72 },
+    'gemma3-270m':  { id: 'onnx-community/gemma-3-270m-it-ONNX',   gpu: 'q4',    wasm: 'q4', noThink: false, single: true,  temp: 0.70 },
+    'qwen2.5-0.5b': { id: 'onnx-community/Qwen2.5-0.5B-Instruct',  gpu: 'q4f16', wasm: 'q4', noThink: false, single: false, temp: 0.72 },
+    'qwen3-1.7b':   { id: 'onnx-community/Qwen3-1.7B-ONNX',        gpu: 'q4f16', wasm: 'q4', noThink: true,  single: false, temp: 0.75 },
+  };
+
   function bootBridge() {
     if (!window.Live || !window.Live.registerRegion) { setTimeout(bootBridge, 30); return; }
     let worker = null, lastReqId = 0, busy = false, queued = null;
+    let useInPage = (location.protocol === 'file:');
+    let inPageTf = null, inPageKey = null, inPageDev = null, inPagePipe = null;
 
-    function ensureWorker(dispatch) {
+    function handleMessage(m, dispatch) {
+      if (m.type === 'status') dispatch('llm-status', m.msg || '');
+      else if (m.type === 'progress') dispatch('llm-progress', (m.cached ? 'Loading cached ' : 'Downloading ') + m.file + ' (' + m.pct + '%)…|' + m.pct);
+      else if (m.type === 'token') dispatch('llm-token', m.text || '');
+      else if (m.type === 'result') {
+        busy = false;
+        const packed = [
+          m.target || 'live',
+          m.model || 'qwen3-0.6b',
+          m.device || 'webgpu',
+          String(m.durationMs || 0),
+          String(m.tokPerSec || 0),
+          m.vibe || '',
+          m.rawText || ''
+        ].join(SEP);
+        dispatch('llm-complete', packed);
+        if (queued) { const n = queued; queued = null; run(n, dispatch); }
+      } else if (m.type === 'error') {
+        busy = false;
+        dispatch('llm-error', m.msg || 'WebGPU engine error');
+        if (queued) { const n = queued; queued = null; run(n, dispatch); }
+      }
+    }
+
+    async function runInPage(req, dispatch) {
+      try {
+        if (!inPageTf) {
+          handleMessage({ type: 'status', msg: 'Loading Transformers.js (file:// in-page mode)…' }, dispatch);
+          inPageTf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4');
+          inPageTf.env.useBrowserCache = false;
+          inPageTf.env.allowLocalModels = false;
+        }
+        const cfg = MODELS[req.model || 'qwen3-0.6b'] || MODELS['qwen3-0.6b'];
+        if (!inPagePipe || inPageKey !== (req.model || 'qwen3-0.6b')) {
+          inPageKey = req.model || 'qwen3-0.6b';
+          inPagePipe = null;
+          let dev = 'wasm';
+          if (navigator.gpu) { try { if (await navigator.gpu.requestAdapter()) dev = 'webgpu'; } catch {} }
+          inPageDev = dev;
+          const dtype = dev === 'webgpu' ? cfg.gpu : cfg.wasm;
+          handleMessage({ type: 'status', msg: 'Loading ' + cfg.id.split('/')[1] + ' on ' + dev.toUpperCase() + ' (' + dtype + ', file://)…' }, dispatch);
+          const bytesMap = new Map();
+          const cb = (info) => {
+            if (info?.file && info.total > 0) {
+              bytesMap.set(info.file, [info.loaded || 0, info.total]);
+              let l = 0, t = 0;
+              for (const [a, b] of bytesMap.values()) { l += a; t += b; }
+              const pct = Math.min(99, Math.round((l / Math.max(1, t)) * 100));
+              handleMessage({ type: 'progress', pct, file: info.file.split('/').pop(), cached: false }, dispatch);
+            }
+          };
+          try {
+            inPagePipe = await inPageTf.pipeline('text-generation', cfg.id, { device: dev, dtype, progress_callback: cb });
+          } catch (err) {
+            if (dev !== 'webgpu') throw err;
+            inPageDev = 'wasm';
+            inPagePipe = await inPageTf.pipeline('text-generation', cfg.id, { device: 'wasm', dtype: cfg.wasm, progress_callback: cb });
+          }
+        }
+        const t0 = performance.now();
+        let rawText = '', tokens = 0;
+        const slotTag = req.slotLabel ? (' [' + req.slotLabel + ']') : '';
+        handleMessage({ type: 'status', msg: 'Minting Loom design' + slotTag + ' on ' + inPageDev.toUpperCase() + '…' }, dispatch);
+        const streamer = new inPageTf.TextStreamer(inPagePipe.tokenizer, {
+          skip_prompt: true,
+          skip_special_tokens: true,
+          callback_function: (chunk) => {
+            rawText += chunk;
+            tokens += 1;
+            if (tokens % 6 === 0) handleMessage({ type: 'token', text: rawText }, dispatch);
+          }
+        });
+        let msgs = req.messages || [];
+        if (cfg.single) msgs = msgs.filter(m => m.role !== 'system');
+        let input = msgs;
+        if (cfg.noThink && inPagePipe.tokenizer?.apply_chat_template) {
+          input = inPagePipe.tokenizer.apply_chat_template(msgs, { tokenize: false, add_generation_prompt: true, enable_thinking: false });
+        }
+        const out = await inPagePipe(input, { max_new_tokens: 210, do_sample: true, temperature: cfg.temp, top_p: 0.9, repetition_penalty: 1.04, return_full_text: false, streamer });
+        if (!rawText && Array.isArray(out) && out[0]?.generated_text) {
+          const g = out[0].generated_text;
+          rawText = typeof g === 'string' ? g : (Array.isArray(g) ? g[g.length - 1]?.content || '' : '');
+        }
+        const durationMs = Math.round(performance.now() - t0);
+        const tokPerSec = durationMs > 0 ? Number(((tokens / durationMs) * 1000).toFixed(1)) : 0;
+        handleMessage({ type: 'result', id: req.id, target: req.target, model: cfg.id, device: inPageDev, durationMs, tokPerSec, rawText, vibe: req.vibe || '' }, dispatch);
+      } catch (err) {
+        handleMessage({ type: 'error', id: req.id, msg: err?.message || String(err) }, dispatch);
+      }
+    }
+
+    function ensureWorker(dispatch, currentReq) {
       if (worker) return worker;
       const inlineEl = document.getElementById('bdm-llm-worker-src');
       if (inlineEl && inlineEl.textContent) {
@@ -366,31 +466,12 @@ self.onmessage = async (ev) => {
       } else {
         worker = new Worker('./llm_worker.js', { type: 'module' });
       }
-      worker.onmessage = (ev) => {
-        const m = ev.data || {};
-        if (m.type === 'status') dispatch('llm-status', m.msg || '');
-        else if (m.type === 'progress') dispatch('llm-progress', (m.cached ? 'Loading cached ' : 'Downloading ') + m.file + ' (' + m.pct + '%)…|' + m.pct);
-        else if (m.type === 'token') dispatch('llm-token', m.text || '');
-        else if (m.type === 'result') {
-          busy = false;
-          const packed = [
-            m.target || 'live',
-            m.model || 'qwen3-0.6b',
-            m.device || 'webgpu',
-            String(m.durationMs || 0),
-            String(m.tokPerSec || 0),
-            m.vibe || '',
-            m.rawText || ''
-          ].join(SEP);
-          dispatch('llm-complete', packed);
-          if (queued) { const n = queued; queued = null; run(n, dispatch); }
-        } else if (m.type === 'error') {
-          busy = false;
-          dispatch('llm-error', m.msg || 'WebGPU worker error');
-          if (queued) { const n = queued; queued = null; run(n, dispatch); }
-        }
+      worker.onmessage = (ev) => handleMessage(ev.data || {}, dispatch);
+      worker.onerror = () => {
+        if (worker) { try { worker.terminate(); } catch {} worker = null; }
+        useInPage = true;
+        if (currentReq) runInPage(currentReq, dispatch);
       };
-      worker.onerror = (err) => { busy = false; dispatch('llm-error', err?.message || 'Worker failed'); };
       return worker;
     }
 
@@ -399,7 +480,11 @@ self.onmessage = async (ev) => {
       if (busy) { queued = req; return; }
       lastReqId = req.id;
       busy = true;
-      ensureWorker(dispatch).postMessage({ req });
+      if (useInPage) {
+        runInPage(req, dispatch);
+      } else {
+        ensureWorker(dispatch, req).postMessage({ req });
+      }
     }
 
     window.Live.registerRegion('webgpu-llm', function (_el, model, ctx) {
