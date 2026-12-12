@@ -2691,6 +2691,39 @@ mod shake_make_closure_tests {
     use super::*;
 
     #[test]
+    fn optimize_keeps_eduction_map_syntax() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let mut rt = EvalRuntime::new(false);
+                rt.boot_standard_env(std::path::Path::new("")).unwrap();
+                rt.eval_source(br#"
+                  (ns tagged.demo)
+                  (defn data []
+                    (let [obj {:__type :eduction :xforms [] :coll [[1 2] [3 4]]}]
+                      [(:__type obj) (:coll obj) (get obj 1)]))
+                "#).unwrap();
+                let expected = "[:eduction [[1 2] [3 4]] nil]";
+                assert_eq!(rt.eval_source(b"(tagged.demo/data)").unwrap().to_string(), expected);
+                let opts = ImageOptions {
+                    shake: true,
+                    roots: vec!["tagged.demo/data".to_string()],
+                    compile_bytecode: true,
+                    strip_bytecode_ast: true,
+                    keep_macros: false,
+                    optimize_ast: true,
+                    prune_pt_prefixes: Vec::new(),
+                };
+                let (bytes, _) = save_ecimg_with_options(&mut rt, &opts).unwrap();
+                let mut restored = load_ecimg(&bytes).unwrap();
+                assert_eq!(restored.eval_source(b"(tagged.demo/data)").unwrap().to_string(), expected);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn native_calls_keep_their_binding_when_packaged() {
         std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
