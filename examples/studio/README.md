@@ -1,6 +1,26 @@
-# Document Studio
+# Enchant Edit · The garden line
 
-One practice dossier, three hosts and one history. Try it from the Enchant checkout.
+Open one [literate notebook](garden.ec.org) as a story, a program and a reviewable set of edits.
+Run `examples/studio/run node` from the repository root and open http://127.0.0.1:4188/.
+The launcher needs the [local providers](#who-owns-each-step) below.
+
+![The garden line in Document](../../docs/enchant-edit/garden-doc.png)
+
+## Ride the line
+
+1. In **Document**, change **proposed**, check the invitations and click the opening paragraph to rewrite it. Change one **Ready** cell at the bottom. Open **Source** to see exactly which values moved. **Review** and undo those edits.
+2. In **Code**, move the slider from 3 to 4. Fourteen becomes eighteen. Step through the five calculations and reset the example. On a narrow screen the calculation sits below the editor.
+3. Choose **Teach by typing** on the fare. Type `(defn fare [km] (-> 2 (* km) inc))` and choose **Learn this edit**. Or use **Find similar** on the preview. Inspect **The return trip** and apply it. The same operation uses 4 in that cell.
+4. Use **Focus → Edited** for the result. Select **fare** in Code and switch to **Focus → Impact**. Only fare, pair and promise remain. These links follow symbol mentions.
+5. Open **Agent** for a local read-only reproduction. A structural trial covers the selected operations. Use **Source** to copy a document with prose or arbitrary drafts.
+
+![Code with the live fare calculation](../../docs/enchant-edit/garden-code.png)
+
+This practice tab resets on reload. After initial sync the editor runs offline in Enchant WASM. The server supplies the original document to connected browsers. Use only material you intend to share. The numerical example covers one input. Unchecked drafts and recorded Org results have no verification guarantee.
+
+Read the [design](../../docs/enchant-edit/architecture.ec.org), [monograph](../../docs/enchant-edit/one-change.ec.org) and [field journal](../../docs/enchant-edit/2026-12-12.ec.org).
+
+## Work on disk with Studio
 
 ```sh
 examples/studio/run                         # http://127.0.0.1:4167
@@ -13,19 +33,9 @@ examples/studio/run check
 
 Use one process per document. Combined targets share a session. The local web host includes the developer REPL. Keep it on loopback and use only with trusted clients. Opening a document never runs its cells. The default file is a writable copy in `.local/studio/practice.ec.org`. With `--file`, Save writes the selected file after checking its disk basis. Use a copy for a live Harness transcript or a managed Team Machine document.
 
-![The practice file and its editable projection](split.png)
+New practice copies start with the garden line. Existing practice files are left alone. Choose **Open in Enchant Edit** on a cell and **Review cell** after editing. The native host adds document history, templates via **+ Block**, **Steer** for escaped Harness prose and **Save**. Combined targets share that host's history. The browser practice tab has its own history.
 
-## A minute in the garden
-
-1. Click **proposed** beside Saturday seating. Watch just the status change in the Org header.
-2. Change **Review** in the terrace row, then one of the identical **Ready** cells. Each control owns a different source range. Edit the heading and press Enter. Fold and reopen the section.
-3. Press **Thread calls**. The Enchant editor rewrites the calculation inside c1. The result is a historical record and can be stale. **Nest calls** reverses this example.
-4. Open **History**. The last three replacements show what the buttons actually did. Undo and redo create transactions. Click **History** again to return.
-5. Use **+ Block** or Ctrl-K and search for “Question”. Insert it and pick a response. Search for “cell” to add a new named Enchant cell. **Steer** appends escaped Harness prose. The demo sends nothing to an agent.
-6. Edit the left pane and **Apply draft** to commit the whole draft as one edit. **Save** writes the file. Try **Read** on a phone-sized window. Ctrl-T cycles themes.
-7. Run `examples/studio/checkpoint` after saving the practice document. Change the decision, save and checkpoint again. Inspect `jj log` in `.local/studio/jj-practice`. The helper uses JJ on PATH or Nix's nixpkgs#jujutsu. It creates a separate local repository, verifies the saved SHA-256 and copies only the practice file. Identical content skips the commit. It never initializes JJ in the author's repository.
-
-![The actual edit records in an in-memory demonstration](history.png)
+After saving the default practice document, run `examples/studio/checkpoint`. Inspect `jj log` in `.local/studio/jj-practice`. The helper uses JJ on PATH or Nix, verifies the saved SHA-256 and copies only the practice file into a separate local repository. Identical content skips the commit.
 
 ## Who owns each step
 

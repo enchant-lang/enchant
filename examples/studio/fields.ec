@@ -1,0 +1,60 @@
+;; Studio fields are exact references into the original source. The WASM
+;; client only receives literal display values and the legal transitions.
+(ns studio.fields
+  (:require [studio.document :as doc] [studio.spanned :as tm]
+            [dossier.registry :as kit] [dossier.attrs :as attrs] [clojure.string :as str]))
+
+(defn slot [src label range choices]
+  (let [[a b] range]
+    {:id (str "field-" a) :label label :span range :code (subs src a b) :choices (vec choices)}))
+
+(defn field-at [src d line label a b values]
+  (slot src label (doc/field d line a b) values))
+
+(defn paragraph [src d i]
+  (let [row (doc/row d i) text (:text row) box (tm/span-checkbox row)]
+    (cond
+      (or (str/blank? text) (str/starts-with? text "#+")) nil
+      box {:kind :task :title (:text box) :field (field-at src d i (:text box)
+             (:box-from box) (:box-to box) ["[ ]" "[X]"])}
+      :else (let [a (doc/pos d i)]
+              {:kind :paragraph :text text :field (slot src "Paragraph" [a (+ a (count text))] [])}))))
+
+(defn matrix [src d sp spec title]
+  (let [first-row (:code-from sp) options (:cell-enum spec)]
+    {:kind :matrix :title title
+     :rows (mapv (fn [i]
+                   (mapv (fn [{:keys [idx from to text]}]
+                           (if (and (> i first-row) (pos? idx) (some #{text} options))
+                             {:field (field-at src d i "Readiness" from to options)}
+                             {:text text}))
+                         (tm/span-pipe-row (doc/row d i))))
+                 (range first-row (:code-to sp)))}))
+
+(defn project [src d]
+  (vec (mapcat
+    (fn [sp]
+      (let [{:keys [kind from to lang id code-from code-to]} sp]
+        (case kind
+          :heading (let [h (doc/heading d sp)]
+                     [{:kind :heading :title (:title h) :level (:level sp)
+                       :field (when (:state h) (slot src "Task state" (:token h) (:choices h)))}])
+          :prose (keep #(paragraph src d %) (range from to))
+          :cell [{:kind :cell :id id}]
+          :result [{:kind :result :text (str/join " " (subvec (:lines d) (inc from) to))}]
+          :block
+          (let [spec (kit/spec-of lang) a (attrs/attr-map (attrs/read-attrs (doc/line d from)))
+                title (or (:title a) (:label spec) lang)
+                status (when (:status-opts spec)
+                         (some #(when (= "status" (:key %)) %) (tm/span-header-attrs (doc/row d from))))]
+            (if (and (not (:open? sp)) (= :matrix (:family spec)))
+              [(matrix src d sp spec title)]
+              [{:kind :block :title title :label (or (:label spec) lang)
+                :text (str/join "\n" (subvec (:lines d) (or code-from from) (or code-to to)))
+                :field (when (and status (not (:open? sp)))
+                         (field-at src d from title (:val-from status) (:val-to status)
+                                   (:status-opts spec)))}]))
+          []))) (:blocks d))))
+
+(defn fields [rows]
+  (vec (mapcat (fn [r] (if (:field r) [(:field r)] (keep :field (mapcat identity (:rows r))))) rows)))

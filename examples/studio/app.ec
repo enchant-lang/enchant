@@ -1,7 +1,8 @@
 (ns studio.app
   (:require [clojure.string :as str] [ec.ui.portable :as portable] [ec.ui.live :as live] [ec.ui.keymap :as km]
             [loom.parts :as p] [loom.motif :as m] [studio.document :as d]
-            [ec.code.history :as hist] [studio.spanned :as tm] [dossier.registry :as kit]
+            [ec.code.history :as hist] [ec.code.notebook :as book] [ec.code.editor :as ed]
+            [ec.code.view :as screen] [ec.code.syntax :as sx] [ec.code.workspace :as work] [studio.spanned :as tm] [dossier.registry :as kit]
             [dossier.attrs :as attrs]))
 
 (defn button [key label term]
@@ -69,15 +70,19 @@
         status (when (:status-opts spec) (some #(when (= "status" (:key %)) %) (tm/span-header-attrs (d/row doc from))))
         span (when code-from (d/body-range doc sp))
         body (if span (str/join "\n" (subvec (:lines doc) code-from code-to)) "")
-        rewrite (when (and (= kind :cell) (not (:open? sp)) (not (:frozen? sp))) (d/reshape body))]
+        rewrite (when (and (= kind :cell) (not (:open? sp)) (not (:frozen? sp))) (d/proposals doc id))]
     (cond
       (= kind :result)
       (p/element :inline (p/badge "Recorded result") (p/element :code (str id "  " (str/join " " (subvec (:lines doc) (inc from) to)))))
       (or (nil? spec) (:open? sp))
       (p/element :card
         (p/element :spread (p/badge (str (or lang (:name sp) (name kind)) "  " id (when (:open? sp) " · unfinished")))
-          (when rewrite (button (keyword (str "thread-" from)) (first rewrite)
-                          [:replace (:basis doc) (str (first rewrite) " · " id) span (second rewrite)])))
+          (when (and (= kind :cell) (not (:open? sp)) (not (:frozen? sp)))
+            (into (p/element :cluster
+                    (button (keyword (str "edit-cell-" from)) "Open in Enchant Edit"
+                            [:cell/open (:basis doc) id]))
+              (mapv (fn [r] (button (keyword (str (name (:op r)) "-" from)) (:label r)
+                                        [:proposal (:basis doc) id (:op r)])) rewrite))))
         (p/element :source-block body))
       :else
       (into (p/element :card
@@ -109,9 +114,70 @@
           {:key (keyword lang) :label label :group group :hint lang
            :term [:insert (get-in s [:doc :basis]) lang]}) d/catalogue)))
 
+(defn open-cell [s basis id]
+  (let [doc (:doc s) c (book/cell (:book doc) id)]
+    (when (or (:draft s) (not= basis (:basis doc)) (nil? c) (:open? c) (:frozen? c))
+      (throw "Apply the draft or reopen this cell."))
+    (assoc s :cell-id id :cell-basis basis
+             :editor (assoc (ed/init (:code c) nil) :document-buffer? true :buffer-title id))))
+
+(defn cell-change [s]
+  (let [doc (:doc s) b (:book doc) id (:cell-id s) text (get-in s [:editor :src])
+        p (book/proposal b id {:verdict (if (sx/balanced? (sx/read-tree text)) :balanced :refuted)
+                               :final {:source text}})]
+    (if (= (:basis doc) (:cell-basis s)) (book/apply-indexed b (:src s) p)
+      {:error "The document changed. Reopen this cell."})))
+
+(defn close-cell [s]
+  (dissoc s :cell-id :cell-basis :editor :cell-review :cell-message))
+
+(defn cell-event [s ev]
+  (let [editor (:editor s)]
+    (case (first ev)
+      :cell/cancel (close-cell s)
+      :cell/review (assoc s :cell-review true)
+      :cell/back (assoc s :cell-review nil)
+      :cell/apply
+      (let [r (cell-change s) doc (:doc s) c (book/cell (:book doc) (:cell-id s))
+            [a b] (d/body-range doc c)]
+        (if (or (:error r) (nil? a))
+          (assoc s :cell-message (or (:error r) "Use Source for empty cells."))
+          (let [end (- (count (:source r)) (- (count (:src s)) b))]
+            (d/commit (close-cell s) (str "Edit " (:id c)) [a b] (subs (:source r) a end)))))
+      (let [next (ed/handle-event editor (case (first ev)
+                                          :undo [:ed/run :hist/undo] :redo [:ed/run :hist/redo] ev))]
+        (cond (:app/quit? next) (close-cell s)
+              (:review-requested? next) (assoc s :cell-review true)
+              :else (assoc s :editor next))))))
+
+(defn cell-screen [s]
+  (let [id (:cell-id s) ed (:editor s) b (get-in s [:doc :book]) c (book/cell b id)]
+    (if (:cell-review s)
+      (let [r (cell-change s) learned (work/learn b (work/address c) (:src ed))]
+        (p/element :workspace
+          (p/heading-text 2 (str "Review " id))
+          (p/element :caption "Before") (p/element :source-block (:code c))
+          (p/element :caption "After") (p/element :source-block (:src ed))
+          (when (:op learned)
+            (p/element :prose
+              (str (get-in learned [:explanation :label]) " · Applies in "
+                (str/join ", " (map #(get-in % [:address :cell]) (work/opportunities b (:op learned)))))))
+          (p/element :prose (or (:error r) (:cell-message s) "Check recorded results again after editing."))
+          (p/element :cluster
+            (button :back-cell "Keep editing" [:cell/back])
+            (when-not (:error r) (button :apply-cell "Apply to document" [:cell/apply])))))
+      (screen/screen (assoc ed :document-strip
+        (p/element :spread (p/element :caption (str "Document cell · " id))
+          (p/element :cluster
+            (button :leave-cell (if (ed/dirty? ed) "Discard cell edits" "Back to document") [:cell/cancel])
+            (button :review-cell "Review cell" [:cell/review]))))
+        (or (:ui/target s) :tui)))))
+
 (defn handle [s ev]
   (try
-    (case (first ev)
+    (if (:editor s) (cell-event s ev)
+      (case (first ev)
+      :cell/open (open-cell s (second ev) (nth ev 2))
       :file/save (d/event s [:save])
       :mode/cycle (d/event s [:mode (d/cycle-value [:split :edit :preview] (:mode s))])
       :theme/cycle (assoc s :theme (d/cycle-value [:loom :ledger :reactor] (or (:theme s) :loom)))
@@ -121,13 +187,24 @@
                               (d/event s (:term cmd)) s)
       :palette/close (assoc s :panel nil)
       :palette/toggle (d/event s [:panel :blocks])
-      (d/event s ev))
+      (d/event s ev)))
     (catch e (assoc s :note (str e)))))
 
 (defn pane [s]
   (let [doc (:doc s)]
     (p/element :workspace-pane
       (case (:panel s)
+        :proposal
+        (let [r (:proposal s)]
+          (p/element :scroll-pane {:key :proposal}
+            (p/heading-text 2 (:label r))
+            (p/element :prose (:help r))
+            (p/element :caption "Before") (p/element :source-block (:before r))
+            (p/element :caption "After") (p/element :source-block (:after r))
+            (p/element :prose "Recorded results stay unchanged. Check them again after applying.")
+            (p/element :cluster
+              (button :promote "Apply to document" [:promote (:basis doc)])
+              (button :cancel-change "Cancel" [:panel :proposal]))))
         :history
         (into (p/element :scroll-pane {:key :timeline}
                 (p/element :heading "Document history")
@@ -147,7 +224,7 @@
           (button :append "Append steer" [:append (:basis doc)]))
         (reading s)))))
 
-(defn view [s]
+(defn document-view [s]
   (let [doc (:doc s) draft (:draft s) panel (:panel s)]
     (p/element :workspace {:key :studio}
       (p/element :bar
@@ -178,6 +255,8 @@
         (p/element :cluster (p/badge (if (= (:src s) (:saved s)) "Saved" "Unsaved"))
           (p/element :caption (str (count (get-in s [:hist :records])) " transactions")))))))
 
+(defn view [s] (if (:editor s) (cell-screen s) (document-view s)))
+
 (def state (or (when-let [session (live/current-session)] (:state session)) (atom nil)))
 (defn bindings! []
   (doseq [[chord term] [["ctrl-z" [:undo]] ["ctrl-shift-z" [:redo]] ["ctrl-y" [:redo]]]]
@@ -186,7 +265,7 @@
   (bindings!)
   (let [path (or (:file opts) ".local/studio/practice.ec.org")]
     (when (and (nil? (:file opts)) (not (ec.fs/exists? path)))
-      (ec.fs/write path (ec.fs/read "examples/studio/weekend.ec.org")))
+      (ec.fs/write path (ec.fs/read "examples/studio/garden.ec.org")))
     (reset! state (d/initial path (ec.fs/read path)))
     (portable/run! {:id :studio :ns 'studio.app :title "Enchant · Document Studio" :state-atom state
                     :view (fn [s] (view s)) :on-event (fn [s ev] (handle s ev))} opts)))

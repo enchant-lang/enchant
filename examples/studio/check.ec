@@ -1,5 +1,5 @@
 (ns studio.check
- (:require [studio.app :as app] [studio.document :as d] [clojure.string :as str]
+ (:require [studio.atlas :as atlas] [ec.code.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
            [ec.code.history :as hist] [ec.image :as image] [ec.ui.live :as live]
            [ec.ui.tui :as tui] [ec.ui.portable :as portable] [studio.spanned :as tm]))
 (defn check [label ok]
@@ -32,7 +32,11 @@
 (def c (last (tm/span-pipe-row (d/row m 0))))
 (check "UTF-8 byte to codepoint conversion for duplicates" (= [8 9] (d/field m 0 (:from c) (:to c))))
 (check "Cells and results" (= [:cell :result] (mapv :kind (take-last 2 (:blocks (:doc s))))))
-(check "Rewrite" (= "(-> 12 (* 150) (+ 200))" (second (d/reshape "(+ (* 12 150) 200)"))))
+(def review (d/event s [:proposal basis "c1" :thread]))
+(check "Preview leaves the reader source intact" (and (= src (:src review)) (some? (app/view review))))
+(def promoted (d/event review [:promote basis]))
+(check "Rewrite keeps result and dossier blocks" (= (:src promoted) (str/replace src "(+ (* 12 150) 200)" "(-> 12 (* 150) (+ 200))")))
+(check "One undo restores every byte" (= src (:src (d/restore promoted :undo))))
 (check "Kit catalogue" (>= (count d/catalogue) 50))
 (check "Template" (str/includes? (:src (d/insert-block s "matrix")) "#+begin_matrix :title \"Feature matrix\""))
 (check "Harness escape" (str/ends-with? (:src (d/event (assoc s :turn "* task\n#+begin_src enchant") [:append basis]))
@@ -48,10 +52,29 @@
 (hist/close! (:hist restored))
 (ec.fs/rm file)
 (check "Harness cell ID" (str/includes? (:src (d/append-cell s)) "#+begin_src enchant :id c2"))
-(check "Comments protected" (nil? (d/reshape "(+ (* 12 150) ; cost\n 200)")))
+(check "Comments protected" (empty? (d/proposals (d/project (str/replace src "(+ (* 12 150) 200)" "(+ (* 12 150) ; cost\n 200)")) "c1")))
 (check "Question control" (some? (app/view (d/insert-block s "ask"))))
 (doseq [path ["examples/dev/change-session.bl.org"
               (str (ec.sys/env "TEAM_ROOT") "/docs/using-dossiers.bl.org")
               (str (ec.sys/env "DOSSIER_KIT") "/examples.bl.org")]]
   (let [text (ec.fs/read path) st (d/initial nil text)]
     (check path (and (some? (app/view st)) (= text (:src st))))))
+(def editing (app/handle s [:cell/open basis "c1"]))
+(check "Actual Enchant Edit screen" (and (:editor editing) (some? (app/view editing))))
+(def edited (app/handle editing [:ed/run :struct/thread]))
+(def inspecting (app/handle edited [:cell/review]))
+(check "Editor review" (and (:cell-review inspecting) (some? (app/view inspecting))))
+(check "Same document from editor or command" (= (:src promoted) (:src (app/handle inspecting [:cell/apply]))))
+
+(def garden (ec.fs/read "examples/studio/garden.ec.org"))
+(def start (r/initial (atlas/catalog garden (d/project garden) "garden.ec.org")))
+(def status-id (some #(when (= "proposed" (:code %)) (:id %)) (:fields start)))
+(def mixed (-> start (r/event "field" status-id) (r/event "apply" "")))
+(check "Status and code use the original spans"
+  (= (-> garden (str/replace "status proposed" "status accepted")
+                (str/replace "(inc (* 2 km))" "(-> 2 (* km) inc)"))
+     (r/document-source mixed)))
+(check "Mixed undo returns the original document"
+  (= garden (r/document-source (-> mixed (r/event "undo" "") (r/event "undo" "")))))
+(check "Impact omits unrelated services"
+  (= ["fare" "pair" "promise"] (mapv :id (r/visible (r/event start "fold" "Impact")))))

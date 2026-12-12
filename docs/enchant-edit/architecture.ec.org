@@ -1,0 +1,67 @@
+#+title: Enchant Edit · Programming a living document
+#+date: 2026-12-12
+
+* The experience we are building
+Open an ordinary .ec.org project. Teach the editor a transformation by
+doing it once. Find the other places it applies, explore alternatives
+without disturbing the original, replay the affected scenarios, inspect
+the evidence and promote a chosen change. Give a coding harness the same
+operations, addresses and evidence. Make the resulting investigation a
+document someone can read, run, review and continue.
+
+** A single interaction model
+Selecting a binding, call, cell, example or failure should offer its legal
+actions. Explain an operation in ordinary language, show the outcome before
+commit, teach its shortcut and let experts compose it as an Enchant function.
+Derive discovery, parameter forms, help, recording, replay and agent tools
+from command data. Preserve free typing. Deduce operations afterwards and
+require exact replay before offering a learned transformation.
+
+** One portable application
+Loom parts and motifs describe the interface. Share state transitions between
+the browser node, native GUI, terminal and headless clients. Reuse ec.ui.app,
+ec.ui.browser, ec.image, lenses and incremental projections. The browser host
+owns platform input, accessibility, measurement and painting. Local navigation,
+typing, selection mapping and undo must work without waiting on a network.
+Keep project authority, file writes and evaluation in the realm.
+
+** Reader and workspace
+Use a single lossless reader and its provenance. Address entities through
+document, cell, declaration and structural relationships. Keep revision checks
+separate from identity. Refuse ambiguous, generated, frozen or stale targets.
+Combine compiler bindings, indexed facts, runtime observations, prose links
+and scenario witnesses. Label textual and structural candidates honestly.
+Offer bounded contexts with expansion handles. Preserve comments and untouched
+bytes. Reserve text search for discovery and recovery.
+
+** Time and evidence
+A transaction carries its basis, intent, exact edits, inverse and checks.
+Fork alternatives, compare observed behavior, promote only against the checked
+basis and retain a reversible receipt. Scope proofs to what was actually tested.
+A scenario records actions, observations and assertions separately. A failure
+should take the reader directly to the implicated form and its prior values.
+
+** A document with many readings
+Reading, editing, exploration, execution, verification, review, presentation
+and agent projections share anchors. Folds answer questions about dependencies,
+changes, unresolved claims and failures. Reuse definition, experiment, witness,
+consequence, comparison, investigation and proposal motifs in Omega and Team
+Machine. Keep transport and permissions with their respective hosts.
+
+* Delivery and measurement
+1. Converge on browser node capabilities and compare native and WASM behavior.
+2. Establish stable addresses, reversible edits and incremental invalidation.
+3. Connect the semantic workspace to compiler and document evidence.
+4. Publish the same command model to humans and harnesses.
+5. Compare speculative changes with executable witnesses and guarded promotion.
+6. Turn living documents into reusable reading, investigation and review views.
+
+Measure latency to paint, scrolling, IME correctness, rendering work and layout
+at multiple sizes. Measure agent context size, files opened, round trips,
+incorrect edits, stale recovery and verified changes. Keep private traces
+outside source control. This document records the design and acceptance goals.
+
+* Implementation notes · 2026-12-12
+Start with [[file:../../examples/studio/README.md][The garden line]]. Read the [[file:one-change.ec.org][monograph]] and [[file:2026-12-12.ec.org][journal]] as Org, or pass either to examples/studio/run node --file from the repository root. Each has its own named Enchant cells.
+
+The shipped prototype shares the reader, structural choices and inverse changes. It has two host interfaces. The browser rehearses a catalog in a tab. Native Studio embeds Enchant Edit and handles disk history. The current mention graph, three structural commands and closed arithmetic checks leave binding resolution, general refactoring and arbitrary evaluation to future work.

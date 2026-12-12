@@ -3,6 +3,7 @@
             [omega.document-source :as doc] [omega.org-heading-model :as h]
             [dossier.registry :as kit] [dossier.attrs :as attrs]
             [studio.spanned :as tm] [harness.doc :as harness]
+            [ec.code.notebook :as book] [ec.code.workspace :as work]
             [ec.workbench :as wb] [ec.code.syntax :as sx] [ec.code.ops :as ops] [ec.code.history :as hist]))
 
 (def catalogue (kit/catalogue-entries))
@@ -11,7 +12,7 @@
   (let [idx (doc/index src)
         lines (model/lines src)
         prose (mapcat #(when (= :prose (:kind %)) (subvec lines (:from %) (:to %))) (:blocks idx))]
-    (assoc idx :lines lines :starts (sx/line-starts src) :basis (hist/digest src)
+    (assoc idx :book (book/project nil src idx) :lines lines :starts (sx/line-starts src) :basis (hist/digest src)
            :workflow (h/workflow prose h/default-workflow))))
 
 (defn initial [path src]
@@ -40,14 +41,8 @@
   (let [a (:code-from sp) b (:code-to sp)]
     (when (< a b) [(pos d a) (+ (pos d (dec b)) (count (line d (dec b))))])))
 
-(defn reshape [src]
-  (let [tree (sx/read-tree src) ids (sx/forms tree 0) id (first ids)]
-    (when (and (= 1 (count ids)) (sx/balanced? tree)
-               (not-any? #(contains? #{:comment :discard} (:kind %)) (:nodes tree)))
-      (let [n (sx/node tree id) sel [(:start n) (:end n)]
-            back (= "->" (sx/head-text tree id))
-            r (if back (ops/unthread tree sel) (ops/thread tree sel "->"))]
-        (when (:change r) [(if back "Nest calls" "Thread calls") (ops/apply-change src (:change r))])))))
+(defn proposals [doc id]
+  (let [b (:book doc)] (work/choices b (work/address (book/cell b id)))))
 
 (defn cycle-value [values current]
   (or (second (drop-while #(not= current %) values)) (first values)))
@@ -103,11 +98,21 @@
 
 (defn event [s [op x y z payload]]
   (let [d (:doc s)]
-    (when (and (contains? #{:replace :words :insert :append :apply :fold} op) (not= x (:basis d)))
+    (when (and (contains? #{:proposal :promote :replace :words :insert :append :apply :fold} op) (not= x (:basis d)))
       (throw "Document changed. Choose the field again."))
     (when (and (:draft s) (not (contains? #{:draft :apply :cancel} op)))
       (throw "Apply or discard the draft first."))
     (case op
+      :proposal (let [item (some #(when (= z (:op %)) %) (proposals d y))]
+                  (when-not item (throw "No applicable operation."))
+                  (assoc s :panel :proposal :proposal item))
+      :promote (let [p (:proposal s) r (work/trial (:src s) [p])
+                     c (book/cell (:book d) (get-in p [:address :cell]))
+                     span (when c (body-range d c))]
+                 (when (or (:error r) (nil? span) (some #(not= :proven (:verdict %)) (:witnesses r)))
+                   (throw "Could not verify the change."))
+                 (let [[a b] span end (- (count (:source r)) (- (count (:src s)) b))]
+                   (commit s (:label p) span (subs (:source r) a end))))
       :replace (commit s y z payload)
       :words (let [v (or (:value payload) (get payload "value"))]
                (when-not (and (string? v) (not (re-find #"[\r\n]" v))) (throw "Use Source for multiline edits."))
