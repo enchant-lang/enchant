@@ -217,6 +217,7 @@
     :supports-json true
     :options [{:short nil :long "--pid" :arg "PID" :description "Read process metrics from procfs"}
               {:short nil :long "--probe" :arg "FILE" :description "Execute a trusted, quiet workload"}
+              {:short nil :long "--collect" :arg nil :description "Collect unreachable atom cycles before each probe sample, including baseline"}
               {:short nil :long "--warmup" :arg "N" :description "Unmeasured probe calls (default 1)"}
               {:short nil :long "--iterations" :arg "N" :description "Probe calls per window (default 1)"}
               {:short nil :long "--interval-ms" :arg "N" :description "PID sampling interval (default 100)"}

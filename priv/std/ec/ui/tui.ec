@@ -6,6 +6,7 @@
 ;; live REPL socket polling (immediate repaint on every REPL eval!).
 (ns ^:native ec.ui.tui
   (:require [clojure.string :as str]
+            [ec.mem.scope :as scope]
             [ec.ui.editor :as ed]
             [ec.ui.keymap :as km]
             [ec.ui.layout :as layout]
@@ -21,21 +22,15 @@
         row  (vec (repeat cols cell))]
     (vec (repeat rows row))))
 
-(defn- make-row-atoms [cols rows default-fg default-bg]
-  (let [cell [" " default-fg default-bg false false]
-        row  (vec (repeat cols cell))]
-    (mapv (fn [_] (atom row)) (range rows))))
-
-(defn- put-cell! [row-atoms cols rows x y ch fg bg bold? dim?]
+(defn- put-cell! [grid cols rows x y ch fg bg bold? dim?]
   (when (and (>= x 0) (< x cols) (>= y 0) (< y rows))
-    (let [ra     (nth row-atoms y)
-          rv     @ra
+    (let [rv (nth @grid y)
           prev   (nth rv x)
           eff-bg (or bg (nth prev 2))
           eff-fg (or fg (nth prev 1))]
-      (reset! ra (assoc rv x [ch eff-fg eff-bg bold? dim?])))))
+      (swap! grid assoc y (assoc rv x [ch eff-fg eff-bg bold? dim?])))))
 
-(defn- fill-rect! [row-atoms cols rows [x y w h] [cx cy cw ch] bg]
+(defn- fill-rect! [grid cols rows [x y w h] [cx cy cw ch] bg]
   (when (and bg (pos? w) (pos? h))
     (let [x0 (max 0 (max x cx))
           y0 (max 0 (max y cy))
@@ -48,14 +43,14 @@
               blank-span (vec (repeat span-w [" " nil bg false false]))]
           (loop [py y0]
             (when (< py y1)
-              (let [ra (nth row-atoms py)]
-                (if full-row?
-                  (reset! ra blank-span)
-                  (let [rv @ra]
-                    (reset! ra (into (into (subvec rv 0 x0) blank-span) (subvec rv x1))))))
+              (let [row (if full-row?
+                          blank-span
+                          (let [rv (nth @grid py)]
+                            (into (into (subvec rv 0 x0) blank-span) (subvec rv x1))))]
+                (swap! grid assoc py row))
               (recur (inc py)))))))))
 
-(defn- draw-border! [row-atoms cols rows [x y w h] [cx cy cw ch] fg bg rounded?]
+(defn- draw-border! [grid cols rows [x y w h] [cx cy cw ch] fg bg rounded?]
   (when (and fg (>= w 2) (>= h 2))
     (let [tl (if rounded? "╭" "┌")
           tr (if rounded? "╮" "┐")
@@ -69,12 +64,11 @@
           y2 (+ y h -1)
           paint-h-row! (fn [py left-ch right-ch]
                          (when (and (>= py 0) (< py rows) (>= py cy) (< py cy1))
-                           (let [ra (nth row-atoms py)
-                                 rv @ra
+                           (let [rv (nth @grid py)
                                  sx0 (max 0 (max x cx))
                                  sx1 (min cols (min (inc x2) cx1))]
                              (when (< sx0 sx1)
-                               (reset! ra
+                               (swap! grid assoc py
                                        (loop [px sx0 acc rv]
                                          (if (>= px sx1)
                                            acc
@@ -91,8 +85,7 @@
         (when (or left-ok? right-ok?)
           (loop [py vy0]
             (when (< py vy1)
-              (let [ra (nth row-atoms py)
-                    rv @ra
+              (let [rv (nth @grid py)
                     rv1 (if left-ok?
                           (let [prev (nth rv x)]
                             (assoc rv x [vt fg (or bg (nth prev 2)) false false]))
@@ -101,10 +94,10 @@
                           (let [prev (nth rv1 x2)]
                             (assoc rv1 x2 [vt fg (or bg (nth prev 2)) false false]))
                           rv1)]
-                (reset! ra rv2))
+                (swap! grid assoc py rv2))
               (recur (inc py)))))))))
 
-(defn- draw-text-line! [row-atoms cols rows x y s [cx cy cw ch] fg bg bold? dim?]
+(defn- draw-text-line! [grid cols rows x y s [cx cy cw ch] fg bg bold? dim?]
   (when (and (>= y cy) (< y (+ cy ch)) (>= y 0) (< y rows))
     (let [src   (str (or s ""))
           n     (count src)
@@ -113,9 +106,8 @@
           i0    (max 0 (- min-x x))
           i1    (min n (- max-x x))]
       (when (< i0 i1)
-        (let [ra (nth row-atoms y)
-              rv @ra]
-          (reset! ra
+        (let [rv (nth @grid y)]
+          (swap! grid assoc y
                   (loop [i i0 acc rv]
                     (if (>= i i1)
                       acc
@@ -126,14 +118,9 @@
                         (recur (inc i)
                                (assoc acc px [(subs src i (inc i)) efg ebg bold? dim?])))))))))))
 
-(defn paint-nodes
-  "Paint laid-out nodes from `ec.ui.layout/layout-tree` into a 2D row-major cell grid."
-  [nodes cols rows th ui-state]
-  (let [base-bg (get-in th [:surfaces :base])
-        base-fg (get-in th [:inks :text])
-        focus-k (:focus ui-state)
-        hover-k (:hover ui-state)
-        grid-t  (make-row-atoms cols rows base-fg base-bg)]
+(defn- paint-into! [grid-t nodes cols rows th ui-state]
+  (let [focus-k (:focus ui-state)
+        hover-k (:hover ui-state)]
     (doseq [nd nodes]
       (let [kind     (:kind nd)
             ir       (:ir nd)
@@ -225,7 +212,15 @@
                              (get-in th [:editor :caret-text]) (get-in th [:editor :caret]) true false)))))
 
           :else nil)))
-    (mapv deref grid-t)))
+    @grid-t))
+
+(defn paint-nodes
+  "Paint laid-out nodes from `ec.ui.layout/layout-tree` into a 2D row-major cell grid."
+  [nodes cols rows th ui-state]
+  (let [base (make-grid cols rows (get-in th [:inks :text]) (get-in th [:surfaces :base]))]
+    (if (empty? nodes)
+      base
+      (scope/with-cell base (fn [grid] (paint-into! grid nodes cols rows th ui-state))))))
 
 ;; ── Frame-to-Frame ANSI Truecolor Diff Emitter ──────────────────────────────
 
@@ -237,38 +232,39 @@
                 bg    (conj (theme/rgb->ansi-bg bg)))]
     (str ESC "[" (str/join ";" parts) "m")))
 
+(defn- same-style? [a b]
+  (or (= a b)
+      (and b (= (nth a 1) (nth b 1)) (= (nth a 2) (nth b 2))
+           (= (nth a 3) (nth b 3)) (= (nth a 4) (nth b 4)))))
+
 (defn diff-grids
-  "Compute minimal ANSI escape string transforming `prev` row-major grid into `next`.
-   Skips identical rows in O(1)!"
+  "Emit changed cells in cursor order. Share style across rows and gaps."
   [prev next cols rows]
-  (let [full? (or (nil? prev) (not= (count prev) (count next)))
-        out   (atom [])
-        last-sgr (atom nil)
-        last-pos (atom [-1 -1])]
-    (loop [y 0]
-      (when (< y rows)
-        (let [nrow (nth next y)
-              prow (when-not full? (nth prev y))]
-          (when (or full? (not= nrow prow))
-            (loop [x 0]
-              (when (< x cols)
-                (let [nc (nth nrow x)
-                      pc (when-not full? (nth prow x))]
-                  (when (or full? (not= nc pc))
-                    (let [[lx ly] @last-pos]
-                      (when (or (not= ly y) (not= lx x))
-                        (swap! out conj (str ESC "[" (inc y) ";" (inc x) "H"))))
-                    (let [sgr (cell-sgr nc)]
-                      (when (not= sgr @last-sgr)
-                        (swap! out conj sgr)
-                        (reset! last-sgr sgr)))
-                    (swap! out conj (nth nc 0))
-                    (reset! last-pos [(inc x) y])))
-                (recur (inc x))))))
-        (recur (inc y))))
-    (when (seq @out)
-      (swap! out conj (str ESC "[0m")))
-    (apply str @out)))
+  (let [full? (or (nil? prev) (not= (count prev) (count next)))]
+    ;; Prepend fragments in constant time. A new row or skipped cell breaks
+    ;; cursor continuity, even when the next cell has the same style.
+    (loop [y 0 out () last-cell nil]
+      (if (>= y rows)
+        (if (empty? out) "" (apply str (reverse (conj out (str ESC "[0m")))))
+        (let [row (nth next y)
+              old (when-not full? (nth prev y))]
+          (if (= row old)
+            (recur (inc y) out last-cell)
+            (let [[parts style]
+                  (loop [x 0 acc out prior last-cell adjacent? false]
+                    (if (>= x cols)
+                      [acc prior]
+                      (let [cell (nth row x)]
+                        (if (and old (= cell (nth old x nil)))
+                          (recur (inc x) acc prior false)
+                          (let [positioned (if adjacent?
+                                             acc
+                                             (conj acc (str ESC "[" (inc y) ";" (inc x) "H")))
+                                styled (if (same-style? cell prior)
+                                         positioned
+                                         (conj positioned (cell-sgr cell)))]
+                            (recur (inc x) (conj styled (nth cell 0)) cell true))))))]
+              (recur (inc y) parts style))))))))
 
 (defn grid->plain-text
   "Convert a 2D row-major cell grid into newline-separated plain text (great for headless tests)."

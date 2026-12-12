@@ -7,6 +7,26 @@ description: Practical tools and workflows for deep code understanding, proof-gu
 
 Use `ec` (`./bin/ec` or `ec` on `PATH`) throughout every stage of building Enchant / Beam-Lisp applications (`.ec`, `.ec.org`, `.bl`, `.bl.org`). It unites **proof-gutter LSP navigation**, **AST-aware structural editing**, **live millisecond experimentation**, **resumable debugging & atomic multi-file transactions**, **stackless M:N fiber actors**, **deterministic trace replay**, and **automatic formal guarantees with auto-synthesized regression tests** in one cohesive ~5–39 MB substrate.
 
+## Memory and latency checks
+
+Use `enchant_memory` to compare two snapshots of the same running MCP realm PID.
+For a slow Linux process, sample without attaching a debugger. For reproducible
+regressions, profile a **trusted** quiet file ending in a zero-argument function.
+The probe executes its setup once, then repeats the function.
+
+```sh
+ec mem --pid "$PID" --samples 50 --interval-ms 200 --json
+ec mem --probe tick.ec --warmup 100 --samples 5 --iterations 100 \
+  --max-growth live-atoms=0 --max-growth interned-names=0 --json
+```
+
+Use a build that lists `ec help mem`. In an Enchant checkout use `./bin/ec`
+with `ENCHANT_CORE_BL="$PWD/priv/boot/core.bl"`. Run `./bin/ec task memory` for
+the shipped retention and rendering probes. Start with `ec lint --json` on
+changed files. Compare the same workload with `--collect` to identify cycles.
+Separate allocation churn from retained cells, and process swap from host-wide
+swap traffic. A gate breach exits nonzero. Check the report's `exceeded` field.
+
 ## Setup & REPL-First Interactive Workflow
 
 **Always develop Enchant projects interactively inside the living project realm REPL first** — via `ec mcp` (`enchant_repl_*` tools) or `ec repl` / `ec realm serve` — instead of blind edit → full-suite loops:

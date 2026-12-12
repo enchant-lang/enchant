@@ -8387,7 +8387,7 @@ impl EvalRuntime {
                     "ec.realm/list", "ec.realm/get", "ec.realm/put-service!", "ec.realm/get-service",
                     "ec.table/new", "ec.table/get", "ec.table/put", "ec.table/whereis",
                     "ec.dbsp/new", "ec.dbsp/delta!", "ec.dbsp/totals",
-                    "ec.jit/tier-stats", "ec.mem/stats", "ec.trace/reset!",
+                    "ec.jit/tier-stats", "ec.mem/stats", "ec.mem/collect!", "ec.trace/reset!",
                 ] {
                     names.insert(s.to_string());
                 }

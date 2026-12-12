@@ -80,7 +80,7 @@ const TAG_INT: u64 = 0x7FF9_0000_0000_0000;
 const TAG_ATOM: u64 = 0x7FFA_0000_0000_0000;
 const TAG_SHORT_STR: u64 = 0x7FFB_0000_0000_0000;
 const TAG_SYM: u64 = 0x7FFC_0000_0000_0000;
-const TAG_ATOM_REF: u64 = 0x7FFD_0000_0000_0000; // Phase 1: 48-bit non-owning generational AtomHandle (0 cycles!)
+const TAG_ATOM_REF: u64 = 0x7FFD_0000_0000_0000; // 48-bit counted generational handle
 const TAG_PTR: u64 = 0xFFF8_0000_0000_0000;
 const TAG_IMMORTAL: u64 = 0xFFF9_0000_0000_0000; // Read-only immortal heap obj (0 atomic RC in Clone/Drop!)
 const TAG_ARENA: u64 = 0xFFFA_0000_0000_0000;    // Ephemeral request-arena heap obj (0 atomic RC, bulk reset!)
@@ -570,13 +570,12 @@ pub enum LazyState {
 }
 
 // ============================================================================
-// Phase 1: Acyclic Generational AtomHub (TAG_ATOM_REF -> Structurally 0 Cycles!)
-// ============================================================================
-//
-// Storing a closure that captures an atom INSIDE that same atom holds a 48-bit
-// non-owning generational handle (`TAG_ATOM_REF`), NOT an `Arc<Mutex<Value>>`.
-// Unmounting a realm or calling `atom_dispose` clears stored values + watches
-// deterministically with zero leaks and ABA-safe 16-bit generation checking.
+// Counted generational atom handles. The hub owns payloads and watches.
+mod ownership;
+
+pub fn collect_atom_cycles() -> usize {
+    ownership::collect()
+}
 
 struct AtomSlot {
     gen: u16,
@@ -593,9 +592,27 @@ struct AtomHub {
     live: usize,
     allocations: u64,
     peak: usize,
+    reclaimed: u64,
+    cycles: u64,
+    collections: u64,
+    next_trial: usize,
 }
 
 impl AtomHub {
+    fn retire(&mut self, gen: u16, idx: u32) -> Option<(Value, Vec<(Value, Value)>)> {
+        let s = self.slots.get_mut(idx as usize)?;
+        if !s.alive || s.gen != gen { return None; }
+        s.alive = false;
+        // Retire exhausted indices permanently. A stale handle can survive
+        // explicit disposal and must never alias a later generation.
+        if s.gen < u16::MAX {
+            s.gen += 1;
+            self.free.push(idx);
+        }
+        self.live -= 1;
+        Some((std::mem::replace(&mut s.val, Value::nil()), std::mem::take(&mut s.watches)))
+    }
+
     fn new() -> Self {
         Self {
             slots: Vec::with_capacity(256),
@@ -603,6 +620,10 @@ impl AtomHub {
             live: 0,
             allocations: 0,
             peak: 0,
+            reclaimed: 0,
+            cycles: 0,
+            collections: 0,
+            next_trial: 1024,
         }
     }
 }
@@ -628,7 +649,13 @@ fn encode_atom_ref(gen: u16, slot: u32) -> Value {
 }
 
 pub fn atom_alloc(init: Value, realm_id: u64) -> Value {
+    ownership::drain();
     let mut hub = atom_hub().lock().unwrap();
+    if hub.live >= hub.next_trial {
+        drop(hub);
+        collect_atom_cycles();
+        hub = atom_hub().lock().unwrap();
+    }
     let (slot, gen) = if let Some(idx) = hub.free.pop() {
         let s = &mut hub.slots[idx as usize];
         s.alive = true;
@@ -652,6 +679,7 @@ pub fn atom_alloc(init: Value, realm_id: u64) -> Value {
     hub.live += 1;
     hub.allocations += 1;
     hub.peak = hub.peak.max(hub.live);
+    ownership::register(gen, slot);
     encode_atom_ref(gen, slot)
 }
 
@@ -735,59 +763,28 @@ pub fn atom_remove_watch(v: &Value, key: &Value) {
 
 pub fn atom_dispose(v: &Value) -> bool {
     let Some((gen, slot)) = decode_atom_ref(v.unwrap_meta().0) else { return false; };
-    let (old_val, old_watches) = {
-        let mut hub = atom_hub().lock().unwrap();
-        let Some(s) = hub.slots.get_mut(slot as usize) else { return false; };
-        if !s.alive || s.gen != gen {
-            return false;
-        }
-        s.alive = false;
-        s.gen = s.gen.wrapping_add(1);
-        if s.gen == 0 { s.gen = 1; }
-        let ov = std::mem::replace(&mut s.val, Value::nil());
-        let ow = std::mem::take(&mut s.watches);
-        hub.free.push(slot);
-        hub.live = hub.live.saturating_sub(1);
-        (ov, ow)
-    };
-    // Drop outside hub lock to prevent re-entrant lock issues!
-    drop(old_val);
-    drop(old_watches);
-    true
+    let retired = atom_hub().lock().unwrap().retire(gen, slot);
+    retired.is_some()
 }
 
 pub fn dispose_realm_atoms(realm_id: u64) -> usize {
-    if realm_id == 0 {
-        return 0;
-    }
-    let mut to_drop: Vec<Value> = Vec::new();
-    let mut count = 0usize;
-    {
-        let mut hub = atom_hub().lock().unwrap();
-        let n = hub.slots.len();
-        for idx in 0..n {
-            if hub.slots[idx].alive && hub.slots[idx].realm_id == realm_id {
-                let s = &mut hub.slots[idx];
-                s.alive = false;
-                s.gen = s.gen.wrapping_add(1);
-                if s.gen == 0 { s.gen = 1; }
-                to_drop.push(std::mem::replace(&mut s.val, Value::nil()));
-                for (k, w) in s.watches.drain(..) {
-                    to_drop.push(k);
-                    to_drop.push(w);
-                }
-                hub.free.push(idx as u32);
-                hub.live = hub.live.saturating_sub(1);
-                count += 1;
-            }
+    if realm_id == 0 { return 0; }
+    let mut hub = atom_hub().lock().unwrap();
+    let mut retired = Vec::new();
+    for i in 0..hub.slots.len() {
+        let s = &hub.slots[i];
+        if s.alive && s.realm_id == realm_id {
+            let gen = s.gen;
+            retired.push(hub.retire(gen, i as u32));
         }
     }
-    drop(to_drop);
-    count
+    drop(hub);
+    retired.len()
 }
 
-/// Snapshot under one hub lock. No heap walk or per-allocation event log.
-pub fn retention_stats() -> [(&'static str, i64); 5] {
+/// Snapshot after draining pending handle releases. No cycle scan.
+pub fn retention_stats() -> [(&'static str, i64); 8] {
+    ownership::drain();
     let names = atom_count();
     let hub = atom_hub().lock().unwrap();
     [
@@ -795,11 +792,15 @@ pub fn retention_stats() -> [(&'static str, i64); 5] {
         ("live-atoms", hub.live as i64),
         ("peak-atoms", hub.peak as i64),
         ("atom-allocations", hub.allocations as i64),
+        ("atom-reclaimed", hub.reclaimed as i64),
+        ("atom-cycle-reclaimed", hub.cycles as i64),
+        ("atom-collections", hub.collections as i64),
         ("atom-capacity", hub.slots.capacity() as i64),
     ]
 }
 
 pub fn atom_live_count() -> usize {
+    ownership::drain();
     atom_hub().lock().unwrap().live
 }
 
@@ -2443,6 +2444,7 @@ impl Value {
 impl Clone for Value {
     #[inline]
     fn clone(&self) -> Self {
+        if (self.0 & TAG_MASK) == TAG_ATOM_REF { ownership::change(self.0, true); }
         if self.is_ptr() {
             unsafe {
                 (*self.ptr()).rc.fetch_add(1, Ordering::Relaxed);
@@ -2569,6 +2571,7 @@ unsafe fn drop_heap_obj_iterative(root: *mut HeapObj) {
 impl Drop for Value {
     #[inline]
     fn drop(&mut self) {
+        if (self.0 & TAG_MASK) == TAG_ATOM_REF { ownership::change(self.0, false); }
         if self.is_ptr() {
             let ptr = self.ptr();
             unsafe {

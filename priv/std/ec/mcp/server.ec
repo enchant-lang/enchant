@@ -100,6 +100,10 @@
     :inputSchema {:type "object"
                   :properties {"session" {:type "string"}}}}
 
+   {:name        "enchant_memory"
+    :description "Read process-wide memory counters from the attached project realm. Compare live cells, allocations, reclaimed cycles and interned names across a workload. No code execution or forced collection."
+    :inputSchema {:type "object" :properties {} :additionalProperties false}}
+
    {:name        "enchant_ask"
     :description "ANF-TriHybrid semantic + BM25 + structural code search across the indexed Enchant codebase."
     :inputSchema {:type "object"
@@ -161,6 +165,14 @@
       "enchant_repl_reload"     (dispatch-realm-op! srv (assoc a "op" "reload"))
       "enchant_repl_commit_def" (dispatch-realm-op! srv (assoc a "op" "commit-def"))
       "enchant_repl_fork"       (dispatch-realm-op! srv (assoc a "op" "fork"))
+
+      "enchant_memory"
+      (let [sp (:sock-path srv)]
+        ;; A broken remote connection must never silently switch the PID.
+        (if (and (string? sp) (ec.fs/exists? sp))
+          (try (realm-host/rpc-unix sp {"op" "memory"})
+               (catch _ {:ok false :error "Cannot sample attached realm"}))
+          (realm-host/handle-op! (:realm srv) {"op" "memory"})))
 
       "enchant_ask"
       {:ok   true

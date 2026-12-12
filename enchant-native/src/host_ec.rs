@@ -6098,6 +6098,7 @@ pub fn dispatch_ec_native(
             crate::value::reset_fbip_counters();
             Value::keyword("ok")
         }
+        "ec.mem/collect!" => Value::int(crate::value::collect_atom_cycles() as i64),
         "ec.mem/stats" => {
             let mut m = Value::empty_map();
             m = m.map_assoc(Value::keyword("fbip-reuse-hits"), Value::int(crate::value::FBIP_REUSE_HITS.load(Ordering::Relaxed) as i64));

@@ -61,6 +61,9 @@ in pkgs.runCommand "beam-lisp-foundry-coordinator-runtime" {} ''
   #!${pkgs.runtimeShell}
   set -eu
   unset BL_INTERNAL_PRODUCER BL_SDK_PRODUCT BL_CHECKOUT_ROOT BL_CHECKOUT_COLD
+  # Both dispatcher and isolated worker boot a pinned schema. Personal
+  # development settings belong to the selected SDK, after preparation.
+  export BL_NO_USER_ENV=1
   export BL_ROOT="$out/image" BEAM_LISP_DEV=0 BL_DAEMON=off
   export BL_BIN=${platform}/bin/drop-launcher
   export BL_ARTIFACT_PLATFORM=${platform}/artifact-platform

@@ -38,3 +38,54 @@
                (fn [a]
                  (scope/turn-loop
                    (if (< (swap! a inc) 5) (recur) @a))))))
+
+;; Keep the only handle to one cycle outside the hub through the returned
+;; closure. Collecting its companion cycle must preserve the shared path.
+(defn make-cycle []
+  (let [a (atom nil) b (atom [a]) f (fn [] (first @b))]
+    (reset! a {:callback f})
+    f))
+
+(defn use-cycle []
+  (let [f (make-cycle)]
+    (make-cycle)
+    (ec.mem/collect!)
+    (assert (= f (:callback @(f))))))
+
+(defn recursive-pair []
+  (letfn [(even-step [n] (if (= 0 n) true (odd-step (dec n))))
+          (odd-step [n] (if (= 0 n) false (even-step (dec n))))]
+    even-step))
+
+(defn watch-cycle []
+  (let [cell (atom 1)]
+    (add-watch cell :sample (fn [_ _ _ _] @cell))
+    nil))
+
+(defn stress []
+  (loop [n 2100]
+    (when (> n 0)
+      (let [a (atom nil)] (reset! a a))
+      (recur (dec n)))))
+
+(ec.mem/collect!)
+(let [baseline (ec.mem/stats)]
+  (use-cycle)
+  (watch-cycle)
+  (let [f (recursive-pair)]
+    (ec.mem/collect!)
+    (assert (f 10))
+    (assert (not (f 9))))
+  (stress)
+  (assert (> (:atom-collections (ec.mem/stats)) (+ 2 (:atom-collections baseline))))
+  (ec.mem/collect!)
+  (assert (= (:live-atoms baseline) (:live-atoms (ec.mem/stats))))
+  (assert (>= (- (:atom-cycle-reclaimed (ec.mem/stats)) (:atom-cycle-reclaimed baseline)) 2106)))
+
+;; Dropping an old alias after slot reuse cannot release a new generation.
+(let [old (atom nil)]
+  (assert (ec.atom/dispose! old))
+  (let [current (atom 7)]
+    (assert (try (do @old false) (catch _ true)))
+    (ec.mem/collect!)
+    (assert (= 7 @current))))

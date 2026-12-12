@@ -87,3 +87,32 @@ package. Use each job ID as a source and the package name as a key. Require
 two votes with `explain`. A retry with the same ID replaces its earlier result.
 If one job changes its result, the votes conflict and the decision abstains.
 Withdrawing that job leaves one vote, below the threshold.
+
+## Distinguish garbage from live ownership
+
+Run `./bin/ec task memory` to exercise a recursive pair and a TUI frame.
+Compare a probe with and without `--collect` using identical inputs. This
+option runs cycle collection before the baseline and after each window. The
+elapsed time includes the measured collections. Use the ordinary run to
+measure latency. Use `--max-growth atom-allocations=N` to bound churn even
+when all the cells are reclaimed.
+
+Native handles are counted. The last drop queues an index and generation.
+Allocation and runtime snapshots drain this queue iteratively, releasing
+payloads outside the hub lock. A growing live set triggers trial deletion
+after 1,024 additional live cells. Call `(ec.mem/collect!)` at a quiet phase
+boundary for a smaller cycle. It returns the number of cells retired by the
+cycle pass. Counters include `atom-reclaimed`, `atom-cycle-reclaimed` and
+`atom-collections`. Explicit disposal and realm teardown remain available.
+
+The collector pauses atom hub operations while tracing. It follows native
+containers, closure captures, user function environments, watches and available
+lazy cells. Only fully accounted internal owners can be collected. A weak
+alias, an opaque host object, an unavailable lazy lock, a path deeper than
+96 levels or exhausted traversal budget (250,000 value visits) can retain
+a cycle. Keep large foreign resources under explicit ownership. Run probes
+in a dedicated process to exclude concurrent work from the counters.
+
+The MCP tool `enchant_memory` returns `ec.mem.runtime.v1` with process PID,
+scope and counters. It uses the realm's `memory` operation. Compare snapshots
+from the same process and use `ec mem --pid` on that host for OS counters.

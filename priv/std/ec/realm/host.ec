@@ -189,6 +189,10 @@
         op  (let [raw (g :op)] (if (keyword? raw) (name raw) (str raw)))
         sid (ensure-session! realm (g :session))]
     (cond
+      (= op "memory")
+      {:ok true :schema "ec.mem.runtime.v1" :scope "process"
+       :pid (ec.sys/pid) :counters (ec.mem/stats)}
+
       (= op "status")
       (let [sess (get @(:sessions realm) sid)]
         {:ok         true
