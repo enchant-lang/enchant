@@ -278,6 +278,7 @@
      :dbsp-attr          datom attribute fed to DBSP (default `:row`)
      :dbsp-entity-prefix optional entity prefix string (or `:*`) for general `[e a v]` DBSP
      :lenses             map of lens-name -> `{:entity :attr :default :valid? ...}`
+     :queries            named (fn [payload me tenant] data) replies only to requesting socket
      :intents-only?      reject direct datoms, allow sync reads and named intents
      :intents            optional map of intent-name -> `(fn [world payload me] {:ok bool :datoms [...] :why ...})`
      :principal          optional `(fn [conn] principal)`
@@ -553,6 +554,14 @@
                                  [:push :binary
                                   (ec.bytes/term-encode {:op :denied :why (:why res)})
                                   ws-st]))
+
+                             ;; Stateless, connection-local replies never enter sync or pubsub.
+                             (and (= mop :query) (get (:queries spec) (:name msg)))
+                             (let [ask (get (:queries spec) (:name msg))
+                                   reply (try (ask (:payload msg) (:me ws-st) (:tenant ws-st))
+                                              (catch _ {:error :query-failed}))]
+                               [:push :binary (ec.bytes/term-encode
+                                 {:op :answer :name (:name msg) :payload reply}) ws-st])
 
                              (= mop :intent)
                              (let [res (actor/call hub-pid

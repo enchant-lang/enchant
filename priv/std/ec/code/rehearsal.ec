@@ -1,11 +1,11 @@
 ;; Portable Enchant Edit state. Native and browser callers use the same
-;; reader-produced candidates. Local history contains only reversible deltas.
+;; reader-produced candidates. Refresh boundaries retain the previous index.
 (ns ec.code.rehearsal (:require [ec.code.experiment :as experiment] [ec.code.change :as delta] [ec.code.selection :as sel]))
 
 (defn current [s] (get (:cells s) (:focus s)))
 (defn code [s] (let [c (current s)] (or (get (:edits s) (:id c)) (:code c))))
 (defn initial [catalog]
-  {:original (:original catalog) :rows (:rows catalog) :title (:title catalog)
+  {:cover (:cover catalog) :original (:original catalog) :rows (:rows catalog) :title (:title catalog)
    :fields (:fields catalog) :spans (:spans catalog) :values {} :collapsed {}
    :cells (:cells catalog) :basis (:basis catalog) :file (:file catalog)
    :checks (:checks catalog) :program (:program catalog) :focus 0 :variant 0 :edits {} :past [] :future []
@@ -37,7 +37,11 @@
                    :label "Typed draft · unchecked" :inverse (delta/invert before change)}))
       s)))
 (defn unchecked [s]
-  (some (fn [x] (= (:op x) :scratch)) (:past s)))
+  (loop [xs (:past s)]
+    (let [i (dec (count xs)) x (get xs i)]
+      (cond (or (nil? x) (:after-read x)) false
+            (= (:op x) :scratch) true
+            :else (recur (subvec xs 0 i))))))
 (defn save-edit [s]
   (let [o (exact s) after (preview s)]
     (if (and after (:verified o))
@@ -55,20 +59,75 @@
         (assoc s :past (conj (:past s) rec) :future [] :values (assoc (:values s) id after)))
       s)))
 
-(defn document-source [s]
+(defn projected-source [s]
   (let [edits (reduce (fn [xs slot]
                         (let [new (get (if (:field slot) (:values s) (:edits s)) (:id slot))
-                              [a b] (:span slot)]
+                              [a b] (:span slot)
+                              new (if (and new (:blank slot) (not= "" new)) (str new "\n") new)]
                           (if (and new a)
                             (conj xs [a b (if (:crlf slot)
                               (reduce (fn [acc ch] (str acc (if (= ch "\n") "\r\n" ch))) "" (seq new))
                               new)]) xs))) [] (:spans s))]
     (delta/apply-change (:original s) edits)))
 
-(defn travel [s undo]
+(defn document-source [s] (or (:raw s) (projected-source s)))
+
+(defn edit-code [s c text]
+  (let [before (get (:edits s) (:id c) (:code c))]
+    (if (or (nil? (:span c)) (:protected c) (= before text)) s
+      (let [target (assoc (reset-focus s (:index c)) :draft text)
+            known (when (preview target) (exact target))
+            next (if (and known (:verified known)) (record target known) (scratch target))]
+        (assoc next :page (:page s))))))
+
+(defn slot-value [s slot]
+  (if (:field slot)
+    (value s (field-by-id s (:id slot)))
+    (let [c (some #(when (= (:id slot) (:id %)) %) (:cells s))]
+      (get (:edits s) (:id c) (:code c)))))
+
+;; Match the unchanged prefix and suffix against current (possibly moved)
+;; intervals. Accept a projection only if it reconstructs the exact input.
+(defn project-source-edit [s before after]
+  (loop [slots (:spans s) shift 0]
+    (when (seq slots)
+      (let [slot (first slots) [a b] (:span slot) from (+ a shift)
+            size (count (slot-value s slot)) end (+ from size)
+            to (+ end (- (count after) (count before)))
+            fits (and (>= to from) (<= to (count after))
+                      (= (delta/slice before 0 from) (delta/slice after 0 from))
+                      (= (delta/slice before end) (delta/slice after to)))]
+        (if fits
+          (let [text (delta/slice after from to)
+                next (if (:field slot) (change-field s (field-by-id s (:id slot)) text)
+                       (edit-code s (some #(when (= (:id slot) (:id %)) %) (:cells s)) text))]
+            (when (= after (projected-source next)) next))
+          (recur (rest slots) (+ shift (- size (- b a)))))))))
+
+(defn edit-source [s text]
+  (let [before (document-source s)]
+    (if (= text before) s
+      (or (when-not (:raw s) (project-source-edit s before text))
+          (let [record {:op :source :label "Source edit" :id "Org" :before before :after text
+                        :prior (:raw s)}]
+            (assoc s :raw text :future [] :past (conj (:past s) record)))))))
+
+(defn commit-inline [s term text]
+  (cond
+    (= term "source") (edit-source s text)
+    (:raw s) s
+    :else (if-let [f (field-by-id s term)]
+            (change-field s f text)
+            (edit-code s (some #(when (= term (str "code-" (:index %))) %) (:cells s)) text))))
+
+(defn travel-one [s undo]
   (let [from (if undo :past :future) to (if undo :future :past)
         stack (get s from) r (get stack (dec (count stack)))]
-    (if r
+    (cond
+      (= :source (:op r))
+      (assoc s :raw (if undo (:prior r) (:after r)) :page "Source"
+             from (subvec stack 0 (dec (count stack))) to (conj (get s to) r))
+      r
       (let [base (if (:field r) s (reset-focus s (:focus r)))
             src (if (:field r) (value s (:field r)) (code base))
             table (if (:field r) :values :edits)
@@ -78,10 +137,36 @@
           (assoc base from (subvec stack 0 (dec (count stack))) to (conj (get s to) r)
                  table (assoc (get s table) (:id r) value))
           s))
-      s)))
+      :else s)))
+(defn refresh [s catalog]
+  ;; A refresh is a new representation of the last edit, not an undo step.
+  ;; Only use a response for the exact draft the user is still looking at.
+  (let [past (:past s) i (dec (count past)) rec (get past i)]
+    (cond
+      (:error catalog) (assoc s :notice (case (:error catalog)
+                          :too-large "Preview limit · 32 cells or 32,768 characters"
+                          "Reader unavailable · your copy is still here"))
+      (or (nil? rec) (not= (:original catalog) (document-source s))) (assoc s :notice nil)
+      :else
+      (let [before (assoc s :past [] :future [] :notice nil)
+            next (assoc (initial catalog) :refreshed true)
+            step (assoc rec :before-read before :after-read next)]
+        (assoc next :past (conj (subvec past 0 i) step))))))
+
+(defn travel [s undo]
+  (let [stack (if undo (:past s) (:future s)) i (dec (count stack)) rec (get stack i)]
+    (cond
+      (and undo (:before-read rec))
+      (travel-one (assoc (:before-read rec) :past stack :future (:future s)) true)
+      (and (not undo) (:after-read rec))
+      (assoc (:after-read rec) :past (conj (:past s) rec) :future (subvec stack 0 i))
+      :else (travel-one s undo))))
 (defn move [s dir]
   (if (changed s (current s)) s
     (assoc s :cursor (sel/walk (:tree (current s)) (:cursor s) dir))))
+(defn learned-edit [s]
+  (let [c (current s)]
+    (some #(when (= (:after %) (code s)) %) (:options c))))
 (defn matching [s]
   (let [op (:learned s)]
     (filter (fn [c] (and (not (changed s c)) (some (fn [o] (= (:op o) op)) (:options c)))) (:cells s))))
@@ -97,19 +182,8 @@
     (:cells s)))
 (defn event [s term val]
   (cond
-    (= term "draft") (assoc s :draft val)
-    (= term "cancel") (assoc s :draft nil)
-    (and (:draft s) (= term "learn") (preview s))
-    (assoc s :learned (:op (exact s)) :variant (:index (exact s)) :draft nil :page "Matches")
-    (= term "scratch") (scratch s)
-    (:draft s) s
-    (= term "text-input") (assoc s :writing val)
-    (= term "discard-text") (assoc s :writing nil :writing-field nil)
-    (= term "commit-text")
-    (let [saved (change-field s (:writing-field s) (:writing s))]
-      (assoc saved :writing-field nil :writing nil))
-    (:writing-field s) s
-    (= term "text") (let [f (field-by-id s val)] (assoc s :writing-field f :writing (value s f)))
+    (and (:raw s) (not (some #(= term %) ["undo" "redo" "page"]))) s
+    (= term "learn-edited") (if-let [o (learned-edit s)] (assoc s :learned (:op o) :page "Matches") s)
     (= term "field") (let [f (field-by-id s val) opts (:choices f)]
                        (change-field s f (or (sel/neighbor opts (value s f) 1) (first opts))))
     (= term "select") (assoc s :cursor (first (ec.str/parse-int val)))
@@ -120,7 +194,6 @@
     (= term "restore") (assoc s :probe nil :input nil :step 0)
     (= term "step") (assoc s :step (first (ec.str/parse-int val)))
     (= term "fold") (assoc s :fold val)
-    (= term "edit") (assoc s :draft (code s))
     (= term "choose") (choose s (first (ec.str/parse-int val)))
     (= term "variant") (assoc s :variant (first (ec.str/parse-int val)))
     (= term "page") (assoc s :page val)
