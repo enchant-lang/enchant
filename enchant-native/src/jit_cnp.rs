@@ -3449,41 +3449,7 @@ extern "C" fn ec_jit_get_kw_borrowed(map_bits: u64, atom_id: u32) -> u64 {
 #[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_count_borrowed(coll_bits: u64) -> u64 {
     let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
-    let n: i64 = if c.is_nil() || c.is_empty_list() {
-        0
-    } else if c.is_short_str() {
-        c.as_str(&mut [0; 5]).map_or(0, |s| s.chars().count() as i64)
-    } else if let Some(h) = c.as_heap() {
-        match &h.payload {
-            crate::value::HeapPayload::Vec(xs) => xs.len() as i64,
-            crate::value::HeapPayload::Tuple(xs) => xs.len() as i64,
-            crate::value::HeapPayload::ChampMap(m) => m.count as i64,
-            crate::value::HeapPayload::ShapeMap { values, .. } => values.len() as i64,
-            crate::value::HeapPayload::Set(s) => s.count as i64,
-            crate::value::HeapPayload::Cons(_, tl) => {
-                let mut n = 1i64;
-                let mut cur = tl.raw_bits();
-                while let Some(ch) = unsafe { crate::value::Value::from_raw_bits_borrowed(cur) }.as_heap() {
-                    if let crate::value::HeapPayload::Cons(_, next_tl) = &ch.payload {
-                        n += 1;
-                        cur = next_tl.raw_bits();
-                    } else {
-                        break;
-                    }
-                }
-                n
-            }
-            crate::value::HeapPayload::Str { buf, start, len } => {
-                std::str::from_utf8(&buf[*start as usize..(*start + *len) as usize])
-                    .map(|s| s.chars().count() as i64)
-                    .unwrap_or(*len as i64)
-            }
-            _ => 0,
-        }
-    } else {
-        0
-    };
-    crate::value::Value::int(n).raw_bits()
+    crate::value::Value::int(crate::ec_vm::value_count(&c) as i64).raw_bits()
 }
 
 #[cfg(target_arch = "x86_64")]

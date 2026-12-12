@@ -2024,7 +2024,7 @@ fn num_as_f64(v: &Value) -> f64 {
 }
 
 #[inline]
-fn value_count(v: &Value) -> usize {
+pub(crate) fn value_count(v: &Value) -> usize {
     if v.is_nil() || v.is_empty_list() {
         return 0;
     }
@@ -2048,7 +2048,9 @@ fn value_count(v: &Value) -> usize {
                     n += 1;
                     cur = tl.clone();
                 }
-                n
+                // Cons cells may end in another collection, e.g. (conj "café" 2).
+                // The loop above has consumed all consecutive cells.
+                n + value_count(&cur)
             }
             _ => 0,
         };
@@ -4305,9 +4307,10 @@ mod call_builtin_tests {
                      (reduce + 0 (eduction (map inc) [1 4 2]))
                      (try (item [1] 1) (catch Exception e :bounds))
                      (try (item [1] -1) (catch Exception e :negative))
-                     (let [[x y] [1]] [x y])])
+                     (let [[x y] [1]] [x y])
+                     (n (conj "café" 2)) (n (cons 0 [1 2]))])
                 "#.as_bytes()).unwrap();
-                let expect = "[[a λ true [a λ] λ 2] [x λ true [x λ 🙂] λ 3] [1] nil [2 5 3] 10 :bounds :negative [1 nil]]";
+                let expect = "[[a λ true [a λ] λ 2] [x λ true [x λ 🙂] λ 3] [1] nil [2 5 3] 10 :bounds :negative [1 nil] 5 3]";
                 let opts = ImageOptions {
                     shake: true,
                     roots: vec!["sequence.demo/probe".into()],
