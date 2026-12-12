@@ -16,6 +16,7 @@
             [ec.ui.android :as android]
             [ec.ui.app :as app]
             [ec.ui.diff :as diff]
+            [ec.ui.layout :as layout]
             [ec.ui.live    :as live]
             [ec.ui.theme   :as theme]
             [ec.ui.tui     :as tui]))
@@ -88,10 +89,24 @@
     "    const el = e.target.closest('[data-ev-input]');\n"
     "    if (el) send('input', el.getAttribute('data-ev-input'), el.value);\n"
     "  });\n"
+    "  let lastViewport = '';\n"
+    "  function reportViewport(){\n"
+    "    const pre = root.querySelector('pre[data-code-key]'); if (!pre || !ws || ws.readyState !== 1) return;\n"
+    "    const cs = getComputedStyle(pre), lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.45;\n"
+    "    const rows = Math.max(5, Math.floor(pre.clientHeight / lh)), cols = Math.max(20, Math.floor(pre.clientWidth / (parseFloat(cs.fontSize) * 0.6)) - Number(pre.dataset.gutter || 0) - 1);\n"
+    "    const v = rows + 'x' + cols; if (v === lastViewport) return; lastViewport = v;\n"
+    "    send('viewport', pre.dataset.codeKey, JSON.stringify({rows: rows, cols: cols}));\n"
+    "  }\n"
+    "  window.addEventListener('resize', function(){ lastViewport = ''; reportViewport(); });\n"
     "  const keyNames = {ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Escape:'esc',Enter:'enter',Backspace:'backspace',Tab:'tab',PageUp:'pgup',PageDown:'pgdn',Home:'home',End:'end',Delete:'delete'};\n"
     "  document.addEventListener('keydown', function(e){\n"
     "    const owner = root.querySelector('[data-ev-key]');\n"
     "    if (!owner || e.isComposing || /^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) return;\n"
+    "    const t0 = e.composedPath ? e.composedPath()[0] : e.target;\n"
+    "    if (t0 && (t0.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t0.tagName))) return;\n"
+    "    const pin = window.__loomPin && window.__loomPin.getState ? window.__loomPin.getState() : null;\n"
+    "    if (pin && (pin.picking || pin.panel)) return;\n"
+    "    if (e.altKey && /^[phPH]$/.test(e.key)) return;\n"
     "    if (['Shift','Control','Alt','Meta','CapsLock'].includes(e.key)) return;\n"
     "    const special = keyNames[e.key];\n"
     "    const ev = special ? {key: (e.shiftKey && special==='tab') ? 'shift-tab' : special} : {key:'char', ch: e.key};\n"
@@ -145,6 +160,12 @@
         tstr (or (get msg "term") (:term msg))
         val  (or (get msg "value") (:value msg) "")]
     (cond
+      ;; how many rows and columns of code the page really shows
+      (= kind "viewport")
+      (let [m (try (ec.json/decode val) (catch _ {}))]
+        (when (and (string? tstr) (int? (get m "rows")))
+          (swap! layout/code-viewports assoc (keyword tstr) {:rows (get m "rows") :cols (get m "cols" 100)})
+          (live/touch! session)))
       (= kind "key")
       (when-let [term (try (read-string tstr) (catch _ nil))]
         (let [m (try (ec.json/decode val) (catch _ {}))]
@@ -260,7 +281,21 @@
                   {:status  200
                    :headers {"content-type" "text/html; charset=utf-8"}
                    :resp-body (render-web-document session (some? (:new-view opts)))}))))
-        srv (ec.http/serve! host port handler)
+        ;; The owner's dev pin (pin a spot, say what is wrong, send it to an
+        ;; agent) wraps the page in development, as for every Enchant server.
+        pinned (if (and (not= "release" (ec.sys/env "BEAM_LISP_IMAGE"))
+                        (not= "0" (ec.sys/env "BL_DEV_PIN")))
+                 (try (ec.sys/ensure-loaded "live.dev-pin")
+                      ((ec.ns/fetch "live.dev-pin" "wrap-plug") handler)
+                      (catch _ handler))
+                 handler)
+        ;; who may use the page is decided before anything else answers
+        gated (if (seq allowed)
+                (fn [conn] (if (contains? allowed (get (:headers conn) "tailscale-user-login"))
+                             (pinned conn)
+                             {:status 403 :headers {"content-type" "text/plain"} :resp-body "Not yours."}))
+                pinned)
+        srv (ec.http/serve! host port gated)
         _ (when-let [world (:observe opts)]
             (add-watch world topic (fn [_ _ old next]
                                      (when (not= (:next-tx old) (:next-tx next))

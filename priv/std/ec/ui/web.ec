@@ -13,6 +13,7 @@
         hex (fn [rgb] (theme/rgb->hex rgb))
         g (or (:gutter attrs) 0)]
     (into [:pre (cond-> {:class "ec-code" :tabindex "0" :data-gutter (str g)
+                         :data-code-key (let [k (:key attrs)] (if (keyword? k) (name k) (str (or k "code"))))
                          :style (str "margin:0;flex:1;min-width:0;overflow:hidden;white-space:pre;"
                                      "font:14px/1.45 ui-monospace,'JetBrains Mono','DejaVu Sans Mono',monospace;"
                                      "background:" (hex (get-in th [:surfaces :base])) ";outline:none")}

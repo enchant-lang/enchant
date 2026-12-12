@@ -12,6 +12,9 @@
 	handle /__ec/* {
 		reverse_proxy 127.0.0.1:{$EDIT_PORT}
 	}
+	handle /__loom-pin/* {
+		reverse_proxy 127.0.0.1:{$EDIT_PORT}
+	}
 	handle {
 		reverse_proxy 127.0.0.1:{$DOC_PORT}
 	}
