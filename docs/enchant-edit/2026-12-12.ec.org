@@ -1,0 +1,53 @@
+#+title: Field journal · The garden line
+#+date: 2026-12-12
+
+* One source
+I merged Document Studio with the Enchant Edit work. The garden notebook puts the workflow, decision, invite list, fare functions, recorded result and readiness matrix in the same file. The test for the integration is simple. Edit the status and the fare, undo twice and compare the whole file with its original.
+
+* First visual pass
+I put a train over a bridge on the cover and aligned three reading areas. The outline locates a passage, the center lets you read and edit it, and the right side tests a claim. A 1400 pixel capture exposed the collision between the title and the trees. On a 390 pixel screen the code outline consumed two rows before the opening paragraph.
+
+* Second visual pass
+I sized the title against the width of the cover, left the train its own space and reserved the small-screen cell list for Code. The calculation follows the text on phones. A highlighted term indicates selection. A green preview indicates a proposed edit. Each numerical observation names its scope so a draft cannot inherit the original's evidence.
+
+[[file:garden-doc.png][Document]] · [[file:garden-code.png][Code]] · [[file:garden-phone.png][Phone document]] · [[file:garden-phonecode.png][Phone code]]
+
+* What the browser caught
+The status control appeared to work, yet Source still showed proposed. The dossier registry already supplied strings. Reading each as a map lost the values. The browser regression now compares the entire file after a status change, a checkbox, a matrix cell and a Unicode paragraph. Four undos must recover the original.
+
+* What we measured
+A fresh headless Chromium page on the serving machine loaded through the private URL. Sync and fonts were ready at 1407 ms. The browser reported 1283493 encoded WASM bytes. After disconnecting both the runtime and browser context, twenty moves took a median 1.4 ms synchronously. Twenty more clicks to the next animation callback took a median 16.7 ms and p95 20.4 ms. These timings describe one run on this machine. A callback does not measure pixels reaching a display. Real phone hardware, input methods and large-document startup still need measurement.
+
+Widths of 320, 390, 720, 768, 1024 and 1280 pixels passed the overflow check in Document and Code. Screenshots of the other views and intermediate rounds stay in the private audit directory.
+
+** Reproduce on a practice server
+Use Playwright on the Node search path and set CHROMIUM to the browser executable. Start examples/studio/run node in another terminal.
+#+begin_src sh
+node prototypes/folio/measure/node.cjs http://127.0.0.1:4188/ "$HOME/.local/state/folio-audit/garden-check"
+examples/studio/run check
+prototypes/folio/run test
+node prototypes/folio/measure/parity.cjs
+#+end_src
+
+** A small regression to take home
+A three kilometre ticket costs seven. Keep the fee inside the function when trying another pipeline.
+#+begin_src enchant :id fare
+(defn fare [km] (inc (* 2 km)))
+#+end_src
+#+begin_src enchant :id fare-check
+(= 7 (fare 3))
+#+end_src
+
+* Editing on the page
+Switching to a separate text box broke the connection between reading and editing. The garden now has 29 text regions with their own source locations, plus the choice and task controls. The browser keeps the native selection while typing. On blur it hands Enchant a single change. Esc restores the original markup. Ctrl or Command with Enter finishes a multiline edit.
+
+An early full-source paste added an extra newline. Chromium used the last newline for its caret. The browser regression now compares an entire pasted document and the downloaded bytes, including the ending. It also verifies that a second tab cannot see a refreshed draft, then disconnects the browser to exercise the rest of the editing path.
+
+Source edits that cross the original spans stay in full-source mode until the reader can rebuild them. Refresh is explicit. Its response has to match the current text, and undo carries the preceding reader index across the change. A second tab continues to see the original. The browser can also download an offline Org copy without refreshing.
+
+* The second file
+The small fare calculation concealed a bug. In pricing.ec, wrapping receipt in brackets also indents the body. Replaying the first edit alone failed to produce the promised text. The browser now checks the complete sequence in both directions and undoes it as one action.
+
+A second useful test was typing a checklist. Enter chose To-do and then leaked through to the new field, leaving an extra line in Org. The browser walkthrough now checks downloaded or projected source as well as focus. It splits beside a seedling emoji, continues a task and returns to the original document with undo.
+
+Run =examples/studio/run check= for the reader and transaction cases. With Chromium and Playwright available, pass the garden URL, the standalone web editor URL and a private screenshot directory to =node prototypes/folio/measure/workspace.cjs=. Review both files at phone and desktop widths.

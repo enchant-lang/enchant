@@ -1996,6 +1996,7 @@ fn value_count(v: &Value) -> usize {
             | HeapPayload::SortedMap { .. } => v.map_len(),
             HeapPayload::Set(n) => n.count,
             HeapPayload::SortedSet { elems, .. } => elems.len(),
+            HeapPayload::Bytes { len, .. } => *len as usize,
             HeapPayload::Cons(_, _) => {
                 let mut n = 0;
                 let mut cur = v.clone();
@@ -4291,6 +4292,31 @@ mod call_builtin_tests {
             .expect("eval from shaken bytecode");
         // 16877 & 511 = 493 = 7*64 + 45 => 7*100 + 45 + 5 = 750
         assert_eq!(res.as_int(), Some(750));
+    }
+
+    #[test]
+    fn hot_caller_recompiles_after_each_redefinition() {
+        let mut rt = EvalRuntime::new(true);
+        rt.eval_source(b"(ns vm.reload) (def OFFSET 0) (defn add-offset [x] (+ x OFFSET))").unwrap();
+        let fid = {
+            let w = rt.world.read().unwrap();
+            let caller = &w.ns_vars["vm.reload"][&intern_atom("add-offset")];
+            match &caller.as_heap().unwrap().payload {
+                HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                _ => panic!("expected a closure"),
+            }
+        };
+        for offset in 0..3 {
+            if offset != 0 {
+                rt.eval_source(format!("(def OFFSET {offset})").as_bytes()).unwrap();
+                assert!(rt.get_bc_fn_cached(fid).is_none());
+            }
+            for _ in 0..8 {
+                let value = rt.eval_source(b"(add-offset 40)").unwrap();
+                assert_eq!(value.as_int(), Some(40 + offset));
+            }
+            assert!(rt.get_bc_fn_cached(fid).is_some(), "lost bytecode at offset {offset}");
+        }
     }
 
     #[test]

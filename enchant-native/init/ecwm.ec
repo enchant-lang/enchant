@@ -7,7 +7,9 @@
             [ecwm.shaders :as sh]
             [ecwm.wayland :as wl]
             [ecwm.wm :as wm]
-            [ecwm.shell :as shell]))
+            [ecwm.shell :as shell]
+            [ecwm.loom :as loom]
+            [ecwm.host :as host]))
 
 (defn- wl-socket-path []
   (let [dir (or (ec.sys/env "XDG_RUNTIME_DIR") "/run/user/0")
@@ -17,11 +19,18 @@
 (defn- wm-rpc-path []
   (or (ec.sys/env "ECWM_SOCKET") "/run/ecinit/wm.sock"))
 
-(defn- vnc-port []
-  (let [p (ec.sys/env "ECWM_VNC_PORT")]
-    (if (and p (not (str/blank? p)))
-      (try (int (read-string p)) (catch _ 5900))
-      5900)))
+(defn- env-port
+  "TCP port from env var `k`; nil when it is \"0\" or \"off\" (listener disabled).
+   RFB and Delta-WS listen on every interface without authentication, so a
+   desktop that is reached another way (a host Wayland session) turns them off."
+  [k default]
+  (let [p (ec.sys/env k)]
+    (cond
+      (or (nil? p) (str/blank? p)) default
+      (contains? #{"0" "off" "none"} (str/trim p)) nil
+      :else (try (int (read-string p)) (catch _ default)))))
+
+(defn- vnc-port [] (env-port "ECWM_VNC_PORT" 5900))
 
 (defn- read-sys-telemetry []
   (let [ram-pct
@@ -106,7 +115,16 @@
 
 ;; ── Shell Hit Action Executor ────────────────────────────────────────────────
 
+(defn- sync-work-x!
+  "Keep the window area right of the loom sidebar."
+  [state-atom]
+  (let [x (loom/work-x @state-atom)]
+    (when (not= x (or (:work-x @state-atom) 0))
+      (swap! state-atom assoc :work-x x :dirty? true)
+      (wm/sync-window-sizes! state-atom))))
+
 (defn- exec-shell-action! [state-atom action]
+  (swap! state-atom assoc :last-action action)
   (let [op (first action)
         arg (second action)]
     (cond
@@ -163,7 +181,14 @@
 
       (= op :copilot-run)
       (let [res (wm/eval-copilot! state-atom arg)]
-        (swap! state-atom assoc :copilot-out res :copilot-input arg :dirty? true)))
+        (swap! state-atom assoc :copilot-out res :copilot-input arg :dirty? true))
+
+      (= op :loom)
+      (loom/act! state-atom arg)
+
+      (= op :loom-toggle)
+      (do (loom/toggle! state-atom)
+          (sync-work-x! state-atom)))
     (swap! state-atom assoc :dirty? true)))
 
 ;; ── RFB Input -> Shell / WM / Wayland Client Forwarding ──────────────────────
@@ -204,6 +229,10 @@
         prev-left? (not= 0 (bit-and prev-mask 1))
         right-down? (not= 0 (bit-and mask 4))
         prev-right? (not= 0 (bit-and prev-mask 4))
+        middle-down? (not= 0 (bit-and mask 2))
+        prev-middle? (not= 0 (bit-and prev-mask 2))
+        middle-pressed? (and middle-down? (not prev-middle?))
+        middle-released? (and (not middle-down?) prev-middle?)
         scroll-up? (not= 0 (bit-and mask 8))
         scroll-dn? (not= 0 (bit-and mask 16))
         old-x (or (:ptr-x @state-atom) px)
@@ -214,15 +243,22 @@
         right-pressed? (and right-down? (not prev-right?))
         right-released? (and (not right-down?) prev-right?)]
     ;; Update pointer state (only mark RFB framebuffer dirty when RFB clients are attached)
-    (swap! state-atom assoc :ptr-x px :ptr-y py :ptr-mask mask)
-    (when (seq (:rfb-clients @state-atom))
-      (swap! state-atom assoc :dirty? true)
-      (when moved?
-        (swap! state-atom update :ptr-trail
-          (fn [tr] (vec (take-last 7 (conj (or tr []) {:x px :y py :ms now-ms}))))))
-      (when left-pressed?
-        (swap! state-atom update :ptr-ripples
-          (fn [rp] (vec (take-last 4 (conj (or rp []) {:x px :y py :ms now-ms})))))))
+    ;; The prism cursor is drawn over the composited scene on its own: moving
+    ;; it repaints and presents only the rectangles it left and entered.
+    (swap! state-atom assoc :ptr-x px :ptr-y py :ptr-mask mask :ptr-in? true :cursor-dirty? true)
+    ;; Controls light up under the pointer: one scene frame when the control
+    ;; under it changes, none while it moves within one.
+    (let [hov (:action (shell/find-hit (:hits @state-atom) px py))]
+      (when (not= hov (:hover @state-atom))
+        (swap! state-atom assoc :hover hov :dirty? true)))
+    (when moved?
+      (swap! state-atom update :ptr-trail
+        (fn [tr] (vec (take-last 7 (conj (or tr []) {:x old-x :y old-y :ms now-ms}))))))
+    (when left-pressed?
+      (swap! state-atom update :ptr-ripples
+        (fn [rp] (vec (take-last 4 (conj (or rp []) {:x px :y py :ms now-ms}))))))
+    (when (and (or scroll-up? scroll-dn?) (loom/inside? @state-atom px py))
+      (loom/wheel! state-atom (if scroll-up? -60 60)))
 
     ;; 1. Always deliver button releases to the window that originally got the press (prevents stuck drags!)
     (when left-released?
@@ -231,6 +267,12 @@
         (when-let [bw (get-in @state-atom [:windows bwid])]
           (when-let [bc (get-in @state-atom [:clients (:fd bw)])]
             (wl/send-pointer-button! state-atom bc now-ms 272 false)))))
+    (when middle-released?
+      (when-let [mwid (:ptr-mbtn-win @state-atom)]
+        (swap! state-atom assoc :ptr-mbtn-win nil)
+        (when-let [mw (get-in @state-atom [:windows mwid])]
+          (when-let [mc (get-in @state-atom [:clients (:fd mw)])]
+            (wl/send-pointer-button! state-atom mc now-ms 274 false)))))
     (when right-released?
       (when-let [rwid (:ptr-rbtn-win @state-atom)]
         (swap! state-atom assoc :ptr-rbtn-win nil)
@@ -243,18 +285,21 @@
       (let [h (shell/find-hit (:hits @state-atom) px py)]
         (exec-shell-action! state-atom (:action h)))
 
-      ;; 3. Strip scroll on top bar
-      (if (and (or scroll-up? scroll-dn?) (< py wm/bar-h))
-        (let [st @state-atom
-              delta (if scroll-up? -180 180)
-              ms (wm/max-scroll st)
-              cur (or (:scroll-target st) 0)]
-          (swap! state-atom assoc :scroll-target (max 0 (min ms (+ cur delta))) :dirty? true))
+      ;; 3. Strip scroll on top bar (the sidebar scrolled itself above)
+      (if (or (loom/inside? @state-atom px py)
+              (and (or scroll-up? scroll-dn?) (< py wm/bar-h)))
+        (if (loom/inside? @state-atom px py)
+          (send-leave-ptr-win! state-atom)
+          (let [st @state-atom
+                delta (if scroll-up? -180 180)
+                ms (wm/max-scroll st)
+                cur (or (:scroll-target st) 0)]
+            (swap! state-atom assoc :scroll-target (max 0 (min ms (+ cur delta))) :dirty? true)))
 
         ;; 4. Wayland window pointer enter / leave / motion / press / scroll
         (let [st @state-atom
               ;; During an active drag, keep forwarding motion to the grabbed window
-              active-grab-wid (or (:ptr-btn-win st) (:ptr-rbtn-win st))
+              active-grab-wid (or (:ptr-btn-win st) (:ptr-rbtn-win st) (:ptr-mbtn-win st))
               hit-win (if active-grab-wid
                         (or (first (filter (fn [r] (= (:wid r) active-grab-wid)) (wm/compute-layout st)))
                             (find-hit-window st px py))
@@ -271,7 +316,7 @@
                       (send-leave-ptr-win! state-atom)
                       (swap! state-atom assoc :ptr-win wid)
                       (wl/send-pointer-enter! state-atom c (:surf-id w) sx sy))
-                    (when (or moved? left-pressed? right-pressed?)
+                    (when (or moved? left-pressed? right-pressed? middle-pressed?)
                       (wl/send-pointer-motion! c now-ms sx sy)))
                   (when left-pressed?
                     (swap! state-atom assoc :ptr-btn-win wid)
@@ -279,6 +324,9 @@
                   (when right-pressed?
                     (swap! state-atom assoc :ptr-rbtn-win wid)
                     (wl/send-pointer-button! state-atom c now-ms 273 true))
+                  (when middle-pressed?
+                    (swap! state-atom assoc :ptr-mbtn-win wid)
+                    (wl/send-pointer-button! state-atom c now-ms 274 true))
                   (when scroll-up?
                     (wl/send-pointer-axis! c now-ms -15))
                   (when scroll-dn?
@@ -291,8 +339,10 @@
         ks (:keysym ev)
         kc (:keycode ev)
         mods (or (:mods @state-atom) 0)
-        ;; Track Shift(1), Ctrl(4), Alt(8), Super(64)
+        ;; Track Shift(1), Ctrl(4), Alt(8), Super(64). A host seat reports
+        ;; its own modifier state (see host-mods!), so its keys never do.
         new-mods (cond
+                   (:host? ev) mods
                    (or (= kc 42) (= kc 54)) (if down? (bit-or mods 1) (bit-and mods (bit-not 1)))
                    (= kc 29)                (if down? (bit-or mods 4) (bit-and mods (bit-not 4)))
                    (= kc 56)                (if down? (bit-or mods 8) (bit-and mods (bit-not 8)))
@@ -351,6 +401,21 @@
           (when (> kc 0)
             (wl/send-keyboard-key! state-atom c now-ms kc down?)))))))
 
+;; Host seat modifiers are authoritative for its keymap (AltGr, Caps Lock, ...).
+(defn- host-mods! [state-atom ev]
+  (swap! state-atom assoc :mods (:depressed ev) :host-mods ev)
+  (when-let [fw (get-in @state-atom [:windows (:focused @state-atom)])]
+    (when-let [c (get-in @state-atom [:clients (:fd fw)])]
+      (wl/send-keyboard-mods! state-atom c (:depressed ev) (:latched ev) (:locked ev) (:group ev)))))
+
+;; The host seat's keyboard left our window: nothing is held any more.
+(defn- release-keys! [state-atom]
+  (when (not= 0 (or (:mods @state-atom) 0))
+    (swap! state-atom assoc :mods 0)
+    (when-let [fw (get-in @state-atom [:windows (:focused @state-atom)])]
+      (when-let [c (get-in @state-atom [:clients (:fd fw)])]
+        (wl/send-keyboard-mods! state-atom c 0)))))
+
 ;; ── Frame Compositor Pass ────────────────────────────────────────────────────
 
 (defn- blit-surface-tree! [state-atom fb fd c surf-id base-x base-y clip-x clip-y clip-w clip-h now-ms]
@@ -376,20 +441,32 @@
         cfg (:shader-cfg st)
         pal (sh/palette th)]
     ;; 1. First-Party Aurora Mesh Backdrop Shader
-    (sh/render-backdrop-cached! state-atom fb vw vh now-ms t th cfg)
+    (sh/render-backdrop-cached! state-atom fb vw vh now-ms t th cfg (loom/chrome st))
 
     ;; 2. Composite Wayland Windows (Scrolling Strip / Tile / Monocle)
     (let [layout (wm/compute-layout st)
           fid (:focused st)]
       (when (empty? layout)
-        (sh/render-glass-pill! fb 420 340 600 180 18 th cfg false)
-        (ec.gfx/draw-text fb 460 385 "ENCHANTOS PURE-ENCHANT WAYLAND COMPOSITOR" (:accent pal) 1)
-        (ec.gfx/draw-text fb 460 415 "Zero wlroots · Zero Smithay · First-Party Shaders" (:fg pal) 1)
-        (ec.gfx/draw-text fb 460 445 "Click [⚙ CTL] or [✦ REPL] to launch Firefox / Shell" (:muted pal) 1))
+        (let [x0 (wm/work-x st)
+              cx (+ x0 (max 16 (int (/ (- vw x0 600) 2))))
+              cy (max 120 (int (/ (- vh 180) 2)))]
+          (sh/island! fb cx cy 600 180 th cfg)
+          (sh/glow-text! fb (+ cx 40) (+ cy 45) "ENCHANTOS PURE-ENCHANT WAYLAND COMPOSITOR" (:accent pal)
+                         (sh/with-alpha (:accent pal) 0x66))
+          (sh/glow-text! fb (+ cx 40) (+ cy 75) "ZERO WLROOTS · ZERO SMITHAY · FIRST-PARTY SHADERS" (:fg pal) nil)
+          (sh/glow-text! fb (+ cx 40) (+ cy 105)
+                         (if (loom/enabled? st)
+                           "THE STAGE WINDOW OPENS HERE · ⚙ CTL LAUNCHES APPS"
+                           "CLICK ⚙ CTL OR ✦ REPL TO LAUNCH A BROWSER OR SHELL")
+                         (:muted pal) nil)))
       (doseq [r layout]
         (let [w (get-in st [:windows (:wid r)])
-              wx (:x r) wy (:y r) ww (:w r) wh (:h r)]
-          (when (and w (> (+ wx ww) 0) (< wx vw))
+              ox (:x r) wy (:y r) wh (:h r)
+              ;; Windows scrolled left stop at the work area (the sidebar's edge).
+              x0 (wm/work-x st)
+              wx (max ox x0)
+              ww (- (+ ox (:w r)) wx)]
+          (when (and w (> ww 0) (< wx vw))
             ;; Focus Aura SDF Glow Shader
             (if (= (:id w) fid)
               (sh/render-focus-aura! fb wx wy ww wh th cfg)
@@ -397,41 +474,31 @@
             ;; Window background + Zero-copy wl_shm client buffer blit
             (ec.gfx/fill-rect fb wx wy ww wh 0xff0b1120)
             (when-let [c (get-in st [:clients (:fd w)])]
-              (blit-surface-tree! state-atom fb (:fd w) c (:surf-id w) wx wy wx wy ww wh now-ms))
+              (blit-surface-tree! state-atom fb (:fd w) c (:surf-id w) ox wy wx wy ww wh now-ms))
             ;; First-Party Frozen-Tint Shader when window's ecinit cgroup is frozen!
             (when (:frozen? w)
-              (sh/render-frozen-overlay! fb wx wy ww wh t cfg)
-              (sh/render-glass-pill! fb (+ wx 16) (+ wy 16) 270 30 10 th cfg true)
-              (ec.gfx/draw-text fb (+ wx 28) (+ wy 27) "❄ CGROUP FROZEN · 0.0% CPU" (:fg pal) 1))))))
+              (sh/render-frozen-overlay! fb wx wy ww wh t cfg))))))
 
-    ;; 2b. Subtle bottom scrolling-strip position indicator (Niri-style)
+    ;; 2b. The strip's position: a glowing thumb on a track along the bottom.
     (when (and (= (:mode st) :scroll) (> (count (wm/visible-windows st)) 1))
-      (let [n (count (wm/visible-windows st))
-            bar-w 240
-            bx (int (/ (- vw bar-w) 2))
-            by (- vh 6)
-            seg-w (max 24 (int (/ bar-w n)))
-            idx (or (first (keep-indexed (fn [i w] (when (= (:id w) (:focused st)) i))
-                                         (wm/visible-windows st))) 0)
-            sx (+ bx (* idx seg-w))]
-        (ec.gfx/fill-rect fb bx by bar-w 3 0x33ffffff)
-        (ec.gfx/fill-rect fb sx by seg-w 3 (:accent pal))))
+      (let [vis (wm/visible-windows st)
+            n (count vis)
+            x0 (wm/work-x st)
+            track-w 280
+            tx (+ x0 (quot (- vw x0 track-w) 2))
+            ty (- vh 8)
+            seg-w (max 24 (quot (- track-w 40) n))
+            idx (or (first (keep-indexed (fn [i w] (when (= (:id w) (:focused st)) i)) vis)) 0)
+            sx (+ tx (* idx (quot (- track-w seg-w) (max 1 (dec n)))))]
+        (sh/glow-pill! fb tx ty track-w 4 {:radius 2 :fill 0x29ffffff :border 0})
+        (sh/glow-pill! fb sx ty seg-w 4 {:radius 2 :fill (:accent pal) :border 0
+                                         :glow (sh/with-alpha (:accent pal) 0xcc) :spread 10})))
 
     ;; 3. Pure-Enchant Noctalia Bar, Control Center & Harness Copilot Overlay
-    (swap! state-atom assoc :hits (shell/render! fb st))
+    (swap! state-atom assoc :hits (shell/render-native! fb st))
 
     ;; 4. First-Party Post-Process Night-Light Shader
     (sh/render-post-process! fb vw vh th cfg)
-
-    ;; 4b. First-Party Enchanted Prism Pointer + Comet Trail + Click Shockwaves
-    (let [px (or (:ptr-x st) 720)
-          py (or (:ptr-y st) 450)
-          hover? (some? (shell/find-hit (:hits @state-atom) px py))
-          trail (vec (filter (fn [pt] (< (- now-ms (:ms pt)) 160)) (or (:ptr-trail st) [])))
-          ripples (vec (filter (fn [rp] (< (- now-ms (:ms rp)) 240)) (or (:ptr-ripples st) [])))]
-      (sh/render-prism-cursor! fb px py trail ripples now-ms th hover?)
-      (swap! state-atom assoc :ptr-trail trail :ptr-ripples ripples
-        :cursor-anim? (or (seq trail) (seq ripples))))
 
     ;; 5. Record frame & shader benchmarks
     (let [stats (ec.gfx/stats fb)
@@ -445,11 +512,10 @@
 ;; ── Harness Copilot AF_UNIX RPC Server (/run/ecinit/wm.sock) ─────────────────
 
 
-(defn- ws-port []
-  (let [p (ec.sys/env "ECWM_WS_PORT")]
-    (if (and p (not (str/blank? p)))
-      (try (int (read-string p)) (catch _ 6080))
-      6080)))
+(defn- ws-port [] (env-port "ECWM_WS_PORT" 6080))
+
+(defn- viewers? [st]
+  (boolean (or (seq (:rfb-clients st)) (host/attached? st))))
 
 (defn- jesc [s]
   (-> (str (or s ""))
@@ -570,11 +636,35 @@
       (send-full-textures! state-atom cid))
     (publish-scenes! state-atom)))
 
+(defn- host-rpc
+  "Host-output requests: (attach-host \"/run/user/1000/wayland-1\"),
+   (detach-host), (host). nil for anything else."
+  [state-atom req]
+  (let [form (try (read-string (str/trim (str req))) (catch _ nil))
+        op (when (seq? form) (first form))]
+    (cond
+      (= op 'attach-host) (host/attach! state-atom (second form))
+      (= op 'detach-host) (host/detach! state-atom)
+      (= op 'host) (let [st @state-atom h (:host st)]
+                     (pr-str {:attached (host/attached? st)
+                              :path (:path h)
+                              :width (:width st) :height (:height st)
+                              :windows (count (:windows st))
+                              :pointer [(:x h) (:y h) (:mask h)]
+                              :buttons (:buttons h 0)
+                              :last-action (:last-action st)}))
+      ;; (hit X Y): the shell control under a point, for input tests.
+      (= op 'hit) (let [st @state-atom hits (:hits st)]
+                    (pr-str {:hits (mapv (fn [h] [(:x h) (:y h) (:w h) (:h h) (:action h)]) hits)
+                             :hit (shell/find-hit hits (nth form 1 0) (nth form 2 0))
+                             :ptr [(:ptr-x st) (:ptr-y st) (:ptr-mask st)]}))
+      :else nil)))
+
 (defn- handle-wm-rpc! [state-atom rpc-fd]
   (when-let [cfd (ec.unix/accept rpc-fd)]
     (try
-      (let [req (ec.unix/read cfd 8192)
-            res (wm/eval-copilot! state-atom (or req "(status)"))]
+      (let [req (or (ec.unix/read cfd 8192) "(status)")
+            res (or (host-rpc state-atom req) (wm/eval-copilot! state-atom req))]
         (ec.unix/write cfd (str res "\n")))
       (catch e (try (ec.unix/write cfd (str "err: " e "\n")) (catch _ nil))))
     (ec.os/close-fd cfd)))
@@ -624,16 +714,100 @@
 
 ;; ── Main Entrypoint ──────────────────────────────────────────────────────────
 
+(defn- fb-for-size!
+  "Framebuffers cannot be freed, so keep one per size (and role) ever used."
+  ([fbs w h] (fb-for-size! fbs w h :scene))
+  ([fbs w h role]
+   (or (get @fbs [w h role])
+       (let [fb (ec.gfx/create w h)] (swap! fbs assoc [w h role] fb) fb))))
+
+;; ── Output: scene + prism cursor ────────────────────────────────────────────
+;; The scene (backdrop, windows, shell) renders into one framebuffer; what
+;; viewers see is a copy of it with the prism cursor on top. Moving the
+;; pointer restores the rectangle the cursor left from the scene, draws it in
+;; the new one, and presents just those two rectangles.
+
+(defn- cursor-on? [st]
+  (and (:ptr-in? st) (some? (:ptr-x st))))
+
+(defn- cursor-box
+  "Pixels the cursor, its comet trail and its click ripples cover."
+  [st]
+  (when (cursor-on? st)
+    (let [px (:ptr-x st) py (:ptr-y st)
+          boxes (concat [[(- px 12) (- py 12) 40 42]]
+                        (map (fn [p] [(- (:x p) 8) (- (:y p) 8) 16 16]) (:ptr-trail st))
+                        (map (fn [r] [(- (:x r) 36) (- (:y r) 36) 72 72]) (:ptr-ripples st)))
+          x0 (max 0 (apply min (map first boxes)))
+          y0 (max 0 (apply min (map second boxes)))
+          x1 (min (:width st) (apply max (map (fn [[x _ w _]] (+ x w)) boxes)))
+          y1 (min (:height st) (apply max (map (fn [[_ y _ h]] (+ y h)) boxes)))]
+      (when (and (> x1 x0) (> y1 y0)) [x0 y0 (- x1 x0) (- y1 y0)]))))
+
+(defn- draw-cursor!
+  "Age the trail and ripples, draw the cursor on `out`; returns its box."
+  [state-atom out now-ms]
+  (swap! state-atom
+         (fn [st]
+           (let [trail (vec (filter (fn [pt] (< (- now-ms (:ms pt)) 160)) (or (:ptr-trail st) [])))
+                 ripples (vec (filter (fn [rp] (< (- now-ms (:ms rp)) 240)) (or (:ptr-ripples st) [])))]
+             (assoc st :ptr-trail trail :ptr-ripples ripples
+                    :cursor-anim? (boolean (or (seq trail) (seq ripples)))))))
+  (let [st @state-atom]
+    (when (cursor-on? st)
+      (sh/render-prism-cursor! out (:ptr-x st) (:ptr-y st) (:ptr-trail st) (:ptr-ripples st) now-ms
+                               (:theme st) (some? (shell/find-hit (:hits st) (:ptr-x st) (:ptr-y st)))))
+    (cursor-box st)))
+
+(defn- compose-and-present!
+  "Bring `out` up to date from `scene` (all of it after a scene frame, else
+   only where the cursor was), draw the cursor, and send what changed."
+  [state-atom scene out full? now]
+  (let [st @state-atom w (:width st) h (:height st)
+        old-box (:cursor-box st)]
+    (if full?
+      (ec.gfx/copy-rect out scene 0 0 w h)
+      (when-let [[x y bw bh] old-box] (ec.gfx/copy-rect out scene x y bw bh)))
+    (let [new-box (draw-cursor! state-atom out now)
+          rects (if full? :all (vec (remove nil? [old-box new-box])))]
+      (swap! state-atom assoc :cursor-box new-box :cursor-dirty? false)
+      (doseq [[cid _] (:rfb-clients st)]
+        (ec.rfb/send-frame cid out))
+      (when (or (= rects :all) (seq rects))
+        (host/present-damage! state-atom out w h rects now)))))
+
+(defn- adopt-host-size!
+  "Once the host has stopped resizing us, make its size ecwm's output size."
+  [state-atom fbs fb-atom out-atom now]
+  (let [st @state-atom hs (:host st)]
+    (when-let [[w h] (:pending-size hs)]
+      (when (>= (- now (:resize-at hs 0)) host/resize-settle-ms)
+        (host/clear-pending-size! state-atom)
+        (when (and (pos? w) (pos? h) (or (not= w (:width st)) (not= h (:height st))))
+          (reset! fb-atom (fb-for-size! fbs w h))
+          (reset! out-atom (fb-for-size! fbs w h :out))
+          (swap! state-atom assoc :width w :height h :backdrop-key nil :dirty? true :cursor-box nil)
+          (wm/sync-window-sizes! state-atom))))))
+
+(defn- frame-due? [st now]
+  (and (or (:dirty? st) (:cursor-dirty? st))
+       (or (seq (:rfb-clients st))
+           (and (host/attached? st)
+                (:configured? @(get-in st [:host :c]))
+                (>= (- now (get-in st [:host :last-present] 0)) host/min-present-ms)))))
+
 (defn main [& args]
   (if (some (fn [a] (= a "--bench")) args)
     (run-bench!)
-    (let [w 1440
-          h 900
-          fb (ec.gfx/create w h)
+    (let [w (or (env-port "ECWM_WIDTH" 1440) 1440)  ; initial size until a host
+          h (or (env-port "ECWM_HEIGHT" 900) 900)   ; window configures another
+          fbs (atom {})
+          fb-atom (atom (fb-for-size! fbs w h))
+          out-atom (atom (fb-for-size! fbs w h :out))
           wl-path (wl-socket-path)
           wl-fd (ec.wl/listen wl-path)
-          rfb-fd (ec.rfb/listen (vnc-port))
-          ws-fd  (ec.ws/listen (ws-port))
+          rfb-fd (if-let [p (vnc-port)] (ec.rfb/listen p) -1)
+          ws-fd  (if-let [p (ws-port)] (ec.ws/listen p) -1)
           rpc-fd (try (ec.unix/listen (wm-rpc-path)) (catch _ -1))
           now0 (ec.time/monotonic)
           state-atom (atom {:width w :height h
@@ -665,49 +839,83 @@
                             :frame-count 0
                             :last-fps-ms now0
                             :last-cg-ms now0
-                            :dirty? true})]
+                            :loom (loom/init)
+                            :work-x 0
+                            :dirty? true})
+          host-input {:pointer (fn [ev] (handle-pointer! state-atom ev (ec.time/monotonic)))
+                      :pointer-leave (fn []
+                                       (send-leave-ptr-win! state-atom)
+                                       (swap! state-atom assoc :ptr-in? false :cursor-dirty? true
+                                              :hover nil :dirty? (or (some? (:hover @state-atom)) (:dirty? @state-atom))))
+                      :key (fn [ev] (handle-key! state-atom ev (ec.time/monotonic)))
+                      :leave-keys (fn [] (release-keys! state-atom))
+                      :keymap (fn [ev] (wl/set-keymap! state-atom (:fd ev) (:size ev)))
+                      :mods (fn [ev] (host-mods! state-atom ev))
+                      :closed (fn [] (println "ecwm: host display closed; running headless"))}]
       (println (str "ecwm pure-Enchant Wayland compositor ready: " wl-path
-                    " | VNC :" (vnc-port) " | DeltaWS :" (ws-port) " | Copilot RPC " (wm-rpc-path)))
-      ;; Render initial frame immediately
-      (render-frame! state-atom fb now0)
+                    " | VNC " (if (>= rfb-fd 0) (str ":" (vnc-port)) "off")
+                    " | DeltaWS " (if (>= ws-fd 0) (str ":" (ws-port)) "off")
+                    " | Copilot RPC " (wm-rpc-path)))
+      (let [hd (ec.sys/env "ECWM_HOST_DISPLAY")]
+        (when (and hd (not (str/blank? hd)))
+          (println (str "ecwm: " (host/attach! state-atom hd)))))
+      (sync-work-x! state-atom)
+      (render-frame! state-atom @fb-atom now0)
       ;; Single non-blocking ec.os/poll event loop
       (loop []
         (let [st @state-atom
-              fds (vec (concat [wl-fd rfb-fd ws-fd]
+              hfd (host/host-fd st)
+              lfd (loom/fd st)
+              fds (vec (concat [wl-fd]
+                               (when lfd [lfd])
+                               (when (>= rfb-fd 0) [rfb-fd])
+                               (when (>= ws-fd 0) [ws-fd])
                                (when (>= rpc-fd 0) [rpc-fd])
+                               (when hfd [hfd])
                                (keys (:clients st))
                                (map :fd (vals (:rfb-clients st)))
                                (map :fd (vals (:ws-clients st)))))
-              has-viewers? (or (seq (:rfb-clients st)) (seq (:ws-clients st)))
+              now-a (ec.time/monotonic)
               timeout (cond
-                        (not has-viewers?) 250
+                        (not (or (viewers? st) (seq (:ws-clients st)))) 250
                         (:rfb-pending? st) 2
                         (:dirty? st) 4
+                        (:cursor-dirty? st) 4
                         (:cursor-anim? st) 16
-                        :else 60)
+                        :else (min 60 (or (host/wait-ms st now-a) 60)))
               ready (ec.os/poll fds timeout)
+              ready? (fn [f] (some (fn [x] (= x f)) ready))
               now (ec.time/monotonic)]
+          ;; 0. Host display: input, resize, close
+          (when (and hfd (ready? hfd))
+            (host/pump! state-atom host-input))
+          (adopt-host-size! state-atom fbs fb-atom out-atom now)
+          ;; 0b. The loom sidebar: replies, polling, the stage window
+          (when (and lfd (ready? lfd))
+            (loom/on-readable! state-atom now))
+          (loom/tick! state-atom now)
+          (sync-work-x! state-atom)
           ;; 1. Accept new Wayland clients
-          (when (some (fn [f] (= f wl-fd)) ready)
+          (when (ready? wl-fd)
             (loop []
               (when-let [cfd (ec.wl/accept wl-fd)]
                 (swap! state-atom assoc-in [:clients cfd] (wl/new-client cfd))
                 (recur))))
           ;; 2. Process Wayland client messages
           (doseq [cfd (keys (:clients @state-atom))]
-            (when (some (fn [f] (= f cfd)) ready)
+            (when (ready? cfd)
               (let [r (wl/process-client! state-atom cfd
                                           on-window-ready! on-window-closed! on-window-meta!)]
                 (when (= r :eof)
                   (close-wl-client! state-atom cfd)))))
           ;; 3. Accept new RFB (VNC) clients
-          (when (some (fn [f] (= f rfb-fd)) ready)
-            (when-let [rc (ec.rfb/accept rfb-fd w h)]
+          (when (and (>= rfb-fd 0) (ready? rfb-fd))
+            (when-let [rc (ec.rfb/accept rfb-fd (:width @state-atom) (:height @state-atom))]
               (swap! state-atom assoc-in [:rfb-clients (:id rc)] rc)
               (swap! state-atom assoc :dirty? true)))
           ;; 4. Poll RFB client input events
           (doseq [[cid rc] (:rfb-clients @state-atom)]
-            (when (some (fn [f] (= f (:fd rc))) ready)
+            (when (ready? (:fd rc))
               (doseq [ev (ec.rfb/poll-events cid)]
                 (let [tp (:type ev)]
                   (cond
@@ -715,22 +923,22 @@
                     (= tp :fb-req)  (swap! state-atom assoc :dirty? true)
                     (= tp :pointer) (handle-pointer! state-atom ev now)
                     (= tp :key)     (handle-key! state-atom ev now))))))
-          ;; 4b. Accept & poll native Wayland-Delta WebSocket viewers (:6080)
-          (when (some (fn [f] (= f ws-fd)) ready)
+          ;; 4b. Accept & poll native Wayland-Delta WebSocket viewers
+          (when (and (>= ws-fd 0) (ready? ws-fd))
             (when-let [wc (ec.ws/accept ws-fd)]
               (swap! state-atom assoc-in [:ws-clients (:id wc)] wc)))
           (doseq [[cid wc] (:ws-clients @state-atom)]
-            (when (some (fn [f] (= f (:fd wc))) ready)
+            (when (ready? (:fd wc))
               (doseq [ev (ec.ws/poll cid)]
                 (let [tp (:type ev)]
                   (cond
                     (= tp :closed) (swap! state-atom update :ws-clients dissoc cid)
                     (= tp :ready)  (send-full-textures! state-atom cid)
                     (= tp :msg)    (handle-ws-msg! state-atom cid (:text ev) now))))))
-          ;; 4c. Push exact Wayland wl_surface.damage deltas straight to WebSocket viewers!
+          ;; 4c. Push exact Wayland wl_surface.damage deltas straight to WebSocket viewers
           (flush-wayland-deltas! state-atom)
-          ;; 5. Harness Copilot AF_UNIX RPC
-          (when (and (>= rpc-fd 0) (some (fn [f] (= f rpc-fd)) ready))
+          ;; 5. Copilot / host-control AF_UNIX RPC
+          (when (and (>= rpc-fd 0) (ready? rpc-fd))
             (handle-wm-rpc! state-atom rpc-fd))
           ;; 6. Periodic cgroup + system telemetry (every 1s)
           (when (> (- now (:last-cg-ms @state-atom)) 1000)
@@ -746,19 +954,20 @@
                 :dirty? true)))
           ;; 7. Step scrolling spring physics & cursor ripple/trail decay
           (wm/step-spring! state-atom)
-          (when (:cursor-anim? @state-atom) (swap! state-atom assoc :dirty? true))
-          ;; 8. Composite frame & push dirty Zlib/RRE tiles ONLY when an RFB viewer is connected
-          (when (and (:dirty? @state-atom) (seq (:rfb-clients @state-atom)))
-            (render-frame! state-atom fb now)
-            (swap! state-atom update :frame-count inc)
-            (doseq [[cid _] (:rfb-clients @state-atom)]
-              (ec.rfb/send-frame cid fb)))
-          (when (and (:dirty? @state-atom) (empty? (:rfb-clients @state-atom)))
-            (swap! state-atom assoc :dirty? false))
-          ;; 8b. Broadcast ~300-byte JSON scene-graph delta to WebSocket viewers (zero pixels!)
+          (when (:cursor-anim? @state-atom) (swap! state-atom assoc :cursor-dirty? true))
+          ;; 8. Composite only for someone who sees pixels: RFB viewers and the
+          ;;    host window. Headless, clients get no frame callbacks and idle.
+          (if (frame-due? @state-atom now)
+            (let [scene? (boolean (:dirty? @state-atom))]
+              (when scene?
+                (render-frame! state-atom @fb-atom now)
+                (swap! state-atom update :frame-count inc))
+              (compose-and-present! state-atom @fb-atom @out-atom scene? now))
+            (when-not (viewers? @state-atom)
+              (swap! state-atom assoc :dirty? false :cursor-dirty? false)))
+          ;; 8b. Broadcast the JSON scene graph to WebSocket viewers (zero pixels)
           (publish-scenes! state-atom)
-
-          ;; 9. Always drain any remaining RFB & WebSocket TCP output buffers without stalling
+          ;; 9. Drain RFB & WebSocket output buffers without stalling
           (let [pending? (or (some (fn [[cid _]] (ec.rfb/flush cid)) (:rfb-clients @state-atom))
                              (some (fn [[cid _]] (ec.ws/flush cid)) (:ws-clients @state-atom)))]
             (swap! state-atom assoc :rfb-pending? (boolean pending?))))

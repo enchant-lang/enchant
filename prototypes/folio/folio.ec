@@ -1,0 +1,12 @@
+;; Compatibility for saved REPL and lesson scripts.
+(ns folio (:require [ec.code.notebook :as book]))
+(def document book/document)
+(def cell book/cell)
+(def impact book/impact)
+(def refresh book/refresh)
+(def commands book/commands)
+(def observe book/observe)
+(def replay book/replay)
+(def proposal book/proposal)
+(def apply-indexed book/apply-indexed)
+(def apply-proposal book/apply-proposal)

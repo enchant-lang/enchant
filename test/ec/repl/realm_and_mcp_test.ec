@@ -72,6 +72,11 @@
   ;; 2c. tools/list exposes all stateful REPL + Smalltalk + proof tools
   (let [tl    (call-mcp srv {"jsonrpc" "2.0" "id" 2 "method" "tools/list"})
         names (mapv (fn [t] (get t "name")) (get (get tl "result") "tools"))]
+    (assert-true! "has enchant_memory" (boolean (some (fn [n] (= n "enchant_memory")) names)))
+    (let [snapshot (call-mcp-tool srv 101 "enchant_memory" {})]
+      (assert-eq! "process scope" (get snapshot "scope") "process")
+      (assert-eq! "memory PID" (get snapshot "pid") (ec.sys/pid))
+      (assert-true! "reports reclamation" (number? (get-in snapshot ["counters" "atom-reclaimed"]))))
     (assert-true! "has enchant_repl_eval" (boolean (some (fn [n] (= n "enchant_repl_eval")) names)))
     (assert-true! "has enchant_repl_debug" (boolean (some (fn [n] (= n "enchant_repl_debug")) names)))
     (assert-true! "has enchant_repl_discover" (boolean (some (fn [n] (= n "enchant_repl_discover")) names)))

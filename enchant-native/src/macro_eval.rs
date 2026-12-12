@@ -589,6 +589,19 @@ impl EvalRuntime {
             for &k in w.multimethods.keys() {
                 self.multi_syms.insert(k);
             }
+            // Redefinition discards bytecode across the shared world. A
+            // successful promotion also marked this evaluator's counter as
+            // exhausted. Re-arm only invalidated functions, leaving failed
+            // compilation attempts alone and avoiding a permanent fallback
+            // to interpreting (and re-expanding) macros on every call.
+            for ((calls, old), new) in self.fn_hot_calls.iter_mut()
+                .zip(&self.bc_cache)
+                .zip(&w.bc_fns)
+            {
+                if old.is_some() && new.is_none() {
+                    *calls = 0;
+                }
+            }
             self.bc_cache = w.bc_fns.clone();
             self.cache_ver = ver;
         }
@@ -1289,8 +1302,17 @@ impl EvalRuntime {
         }
         let rel_base = ns_name.replace('.', "/");
         let rel_alt = rel_base.replace('-', "_");
+        // One spelling when the name has no '-', and one directory check per
+        // root before probing extensions: a require used to stat every root
+        // x 2 spellings x 8 extensions (~2000 statx for a 10-module program).
+        let rels: Vec<&String> = if rel_alt == rel_base { vec![&rel_base] } else { vec![&rel_base, &rel_alt] };
         for root in &w.load_paths {
-            for rel in [&rel_base, &rel_alt] {
+            for rel in rels.iter().copied() {
+                if let Some(parent) = root.join(rel).parent() {
+                    if parent != root.as_path() && !parent.is_dir() {
+                        continue;
+                    }
+                }
                 for ext in ["ec", "bl", "ec.org", "bl.org", "bl.md", "clj", "cljc", "cljs"] {
                     let cand = root.join(format!("{}.{}", rel, ext));
                     if cand.is_file() {
@@ -2095,6 +2117,40 @@ impl EvalRuntime {
                     out.push(self.macroexpand_all(x)?);
                 }
                 return Ok(Value::vec(out));
+            }
+            // Map and set literals hold code too: `{:v (->> xs (sort-by :id))}`.
+            // Leaving them unexpanded made compiled code call macros as functions.
+            // Rebuild only when an element actually expanded: maps also carry
+            // runtime structure (fixed-layout shapes, function clause tables)
+            // that a rebuild would change.
+            if matches!(h.payload, HeapPayload::Set(_)) {
+                let elems = cur.set_elems();
+                let mut out = Vec::with_capacity(elems.len());
+                let mut changed = false;
+                for x in &elems {
+                    let e = self.macroexpand_all(x)?;
+                    changed |= !e.identical(x);
+                    out.push(e);
+                }
+                return Ok(if changed { Value::set(out) } else { cur.clone() });
+            }
+            if cur.is_map_like() && !cur.is_sorted() {
+                let entries = cur.map_entries();
+                let mut expanded = Vec::with_capacity(entries.len());
+                let mut changed = false;
+                for (k, v) in &entries {
+                    let (ek, ev) = (self.macroexpand_all(k)?, self.macroexpand_all(v)?);
+                    changed |= !ek.identical(k) || !ev.identical(v);
+                    expanded.push((ek, ev));
+                }
+                if !changed {
+                    return Ok(cur.clone());
+                }
+                let mut m = Value::empty_map();
+                for (k, v) in expanded {
+                    m = m.map_assoc(k, v);
+                }
+                return Ok(m);
             }
         }
         Ok(cur)
@@ -5469,14 +5525,19 @@ impl EvalRuntime {
                 Err(format!("rem: non-number args {} and {}", args[0], args[1]))
             }
             "erlang/bxor" | "bit-xor" => {
-                if args.len() < 2 { return Err("bit-xor requires 2 args".into()); }
-                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
-                    return Ok(Value::int(a ^ b));
+                // Variadic like Clojure: fold every argument, not just two.
+                if args.len() < 2 { return Err("bit-xor requires at least 2 args".into()); }
+                let mut acc = args[0].clone();
+                for x in &args[1..] {
+                    acc = if let (Some(a), Some(b)) = (acc.as_int(), x.as_int()) {
+                        Value::int(a ^ b)
+                    } else if let (Some(a), Some(b)) = (acc.as_bigint(), x.as_bigint()) {
+                        Value::bigint(a.bit_xor(&b))
+                    } else {
+                        i128_to_val(val_to_i128(&acc) ^ val_to_i128(x))
+                    };
                 }
-                if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
-                    return Ok(Value::bigint(a.bit_xor(&b)));
-                }
-                Ok(i128_to_val(val_to_i128(&args[0]) ^ val_to_i128(&args[1])))
+                Ok(acc)
             }
             "erlang/bnot" | "bit-not" => {
                 if args.is_empty() { return Err("bit-not requires 1 arg".into()); }
@@ -5489,24 +5550,34 @@ impl EvalRuntime {
                 Ok(i128_to_val(!val_to_i128(&args[0])))
             }
             "bit-and" => {
-                if args.len() < 2 { return Err("bit-and requires 2 args".into()); }
-                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
-                    return Ok(Value::int(a & b));
+                // Variadic like Clojure: fold every argument, not just two.
+                if args.len() < 2 { return Err("bit-and requires at least 2 args".into()); }
+                let mut acc = args[0].clone();
+                for x in &args[1..] {
+                    acc = if let (Some(a), Some(b)) = (acc.as_int(), x.as_int()) {
+                        Value::int(a & b)
+                    } else if let (Some(a), Some(b)) = (acc.as_bigint(), x.as_bigint()) {
+                        Value::bigint(a.bit_and(&b))
+                    } else {
+                        i128_to_val(val_to_i128(&acc) & val_to_i128(x))
+                    };
                 }
-                if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
-                    return Ok(Value::bigint(a.bit_and(&b)));
-                }
-                Ok(i128_to_val(val_to_i128(&args[0]) & val_to_i128(&args[1])))
+                Ok(acc)
             }
             "bit-or" => {
-                if args.len() < 2 { return Err("bit-or requires 2 args".into()); }
-                if let (Some(a), Some(b)) = (args[0].as_int(), args[1].as_int()) {
-                    return Ok(Value::int(a | b));
+                // Variadic like Clojure: fold every argument, not just two.
+                if args.len() < 2 { return Err("bit-or requires at least 2 args".into()); }
+                let mut acc = args[0].clone();
+                for x in &args[1..] {
+                    acc = if let (Some(a), Some(b)) = (acc.as_int(), x.as_int()) {
+                        Value::int(a | b)
+                    } else if let (Some(a), Some(b)) = (acc.as_bigint(), x.as_bigint()) {
+                        Value::bigint(a.bit_or(&b))
+                    } else {
+                        i128_to_val(val_to_i128(&acc) | val_to_i128(x))
+                    };
                 }
-                if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
-                    return Ok(Value::bigint(a.bit_or(&b)));
-                }
-                Ok(i128_to_val(val_to_i128(&args[0]) | val_to_i128(&args[1])))
+                Ok(acc)
             }
             "bit-shift-left" => {
                 if args.len() < 2 { return Err("bit-shift-left requires 2 args".into()); }
@@ -6209,6 +6280,9 @@ impl EvalRuntime {
                 };
                 if target.is_nil() || target.is_empty_list() {
                     return Ok(Value::int(0));
+                }
+                if let Some(HeapPayload::Bytes { len, .. }) = target.payload_ref() {
+                    return Ok(Value::int(*len as i64));
                 }
                 if let Some(s) = target.as_str_owned() {
                     return Ok(Value::int(s.chars().count() as i64));
@@ -8367,7 +8441,7 @@ impl EvalRuntime {
                     "ec.realm/list", "ec.realm/get", "ec.realm/put-service!", "ec.realm/get-service",
                     "ec.table/new", "ec.table/get", "ec.table/put", "ec.table/whereis",
                     "ec.dbsp/new", "ec.dbsp/delta!", "ec.dbsp/totals",
-                    "ec.jit/tier-stats", "ec.mem/stats", "ec.trace/reset!",
+                    "ec.jit/tier-stats", "ec.mem/stats", "ec.mem/collect!", "ec.trace/reset!",
                 ] {
                     names.insert(s.to_string());
                 }
@@ -10079,54 +10153,116 @@ mod readable_list_tests {
 }
 
 fn simple_format(fmt: &str, args: &[Value]) -> String {
+    // printf-style: %[flags][width][.precision]conv with flags "-0+ #",
+    // conversions s d i x X o b c f e g, and %% for a literal percent.
     let mut out = String::new();
     let chars: Vec<char> = fmt.chars().collect();
     let mut i = 0;
     let mut aidx = 0;
     while i < chars.len() {
-        if chars[i] == '%' && i + 1 < chars.len() {
-            if chars[i + 1] == '%' {
-                out.push('%');
-                i += 2;
-                continue;
+        if chars[i] != '%' || i + 1 >= chars.len() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        if chars[i + 1] == '%' {
+            out.push('%');
+            i += 2;
+            continue;
+        }
+        let mut j = i + 1;
+        let (mut left, mut zero, mut plus, mut space, mut alt) = (false, false, false, false, false);
+        while j < chars.len() {
+            match chars[j] {
+                '-' => left = true,
+                '0' => zero = true,
+                '+' => plus = true,
+                ' ' => space = true,
+                '#' => alt = true,
+                _ => break,
             }
-            let mut j = i + 1;
-            while j < chars.len() && (chars[j].is_ascii_digit() || matches!(chars[j], '.' | '-' | '+' | '0' | ' ')) {
+            j += 1;
+        }
+        let mut width = 0usize;
+        while j < chars.len() && chars[j].is_ascii_digit() {
+            width = width * 10 + chars[j].to_digit(10).unwrap() as usize;
+            j += 1;
+        }
+        let mut prec: Option<usize> = None;
+        if j < chars.len() && chars[j] == '.' {
+            j += 1;
+            let mut p = 0usize;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                p = p * 10 + chars[j].to_digit(10).unwrap() as usize;
                 j += 1;
             }
-            if j < chars.len() {
-                let spec = chars[j];
-                let flags: String = chars[i + 1..j].iter().collect();
-                let val = args.get(aidx).cloned().unwrap_or_else(Value::nil);
-                aidx += 1;
-                match spec {
-                    's' => out.push_str(&format!("{}", val)),
-                    'd' | 'i' => {
-                        let n = val.as_int().unwrap_or(0);
-                        if let Some(w) = flags.strip_prefix('0').and_then(|s| s.parse::<usize>().ok()) {
-                            out.push_str(&format!("{:0width$}", n, width = w));
-                        } else {
-                            out.push_str(&format!("{}", n));
-                        }
-                    }
-                    'x' => out.push_str(&format!("{:x}", val.as_int().unwrap_or(0))),
-                    'X' => out.push_str(&format!("{:X}", val.as_int().unwrap_or(0))),
-                    'f' => {
-                        let f = val.as_float().or_else(|| val.as_int().map(|n| n as f64)).unwrap_or(0.0);
-                        if let Some(p) = flags.strip_prefix('.').and_then(|s| s.parse::<usize>().ok()) {
-                            out.push_str(&format!("{:.prec$}", f, prec = p));
-                        } else {
-                            out.push_str(&format!("{:.6}", f));
-                        }
-                    }
-                    _ => out.push_str(&format!("{}", val)),
-                }
-                i = j + 1;
-                continue;
-            }
+            prec = Some(p);
         }
-        out.push(chars[i]);
-        i += 1;
+        if j >= chars.len() {
+            out.extend(&chars[i..]);
+            break;
+        }
+        let conv = chars[j];
+        let val = args.get(aidx).cloned().unwrap_or_else(Value::nil);
+        aidx += 1;
+        let int_of = |v: &Value| v.as_int().or_else(|| v.as_float().map(|f| f as i64)).unwrap_or(0);
+        let float_of = |v: &Value| v.as_float().or_else(|| v.as_int().map(|n| n as f64)).unwrap_or(0.0);
+        let sign = |neg: bool| if neg { "-" } else if plus { "+" } else if space { " " } else { "" };
+        // (sign/prefix, digits) so zero padding goes between them.
+        let (prefix, body, numeric): (String, String, bool) = match conv {
+            's' => {
+                let mut t = format!("{}", val);
+                if let Some(p) = prec {
+                    t = t.chars().take(p).collect();
+                }
+                (String::new(), t, false)
+            }
+            'c' => (String::new(), char::from_u32(int_of(&val) as u32).map(|c| c.to_string()).unwrap_or_default(), false),
+            'd' | 'i' => {
+                let n = int_of(&val);
+                (sign(n < 0).to_string(), n.unsigned_abs().to_string(), true)
+            }
+            'x' | 'X' | 'o' | 'b' => {
+                // Negative values print as their 64-bit two's complement.
+                let n = int_of(&val) as u64;
+                let (digits, pre) = match conv {
+                    'x' => (format!("{:x}", n), "0x"),
+                    'X' => (format!("{:X}", n), "0X"),
+                    'o' => (format!("{:o}", n), "0"),
+                    _ => (format!("{:b}", n), "0b"),
+                };
+                (if alt { pre.to_string() } else { String::new() }, digits, true)
+            }
+            'f' | 'e' | 'g' => {
+                let f = float_of(&val);
+                let p = prec.unwrap_or(6);
+                let digits = match conv {
+                    'f' => format!("{:.*}", p, f.abs()),
+                    'e' => format!("{:.*e}", p, f.abs()),
+                    _ => format!("{}", f.abs()),
+                };
+                (sign(f.is_sign_negative() && f != 0.0).to_string(), digits, true)
+            }
+            _ => (String::new(), format!("{}", val), false),
+        };
+        let len = prefix.chars().count() + body.chars().count();
+        if len >= width {
+            out.push_str(&prefix);
+            out.push_str(&body);
+        } else if left {
+            out.push_str(&prefix);
+            out.push_str(&body);
+            out.extend(std::iter::repeat(' ').take(width - len));
+        } else if zero && numeric {
+            out.push_str(&prefix);
+            out.extend(std::iter::repeat('0').take(width - len));
+            out.push_str(&body);
+        } else {
+            out.extend(std::iter::repeat(' ').take(width - len));
+            out.push_str(&prefix);
+            out.push_str(&body);
+        }
+        i = j + 1;
     }
     out
 }

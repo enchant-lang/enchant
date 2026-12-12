@@ -229,6 +229,16 @@
   (is (= [[1 2] [3 4] [5]] (into [] (partition-all 2) [1 2 3 4 5])))
   (is (= [[1 1] [2] [3 3 3]] (into [] (partition-by identity) [1 1 2 3 3 3])))
   (is (= [0 :x 1 :x 2] (into [] (interpose :x) [0 1 2])))
+  ;; Eager indexed walks must not allocate a realm-owned letfn table.
+  (let [before (ec.atom/live-count)]
+    (dotimes [_ 100]
+      (map-indexed vector [:x nil false])
+      (keep-indexed vector [:x nil false]))
+    (is (= before (ec.atom/live-count))))
+  (is (= [[0 :x] [1 nil] [2 false]] (vec (map-indexed vector [:x nil false]))))
+  (is (= [0 2] (vec (keep-indexed (fn [i x] (when x i)) [true nil true]))))
+  (is (= [[0 10] [1 11]] (vec (take 2 (map-indexed vector (iterate inc 10))))))
+  (is (= [10 12] (vec (take 2 (keep-indexed (fn [i x] (when (even? i) x)) (iterate inc 10))))))
   (is (= [[0 :a] [1 :b]] (into [] (map-indexed vector) [:a :b])))
   (is (= [[1 :b]] (into [] (keep-indexed #(when (odd? %1) [%1 %2])) [:a :b :c])))
   (is (= [:A 1 :b 2] (into [] (replace {:a :A}) [:a 1 :b 2])))

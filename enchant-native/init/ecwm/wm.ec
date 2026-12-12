@@ -82,7 +82,12 @@
                  :else true)))
         (map (fn [wid] (get wins wid)) order)))))
 
-(defn compute-layout [st]
+(defn work-x
+  "Left edge of the window area (the loom sidebar sits left of it)."
+  [st]
+  (or (:work-x st) 0))
+
+(defn- compute-layout* [st]
   (let [vw (:width st)
         vh (:height st)
         work-y (+ bar-h 6)
@@ -122,7 +127,9 @@
                                 (str/includes? app-lo "firefox")
                                 (str/includes? app-lo "browser"))
                 frac (or (get-in st [:widths (:id w)])
-                         (if is-browser? 0.68 0.48))
+                         (cond (= (:app-id w) "loom-stage") 1.0
+                               is-browser? 0.68
+                               :else 0.48))
                 cw (max 340 (int (* (- vw (* 2 gap)) frac)))]
             (recur (inc i)
                    (+ cur-x cw gap)
@@ -131,6 +138,11 @@
                               :y work-y
                               :w cw
                               :h work-h}))))))))
+
+(defn compute-layout [st]
+  (let [x0 (work-x st)
+        layout (compute-layout* (assoc st :width (- (:width st) x0)))]
+    (if (zero? x0) layout (mapv (fn [r] (update r :x + x0)) layout))))
 
 (defn max-scroll [st]
   (if (not= (:mode st) :scroll)
@@ -157,20 +169,21 @@
             rec (first (filter (fn [r] (= (:wid r) wid)) layout))
             ms (max-scroll st)
             vw (:width st)
+            x0 (work-x st)
             cur-x (or (:scroll-x st) 0.0)]
         (when rec
           (let [vis-l (- (:x rec) cur-x)
                 vis-r (+ vis-l (:w rec))
-                already-visible? (and (>= vis-l 0) (<= vis-r vw))
+                already-visible? (and (>= vis-l x0) (<= vis-r vw))
                 ideal (cond
                         force-center?
-                        (max 0 (min ms (- (:x rec) (int (/ (- vw (:w rec)) 2)))))
+                        (max 0 (min ms (- (:x rec) x0 (int (/ (- vw x0 (:w rec)) 2)))))
 
                         already-visible?
                         (max 0 (min ms (int (or (:scroll-target st) cur-x))))
 
-                        (< vis-l gap)
-                        (max 0 (min ms (- (:x rec) gap)))
+                        (< vis-l (+ x0 gap))
+                        (max 0 (min ms (- (:x rec) x0 gap)))
 
                         (> vis-r (- vw gap))
                         (max 0 (min ms (- (+ (:x rec) (:w rec) gap) vw)))
@@ -238,10 +251,24 @@
       (sync-window-sizes! state-atom)
       (str "Column width -> " (int (* nxt 100)) "%"))))
 
+(defn- own-cgroup []
+  (try (read-cgroup-path (ec.os/getpid)) (catch _ nil)))
+
+(defn- holds-ecwm?
+  "Freezing `cg` would freeze ecwm itself (a window it spawned directly, or
+   any cgroup above it): the whole desktop would stop for good."
+  [cg]
+  (let [own (own-cgroup)]
+    (boolean (and own (or (= own cg) (str/starts-with? own (str cg "/")))))))
+
 (defn toggle-freeze! [state-atom wid]
   (if-let [w (get-in @state-atom [:windows wid])]
     (let [cg (or (:cgroup w) (read-cgroup-path (:pid w)))]
-      (if (and cg (not= cg "/sys/fs/cgroup/"))
+      (cond
+        (and cg (not (:frozen? w)) (holds-ecwm? cg))
+        "Shares ecwm's cgroup: freezing it would freeze the desktop"
+
+        (and cg (not= cg "/sys/fs/cgroup/"))
         (let [new-frz (not (:frozen? w))]
           (try
             (ec.fs/write (str cg "/cgroup.freeze") (if new-frz "1\n" "0\n"))
@@ -249,6 +276,8 @@
             (swap! state-atom assoc :dirty? true)
             (str (if new-frz "FROZEN " "THAWED ") (or (:app-id w) (:title w)) " (" cg ")")
             (catch e (str "freeze err: " e))))
+
+        :else
         "No isolated cgroup for this window (launch via ecctl run)"))
     "No focused window"))
 
@@ -271,7 +300,7 @@
     (wl/send-toplevel-close! (:fd w) (:toplevel w))
     (str "Closed " (or (:title w) (:app-id w)))))
 
-(defn launch-app! [name-slug argv mem-max]
+(defn- launch-ecinit-app! [name-slug argv mem-max]
   (let [unit (str "app-" name-slug "-" (mod (ec.time/monotonic) 100000))
         cmd (vec (concat ["/run/current-system/sw/bin/ecctl" "run"
                           "--name" unit
@@ -290,6 +319,15 @@
                                          "ECINIT_RUN_DIR" "/run/ecinit"}})
       (str "Launched " unit " (" (or mem-max "1G") " cgroup)")
       (catch e (str "Launch error: " e)))))
+
+(defn launch-app! [name-slug argv mem-max]
+  (if-let [via (let [v (ec.sys/env "ECWM_LAUNCH")] (when-not (str/blank? (str (or v ""))) v))]
+    ;; Hosted (loom-mux desktop): the host's launcher owns cgroups and env.
+    (try
+      (ec.os/clone-exec {:argv (into ["/bin/sh" "-c" (str via " \"$@\"") "ecwm-launch"] argv)})
+      (str "Launched " name-slug)
+      (catch e (str "Launch error: " e)))
+    (launch-ecinit-app! name-slug argv mem-max)))
 
 (defn refresh-cgroups! [state-atom]
   (let [wins (:windows @state-atom)]
@@ -369,9 +407,11 @@
           (let [app (first args)
                 url (or (second args) "http://127.0.0.1:8080")]
             (cond
-              (or (= app :firefox) (= app :browser) (= app :chromium)) (launch-app! "chromium" ["chromium" url] "1536M")
-              (= app :foot)    (launch-app! "foot" ["foot" "-T" "Enchant Shell"] "256M")
-              (= app :ectop)   (launch-app! "ectop" ["foot" "-T" "ectop" "-e" "/run/current-system/sw/bin/ectop"] "256M")
+              (or (= app :firefox) (= app :browser) (= app :chromium))
+              (launch-app! "browser" [(or (ec.sys/env "ECWM_BROWSER") "chromium") url] "1536M")
+              (= app :foot)    (launch-app! "foot" [(or (ec.sys/env "ECWM_TERMINAL") "foot") "-T" "Enchant Shell"] "256M")
+              (= app :ectop)   (launch-app! "ectop" [(or (ec.sys/env "ECWM_TERMINAL") "foot") "-T" "ectop" "-e"
+                                                     (if (ec.sys/env "ECWM_LAUNCH") "top" "/run/current-system/sw/bin/ectop")] "256M")
               :else            (str "Unknown app: " app)))
 
           (= op 'status)

@@ -65,11 +65,12 @@
    :glass?      true
    :blur        9
    :focus-aura? true
-   :aura-spread 14
+   :aura-spread 22
    :frozen-fx?  true
-   :night-fx?   true
-   :warmth-add  0.0
-   :grid        0.07})
+   :crt?        true
+   :night-fx?   false
+   :warmth-add  0.14
+   :grid        0.22})
 
 (defn palette [theme-kw]
   (or (get themes theme-kw) (:night themes)))
@@ -85,17 +86,24 @@
          :grid (:grid cfg)})
       (ec.gfx/fill-rect fb 0 0 w h (:aurora-c0 pal)))))
 
-(defn render-backdrop-cached! [state-atom fb w h now-ms t theme-kw cfg]
-  (let [st @state-atom
-        key [theme-kw (:aurora? cfg) (:grid cfg)]
-        stale? (or (not= (:backdrop-key st) key)
-                   (> (- now-ms (or (:backdrop-ms st) 0)) 60000))]
-    (if (or stale? (not (ec.gfx/restore-backdrop fb)))
-      (do
-        (render-backdrop! fb w h t theme-kw cfg)
-        (ec.gfx/save-backdrop fb)
-        (swap! state-atom assoc :backdrop-key key :backdrop-ms now-ms))
-      true)))
+(defn render-backdrop-cached!
+  "The backdrop from cache, re-rendered when stale. `chrome` is [key draw!]
+   for glass that only ever covers the backdrop (the sidebar's): it is baked
+   into the cache instead of blurred again every frame."
+  ([state-atom fb w h now-ms t theme-kw cfg]
+   (render-backdrop-cached! state-atom fb w h now-ms t theme-kw cfg nil))
+  ([state-atom fb w h now-ms t theme-kw cfg chrome]
+   (let [st @state-atom
+         key [theme-kw (:aurora? cfg) (:grid cfg) (first chrome)]
+         stale? (or (not= (:backdrop-key st) key)
+                    (> (- now-ms (or (:backdrop-ms st) 0)) 60000))]
+     (if (or stale? (not (ec.gfx/restore-backdrop fb)))
+       (do
+         (render-backdrop! fb w h t theme-kw cfg)
+         (when chrome ((second chrome) fb))
+         (ec.gfx/save-backdrop fb)
+         (swap! state-atom assoc :backdrop-key key :backdrop-ms now-ms))
+       true))))
 
 (defn render-glass-pill! [fb x y w h radius theme-kw cfg active?]
   (let [pal (palette theme-kw)
@@ -116,16 +124,88 @@
          :color  (:aura pal)
          :border (:border pal)}))))
 
+;; The Night Warmth toggle adds amber over any theme; dusk is always warm.
 (defn render-frozen-overlay! [fb x y w h t cfg]
   (when (:frozen-fx? cfg)
-    (ec.gfx/shader fb :frozen-tint x y w h {:time t})))
+    (ec.gfx/shader fb :frozen-tint x y w h {:time t :glow 0xff38bdf8})))
+
+(defn warmth [theme-kw cfg]
+  (+ (:warmth (palette theme-kw)) (if (:night-fx? cfg) (or (:warmth-add cfg) 0.14) 0.0)))
 
 (defn render-post-process! [fb w h theme-kw cfg]
-  (when (:night-fx? cfg)
-    (let [pal (palette theme-kw)
-          warmth (+ (:warmth pal) (or (:warmth-add cfg) 0.0))]
-      (when (> warmth 0.005)
-        (ec.gfx/shader fb :night-light 0 0 w h {:warmth warmth})))))
+  (let [wm (warmth theme-kw cfg)]
+    (when (> wm 0.005)
+      (ec.gfx/shader fb :night-light 0 0 w h {:warmth wm})))
+  (when (:crt? cfg)
+    (ec.gfx/shader fb :crt 0 0 w h {:scan 0.13 :vignette 0.42})))
+
+;; ── Demo controls: glass islands, glowing pixel text, rounded pills ────────
+
+(defn with-alpha [argb a]
+  (bit-or (bit-shift-left (bit-and a 0xff) 24) (bit-and argb 0xffffff)))
+
+(defn glow-pill!
+  "Rounded rect: :fill, :border, :glow (outer, :spread px), :highlight, :radius."
+  [fb x y w h u]
+  (ec.gfx/shader fb :glow-pill x y w h u))
+
+(defn glow-text!
+  "Pixel-font text with a soft halo in `glow` (the demo's text-shadow)."
+  [fb x y s color glow]
+  (when (and glow (pos? (bit-and (bit-shift-right glow 24) 0xff)))
+    (ec.gfx/draw-text fb (dec x) y s glow 1)
+    (ec.gfx/draw-text fb (inc x) y s glow 1)
+    (ec.gfx/draw-text fb x (dec y) s glow 1)
+    (ec.gfx/draw-text fb x (inc y) s glow 1))
+  (ec.gfx/draw-text fb x y s color 1))
+
+(defn text-w [s] (* 8 (count (str s))))
+
+(defn island!
+  "A floating glass island: drop shadow, accent halo, frosted body, rim.
+   `rim` overrides the theme accent (the REPL is magenta)."
+  ([fb x y w h theme-kw cfg] (island! fb x y w h theme-kw cfg nil))
+  ([fb x y w h theme-kw cfg rim]
+   (let [pal (palette theme-kw)
+         acc (or rim (:border pal))
+         day? (= theme-kw :day)]
+     (glow-pill! fb x (+ y 6) w h {:radius 12 :fill 0 :border 0 :glow (if day? 0x30000000 0x8c000000) :spread 18})
+     (glow-pill! fb x y w h {:radius 12 :fill 0 :border 0 :glow (with-alpha acc 0x30) :spread 12})
+     (ec.gfx/shader fb :frosted-glass x y w h
+       {:blur      (if (:glass? cfg) (:blur cfg) 0)
+        :radius    12
+        :bg        (if (:glass? cfg) (:glass-bg pal) (bit-or 0xf5000000 (bit-and (:glass-bg pal) 0xffffff)))
+        :border    (with-alpha acc 0x8c)
+        :highlight (:glass-hi pal)}))))
+
+(defn pill-style
+  "Fill, rim, glow and text colours for a pill of `kind` (:plain :act :mag
+   :danger :ok), lit when `lit?` (selected or hovered)."
+  [pal kind lit?]
+  (let [acc (:accent pal) mag (:accent2 pal) bad (:danger pal)]
+    (condp = kind
+      :mag    {:fill (with-alpha mag (if lit? 0x52 0x2e)) :border (with-alpha mag (if lit? 0xcc 0x73))
+               :glow (when lit? (with-alpha mag 0x66)) :text (if lit? 0xfff3e8ff 0xffd8b4fe)}
+      :danger {:fill (with-alpha bad (if lit? 0x57 0x29)) :border (with-alpha bad (if lit? 0xff 0x59))
+               :glow (when lit? (with-alpha bad 0x55)) :text 0xfffca5a5}
+      :ok     {:fill (with-alpha (:ok pal) (if lit? 0x44 0x22)) :border (with-alpha (:ok pal) (if lit? 0xcc 0x55))
+               :glow (when lit? (with-alpha (:ok pal) 0x50)) :text (:ok pal)}
+      (if lit?
+        {:fill (:pill-act pal) :border acc :glow (with-alpha acc 0x52) :text acc}
+        {:fill 0x0dffffff :border 0x17ffffff :glow nil :text (:muted pal)}))))
+
+(defn pill!
+  "A demo pill at (x, y), `h` tall; returns its width. `w` nil sizes it to
+   the label. Lit when `active?` or `hover?`."
+  [fb x y w h label kind active? hover? pal]
+  (let [w (or w (+ 18 (text-w label)))
+        lit? (or active? hover?)
+        st (pill-style pal kind lit?)]
+    (glow-pill! fb x y w h (cond-> {:radius 6 :fill (:fill st) :border (:border st)}
+                             (:glow st) (assoc :glow (:glow st) :spread 12)))
+    (glow-text! fb (+ x (quot (- w (text-w label)) 2)) (+ y (quot (- h 8) 2)) label (:text st)
+                (when lit? (with-alpha (:text st) 0x40)))
+    w))
 
 (defn render-prism-cursor! [fb px py trail ripples now-ms theme-kw hover?]
   (let [pal (palette theme-kw)

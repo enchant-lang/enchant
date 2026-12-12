@@ -8,11 +8,13 @@
 ;;   ecctl logs <name>
 ;;   ecctl nix <file> [get k1.k2 | emit]
 ;;   ecctl reload | switch <toplevel> | poweroff | reboot
+;;   ecctl vm <ls|run|fork|kill|keep|templates|build-template|journal>   (ecvm control plane)
 (ns ecinit.ctl
   (:require [clojure.string :as str]
             [ec.surface.targets :as tui]
             [ecinit.nix :as nix]
-            [ecinit.compile :as comp]))
+            [ecinit.compile :as comp]
+            [ecinit.vm :as vm]))
 
 
 (defn to-int [s]
@@ -239,6 +241,7 @@
         rest-args (vec (rest argv))]
     (cond
       (= op "status") (cmd-status)
+      (= op "vm") (vm/cmd-vm rest-args)
       (or (= op "start") (= op "stop") (= op "restart") (= op "freeze") (= op "thaw"))
       (if-let [n (first rest-args)]
         (let [r (rpc! {:op (keyword op) :name n})]
@@ -313,5 +316,5 @@
         (do (println "usage: ecctl switch TOPLEVEL [--confirm-timeout 30]") (ec.sys/exit 2)))
       :else
       (do
-        (println "usage: ecctl <status|start|stop|restart|freeze|thaw|freeze-idle|limit|run|facts|logs|nix|wm|reload|switch|confirm|poweroff|reboot>")
+        (println "usage: ecctl <status|start|stop|restart|freeze|thaw|freeze-idle|limit|run|facts|logs|nix|wm|reload|switch|confirm|poweroff|reboot|vm>")
         (ec.sys/exit 2)))))

@@ -1,4 +1,4 @@
-.TH "EC" "1" "" "Enchant 0.60.0" "Enchant User Manual"
+.TH "EC" "1" "" "Enchant 0.60.41" "Enchant User Manual"
 .SH NAME
 ec \- Enchant native runtime, verifier, and code\-intelligence CLI
 .SH SYNOPSIS
@@ -394,6 +394,46 @@ Examples:
 .nf
   ec check app.ec
   ec check \-\-json src/
+.fi
+.RE
+.TP
+.B ec mem (\-\-pid PID | \-\-probe FILE) [OPTIONS]
+Observe a PID or repeatedly invoke a trusted file's final zero\-argument function. Limits apply to sampled peak growth above the warmed baseline. A breach exits nonzero.
+.RS
+.TP
+.B \-\-pid <PID>
+Read process metrics from procfs
+.TP
+.B \-\-probe <FILE>
+Execute a trusted, quiet workload
+.TP
+.B \-\-collect
+Collect unreachable atom cycles before each probe sample, including baseline
+.TP
+.B \-\-warmup <N>
+Unmeasured probe calls (default 1)
+.TP
+.B \-\-iterations <N>
+Probe calls per window (default 1)
+.TP
+.B \-\-interval\-ms <N>
+PID sampling interval (default 100)
+.TP
+.B \-\-samples <N>
+Windows after baseline (default 1)
+.TP
+.B \-\-max\-growth <KEY=N>
+Maximum peak growth per metric (repeatable)
+.TP
+.B \-\-json
+Emit ec.mem.v1
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec mem \-\-pid 123 \-\-samples 30 \-\-json
+  ec mem \-\-probe tick.ec \-\-iterations 100 \-\-max\-growth live\-atoms=0
 .fi
 .RE
 .TP

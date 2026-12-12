@@ -1,0 +1,49 @@
+#+title: The garden line
+#+TODO: TODO NEXT | DONE
+
+* NEXT A Saturday in Rabat
+A little train runs from the river to the garden terrace. We’re opening the gates for twelve guests at sunset.
+- [X] Confirm the garden menu
+- [ ] Send the invitations
+
+#+begin_decision :id seating :title "Terrace seating" :status proposed
+Keep two seats by the orange trees for walk-ins.
+#+end_decision
+
+** What does the ride cost?
+Each ticket costs two coins per kilometre and one to board. Move the slider to test the fare.
+#+begin_src enchant :id fare
+(defn fare [km] (inc (* 2 km)))
+#+end_src
+
+** Two seats
+Two guests travel together. Each pays the same fare.
+#+begin_src enchant :id pair
+(defn pair [km] (* 2 (fare km)))
+#+end_src
+
+** The promise
+For three kilometres, a pair of tickets should cost fourteen coins.
+#+begin_src enchant :id promise
+(= 14 (pair 3))
+#+end_src
+#+RESULTS: promise
+: true
+
+* TODO The evening service
+The ferry follows its own tariff. It doesn’t depend on the train.
+#+begin_src enchant :id ferry
+(defn ferry [bikes] (+ 5 (* bikes 3)))
+#+end_src
+
+** The return trip
+On the way back two riders share one boarding charge.
+#+begin_src enchant :id return-trip
+(defn return-trip [km] (inc (* 4 km)))
+#+end_src
+
+#+begin_matrix :title "Service readiness"
+Station | Friday | Saturday
+Kitchen | y | y
+Terrace | y | ~
+#+end_matrix

@@ -621,25 +621,173 @@ fn shader_focus_aura(fb: &mut Framebuffer, rx: usize, ry: usize, rw: usize, rh: 
 }
 
 fn shader_frozen_tint(fb: &mut Framebuffer, rx: usize, ry: usize, rw: usize, rh: usize, u: &Value) {
+    // A frozen cgroup's window: desaturated into ice blue, crossed by slow
+    // 135-degree frost stripes, with an inner cold glow along its edges.
     let x0 = rx.min(fb.w);
     let y0 = ry.min(fb.h);
     let x1 = (rx + rw).min(fb.w);
     let y1 = (ry + rh).min(fb.h);
-    let t = (map_f64(u, "time", 0.0) * 40.0) as usize;
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let t = (map_f64(u, "time", 0.0) * 20.0) as usize;
+    let glow = map_u32(u, "glow", 0xff38bdf8);
+    const EDGE: usize = 38;
+    // Glow alpha by distance from the nearest edge.
+    let ramp: Vec<u32> = (0..EDGE)
+        .map(|e| {
+            let f = 1.0 - (e as f32) / (EDGE as f32);
+            scale_alpha(glow, f * f * 0.55)
+        })
+        .collect();
     for y in y0..y1 {
         let row = y * fb.w;
+        let ey = (y - y0).min(y1 - 1 - y);
+        let mut phase = (x0 + y + 4096 * 24 - (t % 4096)) % 24;
         for x in x0..x1 {
             let p = fb.pixels[row + x];
-            let r = (p >> 16) & 0xff;
-            let g = (p >> 8) & 0xff;
-            let b = p & 0xff;
-            let luma = (r * 77 + g * 150 + b * 29) >> 8;
-            let shimmer = if ((x + y + t) & 31) < 3 { 24 } else { 0 };
-            let nr = ((luma * 6 + 60 * 4) / 10).min(255);
-            let ng = ((luma * 6 + 155 * 4) / 10 + shimmer).min(255);
-            let nb = ((luma * 6 + 225 * 4) / 10 + shimmer).min(255);
-            fb.pixels[row + x] = 0xff000000 | (nr << 16) | (ng << 8) | nb;
+            let luma = (((p >> 16) & 0xff) * 77 + ((p >> 8) & 0xff) * 150 + (p & 0xff) * 29) >> 8;
+            let l6 = luma * 6;
+            let mut col = 0xff000000
+                | (((l6 + 240) / 10) << 16)
+                | (((l6 + 640) / 10).min(255) << 8)
+                | ((l6 + 920) / 10).min(255);
+            if phase < 3 {
+                col = blend_over(col, 0x247dd3fc);
+            }
+            phase += 1;
+            if phase == 24 {
+                phase = 0;
+            }
+            let e = ey.min(x - x0).min(x1 - 1 - x);
+            if e < EDGE {
+                col = blend_over(col, ramp[e]);
+            }
+            fb.pixels[row + x] = col;
         }
+    }
+}
+
+fn shader_glow_pill(fb: &mut Framebuffer, rx: usize, ry: usize, rw: usize, rh: usize, u: &Value) {
+    // A rounded control: translucent fill, 1px rim, optional top highlight and
+    // an outer glow (the demo's `box-shadow: 0 0 12px accent`).
+    if rw == 0 || rh == 0 {
+        return;
+    }
+    let radius = map_f64(u, "radius", 6.0) as f32;
+    let fill = map_u32(u, "fill", 0x0dffffff);
+    let border = map_u32(u, "border", 0x14ffffff);
+    let glow = map_u32(u, "glow", 0);
+    let highlight = map_u32(u, "highlight", 0);
+    let spread = if (glow >> 24) == 0 { 0.0f32 } else { (map_f64(u, "spread", 10.0) as f32).clamp(0.0, 28.0) };
+    let sp = spread.ceil() as usize;
+    let ox0 = rx.saturating_sub(sp).min(fb.w);
+    let oy0 = ry.saturating_sub(sp).min(fb.h);
+    let ox1 = (rx + rw + sp).min(fb.w);
+    let oy1 = (ry + rh + sp).min(fb.h);
+    let hw = (rw as f32) * 0.5;
+    let hh = (rh as f32) * 0.5;
+    let cx = (rx as f32) + hw;
+    let cy = (ry as f32) + hh;
+    // A shadow or halo alone (no fill, rim or highlight) never touches the
+    // inside; skip it rather than evaluating the SDF there.
+    let hollow = (fill >> 24) == 0 && (border >> 24) == 0 && (highlight >> 24) == 0;
+    let rr = radius.ceil() as usize + 1;
+    let (ix0, ix1) = (rx + rr, (rx + rw).saturating_sub(rr));
+    let (iy0, iy1) = (ry + rr, (ry + rh).saturating_sub(rr));
+    for y in oy0..oy1 {
+        let row = y * fb.w;
+        let py = (y as f32) + 0.5 - cy;
+        let skip_row = hollow && y >= iy0 && y < iy1 && ix1 > ix0;
+        let mut x = ox0;
+        while x < ox1 {
+            if skip_row && x == ix0 {
+                x = ix1;
+                continue;
+            }
+            let px = (x as f32) + 0.5 - cx;
+            let d = sdf_rounded_rect(px, py, hw, hh, radius);
+            let i = row + x;
+            x += 1;
+            if d > 0.5 {
+                if spread > 0.0 && d < spread {
+                    let f = 1.0 - d / spread;
+                    fb.pixels[i] = blend_over(fb.pixels[i], scale_alpha(glow, f * f * 0.6));
+                }
+                continue;
+            }
+            if hollow {
+                continue;
+            }
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            let mut p = blend_over(fb.pixels[i], scale_alpha(fill, cov));
+            if y == ry + 1 && d < -1.5 && (highlight >> 24) != 0 {
+                p = blend_over(p, highlight);
+            }
+            if d > -1.25 {
+                p = blend_over(p, scale_alpha(border, cov));
+            }
+            fb.pixels[i] = p;
+        }
+    }
+}
+
+fn shader_crt(fb: &mut Framebuffer, rx: usize, ry: usize, rw: usize, rh: usize, u: &Value) {
+    // CRT scanlines (one darker row in three) and a soft elliptical vignette.
+    // The vignette is smooth, so it is evaluated once per 8x8 block and
+    // folded into the scanline factor: one multiply per touched pixel, and
+    // none in the clear centre of the rows between scanlines.
+    let x0 = rx.min(fb.w);
+    let y0 = ry.min(fb.h);
+    let x1 = (rx + rw).min(fb.w);
+    let y1 = (ry + rh).min(fb.h);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let scan = (map_f64(u, "scan", 0.13) as f32).clamp(0.0, 0.6);
+    let vig = (map_f64(u, "vignette", 0.42) as f32).clamp(0.0, 0.9);
+    let smul = ((1.0 - scan) * 256.0) as u32;
+    let ax = ((x1 - x0) as f32) * 0.5 * 1.2;
+    let ay = ((y1 - y0) as f32) * 0.5;
+    let cx = (x0 as f32) + ((x1 - x0) as f32) * 0.5;
+    let cy = (y0 as f32) + ((y1 - y0) as f32) * 0.5;
+    let (inner, outer) = (0.72f32, 1.30f32);
+    let nbx = (x1 - x0 + 7) / 8;
+    let mut vrow: Vec<u32> = vec![256; nbx];
+    let mut by = y0;
+    while by < y1 {
+        let ny = ((by as f32) + 4.0 - cy) / ay;
+        let ny2 = ny * ny;
+        for (k, m) in vrow.iter_mut().enumerate() {
+            let nx = (((x0 + k * 8) as f32) + 4.0 - cx) / ax;
+            let r = (nx * nx + ny2).sqrt();
+            *m = if vig > 0.0 && r > inner {
+                let f = ((r - inner) / (outer - inner)).clamp(0.0, 1.0);
+                ((1.0 - vig * f * f) * 256.0) as u32
+            } else {
+                256
+            };
+        }
+        let by1 = (by + 8).min(y1);
+        for y in by..by1 {
+            let s = if scan > 0.0 && (y % 3) == 0 { smul } else { 256 };
+            let row = y * fb.w;
+            for (k, &vm) in vrow.iter().enumerate() {
+                let m = (vm * s) >> 8;
+                if m >= 256 {
+                    continue;
+                }
+                let bx0 = x0 + k * 8;
+                let bx1 = (bx0 + 8).min(x1);
+                for p in &mut fb.pixels[row + bx0..row + bx1] {
+                    let v = *p;
+                    let rb = ((v & 0x00ff00ff) * m >> 8) & 0x00ff00ff;
+                    let g = ((v & 0x0000ff00) * m >> 8) & 0x0000ff00;
+                    *p = 0xff000000 | rb | g;
+                }
+            }
+        }
+        by = by1;
     }
 }
 
@@ -1489,6 +1637,42 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             Ok(Some(Value::bool(true)))
         }
 
+        // Copy only the given rectangles of a framebuffer into a shm slot of the
+        // same geometry (stride = fb width): incremental presents touch the
+        // pixels that changed, not the whole screen.
+        "ec.wl/copy-fb-rects-to-shm" => {
+            if args.len() != 4 {
+                return Err("ec.wl/copy-fb-rects-to-shm expects (fb-id pool-id byte-offset [x y w h ...])".into());
+            }
+            let fid = as_i64(&args[0], "ec.wl/copy-fb-rects-to-shm")?;
+            let pid = as_i64(&args[1], "ec.wl/copy-fb-rects-to-shm")?;
+            let byte_off = as_i64(&args[2], "ec.wl/copy-fb-rects-to-shm")?.max(0) as usize;
+            let rects = as_u32_vec(&args[3], "ec.wl/copy-fb-rects-to-shm")?;
+            let st = state().lock().unwrap();
+            let fb = st.fbs.get(&fid).ok_or("ec.wl/copy-fb-rects-to-shm: unknown fb")?;
+            let pool = st.pools.get(&pid).ok_or("ec.wl/copy-fb-rects-to-shm: unknown pool")?;
+            if byte_off + fb.pixels.len() * 4 > pool.size {
+                return Err("ec.wl/copy-fb-rects-to-shm: pool too small".into());
+            }
+            for r in rects.chunks_exact(4) {
+                let (x0, y0) = ((r[0] as usize).min(fb.w), (r[1] as usize).min(fb.h));
+                let x1 = (x0 + r[2] as usize).min(fb.w);
+                let y1 = (y0 + r[3] as usize).min(fb.h);
+                if x1 <= x0 { continue; }
+                for y in y0..y1 {
+                    let i = y * fb.w + x0;
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            fb.pixels.as_ptr().add(i) as *const u8,
+                            pool.ptr.add(byte_off + i * 4),
+                            (x1 - x0) * 4,
+                        );
+                    }
+                }
+            }
+            Ok(Some(Value::bool(true)))
+        }
+
         "ec.wl/accept" => {
             if args.len() != 1 {
                 return Err("ec.wl/accept expects (listen-fd)".into());
@@ -1803,6 +1987,8 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                     "night-light" => shader_night_light(fb, x, y, w, h, uniforms),
                     "radial-gauge" => shader_radial_gauge(fb, x, y, w, h, uniforms),
                     "prism-cursor" => shader_prism_cursor(fb, x, y, w, h, uniforms),
+                    "glow-pill" => shader_glow_pill(fb, x, y, w, h, uniforms),
+                    "crt" => shader_crt(fb, x, y, w, h, uniforms),
                     _ => return Err(format!("ec.gfx/shader: unknown shader :{kind}")),
                 }
                 fb.shader_us += t0.elapsed().as_micros() as u64;
@@ -2095,6 +2281,47 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             )?;
             fb.shader_us += t0.elapsed().as_micros() as u64;
             Ok(Some(Value::float(us)))
+        }
+
+        // (copy-rect dst src x y w h): copy a region between two framebuffers
+        // of the same size — restoring a composited layer under a moving cursor.
+        "ec.gfx/copy-rect" => {
+            if args.len() != 6 {
+                return Err("ec.gfx/copy-rect expects (dst src x y w h)".into());
+            }
+            let dst = as_i64(&args[0], "ec.gfx/copy-rect")?;
+            let src = as_i64(&args[1], "ec.gfx/copy-rect")?;
+            let (x, y, w, h) = (
+                as_i64(&args[2], "ec.gfx/copy-rect")?.max(0) as usize,
+                as_i64(&args[3], "ec.gfx/copy-rect")?.max(0) as usize,
+                as_i64(&args[4], "ec.gfx/copy-rect")?.max(0) as usize,
+                as_i64(&args[5], "ec.gfx/copy-rect")?.max(0) as usize,
+            );
+            if dst == src {
+                return Ok(Some(Value::bool(true)));
+            }
+            let mut st = state().lock().unwrap();
+            // Take src out of the table so both framebuffers can be borrowed.
+            let s = st.fbs.remove(&src).ok_or("ec.gfx/copy-rect: unknown src fb")?;
+            let res = match st.fbs.get_mut(&dst) {
+                None => Err("ec.gfx/copy-rect: unknown dst fb".to_string()),
+                Some(d) if d.w != s.w || d.h != s.h => {
+                    Err("ec.gfx/copy-rect: framebuffers differ in size".to_string())
+                }
+                Some(d) => {
+                    let x1 = (x + w).min(s.w);
+                    let y1 = (y + h).min(s.h);
+                    if x < x1 {
+                        for r in y.min(y1)..y1 {
+                            let o = r * s.w;
+                            d.pixels[o + x..o + x1].copy_from_slice(&s.pixels[o + x..o + x1]);
+                        }
+                    }
+                    Ok(x < x1 && y < y1)
+                }
+            };
+            st.fbs.insert(src, s);
+            Ok(Some(Value::bool(res?)))
         }
 
         "ec.gfx/save-backdrop" => {

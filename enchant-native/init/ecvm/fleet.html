@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ecvm · Fork the machine</title>
+<style>
+:root{
+  --bg-canvas:#070b12;--bg-surface:#0e1522;--bg-raised:#151f31;--bg-inset:#0a101b;
+  --border:#223049;--border-strong:#334769;--ink:#e8effa;--ink-dim:#8fa3c0;--ink-muted:#5a6e8c;
+  --accent:#38bdf8;--accent-soft:rgba(56,189,248,.14);--ok:#22c55e;--ok-soft:rgba(34,197,94,.14);
+  --warn:#f59e0b;--warn-soft:rgba(245,158,11,.16);--alarm:#ef4444;--alarm-soft:rgba(239,68,68,.18);
+  --vm:#c084fc;--vm-soft:rgba(192,132,252,.16);
+  --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --ui:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+}
+@media (prefers-color-scheme: light){:root:not([data-theme="dark"]){
+  --bg-canvas:#eef2f7;--bg-surface:#fff;--bg-raised:#f8fafc;--bg-inset:#e6ecf4;--border:#cbd5e1;--border-strong:#94a3b8;
+  --ink:#0f172a;--ink-dim:#475569;--ink-muted:#64748b;--accent:#0284c7;--accent-soft:rgba(2,132,199,.10);
+  --ok:#15803d;--ok-soft:rgba(21,128,61,.10);--warn:#b45309;--warn-soft:rgba(180,83,9,.12);
+  --alarm:#b91c1c;--alarm-soft:rgba(185,28,28,.12);--vm:#7e22ce;--vm-soft:rgba(126,34,206,.10)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg-canvas);color:var(--ink);font:14px/1.45 var(--ui)}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:14px 20px;border-bottom:1px solid var(--border);background:var(--bg-surface)}
+.brand{font:700 15px var(--mono);letter-spacing:.08em}
+.brand b{color:var(--vm)}
+.sub{color:var(--ink-dim);font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.chip{font:12px var(--mono);padding:5px 10px;border:1px solid var(--border);border-radius:999px;background:var(--bg-raised);color:var(--ink-dim)}
+.chip strong{color:var(--ink);font-weight:600}
+.chip.hot strong{color:var(--ok)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;padding:16px 20px}
+@media (max-width:980px){main{grid-template-columns:1fr}}
+.panel{background:var(--bg-surface);border:1px solid var(--border);border-radius:10px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:12px;border-bottom:1px solid var(--border)}
+input[type=text]{flex:1 1 260px;min-width:0;background:var(--bg-inset);color:var(--ink);border:1px solid var(--border-strong);border-radius:7px;padding:9px 11px;font:13px var(--mono)}
+button{background:var(--bg-raised);color:var(--ink);border:1px solid var(--border-strong);border-radius:7px;padding:8px 12px;font:600 13px var(--ui);cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#04121c}
+button.vm{border-color:var(--vm);color:var(--vm)}
+button.danger{border-color:var(--alarm);color:var(--alarm)}
+button:disabled{opacity:.4;cursor:default}
+.seg{display:flex}.seg button{border-radius:0;margin-left:-1px;font-family:var(--mono)}.seg button:first-child{border-radius:7px 0 0 7px}.seg button:last-child{border-radius:0 7px 7px 0}.seg button.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);position:relative}
+select{background:var(--bg-inset);color:var(--ink);border:1px solid var(--border-strong);border-radius:7px;padding:8px;font:13px var(--mono)}
+.legend{display:flex;gap:14px;padding:8px 12px;color:var(--ink-muted);font:11px var(--mono);border-bottom:1px solid var(--border)}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.gen{padding:10px 12px 4px;color:var(--ink-muted);font:11px var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:8px;padding:4px 12px 12px}
+.tile{position:relative;background:var(--bg-raised);border:1px solid var(--border);border-left:3px solid var(--ink-muted);border-radius:8px;padding:8px 9px;cursor:pointer;min-height:96px;transition:border-color .15s}
+.tile.sel{outline:2px solid var(--accent);outline-offset:1px}
+.tile.running{border-left-color:var(--warn)}
+.tile.restoring,.tile.pending{border-left-color:var(--vm)}
+.tile.ok{border-left-color:var(--ok)}
+.tile.failed,.tile.crashed,.tile.stopped{border-left-color:var(--alarm);background:linear-gradient(var(--alarm-soft),var(--alarm-soft)),var(--bg-raised)}
+.tile.killed{opacity:.45}
+.tile.kept{box-shadow:0 0 0 1px var(--ok) inset}
+.t-head{display:flex;justify-content:space-between;font:600 12px var(--mono)}
+.t-meta{color:var(--ink-muted);font:11px var(--mono)}
+.t-cmd{font:11px var(--mono);color:var(--ink-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
+.t-out{font:11px var(--mono);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf{display:flex;height:6px;margin:6px 0 3px;background:var(--bg-inset);border-radius:3px;overflow:hidden}
+.wf i{display:block;height:100%}
+.wf .r{background:var(--vm)}.wf .x{background:var(--accent)}
+.t-ms{font:600 11px var(--mono);color:var(--ink-dim)}
+.side h3{margin:0;padding:12px;font:600 12px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ink-dim);border-bottom:1px solid var(--border)}
+.kv{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;padding:10px 12px;font:12px var(--mono)}
+.kv .k{color:var(--ink-muted)}.kv .v{text-align:right}
+.kv .b{height:8px;align-self:center;background:var(--bg-inset);border-radius:3px;overflow:hidden}
+.kv .b i{display:block;height:100%;background:var(--vm)}
+pre{margin:0;padding:10px 12px;max-height:260px;overflow:auto;background:var(--bg-inset);font:12px/1.4 var(--mono);white-space:pre-wrap;word-break:break-word}
+.journal{max-height:220px;overflow:auto;padding:8px 12px;font:11px/1.6 var(--mono);color:var(--ink-dim)}
+.empty{padding:40px 12px;text-align:center;color:var(--ink-muted)}
+.big{font:700 28px var(--mono);color:var(--ok)}
+.bigl{font:11px var(--mono);color:var(--ink-muted);text-transform:uppercase;letter-spacing:.06em}
+.hero{display:flex;gap:28px;padding:12px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+</style>
+</head>
+<body>
+<header>
+  <div><div class="brand">✦ <b>ECVM</b> · FORK THE MACHINE</div>
+  <div class="sub">Enchant-native hypervisor on KVM — every command gets its own VM · <a href="/film.mp4" style="color:var(--accent)">watch the film</a></div></div>
+  <div class="chips" id="chips"></div>
+</header>
+<main>
+  <section class="panel">
+    <div class="bar">
+      <input id="cmd" type="text" value="uname -r; cat /proc/uptime; ls /nix/store | head -3" aria-label="Command">
+      <div class="seg" role="group" aria-label="How many VMs"><button data-n="1" class="on">×1</button><button data-n="16">×16</button><button data-n="32">×32</button></div>
+      <button class="primary" id="run">Run in fresh VMs</button>
+    </div>
+    <div class="bar">
+      <button class="vm" id="fork" disabled>Fork selected ×32</button>
+      <button id="keep" disabled>Keep as template</button>
+      <button class="danger" id="b-rm" disabled>rm -rf /</button>
+      <button class="danger" id="b-bomb" disabled>fork bomb</button>
+      <button class="danger" id="b-panic" disabled>kernel panic</button>
+      <button id="kill" disabled>Kill</button>
+      <button id="selftest" disabled>Jail check</button>
+      <button id="clear" style="margin-left:auto">Clear</button>
+    </div>
+    <div class="hero" id="hero"></div>
+    <div class="legend"><span><i class="sw" style="background:var(--vm)"></i>restore from snapshot</span><span><i class="sw" style="background:var(--accent)"></i>command in guest</span><span>bar scale: 0–25 ms</span></div>
+    <div id="tiles"><div class="empty">Run a command. Each one restores its own VM from a snapshot.</div></div>
+  </section>
+  <aside class="panel side">
+    <h3 id="sel-title">Selected VM</h3>
+    <div class="kv" id="sel-kv"><span class="k">none</span></div>
+    <div class="bar"><input id="exec" type="text" placeholder="exec in selected VM" aria-label="Exec in selected VM"><button id="exec-go" disabled>Exec</button></div>
+    <pre id="sel-out"></pre>
+    <h3>Journal</h3>
+    <div class="journal" id="journal"></div>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let state = {vms: []}, selected = null;
+const SCALE = 25;
+const post = (op, body) => fetch('/api/' + op, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body || {})});
+const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const ph = (vm, n) => { const p = (vm.phases || []).find(x => x[0] === n); return p ? p[1] : null; };
+const median = xs => { if (!xs.length) return null; const s = [...xs].sort((a,b)=>a-b); return s[Math.floor(s.length/2)]; };
+const fmt = x => x == null ? '–' : x.toFixed(x < 10 ? 2 : 1);
+function lastLine(o) { const l = String(o || '').trim().split('\n'); return l[l.length - 1] || ''; }
+function tileClass(vm) {
+  if (vm.state === 'killed') return 'killed';
+  if (vm.state === 'crashed' || vm.state === 'stopped') return 'crashed';
+  if (vm.state === 'restoring') return 'restoring';
+  return vm.status || 'pending';
+}
+function render() {
+  const vms = state.vms || [];
+  const restores = vms.map(v => ph(v, 'restored')).filter(x => x != null && x < 1000);
+  const results = vms.map(v => ph(v, 'result')).filter(x => x != null && x < 1000);
+  const live = vms.filter(v => v.state === 'running').length;
+  document.body.dataset.pool = state.pool ?? 0;
+  document.body.dataset.live = '1';
+  $('chips').innerHTML =
+    `<span class="chip hot">warm pool <strong>${state.pool ?? 0}</strong></span>` +
+    `<span class="chip">live VMs <strong>${live}</strong></span>` +
+    `<span class="chip">total <strong>${vms.length}</strong></span>` +
+    `<span class="chip">template <strong>${esc((state.template || '').split('/').pop())}</strong></span>`;
+  $('hero').innerHTML =
+    `<div><div class="big">${fmt(median(restores))} ms</div><div class="bigl">request → VM restored (p50)</div></div>` +
+    `<div><div class="big">${fmt(median(results))} ms</div><div class="bigl">request → result (p50)</div></div>` +
+    `<div><div class="big" style="color:var(--ink)">${restores.length}</div><div class="bigl">VMs provisioned</div></div>`;
+  if (!vms.length) { $('tiles').innerHTML = '<div class="empty">Run a command. Each one restores its own VM from a snapshot.</div>'; }
+  else {
+    const gens = {};
+    vms.forEach(v => (gens[v.generation || 0] ||= []).push(v));
+    $('tiles').innerHTML = Object.keys(gens).sort((a,b)=>a-b).map(g =>
+      `<div class="gen">generation ${g}${g > 0 ? ' · forked' : ' · from template'}</div><div class="grid" data-gen="${g}">` +
+      gens[g].map(vm => {
+        const r = ph(vm, 'restored'), res = ph(vm, 'result');
+        const rw = r == null ? 0 : Math.min(100, r / SCALE * 100);
+        const xw = (r == null || res == null) ? 0 : Math.min(100 - rw, (res - r) / SCALE * 100);
+        const label = res != null ? `${fmt(res)} ms` : r != null ? `restored ${fmt(r)} ms` : vm.state;
+        return `<div class="tile ${tileClass(vm)} ${vm.kept ? 'kept' : ''} ${vm.id === selected ? 'sel' : ''}" data-id="${vm.id}" data-state="${vm.state}" data-status="${vm.status || ''}">
+          <div class="t-head"><span>${vm.id}</span><span class="t-ms">${label}</span></div>
+          <div class="t-meta">${vm.parent ? '← ' + vm.parent : 'template'}${vm.exit != null ? ' · exit ' + vm.exit : ''}${vm.state === 'crashed' ? ' · VM died' : ''}</div>
+          <div class="wf"><i class="r" style="width:${rw}%"></i><i class="x" style="width:${xw}%"></i></div>
+          <div class="t-cmd">$ ${esc(vm.cmd)}</div>
+          <div class="t-out">${esc(lastLine(vm.output))}</div></div>`;
+      }).join('') + '</div>').join('');
+  }
+  const vm = vms.find(v => v.id === selected);
+  ['fork','keep','b-rm','b-bomb','b-panic','kill','exec-go','selftest'].forEach(b => $(b).disabled = !(vm && vm.state === 'running'));
+  if (vm) {
+    $('sel-title').textContent = `${vm.id} · ${vm.state}${vm.parent ? ' · forked from ' + vm.parent : ''}`;
+    const rows = [];
+    (vm.marks || []).forEach(([l, ms]) => rows.push([`restore: ${l}`, ms, 6]));
+    (vm.phases || []).forEach(([l, ms]) => rows.push([l, ms, SCALE]));
+    if (vm['fork-snapshot-ms'] != null) rows.push(['parent snapshot', vm['fork-snapshot-ms'], SCALE]);
+    $('sel-kv').innerHTML = rows.map(([k, ms, sc]) =>
+      `<span class="k">${esc(k)}</span><span class="b"><i style="width:${Math.min(100, ms / sc * 100)}%"></i></span><span class="v">${fmt(ms)} ms</span>`).join('');
+    $('sel-out').textContent = vm.output || '';
+  } else { $('sel-title').textContent = 'Selected VM'; $('sel-kv').innerHTML = '<span class="k">click a tile</span>'; $('sel-out').textContent = ''; }
+  $('journal').innerHTML = (state.log || []).slice().reverse().map(l => esc(l.msg)).join('<br>');
+}
+let lastBody = '';
+async function poll() {
+  try {
+    const body = await (await fetch('/api/fleet')).text();
+    if (body !== lastBody) { lastBody = body; state = JSON.parse(body); render(); }
+  } catch (e) {}
+  setTimeout(poll, 120);
+}
+// pointerdown, not click: tiles re-render while the fleet changes, and a press
+// and release on two different renders of the same tile would never "click".
+$('tiles').addEventListener('pointerdown', e => { const t = e.target.closest('.tile'); if (t) { selected = t.dataset.id; render(); } });
+let count = 1;
+document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+  count = +b.dataset.n; document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b)); });
+$('run').onclick = () => post('run', {cmd: $('cmd').value, n: count});
+$('selftest').onclick = () => post('selftest', {id: selected});
+$('fork').onclick = () => post('fork', {id: selected, n: 32});
+$('keep').onclick = () => post('keep', {id: selected});
+$('kill').onclick = () => post('kill', {id: selected});
+$('clear').onclick = () => { selected = null; post('clear'); };
+$('b-rm').onclick = () => post('exec', {id: selected, cmd: 'rm -rf /bin /sbin /usr /tmp /init 2>/dev/null; /bin/sh -c true'});
+$('b-bomb').onclick = () => post('exec', {id: selected, cmd: 'b(){ b|b& }; b'});
+$('b-panic').onclick = () => post('exec', {id: selected, cmd: 'echo c > /proc/sysrq-trigger'});
+$('exec-go').onclick = () => post('exec', {id: selected, cmd: $('exec').value});
+$('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') $('run').click(); });
+$('exec').addEventListener('keydown', e => { if (e.key === 'Enter') $('exec-go').click(); });
+poll();
+</script>
+</body>
+</html>

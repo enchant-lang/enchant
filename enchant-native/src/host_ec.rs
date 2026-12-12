@@ -260,6 +260,29 @@ pub fn set_process_program(entry: &Path) {
     set_realm_program(u64::MAX, "main", entry);
 }
 
+/// Replace every lazy sequence inside an iolist with a realized vector.
+fn realize_iolist(rt: &mut crate::macro_eval::EvalRuntime, v: &Value) -> Result<Value, String> {
+    match v.payload_ref() {
+        Some(HeapPayload::LazySeq(_)) | Some(HeapPayload::Cons(_, _)) => {
+            let items = rt.seq_to_vec_forced(v)?;
+            let mut out = Vec::with_capacity(items.len());
+            for x in &items {
+                out.push(realize_iolist(rt, x)?);
+            }
+            Ok(Value::vec(out))
+        }
+        Some(HeapPayload::Vec(xs)) if xs.iter().any(|x| matches!(x.payload_ref(), Some(HeapPayload::LazySeq(_)) | Some(HeapPayload::Cons(_, _)) | Some(HeapPayload::Vec(_)))) => {
+            let xs = xs.clone();
+            let mut out = Vec::with_capacity(xs.len());
+            for x in &xs {
+                out.push(realize_iolist(rt, x)?);
+            }
+            Ok(Value::vec(out))
+        }
+        _ => Ok(v.clone()),
+    }
+}
+
 pub fn value_bytes(v: &Value) -> Vec<u8> {
     if let Some(s) = v.as_str_owned() {
         return s.into_bytes();
@@ -4053,6 +4076,17 @@ pub fn dispatch_ec_native(
         }
         return crate::os_ec::dispatch(name, args);
     }
+    if name.starts_with("ec.kvm/") {
+        if rt.world.read().unwrap().caps.is_some() {
+            return Err(format!(":capability-denied {}", name));
+        }
+        return crate::kvm_ec::dispatch(name, args);
+    }
+    if name.starts_with("ec.bytes/") {
+        if let Some(value) = crate::struct_pack::dispatch(name, args)? {
+            return Ok(Some(value));
+        }
+    }
     if name.starts_with("ec.gl/") {
         if let Some(res) = crate::gl_ec::eval_gl_prim(name, args) { return res.map(Some); }
     }
@@ -5383,8 +5417,11 @@ pub fn dispatch_ec_native(
             Value::string(&out)
         }
         "ec.bytes/from-iolist" => {
-            let mut out = Vec::with_capacity(iolist_size_hint(&args[0]));
-            flatten_iolist(&args[0], &mut out);
+            // Lazy sequences (map/concat/for results) are realized first;
+            // otherwise they would be flattened as their printed form.
+            let input = realize_iolist(rt, &args[0])?;
+            let mut out = Vec::with_capacity(iolist_size_hint(&input));
+            flatten_iolist(&input, &mut out);
             raw_bytes_to_value(out)
         }
         "ec.bytes/to-list" => {
@@ -6185,12 +6222,15 @@ pub fn dispatch_ec_native(
             crate::value::reset_fbip_counters();
             Value::keyword("ok")
         }
+        "ec.mem/collect!" => Value::int(crate::value::collect_atom_cycles() as i64),
         "ec.mem/stats" => {
             let mut m = Value::empty_map();
             m = m.map_assoc(Value::keyword("fbip-reuse-hits"), Value::int(crate::value::FBIP_REUSE_HITS.load(Ordering::Relaxed) as i64));
             m = m.map_assoc(Value::keyword("fbip-clones"), Value::int(crate::value::FBIP_CLONES.load(Ordering::Relaxed) as i64));
             m = m.map_assoc(Value::keyword("immortal-objects"), Value::int(crate::value::IMMORTAL_OBJECTS.load(Ordering::Relaxed) as i64));
-            m = m.map_assoc(Value::keyword("live-atoms"), Value::int(crate::value::atom_live_count() as i64));
+            for (key, count) in crate::value::retention_stats() {
+                m = m.map_assoc(Value::keyword(key), Value::int(count));
+            }
             m = m.map_assoc(Value::keyword("live-procs"), Value::int(procs().live_count() as i64));
             m
         }

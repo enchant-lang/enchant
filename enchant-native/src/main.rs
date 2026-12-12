@@ -49,6 +49,8 @@ mod pty_vt;
 mod tls_ec;
 mod host_ec;
 mod os_ec;
+mod kvm_ec;
+mod struct_pack;
 mod ft_font;
 mod wl_ec;
 mod wl_font8x8;
@@ -58,6 +60,7 @@ mod web_ec;
 mod workbench;
 mod macro_eval;
 mod mem;
+mod mem_cli;
 mod native_store;
 mod digest;
 mod byte_buf;
@@ -1577,6 +1580,7 @@ fn main() {
                 Err(format!("usage: {} serve [--port N] [-p <dir>]... <app.ec|app.bl> [-- args...]", cli_name))
             }
         }
+        "mem" => mem_cli::run(&sub_args, &discover_core_bl(core_override.as_deref()), &extra_paths),
         "watch" => {
             let core_p = discover_core_bl(core_override.as_deref());
             workbench::cmd_watch(raw_sub_args, Path::new("."), &core_p)
@@ -2051,6 +2055,18 @@ fn cmd_exec_ecimg(args: &[String]) -> Result<(), String> {
             .resolve_symbol(value::intern_atom(sym))
             .ok_or_else(|| format!("exec-image: entry symbol '{}' not found", sym))?;
         let _ = rt.apply_value(&entry_fn, &[])?;
+        return Ok(());
+    }
+    // `*command-line-args*` is a def evaluated when the image was built, so it
+    // holds the builder's (empty) argv. Bind this run's arguments around the
+    // entry expression. Re-def'ing the var in `core` instead breaks dispatch of
+    // every function loaded from the image (FunctionClauseError on main/0).
+    if expr.contains("*command-line-args*") {
+        let wrapped = format!(
+            "(let [*command-line-args* (let [a (ec.sys/argv)] (when (seq a) (apply list a)))] {})",
+            expr
+        );
+        let _ = rt.eval_source(wrapped.as_bytes())?;
         return Ok(());
     }
     let _ = rt.eval_source(expr.as_bytes())?;

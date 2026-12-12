@@ -1,0 +1,126 @@
+(ns studio.check
+ (:require [ec.code.flow :as flow] [ec.code.surface :as surface]
+           [studio.atlas :as atlas] [ec.code.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
+           [ec.code.history :as hist] [ec.image :as image] [ec.ui.live :as live]
+           [ec.ui.tui :as tui] [ec.ui.portable :as portable] [studio.spanned :as tm]))
+(defn check [label ok]
+  (when-not ok (throw (str "FAILED " label)))
+  (println "PASS" label))
+(def src (ec.fs/read "examples/studio/weekend.ec.org"))
+(def s (d/initial nil src))
+(def basis (get-in s [:doc :basis]))
+(def session (live/create-session {:id :practice :init (fn [] s) :view app/view :on-event app/handle}))
+(def frame (tui/render-headless session 165 54))
+(check "TUI source and document" (str/includes? (:text frame) "Saturday seating"))
+(def action (some #(when (= "accepted" (last (get-in % [:attrs :on-click]))) %) (:nodes frame)))
+(check "Decision exposes a focusable action" (:key action))
+(live/focus! session (:key action))
+(tui/handle-input-event! session (:nodes frame) {:type :key :key :enter})
+(def accepted @(:state session))
+(check "TUI Enter edits one value" (= (str/replace src "proposed" "accepted") (:src accepted)))
+(check "Web projection reflects same transaction" (str/includes? (:html (portable/render-web-frame session)) "status accepted"))
+(check "Stale button refused" (= accepted (assoc (app/handle accepted (get-in action [:attrs :on-click])) :note (:note accepted))))
+(check "Datom image" (= :edit (get-in (image/current-world (get-in accepted [:hist :image])) [[:edit 1] :edit/record :kind])))
+(def back (d/restore accepted :undo))
+(check "Undo appends" (and (= src (:src back)) (= 2 (count (get-in back [:hist :records])))))
+(check "Redo" (= (:src accepted) (:src (d/restore back :redo))))
+(def tricky "#+begin_example\n#+TODO: BAD | WORSE\n#+begin_src enchant\n#+end_src\n* Fake\n#+end_example\n* NEXT مرحبا 🌿 :tag:\r\n")
+(def doc (d/project tricky))
+(def head (d/heading doc (first (:outline doc))))
+(check "Literal nested text and state" (and (= 1 (count (:outline doc))) (= "NEXT" (:state head))))
+(check "Unicode title" (= "مرحبا 🌿" (apply subs tricky (:title-range head))))
+(def m (d/project "🌱 | y | y\r\n"))
+(def c (last (tm/span-pipe-row (d/row m 0))))
+(check "UTF-8 byte to codepoint conversion for duplicates" (= [8 9] (d/field m 0 (:from c) (:to c))))
+(check "Cells and results" (= [:cell :result] (mapv :kind (take-last 2 (:blocks (:doc s))))))
+(def review (d/event s [:proposal basis "c1" :thread]))
+(check "Preview leaves the reader source intact" (and (= src (:src review)) (some? (app/view review))))
+(def promoted (d/event review [:promote basis]))
+(check "Rewrite keeps result and dossier blocks" (= (:src promoted) (str/replace src "(+ (* 12 150) 200)" "(-> 12 (* 150) (+ 200))")))
+(check "One undo restores every byte" (= src (:src (d/restore promoted :undo))))
+(check "Kit catalogue" (>= (count d/catalogue) 50))
+(check "Template" (str/includes? (:src (d/insert-block s "matrix")) "#+begin_matrix :title \"Feature matrix\""))
+(check "Harness escape" (str/ends-with? (:src (d/event (assoc s :turn "* task\n#+begin_src enchant") [:append basis]))
+                         "* steer\n * task\n,#+begin_src enchant\n"))
+(def file (str ".local/studio/" (ec.crypto/hex-encode (ec.crypto/rand-bytes 8)) ".bl.org"))
+(ec.fs/write file src)
+(def saved (d/save! (d/insert-block (d/initial file src) "note")))
+(hist/close! (:hist saved))
+(def restored (d/initial file (ec.fs/read file)))
+(check "Resume saved edits" (and (get-in restored [:hist :durable?]) (= src (:src (d/restore restored :undo)))))
+(ec.fs/write file "external")
+(check "Save refuses external changes" (try (d/save! restored) false (catch _ (= "external" (ec.fs/read file)))))
+(hist/close! (:hist restored))
+(ec.fs/rm file)
+(check "Harness cell ID" (str/includes? (:src (d/append-cell s)) "#+begin_src enchant :id c2"))
+(check "Comments protected" (empty? (d/proposals (d/project (str/replace src "(+ (* 12 150) 200)" "(+ (* 12 150) ; cost\n 200)")) "c1")))
+(check "Question control" (some? (app/view (d/insert-block s "ask"))))
+(doseq [path ["examples/dev/change-session.bl.org"
+              (str (ec.sys/env "TEAM_ROOT") "/docs/using-dossiers.bl.org")
+              (str (ec.sys/env "DOSSIER_KIT") "/examples.bl.org")]]
+  (let [text (ec.fs/read path) st (d/initial nil text)]
+    (check path (and (some? (app/view st)) (= text (:src st))))))
+(def editing (app/handle s [:cell/open basis "c1"]))
+(check "Actual Enchant Edit screen" (and (:editor editing) (some? (app/view editing))))
+(def edited (app/handle editing [:ed/run :struct/thread]))
+(def inspecting (app/handle edited [:cell/review]))
+(check "Editor review" (and (:cell-review inspecting) (some? (app/view inspecting))))
+(check "Same document from editor or command" (= (:src promoted) (:src (app/handle inspecting [:cell/apply]))))
+
+(def garden (ec.fs/read "examples/studio/garden.ec.org"))
+(def start (r/initial (atlas/catalog garden (d/project garden) "garden.ec.org")))
+(def status-id (some #(when (= "proposed" (:code %)) (:id %)) (:fields start)))
+(def mixed (-> start (r/event "field" status-id) (r/event "apply" "")))
+(check "Status and code use the original spans"
+  (= (-> garden (str/replace "status proposed" "status accepted")
+                (str/replace "(inc (* 2 km))" "(-> 2 (* km) inc)"))
+     (r/document-source mixed)))
+(check "Mixed undo returns the original document"
+  (= garden (r/document-source (-> mixed (r/event "undo" "") (r/event "undo" "")))))
+(check "Impact omits unrelated services"
+  (= ["fare" "pair" "promise"] (mapv :id (r/visible (r/event start "fold" "Impact")))))
+
+(def renamed (r/commit-inline start "source" (str/replace garden "The garden line" "旅 🌿")))
+(check "Source to title without a new reader pass"
+  (and (nil? (:raw renamed)) (= "旅 🌿" (r/value renamed (:cover renamed)))))
+(def written (r/commit-inline renamed "code-0" "(defn fare [km] (+ 3 km))"))
+(def written-src (r/document-source written))
+(def reread (r/refresh written (atlas/catalog written-src (d/project written-src) "garden.ec.org")))
+(check "Re-read computes fresh evidence" (= 12 (get-in reread [:checks 0 :actual])))
+(check "Stale reader reply leaves a newer draft intact"
+  (= written-src (r/document-source (r/refresh written (atlas/catalog garden (d/project garden) "garden.ec.org")))))
+(check "Undo and redo cross the new index"
+  (and (= (r/document-source renamed) (r/document-source (r/travel reread true)))
+       (= written-src (r/document-source (r/travel (r/travel reread true) false)))))
+(def blank-cell "#+title: Test\r\n#+begin_src enchant :id blank\r\n#+end_src\r\n")
+(def blank-start (r/initial (atlas/catalog blank-cell (d/project blank-cell) "test.ec.org")))
+(def filled (r/commit-inline blank-start "code-0" "(+ 1\n 2)"))
+(check "Empty cell gets its own line, preserving CRLF"
+  (= (str/replace blank-cell "#+end_src" "(+ 1\r\n 2)\r\n#+end_src") (r/document-source filled)))
+(check "Empty cell undo restores the exact fences" (= blank-cell (r/document-source (r/travel filled true))))
+
+(def added (flow/insert start 1 "task" nil "Reserve"))
+(check "Insert at paragraph boundary and undo"
+  (and (= (str/replace garden "sunset.\n" "sunset.\n- [ ] Reserve\n") (r/document-source added))
+       (= garden (r/document-source (r/travel added true)))))
+(def promise-row (count (take-while #(not= "promise" (:id %)) (:rows start))))
+(check "Keep the cell and result adjacent"
+  (str/includes? (r/document-source (flow/insert start promise-row "paragraph" nil "Next"))
+                 "#+RESULTS: promise\n: true\n\nNext\n"))
+(check "New blocks follow file line endings"
+  (str/includes? (r/document-source (flow/insert blank-start 0 "note" nil "a\nb"))
+                 "#+begin_note\r\na\r\nb\r\n#+end_note\r\n"))
+(def pricing (r/initial (surface/plain (ec.fs/read "examples/enchant_edit/pricing.ec") "pricing.ec")))
+(def receipt (some #(when (= "receipt" (:name %)) (:id %)) (:outline (r/current pricing))))
+(def focused (assoc pricing :cursor receipt))
+(def request {:src (r/code focused) :node receipt :action ":struct/wrap-bracket"})
+(def wrap (surface/preview request nil nil))
+(def applied (r/apply-tool (r/editor-answer focused wrap)))
+(check "Replay structural edit and indentation together"
+  (and (> (count (:steps wrap)) 1) (= (:after wrap) (r/code applied))
+       (= (r/code pricing) (r/code (r/travel applied true)))))
+(check "Ignore stale selections and broken inverses"
+  (and (nil? (:proposal (r/editor-answer (assoc focused :cursor 0) wrap)))
+       (= (r/code pricing) (r/code (r/apply-tool (r/editor-answer focused (assoc wrap :reverse-steps [])))))))
+(check "No file commands through the preview endpoint"
+  (= :unsupported (:error (surface/preview (assoc request :action ":file/save") nil nil))))

@@ -1,0 +1,175 @@
+--- a/priv/std/ec/ui/web.ec
++++ b/priv/std/ec/ui/web.ec
+@@ -33,3 +33,3 @@
+         g (or (:gutter attrs) 0)]
+-    (into (into [:pre (cond-> {:class "ec-code" :tabindex "0" :data-gutter (str g)
++    (into (into [:pre (cond-> {:class "ec-code" :aria-label "Enchant code" :tabindex "0" :data-gutter (str g)
+                          :data-code-key (let [k (:key attrs)] (if (keyword? k) (name k) (str (or k "code"))))
+@@ -117,4 +117,18 @@
+
++;; Only retain structural attributes, never text, event payloads or user identifiers.
++(defonce style-cache (atom {}))
++(defn- style-for [tag attrs]
++  (let [props (select-keys attrs [:gap :align :pad :width :grow :surface :paint :ink :bold :fade :type
++                                  :chip :pill :rounded :overflow :inline-code :height :max-height :nowrap])
++        key [@theme-id tag props]]
++    (or (get @style-cache key)
++        (let [style (plain-style tag props)]
++          (swap! style-cache (fn [cache] (assoc (if (> (count cache) 512) {} cache) key style)))
++          style))))
++
+ (defn- normalize-web-node [node]
+   (cond
++    ;; An empty text child contributes no DOM node. Diff the same child
++    ;; ordinals that the browser can address when anonymous siblings change.
++    (= node "") nil
+     (nil? node) nil
+@@ -130,3 +144,9 @@
+           kids    (layout/children-of node)
+-          tag     (norm-web-tag raw-tag)
++          tag     (case (:key attrs)
++                    :editor-root :main
++                    :book-outline :nav
++                    :writing :article
++                    :context :header
++                    :suggestions :section
++                    (norm-web-tag raw-tag))
+           k-str     (when-let [k (or (:key attrs) (:id attrs))]
+@@ -148,5 +168,8 @@
+                           (and (nil? (:look attrs)) (nil? (:data-part attrs)) (contains? #{:row :stack :span} raw-tag))
+-                          (assoc :style (plain-style raw-tag attrs) :look nil)
++                          (assoc :style (style-for raw-tag attrs) :look nil)
+                           (= raw-tag :scroll) (assoc :data-ec-scroll "1")
+                           (:on-click attrs) (assoc :data-ev-click (pr-str (:on-click attrs)))
++                          (and (:on-click attrs) (= tag :div)) (assoc :role "button" :tabindex "0")
++                          (and (:on-click attrs) (:title attrs)) (assoc :aria-label (:title attrs))
++                          (= :book-outline (:key attrs)) (assoc :aria-label "Notebook cells")
+                           (:on-input attrs) (assoc :data-ev-input (pr-str (:on-input attrs)))
+--- a/priv/std/ec/ui/portable.ec
++++ b/priv/std/ec/ui/portable.ec
+@@ -38,2 +38,17 @@
+
++;; Remember a small ring of repeated transitions, scoped to this socket.
++;; Compare complete operations, not hashes. The client learns a slot before use.
++(defn- send-patch [st packet]
++  (let [ops (:ops packet) known (or (:known st) {})
++        hit (when (seq ops) (some (fn [[slot prior]] (when (= prior ops) slot)) known))
++        push (fn [v state] [:push :text (ec.json/encode v) state])]
++    (cond
++      hit (push (assoc (dissoc packet :ops) :reuse hit) st)
++      (and (seq ops) (<= (count ops) 128))
++      (let [slot (get st :slot 0) text (ec.json/encode (assoc packet :remember slot))]
++        (if (< (count text) 16384)
++          [:push :text text (assoc st :slot (mod (inc slot) 12) :known (assoc known slot ops))]
++          (push packet st)))
++      :else (push packet st))))
++
+ (defn- patch-client [session st rev]
+@@ -45,3 +60,3 @@
+         packet (cond
+-                 (= old next) nil
++                 (= old next) {:rev (:rev next) :ack true}
+                  old (cond-> {:rev (:rev next)
+@@ -53,3 +68,3 @@
+     (when-let [last-frame (:last-web-frame session)] (reset! last-frame next))
+-    (if packet [:push :text (ec.json/encode packet) st] [:ok st])))
++    (send-patch st packet)))
+
+@@ -70,3 +85,3 @@
+     "      try {\n"
+-    "        const msg = JSON.parse(ev.data);\n"
++    "        const msg = window.Folio.decode(JSON.parse(ev.data));\n"
+     "        if (msg.css != null) styleEl.textContent = msg.css;\n"
+@@ -78,10 +93,10 @@
+     "        }\n"
+-    "        window.Live.syncRegions(root);\n"
+-    "        root.dataset.rev = msg.rev; synced = true; reportViewport();\n"
++    "        window.Live.syncRegions(root); window.Folio.frame(root,msg);\n"
++    "        root.dataset.rev = msg.rev; synced = true; window.Folio.ready(send); reportViewport();\n"
+     "      } catch(e) { console.error(e); ws.send(JSON.stringify({kind:'sync',viewer,resume:true,rev:null})); }\n"
+     "    };\n"
+-    "    ws.onclose = function(){ setTimeout(connect, 500); };\n"
++    "    ws.onclose = function(){ synced=false;window.Folio.offline(); setTimeout(connect, 500); };\n"
+     "  }\n"
+     "  function send(kind, term, val){\n"
+-    "    if (ws && ws.readyState === 1) ws.send(JSON.stringify({kind: kind, term: term, value: val == null ? '' : String(val)}));\n"
++    "    window.Folio.send(ws, synced, kind, term, val);\n"
+     "  }\n"
+@@ -99,3 +114,3 @@
+     "    const cs = getComputedStyle(pre), lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.45;\n"
+-    "    const rows = Math.max(5, Math.floor(pre.clientHeight / lh)), cols = Math.max(20, Math.floor(pre.clientWidth / (parseFloat(cs.fontSize) * 0.6)) - Number(pre.dataset.gutter || 0) - 1);\n"
++    "    const rows = Math.max(5, Math.floor(pre.clientHeight / lh)), cols = Math.max(20, Math.floor(pre.clientWidth / window.Folio.cellWidth(pre)) - Number(pre.dataset.gutter || 0) - 1);\n"
+     "    const v = rows + 'x' + cols + 'x' + window.innerWidth; if (v === lastViewport) return; lastViewport = v;\n"
+@@ -124,3 +139,3 @@
+     "    if (!pre || !rowEl) return;\n"
+-    "    const cw = parseFloat(getComputedStyle(pre).fontSize) * 0.6;\n"
++    "    const cw = window.Folio.cellWidth(pre);\n"
+     "    const col = Math.floor((e.clientX - rowEl.getBoundingClientRect().left) / cw) - Number(pre.dataset.gutter || 0);\n"
+@@ -131,3 +146,3 @@
+     "    if (!pre || !rowEl) return null;\n"
+-    "    const cw = parseFloat(getComputedStyle(pre).fontSize) * 0.6;\n"
++    "    const cw = window.Folio.cellWidth(pre);\n"
+     "    return {pre: pre, row: Number(rowEl.dataset.row), col: Math.floor((e.clientX - rowEl.getBoundingClientRect().left) / cw) - Number(pre.dataset.gutter || 0)};\n"
+@@ -199,2 +214,3 @@
+          "</head><body>"
++         "<link rel=\"stylesheet\" href=\"/__folio/editor.css\"><script src=\"/__folio/client.js\"></script>"
+          "<div id=\"ec-live-root\"" (when private? " data-private-view=\"true\"") " data-rev=\"" (:rev frame) "\">" (:html frame) "</div>"
+@@ -212,4 +228,10 @@
+         (when (and (string? tstr) (int? (get m "rows")))
+-          (swap! layout/code-viewports assoc (keyword tstr) {:rows (get m "rows") :cols (get m "cols" 100) :page (get m "page")})
+-          (live/touch! session)))
++          (live/dispatch! session [:viewport {:rows (max 2 (min 160 (get m "rows")))
++                                             :cols (max 10 (min 400 (get m "cols" 100)))
++                                             :page (get m "page" 160)}])))
++      (= kind "keys")
++      (let [batch (ec.json/decode val)]
++        (when (and (vector? batch) (<= (count batch) 64))
++          (live/dispatch! session [:keys (mapv (fn [k] {:key (keyword (get k "key")) :ch (get k "ch")
++                                                        :ctrl? (boolean (get k "ctrl")) :alt? (boolean (get k "alt"))}) batch)])))
+       (= kind "key")
+@@ -245,3 +267,3 @@
+                 (fn [xs]
+-                  (let [kept (if (and (not (contains? xs key)) (>= (count xs) 128))
++                  (let [kept (if (and (not (contains? xs key)) (>= (count xs) 12))
+                                (dissoc xs (first (first (sort-by (fn [[_ v]] (:seen v)) xs)))) xs)
+@@ -265,2 +287,4 @@
+         views (atom {})
++        ;; Fresh views start with exactly the same immutable sample as SSR.
++        initial (when (:new-view opts) (web-projection session))
+         fold-js (app/read-text-safe "priv/lib/loom/fold.js")
+@@ -304,4 +328,7 @@
+                          (let [last-frame (when-let [frames (:last-web-frame client)] @frames)
+-                               basis (when (and (get msg "resume") (= rev (:rev last-frame))) last-frame)]
+-                           (patch-client client (assoc ws-st :client client :frame basis) rev)))
++                               basis (cond
++                                       (and (get msg "resume") (= rev (:rev last-frame))) last-frame
++                                       (and initial (nil? last-frame) (= (get msg "rev") (:rev initial))) initial
++                                       :else nil)]
++                           (patch-client client (assoc ws-st :client client :frame basis :known {} :slot 0) (if basis rev -1))))
+                        (let [client (or (:client ws-st) session) before @(:rev client)]
+@@ -309,3 +336,4 @@
+                            (handle-web-event! client msg))
+-                         (if (= before @(:rev client)) [:ok ws-st]
++                         (if (= before @(:rev client))
++                           [:push :text (ec.json/encode {:rev before :ack true}) ws-st]
+                            (patch-client client ws-st @(:rev client)))))))
+@@ -314,3 +342,3 @@
+                    (if (and (:frame ws-st) (vector? msg) (= (first msg) :ec.ui/frame)
+-                            (or (:new-view opts) (> (second msg) (get-in ws-st [:frame :rev]))))
++                            (and (not (:new-view opts)) (> (second msg) (get-in ws-st [:frame :rev]))))
+                      (patch-client (or (:client ws-st) session) ws-st (second msg))
+--- a/priv/std/ec/ui/live.ec
++++ b/priv/std/ec/ui/live.ec
+@@ -277,5 +277,3 @@
+     (and (vector? ev) (= (first ev) :repl/eval-code))
+-    (let [r (eval-code! session (second ev))]
+-      (swap! (:state session) assoc :repl/last r)
+-      @(:state session))
++    @(:state session)
+
+@@ -295,3 +293,4 @@
+       (when (and (some? nxt) (not= nxt cur))
+-        (record-history! session nxt)
++        ;; Enchant Edit owns transaction history. Never snapshot cursor and hover changes.
++        (when-not (= :enchant-edit (:id session)) (record-history! session nxt))
+         (let [before @(:rev session)]

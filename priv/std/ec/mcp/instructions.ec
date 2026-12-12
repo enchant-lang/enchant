@@ -26,6 +26,10 @@
     :title "4. Promote verified REPL definitions to source & capture regression examples"
     :text  "Check `dirty` via `enchant_repl_discover`, capture fixed bugs with `capture-example`, and sync live definitions cleanly into `.ec`/`.ec.org` files via `enchant_repl_commit_def` (AST-span structural splice + atomic rollback + deep verification)."}
 
+   {:id    "memory"
+    :title "Measure repeated work"
+    :text  "For lag or memory growth, compare enchant_memory snapshots for the same PID. Use ec lint --json on changed files and ec mem --probe FILE --samples 10 --iterations 100 --max-growth live-atoms=0 --json for trusted repeatable workloads. Add --collect to separate cycles from retained roots."}
+
    {:id    "speculative-forks-and-gate"
     :title "5. Use speculative realm forks for risky changes and finish with `ec gate`"
     :text  "Test risky migrations or competing implementations safely in an isolated child realm via `enchant_repl_fork`, then finish every task with `ec verify --deep` / `ec test` / `ec gate`."}])

@@ -18,6 +18,9 @@
   :test
   {:doc "Run Enchant-native Clojure compatibility and core suites"
    :shell "./bin/ec test compat core"}
+  :memory
+  {:doc "Gate atom cycles and terminal rendering with ec mem"
+   :shell "./bin/ec --cold mem --probe test/ec/runtime/retention_probe.ec --collect --samples 4 --iterations 300 --warmup 50 --max-growth live-atoms=0 --max-growth interned-names=0 --json && ./bin/ec --cold mem --probe test/ec/ui/tui_retention_probe.ec --samples 5 --iterations 20 --warmup 100 --max-growth live-atoms=0 --max-growth interned-names=0 --max-growth atom-allocations=100 --json"}
   :hooks
   {:doc "Install Enchant git hooks (.githooks) for this repository"
    :shell "git config --local core.hooksPath .githooks"}

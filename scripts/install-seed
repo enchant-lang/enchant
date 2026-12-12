@@ -39,23 +39,31 @@ def main():
     parser.add_argument("seed", type=Path)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--compiler-root", type=Path,
-                        help="coherent compiler/source image when the target tree cannot boot")
+                        help="coherent checkout or immutable SDK product directory")
     args = parser.parse_args()
     root, seed = args.root.resolve(), args.seed.resolve()
     compiler_root = (args.compiler_root or root).resolve()
     image = compiler_root / ".bl/lib/beam_lisp-0.1.0/ebin"
+    sdk = (compiler_root / "artifact.json").is_file() and (compiler_root / "image/ebin").is_dir()
+    if sdk:
+        compiler_root = compiler_root / "image"
+        image = compiler_root / "ebin"
     if not image.is_dir() or not (seed / "manifest.term").is_file():
         parser.error("a checkout application image and completed candidate manifest are required")
     env = {**os.environ, "BL_ROOT": str(compiler_root), "BL_INSTALL_TARGET": str(root),
            "BL_BOOTSTRAP_SEED": str(seed), "BL_DAEMON": "off"}
     env.setdefault("ELIXIR_ERL_OPTIONS", "+S 4:4 +SDcpu 2:2 +SDio 1:1")
-    tag = subprocess.check_output(
-        ["elixir", "-e", 'IO.write("erts#{:erlang.system_info(:version)}-elixir#{System.version()}")'],
-        env=env, text=True)
-    cache = Path(env.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "beam_lisp/ebin"
-    paths = [*sorted((compiler_root / "deps").glob("*/ebin")),
-             *sorted((compiler_root / "_build").glob("*/lib/*/ebin")),
-             *sorted(cache.glob(f"*-{tag}/ebin"))]
+    if sdk:
+        # Keep the same dependency boundary as bin/bl-cold.
+        paths = sorted((compiler_root.parent / "lib").glob("*/ebin"))
+    else:
+        tag = subprocess.check_output(
+            ["elixir", "-e", 'IO.write("erts#{:erlang.system_info(:version)}-elixir#{System.version()}")'],
+            env=env, text=True)
+        cache = Path(env.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "beam_lisp/ebin"
+        paths = [*sorted((compiler_root / "deps").glob("*/ebin")),
+                 *sorted((compiler_root / "_build").glob("*/lib/*/ebin")),
+                 *sorted(cache.glob(f"*-{tag}/ebin"))]
     command = ["elixir"]
     for path in dict.fromkeys(p.resolve() for p in paths):
         command += ["-pa", str(path)]

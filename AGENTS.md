@@ -69,7 +69,8 @@ edits live through the running REPL rather than asking the user to restart**:
   for top-level state atoms, guard CLI auto-start with
   `(when-not (some? (ec.ui.live/current-session)) ...)`, and wrap `:view` /
   `:on-event` in closures `(fn [s] (view s))`.
-## Worktrees required for all changes
+
+## Builders and releases
 
 Builder features describe verified capabilities. Advertising `kvm` does not
 provide `/dev/kvm`; verify access inside a Nix sandbox before placing VM work

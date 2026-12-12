@@ -1,0 +1,56 @@
+#+title: One change, three readers
+#+date: 2026-12-12
+
+* A promise at the gate
+Two visitors ask for the price of a trip. The person organizing the event wants to explain the number. The programmer wants to see where each operation happens. A coding harness needs to know which other passages would be affected. All three can start from the same promise.
+
+** A single ticket
+The first two coins pay for one kilometre. Boarding costs one more coin.
+#+begin_src enchant :id ticket
+(defn ticket [km] (inc (* 2 km)))
+#+end_src
+
+** A pair of visitors
+Boarding is charged twice.
+#+begin_src enchant :id visitors
+(defn visitors [km] (* 2 (ticket km)))
+#+end_src
+
+** An observation
+At three kilometres we expect fourteen coins. Try four kilometres. If a visitor objects to eighteen, ask which part of the rule should change.
+#+begin_src enchant :id receipt
+(= 14 (visitors 3))
+#+end_src
+
+* What is the same edit?
+Imagine the organizer adds a paragraph before the tariff. A line number now points to the wrong place. A content search for the number two finds both the rate and the party size. The useful instruction is to thread the expression in the body of ticket.
+
+The notebook address pairs an explicit cell ID with a digest of its header and code. Moving the intact cell through prose preserves the address. Changing its permissions or body invalidates it. Two occurrences of the same ID make it ambiguous. The file digest plays a different role. Promotion must see the whole document the reviewer saw, including the new paragraph.
+
+** Try it with another fare
+This fare has a different rate. Teach the first rewrite, then follow the matches here. Read the preview before applying. The rate should remain five.
+#+begin_src enchant :id express
+(defn express [km] (inc (* 5 km)))
+#+end_src
+
+The receipt never calls express. A passing receipt says nothing about this change. Here is a second example with its own independent observation.
+#+begin_src enchant :id express-check
+(= 16 (express 3))
+#+end_src
+
+* A command a harness can use
+Start enchant_notebook with action outline and file docs/enchant-edit/one-change.ec.org. Keep the returned basis. Ask context for ticket with a character budget. Ask commands on that cell, then trial with operation thread. Inspect the inverse, impacted IDs and numerical observations. Supply the basis on follow-up reads so a changed file forces a fresh decision.
+
+The same trial runs in a shell.
+#+begin_src sh
+prototypes/folio/run agent trial docs/enchant-edit/one-change.ec.org ticket/thread express/thread
+#+end_src
+
+A trial recomputes the operation from the reader. A caller cannot substitute replacement text. The local agent promote verb takes a path, reviewed basis and cell/operation pairs. It stages the result through ec.workbench. It refuses missing or failing numerical evidence. MCP exposes read-only queries. File promotion remains a local action.
+
+* Who owns the work?
+The native reader delivers a catalog of original spans, structural choices and numerical examples. Team Machine supplies byte positions for fields. Studio converts them once at the line boundary. The document view and the code view can then share the same code point coordinates and undo operations.
+
+Loom parts express accessible choices, tasks, disclosures and status controls. Motifs compose choices into groups and step controls. The browser node handles events, DOM changes and sync. Enchant WASM runs the rehearsal reducer, selection, inverse splices and bounded calculation. A native host uses Enchant Edit for free editing and owns persistence.
+
+The browser catalog currently pays for each candidate up front. For a book with thousands of cells, fetch an outline first and materialize a neighborhood by address. Cache syntax by cell revision. Invalidate a calculation when a referenced definition changes. Keep results with the precise revision and inputs that produced them. Prove this works with a moved heading, two identical matrix cells, a stale draft and a changed binding before replacing the conservative path.

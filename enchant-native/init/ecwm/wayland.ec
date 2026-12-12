@@ -96,10 +96,24 @@
     (let [serial (next-serial! state-atom)]
       (send! (:fd client) kbd 3 [serial now-ms keycode (if pressed? 1 0)]))))
 
-(defn send-keyboard-mods! [state-atom client depressed]
-  (when-let [kbd (:keyboard client)]
-    (let [serial (next-serial! state-atom)]
-      (send! (:fd client) kbd 4 [serial depressed 0 0 0]))))
+(defn send-keyboard-mods!
+  ([state-atom client depressed] (send-keyboard-mods! state-atom client depressed 0 0 0))
+  ([state-atom client depressed latched locked group]
+   (when-let [kbd (:keyboard client)]
+     (let [serial (next-serial! state-atom)]
+       (send! (:fd client) kbd 4 [serial depressed latched locked group])))))
+
+(defn set-keymap!
+  "Serve the keymap in `fd` (an xkb_v1 keymap of `size` bytes, owned from now
+   on) to every keyboard, current and future — a nested ecwm speaks its host
+   seat's layout so forwarded keycodes mean what the user typed."
+  [state-atom fd size]
+  (when-let [old (:keymap @state-atom)]
+    (try (ec.os/close-fd (:fd old)) (catch _ nil)))
+  (swap! state-atom assoc :keymap {:fd fd :size size})
+  (doseq [[cfd c] (:clients @state-atom)]
+    (when-let [kbd (:keyboard c)]
+      (send-fd! cfd kbd 0 [1 size] [fd]))))
 
 ;; ── Protocol Message Dispatcher ──────────────────────────────────────────────
 
@@ -356,11 +370,12 @@
 
         (= op 1) ;; get_keyboard(id)
         (let [kid (nth words 0)
-              km  (ec.wl/keymap-fd)]
+              host-km (:keymap @state-atom)
+              km  (or host-km (ec.wl/keymap-fd))]
           (swap! state-atom assoc-in [:clients fd :objs kid] {:type :wl_keyboard})
           (swap! state-atom assoc-in [:clients fd :keyboard] kid)
           (send-fd! fd kid 0 [1 (:size km)] [(:fd km)])
-          (ec.os/close-fd (:fd km))
+          (when-not host-km (ec.os/close-fd (:fd km)))
           (send! fd kid 5 [25 600]))
 
         (= op 2) ;; get_touch
