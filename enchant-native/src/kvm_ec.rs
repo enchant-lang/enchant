@@ -37,6 +37,12 @@ extern "C" {
     fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int;
     fn pipe2(fds: *mut c_int, flags: c_int) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    fn eventfd(initval: c_uint, flags: c_int) -> c_int;
+    fn socket(domain: c_int, ty: c_int, proto: c_int) -> c_int;
+    fn bind(fd: c_int, addr: *const c_void, len: u32) -> c_int;
+    fn listen(fd: c_int, backlog: c_int) -> c_int;
+    fn connect(fd: c_int, addr: *const c_void, len: u32) -> c_int;
+    fn accept4(fd: c_int, addr: *mut c_void, len: *mut u32, flags: c_int) -> c_int;
     fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     fn copy_file_range(fd_in: c_int, off_in: *mut i64, fd_out: c_int, off_out: *mut i64, len: usize, flags: c_uint) -> isize;
 }
@@ -58,6 +64,19 @@ struct PollFd {
 }
 
 const SIGUSR1: c_int = 10;
+const AF_VSOCK: c_int = 40;
+const SOCK_STREAM: c_int = 1;
+const SOCK_NONBLOCK: c_int = 0o4000;
+const SOCK_CLOEXEC: c_int = 0o2000000;
+
+/// struct sockaddr_vm: family, reserved, port, cid, zero[4].
+fn sockaddr_vm(cid: u32, port: u32) -> [u8; 16] {
+    let mut sa = [0u8; 16];
+    sa[0..2].copy_from_slice(&(AF_VSOCK as u16).to_le_bytes());
+    sa[4..8].copy_from_slice(&port.to_le_bytes());
+    sa[8..12].copy_from_slice(&cid.to_le_bytes());
+    sa
+}
 
 extern "C" {
     fn prctl(option: c_int, a2: c_ulong, a3: c_ulong, a4: c_ulong, a5: c_ulong) -> c_int;
@@ -410,7 +429,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             KICK_FLAG.store(p, std::sync::atomic::Ordering::SeqCst);
             MAIN_THREAD.store(unsafe { pthread_self() } as u64, std::sync::atomic::Ordering::SeqCst);
             // No SA_RESTART: KVM_RUN returns EINTR.
-            let act = SigAction { handler: on_kick as usize, mask: [0; 16], flags: 0, restorer: 0 };
+            let act = SigAction { handler: on_kick as *const () as usize, mask: [0; 16], flags: 0, restorer: 0 };
             unsafe {
                 sigaction(SIGUSR1, &act, std::ptr::null_mut());
             }
@@ -572,6 +591,84 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             }
             Value::bool(true)
         }
+        // (ec.kvm/eventfd) -> non-blocking eventfd, for ioeventfd/irqfd/vhost.
+        "ec.kvm/eventfd" => Value::int(unsafe { eventfd(0, 0o4000 | 0o2000000) } as i64),
+        // AF_VSOCK stream sockets. CID 2 is the host; a guest is reached by its CID.
+        // (ec.kvm/vsock-listen port) -> fd (non-blocking)
+        "ec.kvm/vsock-listen" => {
+            let port = int_arg(args, 0, name)? as u32;
+            let cid = args.get(1).and_then(|v| v.as_int()).unwrap_or(-1) as u32; // VMADDR_CID_ANY
+            let fd = unsafe { socket(AF_VSOCK, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
+            if fd < 0 {
+                return Err(format!("ec.kvm/vsock-listen: socket (errno {})", errno()));
+            }
+            let sa = sockaddr_vm(cid, port);
+            if unsafe { bind(fd, sa.as_ptr() as *const c_void, 16) } != 0 || unsafe { listen(fd, 128) } != 0 {
+                let e = errno();
+                unsafe { close(fd) };
+                return Err(format!("ec.kvm/vsock-listen {}: errno {}", port, e));
+            }
+            Value::int(fd as i64)
+        }
+        // (ec.kvm/vsock-connect cid port) -> fd (blocking connect, then non-blocking)
+        "ec.kvm/vsock-connect" => {
+            let cid = int_arg(args, 0, name)? as u32;
+            let port = int_arg(args, 1, name)? as u32;
+            let fd = unsafe { socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0) };
+            if fd < 0 {
+                return Err(format!("ec.kvm/vsock-connect: socket (errno {})", errno()));
+            }
+            let sa = sockaddr_vm(cid, port);
+            if unsafe { connect(fd, sa.as_ptr() as *const c_void, 16) } != 0 {
+                let e = errno();
+                unsafe { close(fd) };
+                return Err(format!("ec.kvm/vsock-connect {}:{}: errno {}", cid, port, e));
+            }
+            unsafe {
+                let fl = fcntl(fd, 3);
+                fcntl(fd, 4, fl | 0o4000);
+            }
+            Value::int(fd as i64)
+        }
+        // (ec.kvm/vsock-accept lfd) -> [fd peer-cid] or nil when none is pending
+        "ec.kvm/vsock-accept" => {
+            let lfd = int_arg(args, 0, name)? as c_int;
+            let mut sa = [0u8; 16];
+            let mut len: u32 = 16;
+            let fd = unsafe { accept4(lfd, sa.as_mut_ptr() as *mut c_void, &mut len, SOCK_NONBLOCK | SOCK_CLOEXEC) };
+            if fd < 0 {
+                Value::nil()
+            } else {
+                let cid = u32::from_le_bytes([sa[8], sa[9], sa[10], sa[11]]);
+                Value::vec(vec![Value::int(fd as i64), Value::int(cid as i64)])
+            }
+        }
+        // (ec.kvm/resolve host) -> first IPv4 address as a dotted string, or nil.
+        "ec.kvm/resolve" => {
+            use std::net::ToSocketAddrs;
+            let host = value_to_string_loose(args.first().ok_or("ec.kvm/resolve expects a host")?);
+            match (host.as_str(), 0u16).to_socket_addrs() {
+                Ok(mut it) => match it.find(|a| a.is_ipv4()) {
+                    Some(a) => Value::string(&a.ip().to_string()),
+                    None => Value::nil(),
+                },
+                Err(_) => Value::nil(),
+            }
+        }
+        // (ec.kvm/tcp-connect ip port) -> non-blocking fd once connected, or -errno.
+        "ec.kvm/tcp-connect" => {
+            use std::os::unix::io::IntoRawFd;
+            let ip = value_to_string_loose(args.first().ok_or("ec.kvm/tcp-connect expects ip")?);
+            let port = int_arg(args, 1, name)? as u16;
+            let addr: std::net::SocketAddr = format!("{}:{}", ip, port).parse().map_err(|_| "ec.kvm/tcp-connect: bad address")?;
+            match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(10)) {
+                Ok(s) => {
+                    let _ = s.set_nonblocking(true);
+                    Value::int(s.into_raw_fd() as i64)
+                }
+                Err(e) => Value::int(-(e.raw_os_error().unwrap_or(5) as i64)),
+            }
+        }
         "ec.kvm/write" => {
             let fd = int_arg(args, 0, name)? as c_int;
             let b = bytes_arg(args, 1, name)?;
@@ -651,7 +748,7 @@ fn save_region(r: &Region, path: &CString) -> Result<(i64, Vec<(usize, usize)>),
     }
     let mut written = 0i64;
     let mut extents: Vec<(usize, usize)> = Vec::new();
-    let mut note = |o: usize, len: usize, ex: &mut Vec<(usize, usize)>| {
+    let note = |o: usize, len: usize, ex: &mut Vec<(usize, usize)>| {
         if let Some(last) = ex.last_mut() {
             if last.0 + last.1 == o {
                 last.1 += len;

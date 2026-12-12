@@ -15,7 +15,9 @@
             [ecvm.devices :as dev]
             [ecvm.snapshot :as snap]
             [ecvm.erofs :as erofs]
-            [ecvm.jail :as jail]))
+            [ecvm.jail :as jail]
+            [ecvm.vsock :as vsock]
+            [ecvm.virtio :as v]))
 
 (def MiB (* 1024 1024))
 (def TSS-ADDR 0xfffbd000)
@@ -237,6 +239,10 @@
        "mkdir -p /store /tmp; mount -t tmpfs tmp /tmp\n"
        "[ -b /dev/vda ] && mount -t erofs -o ro /dev/vda /store\n"
        "[ -d /store/nix ] && mkdir -p /nix && mount --bind /store/nix /nix\n"
+       "ip link set lo up 2>/dev/null\n"
+       ;; image-provided environment: proxy for the vsock relay, CA bundle
+       "[ -f /store/opt/ecvm/env.sh ] && . /store/opt/ecvm/env.sh\n"
+       "[ -f /store/opt/ecvm/relay.ec ] && command -v ec >/dev/null && (ec run /store/opt/ecvm/relay.ec </dev/null >/dev/null 2>&1 &)\n"
        "exec 0</dev/hvc0 1>/dev/hvc0 2>&1\n"
        "stty raw -echo\n"
        "printf '\\036READY\\n'\n"
@@ -246,8 +252,19 @@
        "done\n"
        "reboot -f\n"))
 
+;; Mount the job's folder (vdb) at /work, writable through a tmpfs overlay.
+(def WORK-HELPER
+  (str "#!/bin/sh\n"
+       "[ -d /work/.ecvm ] && exit 0\n"
+       "mkdir -p /work /run/work/ro /run/work/rw\n"
+       "mount -t erofs -o ro /dev/vdb /run/work/ro || exit 1\n"
+       "mount -t tmpfs work /run/work/rw && mkdir -p /run/work/rw/u /run/work/rw/w\n"
+       "mount -t overlay work -o lowerdir=/run/work/ro/w,upperdir=/run/work/rw/u,workdir=/run/work/rw/w /work\n"
+       "mkdir -p /work/.ecvm\n"))
+
 (defn agent-initrd [busybox]
   (cpio/archive [{:path "bin" :mode (cpio/dir 0x1ed)}
+                 {:path "bin/ecvm-work" :mode (cpio/reg 0x1ed) :data WORK-HELPER}
                  {:path "proc" :mode (cpio/dir 0x1ed)}
                  {:path "sys" :mode (cpio/dir 0x1ed)}
                  {:path "dev" :mode (cpio/dir 0x1ed)}
@@ -288,9 +305,17 @@
       (count-results vm out))))
 
 ;; Snapshot at a quiescent point: we are between KVM_RUN calls.
+(defn vsock-idx [vm]
+  (first (keep-indexed (fn [i d] (when (= :vsock (:name d)) i)) (:devs vm))))
+
 (defn take-snapshot [vm]
   (let [dir (:want-snapshot vm)
+        vi (vsock-idx vm)
+        ;; vhost owns the vsock rings: record where it is, then let it go on
+        vm (if vi (assoc-in vm [:devs vi :vring-bases] (vsock/vring-bases (get-in vm [:devs vi]))) vm)
         r (snap/save! vm dir {:cmdline (:cmdline vm)})
+        _ (when (and vi (get-in vm [:devs vi :running]))
+            (ec.kvm/ioctl (get-in vm [:devs vi :vhost]) vsock/SET-RUNNING (ec.bytes/pack [:i32 1])))
         vm (-> vm (dissoc :want-snapshot) (mark :snapshot))]
     (emit! (assoc r :ev :snapshot))
     (if (:exit-after-snapshot vm) (assoc vm :stop :snapshotted) vm)))
@@ -347,13 +372,29 @@
 
 ;; ── M3: restore ─────────────────────────────────────────────────────────
 
-(defn rebuild-device [ds]
+(defn rebuild-device [ds over]
   (let [d (case (:name ds)
             :console (dev/console on-console-output)
-            :blk (dev/blk (:path ds)))]
+            :blk (if (and (= :work (:role ds)) (:work over))
+                   (assoc (dev/blk (:work over) :work) :swapped true)
+                   (dev/blk (:path ds) (or (:role ds) :store)))
+            :vsock (assoc (vsock/device (or (:cid over) (:cid ds)))
+                          :vring-bases (:vring-bases ds)
+                          :was-running (:running ds)))]
     (assoc d :t (:t ds))))
 
-(defn restore-vm [dir]
+;; After the CPU and devices are back: restart vhost under the new CID and
+;; tell the guest; give a swapped work disk its new size.
+(defn resume-devices [vm]
+  (reduce (fn [vm i]
+            (let [d (get-in vm [:devs i])]
+              (cond
+                (and (= :vsock (:name d)) (:was-running d)) (-> vm (vsock/start! i) (vsock/post-reset! i))
+                (:swapped d) (v/config-changed! vm i (:irq! vm))
+                :else vm)))
+          vm (range (count (:devs vm)))))
+
+(defn restore-vm [dir & [over]]
   (let [state (snap/load-state dir)
         size (:mem-size state)
         vm (mark (create-vm {:mem-mib (quot size MiB)}) :kvm)
@@ -364,7 +405,8 @@
         _ (boot/setup-cpuid! (:kvm vm) (:vcpu vm) 0)
         vm (snap/restore-cpu! vm dir state)
         vm (mark vm :cpu)
-        vm (wire-devices vm (mapv rebuild-device (:devices state)))]
+        vm (wire-devices vm (mapv (fn [ds] (rebuild-device ds over)) (:devices state)))
+        vm (resume-devices vm)]
     (-> vm
         (assoc :uart (:uart state) :console [] :agent-ready true :snapshot-of dir :restored-from dir)
         (mark :restored))))
@@ -386,9 +428,12 @@
       (let [i (str/index-of line "\n")
             first-line (subs line 0 i)
             rest-input (subs line (inc i))
-            [cmd dir] (str/split (str/trim (str/replace first-line (ec.bytes/to-string (ec.bytes/pack [:u8 29])) "")) #" " 2)]
+            [cmd dir & kvs] (str/split (str/trim (str/replace first-line (ec.bytes/to-string (ec.bytes/pack [:u8 29])) "")) #" ")
+            over (into {} (keep (fn [kv] (let [[k v] (str/split kv #"=" 2)]
+                                           (case k "cid" [:cid (read-string v)] "work" [:work v] nil)))
+                                kvs))]
         (when (= cmd "restore")
-          (let [vm (restore-vm dir)
+          (let [vm (restore-vm dir over)
                 ;; input that arrived with the restore line goes straight to the guest
                 vm (if (pos? (count rest-input))
                      (dev/console-send vm (console-idx vm) (ec.bytes/pack [:bytes rest-input]))
@@ -397,7 +442,10 @@
 
 (defn cmd-serve [opts]
   (let [devs (cond-> [(dev/console on-console-output)]
-               (:disk opts) (conj (dev/blk (:disk opts))))
+               (:disk opts) (conj (dev/blk (:disk opts) :store))
+               ;; an empty slot a restored VM can fill with a job's folder
+               (:work-slot opts) (conj (dev/blk (:work-slot opts) :work))
+               (= "true" (:vsock opts)) (conj (vsock/device (if (:cid opts) (read-string (:cid opts)) 3))))
         vm (boot-vm {:kernel (:kernel opts)
                      :initrd (agent-initrd (:busybox opts))
                      :cmdline (str BASE-CMDLINE " quiet rdinit=/init")
@@ -448,6 +496,45 @@
         r (erofs/build! (:out opts) specs)]
     (println (assoc r :ms (/ (- (now-us) t0) 1000.0)))))
 
+;; A job's folder as a read-only image (it is mounted under a tmpfs overlay).
+(defn cmd-image-dir [opts]
+  (let [t0 (now-us)
+        r (erofs/build! (:out opts) [[:tree (:src opts) "w"]])]
+    ;; the tree lands at /w inside the image; ecvm-work mounts the image root
+    (emit! (assoc r :ev :image :ms (/ (- (now-us) t0) 1000.0)))))
+
+(defn env-sh [cacert]
+  (str "export http_proxy=http://127.0.0.1:3128 https_proxy=http://127.0.0.1:3128\n"
+       "export HTTP_PROXY=$http_proxy HTTPS_PROXY=$https_proxy\n"
+       (when cacert
+         (str "export SSL_CERT_FILE=" cacert "/etc/ssl/certs/ca-bundle.crt\n"
+              "export GIT_SSL_CAINFO=$SSL_CERT_FILE NIX_SSL_CERT_FILE=$SSL_CERT_FILE\n"))))
+
+;; A template: an image of Nix store paths (+ ec, relay, env), booted with a
+;; store disk, an empty work slot and vsock, warmed, then snapshotted.
+;;   template :out DIR :paths "..." :ec PATH :ec-deps "..." :kernel K :busybox B [:warm CMD] [:mem MiB]
+(defn cmd-template [opts]
+  (let [out (:out opts)
+        _ (ec.fs/mkdir-p out)
+        split (fn [s] (remove str/blank? (str/split (or s "") #" ")))
+        paths (split (:paths opts))
+        cacert (first (filter (fn [p] (str/includes? p "cacert")) paths))
+        relay (ec.fs/read (str (ec.sys/cwd) "/ecvm/relay.ec"))
+        specs (concat (erofs/closure-specs (concat paths (split (:ec-deps opts))))
+                      (when (:ec opts) [[:tree (:ec opts) "opt/ec/bin/ec"]
+                                        [:symlink "profile/bin/ec" "/store/opt/ec/bin/ec"]])
+                      [[:file "opt/ecvm/relay.ec" {:data relay}]
+                       [:file "opt/ecvm/env.sh" {:data (env-sh cacert)}]]
+                      (profile-links paths))
+        img (erofs/build! (str out "/store.erofs") specs)
+        empty (str out "/empty.img")
+        fd (ec.kvm/open empty :create)]
+    (ec.kvm/ftruncate fd 4096)
+    (ec.kvm/close fd)
+    (emit! (assoc img :ev :image))
+    (cmd-serve (assoc opts :disk (str out "/store.erofs") :work-slot empty :vsock "true" :cid "3"
+                      :snapshot (str out "/snap") :exit-after-snapshot "true"))))
+
 (defn cmd-boot [opts]
   (let [vm (boot-vm {:kernel (:kernel opts)
                      :initrd (probe-initrd (:busybox opts))
@@ -470,6 +557,10 @@
       "restore" (cmd-restore opts)
       "standby" (cmd-standby opts)
       "image" (cmd-image opts)
+      "image-dir" (cmd-image-dir opts)
+      "template" (cmd-template opts)
       (println "usage: ecvm boot :kernel PATH :busybox PATH [:mem MiB] [:cmdline STR]"))))
 
-(when-not (= "lib" (first *command-line-args*)) (apply -main *command-line-args*))
+;; Run as a script with arguments; an image calls (apply ecvm/-main *command-line-args*).
+(when (and (seq *command-line-args*) (not= "lib" (first *command-line-args*)))
+  (apply -main *command-line-args*))

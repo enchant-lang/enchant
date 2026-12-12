@@ -1,6 +1,12 @@
-;; ecvm-fleet.ec — the "Fork the machine" showcase server.
+;; ecvmd.ec — the ecvm control plane's HTTP API and the showcase page.
 ;;
-;;   PORT=8099 ECVM_TEMPLATE=/path/to/snapshot enchant-native run ecvm-fleet.ec
+;;   PORT=8790 ECVM_STATE=~/.local/share/ecvm enchant-native run ecvmd.ec
+;;
+;; GET  /api/journal?since=TX        facts {:tx :ts :e :a :v} after TX
+;; POST /api/jobs   {"cmd", "tree", "template"?, "allow"?} -> {"id"}
+;; GET  /api/jobs/ID                 {"state", "exit", "output", "ms"}
+;; POST /api/template-build {"name", "paths": [...], "warm"?, "mem"?}
+;; POST /api/template-use   {"name"}
 ;;
 ;; GET  /            the page
 ;; GET  /api/fleet   live fleet view (JSON)
@@ -10,7 +16,7 @@
 ;; POST /api/keep    {"id": "vm-007"}           make it the template
 ;; POST /api/kill    {"id": "vm-007"}
 ;; POST /api/clear
-(ns ecvm-fleet
+(ns ecvmd
   (:require [clojure.string :as str]
             [ecvm.fleet :as fleet]
             [ecvm.cpio :as cpio]))
@@ -28,11 +34,31 @@
 
 (defn enqueue! [cmd] (swap! fleet/inbox conj cmd) (json {:ok true}))
 
+(def required-key
+  (when-let [f (ec.sys/env "ECVM_KEY_FILE")]
+    (when (ec.fs/exists? f) (str/trim (ec.fs/read f)))))
+
 (defn handler [conn]
   (let [m (:method conn) p (:path conn)]
     (cond
+      ;; Bound to a tailnet address: every caller must present the key.
+      (and required-key (not= required-key (get-in conn [:headers "x-ecvm-key"])))
+      {:status 401 :resp-body "ecvmd: missing or wrong key"}
       (and (= m "GET") (= p "/")) {:status 200 :headers {"content-type" "text/html; charset=utf-8"} :resp-body page}
       (and (= m "GET") (= p "/api/fleet")) (json @fleet/view)
+      (and (= m "GET") (str/starts-with? p "/api/jobs/"))
+      (let [j (get-in @fleet/fleet [:jobs (subs p 10)])]
+        (if j (json (select-keys j [:id :state :exit :output :ms :image-ms :vm :error])) {:status 404 :resp-body "no such job"}))
+      (and (= m "GET") (= p "/api/journal"))
+      (let [q (:query conn)
+            since (or (when (map? q) (some-> (or (get q "since") (get q :since)) str read-string)) 0)]
+        (json (vec (filter (fn [f] (> (:tx f) since)) (:facts @fleet/journal)))))
+      (and (= m "POST") (= p "/api/jobs"))
+      (let [b (body-of conn)
+            jid (str "job-" (ec.sys/unique-id))]
+        (swap! fleet/inbox conj {:op "job" :jid jid :cmd (get b "cmd") :tree (get b "tree")
+                                 :template (get b "template") :allow (get b "allow")})
+        (json {:id jid}))
       ;; The rendered showcase film, when one exists.
       (and (= m "GET") (= p "/film.mp4"))
       (let [f (str here "/ecvm/film/demos/fork-the-machine/film/demo.mp4")]
@@ -42,7 +68,9 @@
       (and (= m "POST") (str/starts-with? p "/api/"))
       (let [op (subs p 5)
             b (body-of conn)
-            c {:op op :id (get b "id") :cmd (get b "cmd") :n (or (get b "n") 1)}]
+            c {:op op :id (get b "id") :cmd (get b "cmd") :n (or (get b "n") 1)
+               :template (get b "template") :allow (get b "allow")
+               :name (get b "name") :paths (get b "paths") :warm (get b "warm") :mem (get b "mem")}]
         (if (= op "run")
           (do (dotimes [_ (min 64 (max 1 (:n c)))] (swap! fleet/inbox conj c))
               (json {:ok true :queued (:n c)}))
@@ -59,7 +87,12 @@
   (fleet/start! {:ec (env "ECVM_ENCHANT" (str here "/../target/release/enchant-native"))
                  :ecvm (str here "/ecvm.ec")
                  :template (env "ECVM_TEMPLATE" "")
+                 :template-name (ec.sys/env "ECVM_TEMPLATE_NAME")
                  :state-dir (env "ECVM_STATE" (str (env "HOME" "/tmp") "/.cache/ecvm/fleet"))
+                 :kernel (ec.sys/env "ECVM_KERNEL")
+                 :busybox (ec.sys/env "ECVM_BUSYBOX")
+                 :ec-deps (remove str/blank? (str/split (env "ECVM_EC_DEPS" "") #" "))
+                 :default-allow (remove str/blank? (str/split (env "ECVM_ALLOW" "") #" "))
                  :pool-size (read-string (env "ECVM_POOL" "24"))
                  :jail (not= "false" (env "ECVM_JAIL" "true"))
                  :report (= "true" (env "ECVM_REPORT" "false"))}))

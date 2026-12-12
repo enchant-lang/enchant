@@ -75,6 +75,11 @@
   (irq! (+ IRQ-BASE idx))
   (update-in vm [:devs idx :t :isr] bit-or 1))
 
+;; Configuration changed (e.g. a disk got new media): ISR bit 1.
+(defn config-changed! [vm idx irq!]
+  (irq! (+ IRQ-BASE idx))
+  (update-in vm [:devs idx :t :isr] bit-or 2))
+
 ;; ── MMIO register file ──────────────────────────────────────────────────
 
 (defn lo [x] (bit-and x 0xffffffff))
@@ -95,7 +100,7 @@
                     0x010 (if (= (:dfsel t) 0) (lo (:features dev)) (hi (:features dev)))
                     0x034 (if q QUEUE-MAX 0)
                     0x044 (if q (:ready q) 0)
-                    0x060 (:isr t)
+                    0x060 (bit-or (:isr t) (:isr-always dev 0))
                     0x070 (:status t)
                     0x0fc 0
                     0))]
@@ -135,6 +140,9 @@
    :read (fn [vm off len] [vm (reg-read (get-in vm [:devs idx]) off len)])
    :write (fn [vm off data]
             (let [v (if (>= (ec.bytes/size data) 4) (ec.bytes/u32 data 0) (ec.bytes/u8 data 0))]
-              (if (= off 0x050)
-                ((:notify (get-in vm [:devs idx])) vm idx v)
-                (update-in vm [:devs idx] reg-write off v))))})
+              (cond
+                (= off 0x050) ((:notify (get-in vm [:devs idx])) vm idx v)
+                ;; a device may act on status changes (vsock starts vhost on DRIVER_OK)
+                (and (= off 0x070) (:on-status (get-in vm [:devs idx])))
+                ((:on-status (get-in vm [:devs idx])) (update-in vm [:devs idx] reg-write off v) idx v)
+                :else (update-in vm [:devs idx] reg-write off v))))})

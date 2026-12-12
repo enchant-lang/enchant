@@ -26,7 +26,7 @@ let
     "MULTIUSER" "FUTEX" "EPOLL" "EVENTFD" "SIGNALFD" "TIMERFD" "INOTIFY_USER"
     "POSIX_TIMERS" "FILE_LOCKING" "FHANDLE" "AIO" "ADVISE_SYSCALLS" "MEMBARRIER"
     "CGROUPS" "CGROUP_PIDS" "MEMCG" "CGROUP_FREEZER" "CGROUP_SCHED"
-    "NET" "UNIX" "INET"
+    "NET" "UNIX" "INET" "VSOCKETS" "VIRTIO_VSOCKETS"
     "RSEQ" "PROC_SYSCTL" "UNIX98_PTYS" "MAGIC_SYSRQ"
   ];
   disable = [ "RANDOMIZE_BASE" "MODULES" "PCI" "ACPI" "SUSPEND" "HIBERNATION" "SOUND" "DRM" "USB_SUPPORT" ];
@@ -62,4 +62,6 @@ let
 in {
   inherit pkgs kernel;
   busybox = pkgs.pkgsStatic.busybox;
+  # Packages in the showcase template's image.
+  showcase = with pkgs; [ bashInteractive coreutils git ripgrep python3Minimal curl cacert ];
 }

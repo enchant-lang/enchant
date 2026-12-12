@@ -62,7 +62,11 @@
 
 (defn device-state [d]
   (cond-> {:name (:name d) :t (:t d)}
-    (:path d) (assoc :path (:path d))))
+    (:path d) (assoc :path (:path d))
+    (:role d) (assoc :role (:role d))
+    (:cid d) (assoc :cid (:cid d))
+    (:vring-bases d) (assoc :vring-bases (:vring-bases d))
+    (:running d) (assoc :running true)))
 
 (defn save! [vm dir extra]
   (let [t0 (ec.kvm/mono-ns)

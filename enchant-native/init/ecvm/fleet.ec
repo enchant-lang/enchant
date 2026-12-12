@@ -1,12 +1,16 @@
-;; ecvm/fleet.ec — the sandbox controller behind the showcase.
+;; ecvm/fleet.ec — ecvmd, the control plane.
 ;;
 ;; Owns a warm pool of standby ecvm processes (compiled, waiting), hands
 ;; them a snapshot to restore, and records every VM's timeline and lineage.
-;; One loop thread owns all child processes; HTTP handlers only read the
-;; published view and enqueue commands.
+;; Also: templates built from Nix closures, jobs that bring a folder into a
+;; VM (work run --vm), per-VM network egress through the vsock proxy, and a
+;; journal of facts in ecinit's schema {:tx :ts :e :a :v}.
+;; One loop thread owns all child processes and sockets; HTTP handlers only
+;; read the published view and enqueue commands.
 (ns ecvm.fleet
   (:require [clojure.string :as str]
-            [ecvm.jail :as jail]))
+            [ecvm.jail :as jail]
+            [ecvm.proxy :as proxy]))
 
 (def GS 29)
 (def RS 30)
@@ -25,6 +29,19 @@
     (swap! fleet update :log (fn [l] (vec (take-last 200 (conj l {:t (now-us) :msg line})))))
     (println "[fleet]" line)))
 
+;; ── Journal ─────────────────────────────────────────────────────────────
+
+(def journal (atom {:tx 0 :facts []}))
+
+(defn fact! [e a v]
+  (let [j (swap! journal (fn [j]
+                           (let [tx (inc (:tx j))
+                                 f {:tx tx :ts (quot (ec.kvm/now-ns) 1000000) :e e :a a :v v}]
+                             (assoc j :tx tx :last f :facts (vec (take-last 500 (conj (:facts j) f)))))))]
+    (when-let [dir (:state-dir @config)]
+      (try (ec.fs/append (str dir "/journal.edn") (str (pr-str (:last j)) "\n")) (catch e nil)))
+    (:last j)))
+
 (defn next-id! []
   (let [n (:seq (swap! fleet update :seq inc))]
     (format "vm-%03d" n)))
@@ -38,8 +55,17 @@
                                      [ec "run" ecvm "standby"]))
         id (next-id!)]
     (swap! fleet assoc-in [:vms id]
-           {:id id :pid pid :in in :out out :state :warming :buf "" :output ""
+           {:id id :kind :vm :pid pid :in in :out out :state :warming :buf "" :output ""
             :born (now-us) :timeline []})
+    id))
+
+;; A helper process (template builder, job imager) whose GS events we handle.
+(defn spawn-helper! [kind argv extra]
+  (let [[pid in out] (ec.kvm/spawn argv)
+        id (str (name kind) "-" (:seq (swap! fleet update :seq inc)))]
+    (swap! fleet assoc-in [:vms id]
+           (merge {:id id :kind kind :pid pid :in in :out out :state :running :buf "" :output ""
+                   :born (now-us) :timeline [[:request (now-us)]]} extra))
     id))
 
 (defn send! [vm text]
@@ -59,7 +85,9 @@
   (case (:ev ev)
     :standby (do (update-vm! id assoc :state :standby)
                  (swap! fleet update :pool conj id))
+    :image (when-let [f (get-in @fleet [:vms id :on-image])] (f ev))
     :restored (do (update-vm! id assoc :state :running :restore-ms (:ms ev) :marks (:marks ev))
+                  (fact! id :vm/restored (:ms ev))
                   ;; The child measured its own restore; place it on our timeline.
                   (let [vm (get-in @fleet [:vms id])
                         t0 (second (first (:timeline vm)))]
@@ -68,7 +96,8 @@
                 (update-vm! id dissoc :fork-waiting)
                 (update-vm! id assoc :last-snapshot (:dir ev) :snapshot-ms (:ms ev))
                 (when waiting (waiting (:dir ev) (:ms ev))))
-    :stopped (update-vm! id assoc :state :stopped :stop-reason (:reason ev))
+    :stopped (do (update-vm! id assoc :state :stopped :stop-reason (:reason ev))
+                 (fact! id :vm/stopped (:reason ev)))
     :jailed (update-vm! id assoc :jailed true)
     :first-result (update-vm! id assoc :vmm-result-ms (:ms ev) :vmm-result-at (now-us))
     :selftest (do (update-vm! id assoc :selftest (dissoc ev :ev))
@@ -79,7 +108,9 @@
   (update-vm! id (fn [vm] (-> vm
                               (assoc :status (if (= code 0) :ok :failed) :exit code)
                               (update :timeline conj [:result (now-us)])
-                              (update :runs (fnil inc 0))))))
+                              (update :runs (fnil inc 0)))))
+  (fact! id :vm/result code)
+  (when-let [f (get-in @fleet [:vms id :on-result])] (f code)))
 
 ;; Split a child's stdout into guest output, results (RS + code) and events
 ;; (GS + EDN line).
@@ -99,7 +130,9 @@
           ri
           (if-let [e (nl ri)]
             (do (update-vm! id update :output str out (subs buf 0 ri))
-                (on-result id (read-string (str/trim (subs buf (inc ri) e))))
+                (let [code (read-string (str/trim (subs buf (inc ri) e)))]
+                  ;; the agent's READY banner shares the separator; only codes are results
+                  (when (number? code) (on-result id code)))
                 (recur (subs buf (inc e)) ""))
             (update-vm! id (fn [v] (-> v (assoc :buf (subs buf ri)) (update :output str out (subs buf 0 ri))))))
           :else
@@ -117,22 +150,109 @@
       id)))
 
 ;; Restore `snap` into a standby VM, then run `cmd` in it.
+;; Every VM gets its own vsock CID; the proxy finds the VM (and its
+;; network policy) by it.
+(def cid-seq (atom 100))
+(def cid->vm (atom {}))
+
+(defn policy-of [cid]
+  (let [id (get @cid->vm cid)
+        vm (get-in @fleet [:vms id])]
+    {:allow (or (:allow vm) (:default-allow @config) [])}))
+
+(defn template-snap [name]
+  (if name
+    (get-in @fleet [:templates name :snap])
+    (:template @fleet)))
+
 (defn launch! [snap cmd extra]
   (if-let [id (take-standby!)]
-    (let [vm (get-in @fleet [:vms id])]
-      (update-vm! id merge {:state :restoring :snap snap :cmd cmd :status :running
+    (let [vm (get-in @fleet [:vms id])
+          cid (swap! cid-seq inc)
+          work (:work extra)]
+      (swap! cid->vm assoc cid id)
+      (update-vm! id merge {:state :restoring :snap snap :cmd cmd :status :running :cid cid
                             :launched (:launch-seq (swap! fleet update :launch-seq (fnil inc 0)))
                             :timeline [[:request (now-us)]]} extra)
+      (fact! id :vm/requested {:snap snap :cmd cmd :cid cid :parent (:parent extra)})
       ;; One write: the standby restores, then hands the rest to the guest.
       (reset! last-dispatch (now-us))
-      (send! vm (str GS-STR "restore " snap "\n" cmd "\n"))
+      (send! vm (str GS-STR "restore " snap " cid=" cid (when work (str " work=" work)) "\n" cmd "\n"))
       id)
     (do (log! "pool empty: request dropped") nil)))
 
-(defn cmd-run [{:keys [cmd]}]
-  (let [id (launch! (:template @fleet) cmd {:parent nil :generation 0})]
+(defn cmd-run [{:keys [cmd template allow]}]
+  (let [id (launch! (template-snap template) cmd (cond-> {:parent nil :generation 0}
+                                                    allow (assoc :allow allow)))]
     (when id (log! id "run:" cmd))
     id))
+
+;; ── Jobs: a folder on this host, a command, a fresh VM (work run --vm) ──
+
+(defn job! [jid f & args]
+  (swap! fleet (fn [st] (apply update-in st [:jobs jid] f args))))
+
+(defn cmd-job [{:keys [jid cmd tree template allow]}]
+  (let [{:keys [ec ecvm state-dir]} @config
+        img (str state-dir "/jobs/" jid ".erofs")]
+    (swap! fleet assoc-in [:jobs jid] {:id jid :state :imaging :cmd cmd :t0 (now-us)})
+    (fact! jid :job/requested {:cmd cmd :tree tree})
+    (spawn-helper! :imager [ec "run" ecvm "image-dir" ":src" tree ":out" img]
+                   {:on-image
+                    (fn [ev]
+                      (job! jid assoc :state :starting :image-ms (:ms ev))
+                      (let [wrapped (str "ecvm-work && cd /work && ( " cmd " )")
+                            id (launch! (template-snap template) wrapped
+                                        (cond-> {:parent nil :generation 0 :work img :job jid}
+                                          allow (assoc :allow allow)))]
+                        (if id
+                          (do (job! jid assoc :state :running :vm id)
+                              (update-vm! id assoc :on-result
+                                          (fn [code]
+                                            (let [vm (get-in @fleet [:vms id])]
+                                              (job! jid assoc :state :done :exit code :output (:output vm)
+                                                    :ms (/ (- (now-us) (:t0 (get-in @fleet [:jobs jid]))) 1000.0))
+                                              (fact! jid :job/done code)
+                                              ;; one-shot: the VM goes away with its result
+                                              (ec.os/kill (:pid vm) 9)
+                                              (update-vm! id assoc :state :killed)))))
+                          (job! jid assoc :state :failed :error "no standby VM"))))})))
+
+;; ── Templates ───────────────────────────────────────────────────────────
+
+(defn load-templates! []
+  (let [dir (str (:state-dir @config) "/templates")
+        [ok entries] (ec.fs/ls-stat dir)]
+    (when (= ok :ok)
+      (doseq [e entries]
+        (let [meta (str dir "/" (:name e) "/meta.edn")]
+          (when (ec.fs/exists? meta)
+            (let [m (read-string (ec.fs/read meta))]
+              (swap! fleet assoc-in [:templates (:name m)] m))))))))
+
+;; Build a template from Nix store paths in a child process.
+(defn cmd-template-build [{:keys [name paths warm mem]}]
+  (let [{:keys [ec ecvm state-dir kernel busybox ec-deps]} @config
+        out (str state-dir "/templates/" name)]
+    (fact! name :template/building {:paths paths})
+    (log! "building template" name)
+    (spawn-helper! :builder
+                   (cond-> [ec "run" ecvm "template" ":out" out ":paths" (str/join " " paths)
+                            ":ec" ec ":ec-deps" (str/join " " ec-deps) ":kernel" kernel ":busybox" busybox]
+                     warm (into [":warm" warm])
+                     mem (into [":mem" (str mem)]))
+                   {:template-name name
+                    :fork-waiting (fn [snap ms]
+                                    (let [m {:name name :snap snap :paths paths :warm warm :created (ec.kvm/now-ns)}]
+                                      (ec.fs/write (str out "/meta.edn") (pr-str m))
+                                      (swap! fleet assoc-in [:templates name] m)
+                                      (fact! name :template/ready snap)
+                                      (log! "template" name "ready")))})))
+
+(defn cmd-template-use [{:keys [name]}]
+  (when-let [snap (template-snap name)]
+    (swap! fleet assoc :template snap :template-name name)
+    (fact! name :template/default true)))
 
 (defn cmd-exec [{:keys [id cmd]}]
   (when-let [vm (get-in @fleet [:vms id])]
@@ -146,6 +266,7 @@
     (let [dir (str (:state-dir @config) "/forks/" id "-" (now-us))
           t0 (now-us)]
       (log! id "fork x" n)
+      (fact! id :vm/fork n)
       (update-vm! id assoc :fork-waiting
                   (fn [snap ms]
                     (let [gen (inc (or (:generation (get-in @fleet [:vms id])) 0))
@@ -162,6 +283,7 @@
 (defn cmd-kill [{:keys [id]}]
   (when-let [vm (get-in @fleet [:vms id])]
     (ec.os/kill (:pid vm) 9)
+    (fact! id :vm/killed true)
     (update-vm! id assoc :state :killed)))
 
 ;; The VM becomes the template every new run starts from.
@@ -194,6 +316,9 @@
       "keep" (cmd-keep c)
       "clear" (cmd-clear c)
       "selftest" (cmd-selftest c)
+      "job" (cmd-job c)
+      "template-build" (cmd-template-build c)
+      "template-use" (cmd-template-use c)
       (log! "unknown op" (:op c)))
     (catch e (log! "command failed:" (:op c) (ex-message e)))))
 
@@ -209,7 +334,7 @@
 
 (defn refill-pool-now! []
   (let [st @fleet
-        warming (count (filter (fn [[_ v]] (= :warming (:state v))) (:vms st)))
+        warming (count (filter (fn [[_ v]] (and (= :vm (:kind v)) (= :warming (:state v)))) (:vms st)))
         want (- (:pool-size @config) (count (:pool st)) warming)]
     (dotimes [_ (min want 4)] (spawn-standby!))))
 
@@ -235,24 +360,41 @@
 (defn publish! []
   (let [st @fleet]
     (reset! view {:template (:template st)
+                  :template-name (:template-name st)
                   :pool (count (:pool st))
                   :vms (->> (vals (:vms st))
+                            (filter (fn [v] (= :vm (:kind v))))
                             (remove (fn [v] (#{:warming :standby} (:state v))))
                             (sort-by :launched)
                             (mapv vm-view))
+                  :templates (vec (map (fn [[n m]] (select-keys m [:name :snap :paths :warm :created])) (:templates st)))
+                  :builders (vec (keep (fn [[id v]] (when (= :builder (:kind v)) {:id id :name (:template-name v) :state (:state v)})) (:vms st)))
+                  :jobs (vec (map (fn [[_ j]] (dissoc j :output)) (take-last 50 (sort-by (fn [[_ j]] (:t0 j)) (:jobs st)))))
+                  :journal-tx (:tx @journal)
                   :log (take-last 30 (:log st))})))
 
 (defmacro guarded [label & body]
   `(try (do ~@body) (catch e# (log! "error in" ~label (str e#)))))
 
+(def px (atom nil))
+
+(defn on-net-fact [cid a v]
+  (let [id (get @cid->vm cid)]
+    (fact! (or id (str "cid-" cid)) a v)
+    (when id (update-vm! id update :net (fn [n] (vec (take-last 20 (conj (or n []) [(name a) v]))))))))
+
 (defn pump-children! []
   (let [live (filter (fn [[_ v]] (and (:out v) (not (:reaped v)))) (:vms @fleet))
         by-fd (into {} (map (fn [[id v]] [(:out v) id]) live))
-        ready (ec.os/poll (vec (keys by-fd)) 2)]
+        pfds (when @px (proxy/fds @px))
+        pset (set pfds)
+        ready (ec.os/poll (vec (concat (keys by-fd) pfds)) 2)]
     (doseq [fd ready]
-      (let [b (ec.kvm/read-nb fd 65536)]
-        (when (and (not= b :eof) (pos? (count b)))
-          (consume (get by-fd fd) (ec.bytes/to-string b)))))))
+      (if (contains? pset fd)
+        (swap! px (fn [p] (proxy/on-readable p fd policy-of on-net-fact)))
+        (let [b (ec.kvm/read-nb fd 65536)]
+          (when (and (not= b :eof) (pos? (count b)))
+            (consume (get by-fd fd) (ec.bytes/to-string b))))))))
 
 (def last-publish (atom 0))
 (def last-housekeeping (atom 0))
@@ -271,8 +413,11 @@
 
 (defn start! [opts]
   (reset! config opts)
-  (swap! fleet assoc :template (:template opts))
-  (ec.fs/mkdir-p (str (:state-dir opts) "/forks"))
-  (ec.fs/mkdir-p (str (:state-dir opts) "/kept"))
-  (log! "fleet up; template" (:template opts) "pool" (:pool-size opts))
+  (doseq [d ["forks" "kept" "jobs" "templates"]] (ec.fs/mkdir-p (str (:state-dir opts) "/" d)))
+  (load-templates!)
+  (swap! fleet assoc :template (or (template-snap (:template-name opts)) (:template opts))
+         :template-name (:template-name opts))
+  (try (reset! px (proxy/start)) (catch e (log! "vsock proxy unavailable:" (ex-message e))))
+  (fact! "ecvmd" :plane/started {:pool (:pool-size opts) :template (:template @fleet)})
+  (log! "ecvmd up; template" (:template @fleet) "pool" (:pool-size opts) "templates" (count (:templates @fleet)))
   (loop [] (step!) (recur)))

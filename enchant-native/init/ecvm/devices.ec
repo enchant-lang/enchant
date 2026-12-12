@@ -45,12 +45,12 @@
     (ec.kvm/mem-put-u8! mem (:addr status) st)
     [vm (inc written)]))
 
-(defn blk [path]
+(defn blk [path & [role]]
   (let [fd (ec.kvm/open path)]
     (when (< fd 0) (throw (ex-info (str "virtio-blk: cannot open " path) {})))
     (let [size (ec.kvm/fsize fd)]
       (v/attach
-       {:name :blk :id 2 :nqueues 1 :fd fd :size size :path path
+       {:name :blk :id 2 :nqueues 1 :fd fd :size size :path path :role (or role :store)
         :features (bit-or v/F-VERSION-1 BLK-F-RO BLK-F-FLUSH)
         :config (fn [dev] (ec.bytes/pack [:u64 (quot (+ (:size dev) 511) 512) :pad-to 64]))
         :notify (fn [vm idx _q]
