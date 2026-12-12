@@ -26,7 +26,8 @@
 
 (ns scenario.runner.nle
   (:require [loom.box :as b] [loom.ui :as ui] [loom.token :as t]
-            [scenario.runner.frame :as frame]))
+            [scenario.runner.frame :as frame]
+            [scenario.runner.kit :as kit]))
 
 ;; ── shared verdict palette (mirrors runner.kit; the NLE is a peer view) ──
 (def ^:private vhue
@@ -122,7 +123,7 @@
    timecode, and a danger jump-to-failure. The command centre."
   [run at]
   (let [n (count (:steps run))
-        first-fail (:step (first (filter (fn [c] (= :refuted (:verdict c))) (:claims run))))]
+        failure (kit/next-failure run at)]
     (b/row {:justify :between :align :center :pad [:3 :4]
             :radius :lg :style {:background "#0e1013" :border "1px solid #23272d"}}
       (b/row {:gap :2 :align :center}
@@ -144,14 +145,14 @@
          (if (get-in run [:media :src])
            (str (position run at) " / " (timecode (when (:duration-ms run) (/ (:duration-ms run) 1000))))
            (str (tc at) " / " n))]
-        (when first-fail
-          [:button {:type "button" :aria-label "jump to first failure"
-                    :on-click [:assign :at first-fail]
+        (when failure
+          [:button {:type "button" :aria-label "jump to next failure"
+                    :on-click [:assign :at failure]
                     :class (t/sx {:display "inline-flex" :align-items "center" :gap "6px"
                                   :background "#e5534b" :color "#fff" :font-weight "700"
                                   :font-size "13px" :padding "8px 14px" :border "none"
                                   :border-radius (t/radius :md) :cursor "pointer"})}
-           "✗ jump to failure"])))))
+           (str "✗ failure · " failure)])))))
 
 ;; ════════════════════════════════════════════════════════════════════
 ;; 3. the timeline — ruler + clip track + verdict track
@@ -278,7 +279,7 @@
 
 (defn- claim-line [run c at]
   (let [v (:verdict c) here? (= at (:step c))]
-    [:button {:type "button" :aria-label (str "scene " (:step c))
+    [:button {:type "button" :aria-label (str "scene " (:step c) " · " (:msg c))
               :on-click [:assign :at (:step c)]
               :class (t/sx {:display "flex" :align-items "center" :gap "10px"
                             :width "100%" :text-align "left" :cursor "pointer"
@@ -303,8 +304,8 @@
       (if (empty? (:claims run))
         [:div {:class (t/sx {:padding "12px" :color "#6b7377" :font-size "13px"})}
          "no claims"]
-        (for [c (:claims run)]
-          (with-meta (claim-line run c at) {:key (str "ic-" (:step c))}))))))
+        (map-indexed (fn [i c] (assoc-in (claim-line run c at) [1 :key] (str "ic-" i)))
+                     (:claims run))))))
 
 ;; ════════════════════════════════════════════════════════════════════
 ;; 6. witness — the falsifying world, values formatted (no raw Interval leak)

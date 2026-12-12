@@ -86,7 +86,7 @@
                               (if (or (nil? a) (some (fn [x] (= x a)) acc)) acc
                                 (conj acc a))))
                           [] (:steps run))
-            refc (first (filter (fn [c] (and (= at (:step c)) (= :refuted (:verdict c)))) (:claims run)))]
+            failures (rk/failures-at run at)]
         ;; the NLE workspace: a full-bleed dark editor, three regions.
         (b/col {:gap :4 :pad [:4 :5 :6 :5]
                 :style {:max-width "1600px" :margin "0 auto"}}
@@ -125,11 +125,11 @@
               ;; shuffle (the scrambled-inspector glitch).
               [:div {:key "inspector"} (nle/clip-inspector step at n)]
               [:div {:key "claims"} (nle/inspector-claims run at)]
-              (when refc
+              (when (seq failures)
                 [:div {:key "witness"}
                  (b/col {:gap :2}
                    (nle/section-title "Witness")
-                   (nle/witness refc))])
+                   (map nle/witness failures))])
               [:div {:key "properties"}
                (b/col {:gap :2}
                  (nle/section-title "Properties")

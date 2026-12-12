@@ -1,0 +1,17 @@
+#+title: Turn a fare into a pipeline
+
+* Walk the tree
+
+Each step names an Enchant Edit command, what should be selected afterwards,
+and the explanation shown to a learner. The headless runner uses the same
+steps. Changing an expectation here changes both experiences.
+
+#+begin_src enchant :id walkthrough
+(ns lesson)
+(def lesson
+  [{:command :nav/in :expect {:selection "defn"} :hint "Enter the definition. Its first word introduces a function."}
+   {:command :nav/next :expect {:selection "fare"} :hint "Move to its name. Other cells use this word to call it."}
+   {:command :nav/next :expect {:selection "[km]"} :hint "The brackets hold the input, a distance in kilometres."}
+   {:command :nav/next :expect {:selection "(inc (* 2 km))"} :hint "Select the calculation. Multiply first, then add one."}
+   {:command :struct/thread :expect {:selection "(-> 2 (* km) inc)"} :hint "Read the same calculation from left to right."}])
+#+end_src

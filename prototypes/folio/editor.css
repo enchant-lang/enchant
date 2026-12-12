@@ -1,0 +1,128 @@
+/* Geometry stays in CSS. The editor owns semantic roles and syntax paint. */
+#ec-editor-root {
+  --edge: color-mix(in srgb, currentColor 13%, transparent);
+  --wash: color-mix(in srgb, currentColor 4%, transparent);
+  font-size:14px; line-height:1.5; height:100dvh!important;
+}
+#ec-editor-root :where(div,span,article,header,section,nav) {min-width:0}
+#ec-editor-root [data-ev-click] {min-height:30px; align-items:center!important}
+#ec-toolbar,#ec-tools,#ec-timeline,#ec-trail,#ec-lessons,#ec-status {
+  flex-wrap:wrap; align-items:center!important;
+}
+#ec-toolbar {padding:7px 16px!important; border-bottom:1px solid var(--edge)}
+#ec-toolbar>div:last-child {flex-wrap:wrap}
+#ec-btn-walk-me-through,#ec-btn-next-step,#ec-btn-review {border:1px solid var(--edge);padding-inline:12px!important}
+#ec-folio-strip {border-bottom:1px solid var(--edge);padding:10px 16px!important}
+#ec-tools>span {font-size:11px!important;letter-spacing:.1em!important}
+#ec-trail {gap:8px!important}
+#ec-trail>div+div:before {content:'›';opacity:.6;margin-right:5px}
+#ec-panes {gap:1px!important;background:var(--edge)}
+#ec-panes>div:not(#ec-writing) {padding:20px 16px!important}
+#ec-writing {background:var(--s-base,#14171d);overflow:auto;flex:1 1 0}
+#ec-context {padding:24px 26px 16px!important;gap:10px!important}
+#ec-context>div:first-child {flex-wrap:wrap;justify-content:space-between}
+#ec-context>div:first-child>span:first-child {font-size:22px!important;letter-spacing:-.025em!important;line-height:1.25}
+#ec-context>div:last-child {font-size:15px;max-width:68ch;line-height:1.6}
+#ec-writing pre.ec-code {
+  margin:0 18px 16px!important; min-height:120px;
+  border:1px solid var(--edge); border-radius:10px;
+  font-size:14px!important;line-height:1.45!important;
+  flex:1 0 120px!important;
+}
+pre.ec-code::highlight(form) {color:#061720;background:#95e5d1}
+#ec-suggestions {padding:18px 24px 22px!important;gap:18px!important;border-top:1px solid var(--edge)}
+#ec-suggestions>div {gap:8px!important}
+#ec-suggestions>div>div {flex-wrap:wrap;overflow-wrap:anywhere}
+#ec-suggestions [id^=ec-reader-] {padding:12px 16px!important;border:1px solid var(--edge)}
+#ec-suggestions [id^=ec-reader-]>div {flex-wrap:wrap}
+#ec-suggestions [id^=ec-reader-]>div>span:first-child {font-size:15px}
+#ec-status {padding:4px 12px!important;border-top:1px solid var(--edge);overflow-wrap:anywhere}
+#ec-status>div {flex-wrap:wrap}
+#ec-app-root {max-width:1280px;margin:auto;gap:16px}
+#ec-app-root pre {white-space:pre-wrap;overflow-wrap:anywhere}
+#ec-app-root textarea {line-height:1.65}
+#ec-app-root header {flex-wrap:wrap}
+#ec-app-root section {flex:1 1 0}
+#ec-app-root button {min-height:36px}
+#ec-editor-root [data-ev-click]:focus-visible {outline:2px solid currentColor}
+html:is([data-connection=offline],[data-connection=connecting]) body:after {
+  content:"Connecting to Enchant…";position:fixed;bottom:10px;left:14px;
+  padding:7px 12px;background:#172436;color:#f0f6ff;border-radius:8px;z-index:40
+}
+@media(max-width:999px){
+  #ec-panes>div:not(#ec-writing){width: min(32vw,320px)!important}
+  #ec-toolbar,#ec-folio-strip {padding:5px 10px!important}
+  #ec-context {padding:14px 16px!important}
+  #ec-suggestions {padding:14px!important}
+  #ec-writing pre.ec-code {margin-inline:8px!important}
+}
+@media(max-width:839px){
+  #ec-editor-root {height:auto!important;min-height:100dvh}
+  #ec-panes {flex-direction:column!important}
+  #ec-panes>div:not(#ec-writing){width:100%!important;max-height:38dvh}
+  #ec-writing {flex:1 0 auto;overflow:visible}
+  #ec-toolbar>div:first-of-type {flex:1;overflow:hidden}
+  #ec-toolbar>div:last-child {flex-shrink:0;max-width:100%}
+  #ec-tools>span,#ec-tools>div:empty {display:none!important}
+  #ec-tools,#ec-lessons {gap:4px!important}
+  #ec-tools #ec-lessons {display:contents!important}
+  #ec-btn-break-a-check {order:1}
+  #ec-btn-review {margin-left:auto}
+  #ec-timeline {row-gap:3px!important}
+  #ec-folio-strip>div {flex-wrap:wrap}
+  #ec-editor-root [data-ev-click] {min-height:36px}
+  #ec-editor-root #ec-toolbar [data-ev-click] {min-width:33px;justify-content:center}
+  #ec-writing pre.ec-code {font-size:14px!important;flex:0 0 184px!important;min-height:0}
+  #ec-context>div:first-child>span:first-child {font-size:19px!important}
+  #ec-app-root {padding:8px!important}
+  #ec-app-root header {gap:8px}
+  #ec-app-root button {min-height:40px}
+  #ec-app-root #ec-split-panes {flex-direction:column!important}
+}
+#ec-suggestions [id^=ec-reader-] {align-items:stretch!important}
+#ec-book-outline {border-bottom:1px solid var(--edge);padding-bottom:18px;margin-bottom:8px}
+#ec-book-outline>div {padding:6px 10px!important}
+#ec-mobile-keys {flex-wrap:wrap;justify-content:space-between}
+#ec-mobile-keys>div {background:var(--wash)}
+#ec-app-root button[aria-label=Collapse],#ec-app-root button[aria-label=Expand] {width:36px;justify-content:center}
+@media(min-width:840px){
+  #ec-suggestions {max-height:40dvh;overflow-y:auto;flex:none}
+
+  #ec-writing pre.ec-code {flex:1 0 120px!important}
+  #ec-panes>div {scrollbar-width:thin}
+}
+@media(max-width:839px){
+  #ec-btn-review {margin-left:0}
+  #ec-tools {justify-content:space-between}
+  #ec-tools>div {justify-content:center}
+  #ec-writing pre.ec-code {flex-basis:142px!important}
+}
+.folio-ime {position:fixed;bottom:0;left:0;opacity:.01;width:1px;height:1px;font-size:16px}
+#ec-status span {min-width:0;white-space:normal!important;overflow-wrap:anywhere}
+#ec-status>div {max-width:100%}
+#ec-suggestions {scrollbar-width:thin}
+#ec-moves [id^=ec-btn-] {min-width:78px;justify-content:center}
+@media(min-width:840px) {
+  #ec-suggestions {flex:0 0 auto;min-height:min(34dvh,320px)}
+  #ec-moves {min-height:auto}
+  #ec-suggestions>div:last-child:not(#ec-moves) {flex-direction:row!important; flex-wrap:wrap}
+  #ec-suggestions>div:last-child:not(#ec-moves)>div:first-child {flex-basis:100%}
+  #ec-suggestions [id^=ec-reader-] {flex:1 0 165px;justify-content:space-between}
+  #ec-suggestions [id^=ec-reader-] span {overflow-wrap:anywhere;white-space:normal!important}
+  #ec-suggestions #ec-moves>div:not(:first-child) {min-height:32px}
+}
+@media(max-width:839px){
+  #ec-status {font-size:12px;gap:4px!important}
+  #ec-tools {justify-content:flex-start}
+  #ec-tools #ec-btn-review {order:2;margin-left:auto}
+  #ec-mobile-keys>div {min-height:40px;flex:1;justify-content:center}
+  #ec-tools #ec-btn-walk-me-through {margin-left:auto}
+}
+#ec-editor-root header {font:inherit}
+#ec-editor-root header,#ec-editor-root article,#ec-editor-root section {max-width:none}
+#ec-writing {min-width:0}
+#ec-book-outline {align-items:stretch}
+#ec-editor-root #ec-suggestions {height:clamp(210px,33dvh,285px);min-height:0;max-height:none;flex:none;overflow-y:auto}
+@media(max-width:839px){
+  #ec-editor-root #ec-suggestions {height:auto;overflow-y:visible}
+}

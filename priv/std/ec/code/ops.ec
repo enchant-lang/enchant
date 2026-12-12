@@ -11,7 +11,8 @@
 ;; A structural operation never unbalances the tree: it moves, copies or
 ;; removes whole forms and delimiters in pairs.
 (ns ^:native ec.code.ops
-  (:require [clojure.string :as str]
+  (:require [ec.code.selection :as selection]
+            [clojure.string :as str]
             [ec.code.syntax :as sx]))
 
 ;; ── changes ─────────────────────────────────────────────────────────────
@@ -29,22 +30,10 @@
         (recur (rest cs) t (cons x (cons (subs src prev f) acc)))))))
 
 (defn map-pos
-  "Where offset `pos` lands after `change`. `bias` (:left or :right) says
-   which side of text inserted exactly at `pos` it stays on."
-  ([change pos] (map-pos change pos :left))
-  ([change pos bias]
-   (loop [cs (seq change) d 0]
-     (if (empty? cs)
-       (+ pos d)
-       (let [[f t x] (first cs) grow (- (count x) (- t f))]
-         (cond
-           (< pos f) (+ pos d)
-           (and (= pos f) (= f t)) (if (= bias :right) (recur (rest cs) (+ d grow)) (+ pos d))
-           (< pos t) (+ f d (if (= bias :right) (count x) 0))
-           :else (recur (rest cs) (+ d grow))))))))
+  ([change pos] (selection/map-pos change pos))
+  ([change pos bias] (selection/map-pos change pos bias)))
 
-(defn map-span [change [a b]]
-  (let [a2 (map-pos change a :left) b2 (map-pos change b :right)] [a2 (max a2 b2)]))
+(defn map-span [change span] (selection/map-span change span))
 
 (defn invert
   "The change that takes the result of `change` on `src` back to `src`."

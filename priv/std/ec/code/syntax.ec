@@ -19,7 +19,8 @@
 ;; delimiter) and :close-start (start of the closer, nil when unclosed), and
 ;; :error when the reader had to guess.
 (ns ^:native ec.code.syntax
-  (:require [clojure.string :as str]))
+  (:require [ec.code.selection :as selection]
+            [clojure.string :as str]))
 
 ;; ── tokens ──────────────────────────────────────────────────────────────
 
@@ -255,8 +256,7 @@
   [tree id delta]
   (let [n (node tree id)]
     (when-let [p (:parent n)]
-      (let [fs (forms tree p) i (position fs id)]
-        (when i (get fs (+ i delta)))))))
+      (selection/neighbor (forms tree p) id delta))))
 
 (defn ancestors-of
   "Ids from `id` up to (not including) the root."

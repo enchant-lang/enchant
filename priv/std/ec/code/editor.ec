@@ -125,23 +125,24 @@
           ch (ops/normalize (:change result))
           _ (tree-of src0)
           src1 (ops/apply-change src0 ch)
-          t1 (tree-after src0 ch src1)
+          t1 (if (:preview? st) (sx/reread (tree st) src1 ch) (tree-after src0 ch src1))
           spans (touched-spans ch)
           lay (ops/reindent-forms t1 spans)
           src2 (if (seq lay) (ops/apply-change src1 lay) src1)
-          t2 (if (seq lay) (tree-after src1 lay src2) t1)
+          t2 (if (and (seq lay) (not (:preview? st))) (tree-after src1 lay src2) t1)
           steps (filterv seq [ch lay])
           sel (when-let [s (:sel result)] (ops/map-span lay s))
           flash (when-let [f (:flash result)] (ops/map-span lay f))
           forms (concat (names-touched t2 (mapv (fn [s] (ops/map-span lay s)) spans)))]
-      (-> st
+      (if (:preview? st) (assoc st :src src2)
+        (-> st
           (assoc :src src2
                  :sel (if sel (snap t2 sel) (snap t2 [0 0]))
                  :extra [] :flash flash
                  :hist (hist/commit (:hist st) {:op op :label label :steps steps :before src0 :after src2
                                                 :sel-before (:sel st) :sel-after sel :forms forms}))
           (advance-views)
-          (say label :done)))))
+          (say label :done))))))
 
 ;; ── moving ──────────────────────────────────────────────────────────────
 
@@ -646,7 +647,9 @@
           (update :hist (fn [h] (hist/mark-live h (:src st) :save (keep :name (:rows (:views st))))))
           (say (str "Saved " p) :done))
       (catch e (warn st (str "Could not save: " e))))
-    (warn st "This buffer has no file. Start the editor with --file PATH.")))
+    (if (:document-buffer? st)
+      (assoc st :review-requested? true)
+      (warn st "This buffer has no file. Start the editor with --file PATH."))))
 
 (defn- quit [st force?]
   (if (and (dirty? st) (not force?) (not= :quit-armed (:last-cmd st)))

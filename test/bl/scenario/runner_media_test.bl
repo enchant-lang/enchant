@@ -1,5 +1,5 @@
 (ns scenario.runner-media-test
- (:require [scenario.runner.app :as runner] [scenario.runner.nle :as nle]
+ (:require [scenario.runner.app :as runner] [scenario.runner.nle :as nle] [scenario.runner.kit :as kit]
            [live.app :as app] [live.diff :as diff]))
 (defn nodes [tree]
  (if (sequential? tree) (cons tree (mapcat nodes tree)) []))
@@ -29,3 +29,18 @@
   (is (String/contains? state "step 2 / 2"))
   (is (= "01:00:05" (nle/timecode 3605.9)))
   (is (= "—" (nle/timecode nil)))))
+
+(deftest failures-are-traversed-by-time-and-every-witness-is-visible
+ (let [claim (fn [i msg] {:step i :verdict :refuted :msg msg :evidence {:view {:reason msg}}})
+       run {:id "film" :title "Two failures" :verdict :refuted :world :browser
+            :steps [{:i 1 :actor :viewer :verdict :refuted} {:i 2 :actor :viewer :verdict :refuted}]
+            :claims [(claim 2 "later") (claim 1 "first") (claim 1 "second")]}]
+  (is (= 2 (kit/next-failure run 1)))
+  (is (= 1 (kit/next-failure run 2)))
+  (is (nil? (kit/next-failure (assoc run :claims [(claim 9 "outside")]) 1)))
+  (runner/set-suite! {:title "Suite" :runs [run]})
+  (let [tree (render-at 1)
+        witness (first (filter (fn [n] (= "witness" (:key (second n)))) (nodes tree)))]
+   (is (String/contains? (pr-str witness) "first"))
+   (is (String/contains? (pr-str witness) "second"))
+   (is (not (String/contains? (pr-str witness) "later"))))))

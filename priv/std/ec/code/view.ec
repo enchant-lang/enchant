@@ -179,7 +179,7 @@
           (when ret (tx {:ink :text-2 :type :small} (str "returns " ret)))))
       (if (seq callers)
         (p/prose (str "Used by " (str/join ", " (map (fn [c] (str "`" c "`")) callers))) {:ink :text-2})
-        (when-not compact? (tx {:ink :text-3 :type :small} "Not used elsewhere in this file")))
+        (when-not compact? (tx {:ink :text-3 :type :small} (if (:document-buffer? st) "No other uses in this cell" "Not used elsewhere in this file"))))
       (when note (tx {:ink :text-3 :type :small} note)))))
 
 (def ^:private role-words
@@ -491,9 +491,9 @@
 (defn- top-bar [st t narrow?]
   (let [n-edits (count (filter (fn [r] (= :edit (:kind r))) (:records (:hist st))))
         btn (fn [label ev opts] (p/button label ev (assoc opts :compact? narrow?)))]
-    (row {:gap 8 :surface :inset :pad [0 8]}
+    (row {:key :toolbar :gap 8 :surface :inset :pad [0 8]}
       (tx {:ink :accent :type :heading} (glyph :brand))
-      (let [p (or (:path st) "scratch") i (str/last-index-of p "/")]
+      (let [p (or (:buffer-title st) (:path st) "scratch") i (str/last-index-of p "/")]
         (row {:gap 0}
           (when (and i (not narrow?)) (tx {:ink :text-3} (subs p 0 (inc i))))
           (tx {:ink :text :type :heading} (if i (subs p (inc i)) p))))
@@ -519,7 +519,7 @@
         ln (sx/line-of t (min p (:len t))) cl (- p (sx/line-start t ln))
         msg (:msg st)
         prompt (:prompt st)]
-    (row {:gap 8 :surface :inset :pad [0 8] :align :center}
+    (row {:key :status :gap 8 :surface :inset :pad [0 8] :align :center}
       (when-not (p/web?) (tx {:paint (get mode-paint (:mode st) [:accent :solid]) :type :heading} (str " " (mode-name st) " ")))
       (if prompt
         (row {:gap 0}
@@ -582,7 +582,7 @@
         past? (some? (:scrub st))
         src (if past? (hist/source-as-of (:hist st) (:src st) (:scrub st)) (:src st))
         t (ed/tree-of src)
-        vp (get @layout/code-viewports :code {:rows 40 :cols 100})
+        vp (or (:viewport st) (get @layout/code-viewports :code {:rows 40 :cols 100}))
         _ (reset! ed/viewport vp)
         h (:rows vp)
         top (min (or (:top st) 0) (max 0 (dec (sx/line-count t))))
@@ -616,9 +616,11 @@
         ns-name (some (fn [f] (when (= "ns" (sx/head-text live-t f)) (ns-title live-t f))) (sx/forms live-t 0))]
     (col {:key :editor-root :surface :frame :grow 1 :height :full}
       (top-bar st live-t narrow?)
-      ((if narrow? col row) {:grow 1 :gap (px 1) :align :stretch}
+      (:document-strip st)
+      ((if narrow? col row) {:key :panes :grow 1 :gap (px 1) :align :stretch}
         (when outline?
           (col {:width (px outline-w) :surface :sunken :pad (if web? [12 8] [0 1]) :gap (if web? 10 0) :overflow :auto}
+            (:document-outline st)
             (row {:gap 8 :pad (if web? [0 8] 0) :align :center}
               (if ns-name
                 (col {:gap 0} (p/caption "Namespace") (tx {:ink :text :type :heading} (clip ns-name (- outline-w 4))))
@@ -627,12 +629,18 @@
               (tx {:ink :text-3 :type :small} (str (count (remove (fn [r] (= "ns" (:head r))) (:rows (:views st)))))))
             ;; on the Web an outline row is taller than a code row
             (outline st live-t (- outline-w 2) (max 4 (if web? (int (* 0.68 (- h 4))) (- h 2))))))
+        (let [surface
         [:code-surface (cond-> {:key :code :rows (truncate-rows (code-rows st src t top h) (max 10 (:cols vp))) :gutter gutter :grow 1 :look {:type :mono}
                                 :surface (if past? :sunken :base)
                                 :on-key [:ed/key] :on-click-cell [:ed/click]
                                 :on-hover-cell [:ed/hover] :on-scroll [:ed/scroll] :on-paste [:ed/paste]
                                 :on-menu-cell [:ed/menu] :on-double-cell [:ed/double]}
-                         (or menu pop) (assoc :popover (or menu pop)))]
+                         (or menu pop) (assoc :popover (or menu pop)))]]
+          (if (:document-notes st)
+            (col {:grow 1 :gap 0 :key :writing}
+              (:document-prose st) surface
+              (:document-notes st))
+            surface))
         (cond
           (not narrow?)
           (col {:width (px side-w) :surface :sunken :pad (if web? [14 12] [0 1]) :gap 16 :overflow :auto}
