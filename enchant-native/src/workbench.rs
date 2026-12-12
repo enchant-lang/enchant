@@ -37,7 +37,15 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::cli::json_escape as json_esc;
 
 fn boot_runtime_for_file(file: &Path, core_path: &Path, silent: bool) -> Result<EvalRuntime, String> {
+    boot_runtime_for_file_in(file, core_path, silent, None)
+}
+
+fn boot_runtime_for_file_in(file: &Path, core_path: &Path, silent: bool, realm: Option<u64>) -> Result<EvalRuntime, String> {
     let mut rt = EvalRuntime::new(silent);
+    if let Some(rid) = realm {
+        rt.realm_id = rid;
+        rt.world.write().unwrap().realm_id = rid;
+    }
     if let Some(priv_dir) = core_path.parent().and_then(|p| p.parent()) {
         rt.add_builtin_paths(priv_dir, true);
         rt.add_load_path(priv_dir.join("boot"));
@@ -706,7 +714,12 @@ fn run_test_file_isolated(
         Ok(f) => f,
         Err(e) => return (Err(e.msg), t0.elapsed().as_secs_f64() * 1000.0, Vec::new()),
     };
-    let mut rt = match boot_runtime_for_file(file, core_path, silent) {
+    // Files run side by side in one process: each gets its own realm (its
+    // registered names, tables and actors are its own) and the runtime states
+    // which file that realm is running, as `ec run` does for a script.
+    let rid = crate::host_ec::procs().alloc_realm_id();
+    crate::host_ec::set_realm_program(rid, "test", file);
+    let mut rt = match boot_runtime_for_file_in(file, core_path, silent, Some(rid)) {
         Ok(r) => r,
         Err(e) => return (Err(e), t0.elapsed().as_secs_f64() * 1000.0, Vec::new()),
     };

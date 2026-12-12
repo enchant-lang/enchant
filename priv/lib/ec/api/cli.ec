@@ -2,28 +2,30 @@
 (ns ec.api.cli
   (:require [clojure.string :as str]
             [ec.api.broker :as broker]
+            [ec.api.identity :as identity]
             [ec.api.catalog :as catalog]
-            [credential.store :as store]
             [credential.flow :as flow]
             [credential.env :as env]))
 
 (def USAGE
   "ec api — every API your programs use, held by one broker, granted per program.
 
-  ec api serve                          run the broker (keep it up: work serve ec-api -- ec api serve)
-  ec api services                       known services and which are connected
-  ec api connect SERVICE [--account A]  store a token/API key (read from stdin, never echoed)
-  ec api login SERVICE --env FILE       OAuth sign-in (google); FILE holds GOOGLE_OAUTH_CLIENT_ID/SECRET
-  ec api disconnect SERVICE [--account A]
-  ec api grant SERVICE PROGRAM [--ops get,post|*]
-                                        PROGRAM: a script or executable path, or script:/exe:/unit: id
-  ec api grants                         who may call what
-  ec api revoke ID
-  ec api pending                        recent refusals, each with the grant that would allow it
-  ec api log [N]                        the last N decisions (default 20)
+  ec api serve [--policy FILE]          run the broker; FILE (system mode) is a service-gateway policy.edn
+  ec api services                       routes and whether a connection serves them
+  ec api connect NAME [--header H] [--prefix P]
+                                        store a token/API key for connection NAME (stdin, never echoed)
+  ec api login NAME --env FILE          OAuth sign-in; FILE holds NAME_OAUTH_CLIENT_ID/SECRET
+  ec api disconnect NAME
+  ec api grant ROUTE PROGRAM [--ops get,post|*]
+                                        PROGRAM: a script or executable path, a unit, or an id
+                                        (script:/exe:/unit:/realm:)
+  ec api grants | revoke ID | pending | log [N]
   ec api id PID                         how the broker identifies a running process
 
-From a program:  (require '[ec.api :as api])  (api/get :github \"/user\")")
+Every command takes --policy FILE (or $ENCHANT_API_POLICY) to act on a system broker's routes.
+
+From a program:  (require '[ec.api :as api])  (api/get :github \"/user\")
+From any SDK:    base URL  http://127.0.0.1:PORT/<route>  or the Unix socket, any placeholder key")
 
 (defn- flag [args k default]
   (or (second (drop-while #(not= k %) args)) default))
@@ -61,7 +63,7 @@ From a program:  (require '[ec.api :as api])  (api/get :github \"/user\")")
   "A grant's subject from what a person types."
   [x]
   (cond
-    (re-matches #"(script|exe|unit):.+" x) x
+    (re-matches #"(uid\d+:)?(script|exe|unit|realm):.+" x) x
     (str/ends-with? x ".service") (str "unit:" x)
     :else
     (let [p (ec.fs/expand-path x)]
@@ -69,33 +71,41 @@ From a program:  (require '[ec.api :as api])  (api/get :github \"/user\")")
       (let [head (try (subs (str (ec.fs/read p)) 0 4) (catch e ""))]
         (if (= head "\u007fELF") (str "exe:" p) (str "script:" p))))))
 
+(defn- pool-names [services]
+  (set (mapcat (fn [[n r]] (cons n (:pool r))) services)))
+
 (defn- cmd-services [ks]
   (let [{:keys [services invalid]} (broker/services)
-        held (set (map (comp name first) (broker/connected ks)))]
+        held (set (broker/connected ks))]
     (doseq [[n spec] (sort-by first services)]
-      (println (str (if (held n) "● " "○ ") n
+      (println (str (if (some held (:pool spec)) "● " "○ ") n
                     (apply str (repeat (max 1 (- 13 (count n))) " "))
-                    (:base spec) "  — " (:doc spec ""))))
-    (doseq [n invalid] (println (str "✗ " n "  (services.edn entry ignored: needs an https :base and an :auth)")))))
+                    (:upstream spec) "  — " (or (:doc spec) (str "pool " (str/join "," (:pool spec)))))))
+    (doseq [n invalid] (println (str "✗ " n "  (ignored: needs an https :upstream, or http on loopback)")))))
 
 (defn- cmd-connect [ks args]
-  (let [[service] (positional args)
-        account (flag args "--account" "default")
-        spec (get (:services (broker/services)) service)]
+  (let [[conn-name] (positional args)
+        {:keys [services]} (broker/services)
+        route (get services conn-name)]
     (cond
-      (nil? spec) (die "ec api: unknown service " service " (see: ec api services)")
-      (= :oauth2 (:auth spec)) (die "ec api: " service " uses OAuth: ec api login " service " --env FILE")
+      (nil? conn-name) (die USAGE)
+      (not (contains? (pool-names services) conn-name))
+      (die "ec api: no route uses a connection named " conn-name " (see: ec api services)")
+      (= :oauth2 (:auth route)) (die "ec api: " conn-name " uses OAuth: ec api login " conn-name " --env FILE")
       :else
-      (let [secret (str/trim (read-secret (str service " token: ")))]
+      (let [secret (str/trim (read-secret (str conn-name " token: ")))
+            style (cond-> {}
+                    (flag args "--header" nil) (assoc :header (flag args "--header" nil))
+                    (flag args "--prefix" nil) (assoc :prefix (flag args "--prefix" nil)))]
         (when (= "" secret) (die "ec api: nothing entered; nothing stored"))
-        (broker/connect! ks service account secret)
-        (println (str "connected " service "/" account " (" (count secret) " chars, sealed in "
+        (broker/connect! ks conn-name secret style)
+        (println (str "connected " conn-name " (" (count secret) " chars, sealed in "
                       (broker/home) "/credentials)"))))))
 
 (defn- cmd-login [ks args]
-  (let [[service] (positional args)
+  (let [[conn-name] (positional args)
         env-file (flag args "--env" ".env")
-        prefix (str/upper-case service)
+        prefix (str/upper-case (str/replace (str conn-name) "-" "_"))
         e (env/read-file env-file)
         setting (fn [k] (or (env/lookup e (str prefix "_" k)) (ec.sys/env (str prefix "_" k))))
         cfg {:client-id (setting "OAUTH_CLIENT_ID")
@@ -105,8 +115,8 @@ From a program:  (require '[ec.api :as api])  (api/get :github \"/user\")")
                        (if s (vec (str/split (str/trim s) #"\s+"))
                            ["openid" "email" "https://www.googleapis.com/auth/userinfo.profile"]))
              :state (ec.crypto/hex-encode (crypto/strong_rand_bytes 16) :lower)}]
-    (when-not (= :oauth2 (:auth (get (:services (broker/services)) service)))
-      (die "ec api: " service " is not an OAuth service; use: ec api connect " service))
+    (when-not (contains? (pool-names (:services (broker/services))) conn-name)
+      (die "ec api: no route uses a connection named " conn-name))
     (when-not (and (:client-id cfg) (:client-secret cfg))
       (die "ec api: put " prefix "_OAUTH_CLIENT_ID and " prefix "_OAUTH_CLIENT_SECRET in " env-file))
     (let [begun (flow/begin! cfg)]
@@ -117,43 +127,39 @@ From a program:  (require '[ec.api :as api])  (api/get :github \"/user\")")
             grant (:ok got)]
         (if (nil? grant)
           (die "ec api: sign-in did not finish: " (pr-str (dissoc got :request)))
-          (let [st (broker/credential-store ks)
-                svc (keyword service)
-                account (flag args "--account" "default")]
-            (store/-put st svc broker/CLIENT-ACCOUNT {:client-id (:client-id cfg) :client-secret (:client-secret cfg)})
-            (store/-put st svc account (assoc grant :service svc))
-            (println (str "connected " service "/" account " — refresh token sealed, access renews automatically"))))))))
+          (do (broker/connect-oauth! ks conn-name grant {:client-id (:client-id cfg) :client-secret (:client-secret cfg)})
+              (println (str "connected " conn-name " — refresh token sealed, access renews automatically"))))))))
 
 (defn- cmd-grant [ks args]
-  (let [[service program] (positional args)
+  (let [[route program] (positional args)
         ops (str/split (flag args "--ops" "get") #",")]
-    (when-not (and service program) (die USAGE))
-    (when-not (get (:services (broker/services)) service)
-      (die "ec api: unknown service " service " (see: ec api services)"))
+    (when-not (and route program) (die USAGE))
+    (when-not (get (:services (broker/services)) route)
+      (die "ec api: unknown route " route " (see: ec api services)"))
     (let [id (program-id program)]
-      (when (and (str/starts-with? id "exe:") (broker/interpreter-exe? (subs id 4)))
+      (when (and (str/starts-with? id "exe:") (identity/interpreter-exe? (subs id 4)))
         (println (str "warning: " (subs id 4) " is an interpreter — this grants EVERY program it runs."
                       " Grant the script instead.")))
-      (let [g (broker/grant! ks id service ops)]
-        (println (str "granted " (:id g) ": " id " → " service " " (str/join "," (:ops g))))))))
+      (let [g (broker/grant! ks id route ops)]
+        (println (str "granted " (:id g) ": " id " → " route " " (str/join "," (:ops g))))))))
 
 (defn- cmd-grants []
   (let [gs (broker/grants)]
-    (when (empty? gs) (println "no grants yet — ec api grant SERVICE PROGRAM"))
+    (when (empty? gs) (println "no grants yet — ec api grant ROUTE PROGRAM"))
     (doseq [g gs]
       (println (str (:id g) "  " (:service g) " " (str/join "," (:ops g)) "  " (:program g))))))
 
 (defn- cmd-pending [ks]
   (let [denies (->> (broker/audit-tail 500)
-                    (filter #(= :deny (:verdict %)))
-                    (map #(select-keys % [:program :service :method]))
+                    (filter #(and (= "deny" (:verdict %)) (nil? (:reason %))))
+                    (map #(select-keys % [:program :route :method]))
                     distinct
                     ;; a refusal a later grant already covers is not pending
-                    (remove #(broker/authorize ks [(:program %)] (:service %) (:method %)))
+                    (remove #(broker/authorize ks [(:program %)] (:route %) (:method %)))
                     (take-last 20))]
     (when (empty? denies) (println "no refusals recorded"))
     (doseq [d denies]
-      (println (str "ec api grant " (:service d) " " (:program d)
+      (println (str "ec api grant " (:route d) " " (:program d)
                     (when-not (= "get" (:method d)) (str " --ops " (:method d))))))))
 
 (defn- cmd-log [args]
@@ -162,18 +168,23 @@ From a program:  (require '[ec.api :as api])  (api/get :github \"/user\")")
 
 (defn main [argv]
   (let [[cmd & args] argv]
+    (broker/use-policy! (or (flag args "--policy" nil) (ec.sys/env "ENCHANT_API_POLICY")))
     (case cmd
-      "serve" (broker/serve!)
+      "serve" (broker/serve! (or (flag args "--policy" nil) (ec.sys/env "ENCHANT_API_POLICY")))
       "services" (cmd-services (broker/keys!))
       "connect" (cmd-connect (broker/keys!) args)
       "login" (cmd-login (broker/keys!) args)
-      "disconnect" (let [[service] (positional args)]
-                     (broker/disconnect! (broker/keys!) service (flag args "--account" "default"))
-                     (println (str "disconnected " service " (local copy removed; revoke at the provider too)")))
+      "disconnect" (let [[n] (positional args)]
+                     (broker/disconnect! (broker/keys!) n)
+                     (println (str "disconnected " n " (local copy removed; revoke at the provider too)")))
       "grant" (cmd-grant (broker/keys!) args)
       "grants" (cmd-grants)
       "revoke" (if (broker/revoke! (first args)) (println "revoked" (first args)) (die "ec api: no grant " (first args)))
       "pending" (cmd-pending (broker/keys!))
       "log" (cmd-log args)
-      "id" (println (pr-str (broker/identify (parse-long (str (first args))))))
+      "id" (let [pid (parse-long (str (first args)))
+                 uid (some-> (some #(when (str/starts-with? % "Uid:") %)
+                                   (str/split-lines (str (ec.fs/read (str "/proc/" pid "/status")))))
+                             (str/split #"\s+") second parse-long)]
+             (println (pr-str (identity/identify {:pid pid :uid uid}))))
       (println USAGE))))

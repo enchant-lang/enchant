@@ -36,6 +36,45 @@ data that names the fix:
 
 `ec api pending` lists every such refusal as a ready-to-paste command.
 
+## Any SDK, no code changes
+
+The same socket speaks HTTP. Point an SDK's base URL at a route and give it
+any placeholder key; the broker drops it and attaches the real one:
+
+```sh
+ANTHROPIC_BASE_URL=http://127.0.0.1:18080/anthropic ANTHROPIC_API_KEY=ph:ec-api
+curl --unix-socket $XDG_RUNTIME_DIR/enchant/api.sock http://x/github/user
+```
+
+Replies stream back byte-exact (SSE, audio, uploads), with the broker's own
+secrets scrubbed even when one is split across two chunks.
+
+## A machine broker
+
+`ec api serve --policy /etc/service-gateway/policy.edn` reads the
+service-gateway's policy unchanged: routes (`:upstream`, prefix `:paths`,
+exact named `:apis`, strict `:operations`, ordered `:pool`, `:dlp`), uid
+grants (`:users`), listeners (`:listen {:unix :tcp :audit}`). Loopback TCP
+callers are identified from `/proc/net/tcp`; every connection is served by
+its own process, so one slow or failing caller never blocks the acceptor.
+Editing the policy file takes effect on the next request.
+
+A uid that holds a route in the policy may use it from any program. Signed
+per-program grants (`ec api grant`) add narrower rights on top: a route for
+one script, one `work serve` unit or one realm tenant.
+
+## Realms say which program is asking
+
+Inside enchant-native, `ec.api` calls go through the native `ec.broker/rpc`.
+The runtime itself attaches which realm, tenant and entry file is running;
+Enchant code cannot replace that statement. So one process hosting many
+tenants gets one identity per tenant (`realm:<tenant>@<entry>`), and a grant
+can name exactly one of them.
+
+A realm statement is as strong as the realm's isolation. Give untrusted
+tenants `{:caps {:net false}}`: they cannot open raw sockets or spawn
+processes, and `ec.api` is their only way out.
+
 ## What happens on a call
 
 1. The program writes one EDN line to the broker's Unix socket.

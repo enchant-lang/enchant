@@ -11,32 +11,34 @@
 ;;   :auth :basic             Authorization: Basic base64(<access>)  ("user:pass")
 ;;   :auth :oauth2            connector/access! renews and writes back, then bearer
 ;;
+;; A spec names its upstream with :upstream (:base is accepted too).
+;;
 ;; Users add or override services in <home>/services.edn with the same shape.
 (ns ec.api.catalog)
 
 (def builtin
-  {"github"      {:base "https://api.github.com" :auth :bearer
+  {"github"      {:upstream "https://api.github.com" :auth :bearer
                   :headers {"accept" "application/vnd.github+json"
                             "x-github-api-version" "2022-11-28"}
                   :doc "GitHub REST (personal access token)"}
-   "gitlab"      {:base "https://gitlab.com/api/v4" :auth {:header "private-token"}
+   "gitlab"      {:upstream "https://gitlab.com/api/v4" :auth {:header "private-token"}
                   :doc "GitLab REST (personal access token)"}
-   "anthropic"   {:base "https://api.anthropic.com" :auth {:header "x-api-key"}
+   "anthropic"   {:upstream "https://api.anthropic.com" :auth {:header "x-api-key"}
                   :headers {"anthropic-version" "2023-06-01"}
                   :doc "Anthropic API (API key)"}
-   "openai"      {:base "https://api.openai.com" :auth :bearer
+   "openai"      {:upstream "https://api.openai.com" :auth :bearer
                   :doc "OpenAI API (API key)"}
-   "stripe"      {:base "https://api.stripe.com" :auth :bearer :encoding :form
+   "stripe"      {:upstream "https://api.stripe.com" :auth :bearer :encoding :form
                   :doc "Stripe API (secret key)"}
-   "slack"       {:base "https://slack.com/api" :auth :bearer
+   "slack"       {:upstream "https://slack.com/api" :auth :bearer
                   :doc "Slack Web API (bot/user token)"}
-   "cloudflare"  {:base "https://api.cloudflare.com/client/v4" :auth :bearer
+   "cloudflare"  {:upstream "https://api.cloudflare.com/client/v4" :auth :bearer
                   :doc "Cloudflare API (API token)"}
-   "huggingface" {:base "https://huggingface.co" :auth :bearer
+   "huggingface" {:upstream "https://huggingface.co" :auth :bearer
                   :doc "Hugging Face Hub (access token)"}
-   "google"      {:base "https://www.googleapis.com" :auth :oauth2
+   "google"      {:upstream "https://www.googleapis.com" :auth :oauth2
                   :doc "Google APIs (OAuth: `ec api login google`)"}
-   "microsoft"   {:base "https://graph.microsoft.com" :auth :oauth2
+   "microsoft"   {:upstream "https://graph.microsoft.com" :auth :oauth2
                   :doc "Microsoft Graph (OAuth client)"}})
 
 (defn- valid-name? [s]
@@ -44,8 +46,9 @@
 
 (defn- valid-spec? [spec]
   (and (map? spec)
-       (string? (:base spec))
-       (re-matches #"https://[^/?#@\s]+(/[^?#\s]*)?" (:base spec))
+       (string? (or (:upstream spec) (:base spec)))
+       (re-matches #"(https://[^/?#@\s]+|http://(127\.0\.0\.1|localhost)(:\d+)?)(/[^?#\s]*)?"
+                   (or (:upstream spec) (:base spec)))
        (or (contains? #{:bearer :basic :oauth2} (:auth spec))
            (and (map? (:auth spec))
                 (or (string? (:header (:auth spec))) (string? (:query (:auth spec))))))))

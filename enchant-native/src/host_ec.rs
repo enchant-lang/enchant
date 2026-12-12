@@ -227,6 +227,39 @@ fn flatten_iolist(v: &Value, out: &mut Vec<u8>) {
     out.extend_from_slice(value_to_string_loose(v).as_bytes());
 }
 
+/// Which program a runtime is running, as the runtime itself knows it:
+/// `(tenant, entry)` per realm id, with a process-wide default for the
+/// single-program case (`ec run app.ec`). This is what `ec.api/rpc` states to
+/// the API broker; Enchant code cannot set it.
+static REALM_PROGRAMS: std::sync::OnceLock<Mutex<HashMap<u64, (String, String)>>> = std::sync::OnceLock::new();
+
+fn realm_programs() -> &'static Mutex<HashMap<u64, (String, String)>> {
+    REALM_PROGRAMS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn set_realm_program(realm_id: u64, tenant: &str, entry: &Path) {
+    let abs = if entry.is_absolute() {
+        entry.to_path_buf()
+    } else {
+        std::env::current_dir().map(|c| c.join(entry)).unwrap_or_else(|_| entry.to_path_buf())
+    };
+    let abs = fs::canonicalize(&abs).unwrap_or(abs);
+    realm_programs()
+        .lock()
+        .unwrap()
+        .insert(realm_id, (tenant.to_string(), abs.to_string_lossy().into_owned()));
+}
+
+pub fn realm_program(realm_id: u64) -> Option<(String, String)> {
+    let m = realm_programs().lock().unwrap();
+    m.get(&realm_id).cloned().or_else(|| m.get(&u64::MAX).cloned())
+}
+
+/// The process-wide default program (realm id sentinel `u64::MAX`).
+pub fn set_process_program(entry: &Path) {
+    set_realm_program(u64::MAX, "main", entry);
+}
+
 pub fn value_bytes(v: &Value) -> Vec<u8> {
     if let Some(s) = v.as_str_owned() {
         return s.into_bytes();
@@ -4003,6 +4036,15 @@ pub fn dispatch_ec_native(
         return Ok(None);
     }
     if name.starts_with("ec.pty/") || name.starts_with("ec.tty/") || name.starts_with("ec.vt/") || name.starts_with("ec.unix/") || name.starts_with("ec.tcp/") {
+        // Raw sockets are network authority and a pty spawns processes: a
+        // tenant without those capabilities must not reach them here either.
+        if let Some(ref caps) = rt.world.read().unwrap().caps {
+            if name.starts_with("ec.unix/") || name.starts_with("ec.tcp/") {
+                caps.check_net(name)?;
+            } else if name.starts_with("ec.pty/") {
+                caps.check_cmd(name)?;
+            }
+        }
         return crate::pty_vt::dispatch(name, args);
     }
     if name.starts_with("ec.os/") {
@@ -5455,6 +5497,59 @@ pub fn dispatch_ec_native(
                 etf_decode_term(&raw, &mut pos)?
             } else {
                 return Err(format!("ec.bytes/term-decode: invalid ETF header (len={})", raw.len()));
+            }
+        }
+        "ec.bytes/size" => with_value_bytes(&args[0], |raw| Value::int(raw.len() as i64)),
+        "ec.bytes/concat" => {
+            // [a b ...] → one raw binary, byte-for-byte, whatever the encoding.
+            let mut out = Vec::new();
+            for a in args {
+                with_value_bytes(a, |raw| out.extend_from_slice(raw));
+            }
+            Value::bytes(&out)
+        }
+        "ec.bytes/index-of" => {
+            // [hay needle from?] → first byte offset ≥ from, or nil.
+            let needle = value_bytes(&args[1]);
+            let from = args.get(2).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
+            with_value_bytes(&args[0], |hay| {
+                if needle.is_empty() || from > hay.len() {
+                    return if needle.is_empty() { Value::int(from.min(hay.len()) as i64) } else { Value::nil() };
+                }
+                match hay[from..].windows(needle.len()).position(|w| w == needle.as_slice()) {
+                    Some(i) => Value::int((from + i) as i64),
+                    None => Value::nil(),
+                }
+            })
+        }
+        "ec.bytes/replace-all" => {
+            // [hay needle with] → every occurrence replaced, byte-exact.
+            let needle = value_bytes(&args[1]);
+            let with = value_bytes(&args[2]);
+            with_value_bytes(&args[0], |hay| {
+                if needle.is_empty() {
+                    return Value::bytes(hay);
+                }
+                let mut out = Vec::with_capacity(hay.len());
+                let mut i = 0;
+                while i < hay.len() {
+                    if hay.len() - i >= needle.len() && &hay[i..i + needle.len()] == needle.as_slice() {
+                        out.extend_from_slice(&with);
+                        i += needle.len();
+                    } else {
+                        out.push(hay[i]);
+                        i += 1;
+                    }
+                }
+                Value::bytes(&out)
+            })
+        }
+        "ec.bytes/utf8" => {
+            // raw bytes → string when valid UTF-8, else nil (never lossy).
+            let raw = value_bytes(&args[0]);
+            match String::from_utf8(raw) {
+                Ok(s) => Value::string(&s),
+                Err(_) => Value::nil(),
             }
         }
         "ec.bytes/valid-utf8?" => {

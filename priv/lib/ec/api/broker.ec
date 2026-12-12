@@ -1,38 +1,34 @@
-;; ec/api/broker.ec — every API this account can reach, behind one socket.
+;; ec/api/broker.ec — every API this machine can reach, behind one socket.
 ;;
 ;; ── The one idea ─────────────────────────────────────────────────────
 ;;
-;; A program asks for `GET /user` on `github`. It never holds the token.
-;; The broker learns WHO is asking from the kernel (SO_PEERCRED through
-;; `auth.unix/peer!`, then /proc for the executable, script and systemd
-;; unit), decides WHETHER from a signed per-program grant (a Biscuit token
-;; minted with `auth/issue`, checked with `auth/authorize`), finds the
-;; credential where it lives (`credential.store`, sealed AES-256-GCM), and
-;; makes the request itself (`connector.transport/request!`). OAuth grants
-;; renew and write back through `connector/access!`.
+;; A program asks for `POST /v1/messages` on `anthropic`. It never holds the
+;; key. The broker learns WHO is asking from the kernel and the realm
+;; (ec.api.identity), decides WHETHER from the policy's uid grants and from
+;; signed per-program grants (Biscuit: auth/issue, auth/authorize), finds the
+;; credential where it lives (credential.store, sealed AES-256-GCM; OAuth
+;; renews through connector/access!), and makes the request itself —
+;; streaming the reply back byte-exact (ec.api.relay).
+;;
+;; One socket speaks two protocols, told apart by the first byte:
+;;   HTTP/1.1  `METHOD /<route>/<path>` — any SDK with a base URL
+;;   EDN line  `{:op :call …}`          — ec.api from Enchant programs
+;; System mode adds loopback TCP (HTTP) with the caller's uid from
+;; /proc/net/tcp. Every connection gets its own process; identity lookup
+;; happens there, never in the acceptor.
 ;;
 ;; ── Where things live ────────────────────────────────────────────────
 ;;
-;;   <home>/master.key       32 random bytes, 0600; derives the two keys below
-;;   <home>/credentials/     sealed grants per service/account (credential.store)
-;;   <home>/grants/<id>.edn  per-program rights, each carrying its Biscuit token
-;;   <home>/services.edn     optional user services laid over ec.api.catalog
-;;   <home>/audit.log        one EDN line per decision; never a query or body
+;;   <home>/master.key          32 random bytes, 0600; derives the keys below
+;;   <home>/credentials/        sealed connections (credential.store)
+;;   <home>/grants/<id>.edn     per-program rights, each carrying its Biscuit
+;;   <home>/services.edn        per-user routes laid over ec.api.catalog
+;;   <home>/audit.jsonl         one JSON line per decision (ec.api.events)
 ;;
-;; <home> is $ENCHANT_API_HOME, else $XDG_STATE_HOME/enchant/api, else
-;; ~/.local/state/enchant/api. The socket is $ENCHANT_API_SOCK, else
-;; $XDG_RUNTIME_DIR/enchant/api.sock (0600 inside a 0700 directory).
-;;
-;; ── What the grant boundary is, honestly ─────────────────────────────
-;;
-;; In per-user mode the broker runs as you. A program you run as the same
-;; Unix user cannot read a token out of the broker, its environment or its
-;; logs, and cannot call a service it was not granted; but it could read
-;; <home> itself, so the boundary contains mistakes and over-reach, not a
-;; hostile process of your own uid. Running the broker as its own system
-;; user (same code, ENCHANT_API_HOME/ENCHANT_API_SOCK pointed at its own
-;; directories, ENCHANT_API_ALLOW_UIDS listing who may connect) makes the
-;; store unreadable to callers and the grants a real boundary.
+;; <home> is $ENCHANT_API_HOME, else $XDG_STATE_HOME/enchant/api. With a
+;; policy file (`ec api serve --policy FILE`, the service-gateway's
+;; policy.edn) the broker is in system mode: routes and uid grants come from
+;; that file, listeners from its :listen, and it is re-read when it changes.
 (ns ec.api.broker
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
@@ -43,8 +39,13 @@
             [connector :as conn]
             [connector.transport :as transport]
             [bl.json :as json]
-            [ec.api.catalog :as catalog]
-            [ec.api.wire :as wire]))
+            [ec.api.wire :as wire]
+            [ec.api.policy :as policy]
+            [ec.api.identity :as identity]
+            [ec.api.http :as http]
+            [ec.api.dlp :as dlp]
+            [ec.api.relay :as relay]
+            [ec.api.events :as events]))
 
 ;; ── places ───────────────────────────────────────────────────────────
 
@@ -62,7 +63,7 @@
 
 (defn- read-edn [path default]
   (if (ec.fs/exists? path)
-    (try (edn/read-string (ec.fs/read path)) (catch e default))
+    (try (edn/read-string (str (ec.fs/read path))) (catch e default))
     default))
 
 (defn- write-private! [path text]
@@ -78,15 +79,15 @@
   (let [p (str (private-dir! (home)) "/master.key")]
     (when-not (ec.fs/exists? p)
       (write-private! p (ec.crypto/b64-encode (crypto/strong_rand_bytes 32))))
-    (let [k (ec.crypto/b64-decode (str/trim (ec.fs/read p)))]
+    (let [k (ec.crypto/b64-decode (str/trim (str (ec.fs/read p))))]
       (when-not (= 32 (erlang/byte_size k))
         (throw (ex-info (str "ec.api: " p " is not a 32-byte key") {:error :ec.api/bad-master-key})))
       k)))
 
 (defn keys!
-  "The two working keys, derived from the one master so a single file is
-   what you back up: the AES-256-GCM key that seals credentials, and the
-   Ed25519 seed that signs grants."
+  "The working keys, derived from the one master so a single file is what
+   you back up: the AES-256-GCM key that seals credentials and the Ed25519
+   seed that signs grants."
   []
   (let [m (master-key!)
         seed (ec.crypto/hmac-sha256 m "ec.api/grant-root/v1")]
@@ -97,70 +98,115 @@
 (defn credential-store [ks]
   (store/store-sealed (str (home) "/credentials") (:store ks)))
 
-(defn services []
-  (catalog/merged (read-edn (str (home) "/services.edn") {})))
+;; ── policy ───────────────────────────────────────────────────────────
 
-(def CLIENT-ACCOUNT "__client__")
+(def ^:private POLICY-PATH (atom nil))
+(def ^:private LOADER (atom nil))
 
-;; ── who is asking: kernel evidence, then /proc ───────────────────────
+(defn use-policy!
+  "Serve from `path` (system mode), or nil for per-user mode."
+  [path]
+  (reset! POLICY-PATH path)
+  (reset! LOADER (policy/loader path (str (home) "/services.edn"))))
 
-(defn- proc-link [pid what]
-  (let [r (ec.fs/read-link (str "/proc/" pid "/" what))]
-    (when (and (vector? r) (= :ok (first r))) (second r))))
+(defn current-policy []
+  (when (nil? @LOADER) (use-policy! @POLICY-PATH))
+  (@LOADER))
 
-(defn- argv-of [pid]
-  (let [raw (try (str (ec.fs/read (str "/proc/" pid "/cmdline"))) (catch e ""))]
-    (vec (remove empty? (str/split raw "\u0000")))))
+(defn services
+  "{:services {name route} :invalid [...]} — for listings."
+  []
+  (let [p (current-policy)] {:services (:routes p) :invalid (:invalid p)}))
 
-(defn- basename [p] (let [i (str/last-index-of p "/")] (if i (subs p (inc i)) p)))
+;; ── connections: named credentials ───────────────────────────────────
+;;
+;; A route's :pool names connections ("claude-max", "anthropic-api"); in
+;; per-user mode `ec api connect github` makes the connection "github".
 
-(defn interpreter-exe?
-  "Whether `exe` runs other programs (so granting it grants all of them)."
-  [exe]
-  (let [b (basename (or exe ""))]
-    (or (contains? #{"enchant-native" "ec" "bl" "beam.smp" "node" "bash" "sh" "ruby" "perl" "deno" "bun"} b)
-        (str/starts-with? b "python"))))
+(def ^:private CONN :connection)
+(def ^:private CLIENT :connection-client)
 
-(defn- absolute [cwd p]
-  (ec.fs/expand-path (if (str/starts-with? p "/") p (str cwd "/" p))))
+(defn connect!
+  "Store a token/API key as connection `name`. Optional `style`
+   {:header \"x-api-key\" :prefix \"\"} overrides the route's :auth."
+  ([ks name secret] (connect! ks name secret nil))
+  ([ks name secret style]
+   (store/-put (credential-store ks) CONN name
+               (merge {:kind :token :access secret :token-type "Bearer" :connected-at (now-ms)}
+                      (select-keys style [:header :prefix])))))
 
-(defn- script-of
-  "For an interpreter, the program is the first argument that names an
-   existing file — `enchant-native run app.ec`, `python3 tool.py`."
-  [exe argv cwd]
-  (when (and (interpreter-exe? exe) cwd)
-    (some (fn [a]
-            (when-not (str/starts-with? a "-")
-              (let [p (absolute cwd a)]
-                (when (ec.fs/file? p) p))))
-          (rest argv))))
+(defn connect-oauth!
+  "Store an OAuth grant and its client as connection `name`."
+  [ks name grant client]
+  (let [st (credential-store ks)]
+    (store/-put st CLIENT name client)
+    (store/-put st CONN name (assoc grant :service CONN :account-id name))))
 
-(defn- unit-of
-  "The systemd service a process runs in (`work serve` services, user
-   units), from its cgroup path. Nil for the user manager itself."
-  [pid]
-  (let [raw (try (str (ec.fs/read (str "/proc/" pid "/cgroup"))) (catch e ""))
-        path (some (fn [l] (when (str/starts-with? l "0::") (subs l 3))) (str/split-lines raw))
-        seg (when path (basename (str/trim path)))]
-    (when (and seg (str/ends-with? seg ".service") (not (str/starts-with? seg "user@")))
-      seg)))
+(defn disconnect! [ks name]
+  (let [st (credential-store ks)]
+    (store/-delete st CONN name)
+    (store/-delete st CLIENT name)))
 
-(defn identify
-  "Everything the broker may say about process `pid`, most specific id first.
-   Ids: script:<abs path> (interpreted programs), exe:<abs path>, unit:<name>."
-  [pid]
-  (let [exe (proc-link pid "exe")
-        cwd (proc-link pid "cwd")
-        argv (argv-of pid)
-        script (script-of exe argv cwd)
-        unit (unit-of pid)
-        ids (vec (concat (when script [(str "script:" script)])
-                         (when exe [(str "exe:" exe)])
-                         (when unit [(str "unit:" unit)])))]
-    {:pid pid :exe exe :script script :unit unit :ids ids
-     :program (first ids) :interpreter (interpreter-exe? exe)}))
+(defn connected
+  "Connection names held — never their contents."
+  [ks]
+  (vec (keep (fn [[svc n]] (when (= svc CONN) n)) (store/-list (credential-store ks)))))
 
-;; ── grants: one signed Biscuit per program × service ─────────────────
+(def ^:private SECRETS (atom {:stamp nil :list []}))
+
+(defn- store-stamp []
+  (let [d (str (home) "/credentials/connection")]
+    (when (ec.fs/dir? d)
+      (vec (sort (map (fn [f] [f (let [r (ec.fs/stat (str d "/" f))] (when (vector? r) (:mtime (second r))))])
+                      (ec.fs/ls d)))))))
+
+(defn own-secrets
+  "Every secret this broker holds (for DLP), cached until the store changes."
+  [ks]
+  (let [stamp (store-stamp) cur @SECRETS]
+    (if (and (some? (:stamp cur)) (= stamp (:stamp cur)))
+      (:list cur)
+      (let [st (credential-store ks)
+            xs (vec (keep (fn [n] (let [g (try (store/-get st CONN n) (catch e nil))]
+                                    (when (string? (:access g)) (:access g))))
+                          (connected ks)))]
+        (reset! SECRETS {:stamp stamp :list xs})
+        xs))))
+
+(defn- material
+  "How connection `name` rides a request on `route` → {:headers {} :query {}}
+   or {:error kw}. The secret lives only in this value, in this process, for
+   one request."
+  [ks route name]
+  (let [st (credential-store ks)
+        g (try (store/-get st CONN name) (catch e nil))
+        scheme (or (when (:header g) {:header (:header g) :prefix (:prefix g)}) (:auth route) :bearer)]
+    (cond
+      (nil? g) {:error :not-connected}
+      (or (= scheme :oauth2) (:refresh g))
+      (let [c (conn/open {:service CONN} {:service CONN :account-id name :store st
+                                          :client (try (store/-get st CLIENT name) (catch e nil))})
+            r (conn/access! c)]
+        (if (cred/good? r)
+          {:headers {"authorization" (cred/bearer (cred/ok r))} :conn c}
+          {:error (or (:error r) :not-connected)}))
+      (not (string? (:access g))) {:error :not-connected}
+      (= scheme :bearer) {:headers {"authorization" (cred/bearer g)}}
+      (= scheme :basic) {:headers {"authorization" (str "Basic " (ec.crypto/b64-encode (:access g)))}}
+      (:header scheme) {:headers {(str/lower-case (:header scheme)) (str (or (:prefix scheme) "") (:access g))}}
+      (:query scheme) {:query {(:query scheme) (:access g)}}
+      :else {:error :unsupported-auth})))
+
+(defn credential-for
+  "The first connection in the route's pool that can serve → material with
+   :connection, or {:error …}. Pool order is failover order; provider
+   plugins decide when to move on."
+  [ks route]
+  (or (some (fn [n] (let [m (material ks route n)] (when-not (:error m) (assoc m :connection n))))
+            (:pool route))
+      {:error :not-connected}))
+
+;; ── grants: one signed Biscuit per program × route ───────────────────
 
 (defn- grants-dir [] (str (home) "/grants"))
 
@@ -179,9 +225,9 @@
   (subs (ec.crypto/hex-encode (ec.crypto/sha256 (str program "\n" service)) :lower) 0 12))
 
 (defn grant!
-  "Let `program` (an id from `identify`) call `service` with `ops`
-   (lower-case HTTP methods, or [\"*\"] for any). Replaces an earlier grant
-   for the same pair. → the stored grant record."
+  "Let `program` (an id from ec.api.identity) call route `service` with
+   `ops` (lower-case methods, or [\"*\"]). Replaces an earlier grant for the
+   same pair. → the stored grant record."
   [ks program service ops]
   (let [ops (vec (distinct (map str/lower-case ops)))
         facts (vec (concat [["program" program]]
@@ -201,19 +247,18 @@
       true)))
 
 (defn- q [body] {:head {:name "q" :terms []} :body body :exprs [] :symbols []})
-(defn- p [n & vars] {:name n :terms (mapv (fn [v] {:var v}) vars)})
+(defn- pred [n & vars] {:name n :terms (mapv (fn [v] {:var v}) vars)})
 
 (def ^:private RIGHT-CHECK
   ;; check if caller($p), program($p), service($s), operation($o), right($s, $o)
   ;;       or caller($p), program($p), service($s), any_right($s)
   {:kind 0
-   :queries [(q [(p "caller" 1) (p "program" 1) (p "service" 2) (p "operation" 3) (p "right" 2 3)])
-             (q [(p "caller" 1) (p "program" 1) (p "service" 2) (p "any_right" 2)])]})
+   :queries [(q [(pred "caller" 1) (pred "program" 1) (pred "service" 2) (pred "operation" 3) (pred "right" 2 3)])
+             (q [(pred "caller" 1) (pred "program" 1) (pred "service" 2) (pred "any_right" 2)])]})
 
 (defn authorize
-  "The grant that lets a caller with `ids` perform `op` on `service`, or nil.
-   Only tokens signed by this broker's root count; the .edn fields around a
-   token are labels for people, the token is the decision."
+  "The signed grant letting a caller with `ids` perform `op` on `service`,
+   or nil. Only tokens signed by this broker's root count."
   [ks ids service op]
   (let [ctx (auth/context
               {:facts (vec (concat (map (fn [id] ["caller" id]) ids)
@@ -227,254 +272,260 @@
                   g))))
           (grants))))
 
-;; ── audit ────────────────────────────────────────────────────────────
+(defn permit
+  "Why `ident` may use `route` with `op`: {:by :policy} (the uid holds the
+   route in the policy), {:by :grant :grant id}, or nil."
+  [ks pol ident route op]
+  (if (contains? (policy/uid-routes pol (:uid ident)) route)
+    {:by :policy}
+    (when-let [g (authorize ks (:ids ident) route op)] {:by :grant :grant (:id g)})))
 
-(defn audit! [entry]
-  (let [p (str (home) "/audit.log")]
-    (try
-      (when-not (ec.fs/exists? p) (write-private! p ""))
-      (ec.fs/append p (str (pr-str (assoc entry :at (now-ms))) "\n"))
-      (catch e nil))))
+(defn hint [ident route op]
+  (str "not granted: run  ec api grant " route " " (or (:program ident) "<program>")
+       (when-not (= op "get") (str " --ops " op))))
+
+;; ── audit tail (for the CLI) ─────────────────────────────────────────
+
+(defn audit-path [pol] (or (get-in pol [:listen :audit]) (str (home) "/audit.jsonl")))
 
 (defn audit-tail [n]
-  (let [p (str (home) "/audit.log")]
+  (let [p (audit-path (current-policy))]
     (if (ec.fs/exists? p)
       (->> (ec.fs/read-lines p)
-           (keep #(try (edn/read-string %) (catch e nil)))
+           (keep #(try (into {} (map (fn [[k v]] [(keyword k) v]) (json/decode %)))
+                       (catch e nil)))
            (take-last n)
            vec)
       [])))
 
-;; ── credentials ──────────────────────────────────────────────────────
+;; ── the EDN protocol (ec.api from Enchant programs) ──────────────────
 
-(defn connect!
-  "Store `secret` for `service` (and `account`, default \"default\") in the
-   sealed store. Token services only; OAuth services use `ec api login`."
-  [ks service account secret]
-  (store/-put (credential-store ks) (keyword service) account
-              {:kind :token :service (keyword service) :access secret
-               :token-type "Bearer" :connected-at (now-ms)}))
-
-(defn disconnect! [ks service account]
-  (store/-delete (credential-store ks) (keyword service) account))
-
-(defn connected
-  "[[service account] …] held in the store — names only."
-  [ks]
-  (vec (remove (fn [[_ a]] (= a CLIENT-ACCOUNT)) (store/-list (credential-store ks)))))
-
-(defn- auth-material
-  "How the stored credential rides this request → {:headers {} :query {}}
-   or {:error kw}. The secret exists only inside this value, inside the
-   broker, for the duration of one request."
-  [ks spec service account]
-  (let [st (credential-store ks)
-        svc (keyword service)
-        scheme (:auth spec)]
-    (if (= scheme :oauth2)
-      (let [c (conn/open {:service svc}
-                         {:service svc :account-id account :store st
-                          :client (store/-get st svc CLIENT-ACCOUNT)})
-            r (conn/access! c)]
-        (if (cred/good? r)
-          {:headers {"authorization" (cred/bearer (cred/ok r))} :conn c}
-          {:error (or (:error r) :not-connected)}))
-      (let [g (store/-get st svc account)
-            secret (:access g)]
-        (cond
-          (not (string? secret)) {:error :not-connected}
-          (= scheme :bearer) {:headers {"authorization" (cred/bearer g)}}
-          (= scheme :basic) {:headers {"authorization" (str "Basic " (ec.crypto/b64-encode secret))}}
-          (:header scheme) {:headers {(str/lower-case (:header scheme)) secret}}
-          (:query scheme) {:query {(:query scheme) secret}}
-          :else {:error :unsupported-auth})))))
-
-;; ── one call ─────────────────────────────────────────────────────────
-
-(def METHODS #{"get" "head" "post" "put" "patch" "delete"})
-
-(def ^:private STRIPPED
-  #{"authorization" "proxy-authorization" "cookie" "host" "content-length"
-    "connection" "transfer-encoding" "x-api-key" "private-token"})
-
-(defn- caller-headers [spec hs]
-  (let [own (some-> (:auth spec) :header str/lower-case)]
-    (into {}
-          (keep (fn [[k v]]
-                  (let [k (str/lower-case (name k))]
-                    (when-not (or (contains? STRIPPED k) (= k own)
-                                  (re-find #"[\r\n]" (str v)))
-                      [k (str v)]))))
-          (if (map? hs) hs {}))))
-
-(defn- query-string [m]
-  (str/join "&" (map (fn [[k v]] (str (URI/encode_www_form (name k)) "=" (URI/encode_www_form (str v))))
-                     (seq m))))
-
-(defn- target-url
-  "base + path (+ query). The path is relative to the service's base and may
-   not name another host: the credential only ever goes where the spec says."
-  [spec path query]
-  (when (and (string? path) (re-matches #"/[^\s#]*" path) (not (str/starts-with? path "//")))
-    (let [qs (query-string (or query {}))
-          url (str (str/replace (:base spec) #"/+$" "") path)]
-      (cond (= qs "") url
-            (str/includes? url "?") (str url "&" qs)
-            :else (str url "?" qs)))))
-
-(defn- decode-body [resp]
-  (let [ct (str (get (:headers resp) "content-type" ""))
-        b (:body resp)]
-    (if (and (string? b) (not (wire/raw-bytes? b)) (str/includes? ct "json") (not= "" b))
-      (try (json/decode b) (catch e b))
-      b)))
-
-(defn- upstream! [spec req material]
-  (let [method (keyword (:method req))
-        url (target-url spec (:path req) (merge (:query req) (:query material)))
-        body (:body req)
-        encoding (or (:encoding req) (:encoding spec) :json)]
-    (if (nil? url)
-      {:error :bad-path}
-      (let [r (transport/request!
-                {:method method :url url
-                 :headers (merge {"user-agent" "enchant-api/1"}
-                                 (:headers spec)
-                                 (caller-headers spec (:headers req))
-                                 (:headers material))
-                 :body (if (and (nil? body) (not (contains? #{:get :head :delete} method))) "" body)
-                 :encoding (if (and (nil? body) (not (contains? #{:get :head :delete} method))) :bytes encoding)
-                 :decode :raw
-                 :timeout-ms (min 120000 (max 1000 (or (:timeout-ms req) 30000)))
-                 :max-bytes (min (* 16 1024 1024) (or (:max-bytes req) (* 8 1024 1024)))})]
-        (if (and (= 0 (:status r)) (:error r))
-          {:error :upstream :detail (:error r) :outcome (:outcome r)}
-          {:status (:status r)
-           :headers (dissoc (:headers r) "set-cookie")
-           :body (decode-body r)
-           :outcome (:outcome r)})))))
-
-(defn- hint [ident service op]
-  (str "not granted: run  ec api grant " service " " (or (:program ident) "<program>")
-       (when-not (= op "get") (str " --ops " op))))
+(defn- decode-body [ct b]
+  (let [t (when (some? b) (ec.bytes/utf8 b))]
+    (cond (nil? b) nil
+          (nil? t) b
+          (and (str/includes? (str ct) "json") (not= "" t)) (try (json/decode t) (catch e t))
+          :else t)))
 
 (defn call
-  "Authorize and perform one request for the process described by `ident`."
+  "Authorize and perform one EDN-protocol request (buffered reply)."
   [ks ident req]
-  (let [{:keys [services]} (services)
-        service (str (:service req))
-        spec (get services service)
+  (let [pol (current-policy)
+        route-name (str (:service req))
+        route (get-in pol [:routes route-name])
         op (str/lower-case (name (or (:method req) :get)))
-        account (or (:account req) "default")
-        base {:program (:program ident) :service service :method op
-              :path (first (str/split (str (:path req)) #"\?"))}]
+        path (str (:path req))
+        ev {:uid (:uid ident) :program (:program ident) :route route-name :method op
+            :path (first (str/split path #"\?")) :proto :edn}]
     (cond
-      (nil? spec) {:error :unknown-service :message (str "no service named " service)}
-      (not (contains? METHODS op)) {:error :bad-method}
-      (empty? (:ids ident)) {:error :unidentified}
+      (nil? route) {:error :unknown-service :message (str "no route named " route-name)}
+      (not (contains? #{"get" "head" "post" "put" "patch" "delete"} op)) {:error :bad-method}
+      (not (and (re-matches #"/[^\s#]*" path) (not (str/starts-with? path "//")))) {:error :bad-path}
+      (not (policy/allowed? route op path))
+      (do (events/emit! (assoc ev :verdict :deny :reason :path)) {:error :path-not-allowed})
       :else
-      (let [g (authorize ks (:ids ident) service op)]
-        (if (nil? g)
-          (do (audit! (assoc base :verdict :deny :ids (:ids ident)))
+      (let [why (permit ks pol ident route-name op)]
+        (if (nil? why)
+          (do (events/emit! (assoc ev :verdict :deny :ids (:ids ident)))
               {:error :not-granted :program (:program ident) :ids (:ids ident)
-               :message (hint ident service op)})
-          (let [m (auth-material ks spec service account)]
+               :message (hint ident route-name op)})
+          (let [m (credential-for ks route)]
             (if (:error m)
-              (do (audit! (assoc base :verdict :allow :grant (:id g) :error (:error m)))
+              (do (events/emit! (assoc ev :verdict :allow :error (:error m)))
                   {:error (:error m)
-                   :message (if (= :not-connected (:error m))
-                              (str service " is not connected: run  ec api "
-                                   (if (= :oauth2 (:auth spec)) "login " "connect ") service)
-                              (str "credential unavailable: " (:error m)))})
+                   :message (str route-name " is not connected: run  ec api "
+                                 (if (= :oauth2 (:auth route)) "login " "connect ") route-name)})
               (let [t0 (erlang/monotonic_time :millisecond)
-                    r0 (upstream! spec (assoc req :method op) m)
-                    ;; a 401 on an OAuth grant: renew once and retry, the
-                    ;; server's clock beats ours (connector/renew! writes back)
-                    r (if (and (= 401 (:status r0)) (:conn m)
-                               (contains? #{"get" "head"} op)
-                               (cred/good? (conn/renew! (:conn m))))
-                        (upstream! spec (assoc req :method op) (auth-material ks spec service account))
-                        r0)]
-                (audit! (assoc base :verdict :allow :grant (:id g)
-                               :status (:status r) :error (:error r)
-                               :ms (- (erlang/monotonic_time :millisecond) t0)))
-                r))))))))
+                    body (:body req)
+                    method (keyword op)
+                    no-body? (and (nil? body) (not (contains? #{:get :head :delete} method)))
+                    r (transport/request!
+                        {:method method
+                         :url (relay/target-url (:upstream route) path (merge (:query req) (:query m)))
+                         :headers (merge {"user-agent" "enchant-api/1"}
+                                         (relay/upstream-headers
+                                           (into {} (map (fn [[k v]] [(str/lower-case (name k)) (str v)]) (:headers req)))
+                                           (:headers route) (:headers m)))
+                         :body (if no-body? "" body)
+                         :encoding (if no-body? :bytes (or (:encoding req) (:encoding route) :json))
+                         :decode :raw
+                         :timeout-ms (min 120000 (max 1000 (or (:timeout-ms req) 30000)))
+                         :max-bytes (min (* 16 1024 1024) (or (:max-bytes req) (* 8 1024 1024)))})
+                    out (if (and (= 0 (:status r)) (:error r))
+                          {:error :upstream :detail (:error r) :outcome (:outcome r)}
+                          (let [scrub (dlp/scrubber (own-secrets ks))
+                                b (when (some? (:body r)) (ec.bytes/concat (scrub (:body r)) (scrub :end)))]
+                            {:status (:status r)
+                             :headers (dissoc (:headers r) "set-cookie")
+                             :body (decode-body (get (:headers r) "content-type") b)
+                             :outcome (:outcome r)}))]
+                (events/emit! (assoc ev :verdict :allow :by (:by why) :grant (:grant why)
+                                     :connection (:connection m) :status (:status out) :error (:error out)
+                                     :ms (- (erlang/monotonic_time :millisecond) t0)))
+                out))))))))
 
-;; ── the socket ───────────────────────────────────────────────────────
+(defn handle-edn [ks ident req]
+  (let [req (if (string? (:body-b64 req))
+              (-> req (dissoc :body-b64) (assoc :body (ec.crypto/b64-decode (:body-b64 req)) :encoding :bytes))
+              req)]
+  (case (:op req)
+    :ping {:ok true}
+    :whoami {:ok true :program (:program ident) :ids (:ids ident) :uid (:uid ident)
+             :interpreter (:interpreter ident)}
+    :services {:ok true
+               :granted (vec (distinct (concat (policy/uid-routes (current-policy) (:uid ident))
+                                               (keep (fn [g] (when (some #{(:program g)} (:ids ident)) (:service g)))
+                                                     (grants)))))}
+    :call (call ks ident req)
+    {:error :unknown-op})))
+
+;; ── the HTTP protocol (any SDK with a base URL) ──────────────────────
+
+(defn handle-http
+  "One HTTP request from an identified caller, start to finish."
+  [ks ident fd first-bytes]
+  (let [req (http/read-request! fd 30000 first-bytes)]
+    (cond
+      (= :closed (:error req)) nil
+      (:error req) (http/error! fd (:error req) "invalid_request_error" (:reason req))
+      (and (= "GET" (:method req)) (= "/health" (:target req)))
+      (do (http/write-head! fd 200 {"content-type" "text/plain"}) (http/write-body! fd "ok"))
+      :else
+      (let [pol (current-policy)
+            r (policy/route-for pol (:target req))
+            op (str/lower-case (:method req))
+            ev {:uid (:uid ident) :program (:program ident) :method op :proto :http
+                :route (:route r) :path (when r (first (str/split (:path r) #"\?")))
+                :bytes-in (ec.bytes/size (:body req))}]
+        (cond
+          (nil? r) (http/error! fd 404 "not_found_error" "no such route")
+          (not (policy/allowed? (:spec r) (:method req) (:path r)))
+          (do (events/emit! (assoc ev :verdict :deny :reason :path))
+              (http/error! fd 403 "permission_error" (str "path not allowed on route " (:route r))))
+          :else
+          (let [why (permit ks pol ident (:route r) op)]
+            (if (nil? why)
+              (do (events/emit! (assoc ev :verdict :deny :ids (:ids ident)))
+                  (http/error! fd 403 "permission_error" (hint ident (:route r) op)))
+              (let [m (credential-for ks (:spec r))
+                    secrets (own-secrets ks)
+                    scan (dlp/scan (:body req) secrets)
+                    mode (:dlp (:spec r))]
+                (cond
+                  (:error m)
+                  (do (events/emit! (assoc ev :verdict :allow :error (:error m)))
+                      (http/error! fd 503 "api_error" (str (:route r) " has no usable connection")))
+                  (and (= mode :block) (pos? (:hits scan)))
+                  (do (events/emit! (assoc ev :verdict :deny :reason :dlp :dlp (:hits scan)))
+                      (http/error! fd 422 "dlp_blocked" "request contains secret material"))
+                  :else
+                  (let [t0 (erlang/monotonic_time :millisecond)
+                        body (if (and (= mode :redact) (pos? (:hits scan))) (:body scan) (:body req))
+                        out (relay/forward!
+                              fd
+                              {:method (:method req)
+                               :url (relay/target-url (:upstream (:spec r)) (:path r) (:query m))
+                               :headers (merge {"user-agent" (get (:headers req) "user-agent" "enchant-api/1")}
+                                               (relay/upstream-headers (:headers req) (:headers (:spec r)) (:headers m)))
+                               :body body}
+                              secrets 600000)
+                        sent (cond
+                               (:whole out) (relay/deliver-whole! fd out)
+                               (not (:committed out))
+                               (do (http/error! fd (if (= :timeout (:error out)) 504 502) "api_error"
+                                                (str "upstream " (name (or (:error out) :failed))))
+                                   0)
+                               :else (:bytes-out out))]
+                    (events/emit! (assoc ev :verdict :allow :by (:by why) :grant (:grant why)
+                                         :connection (:connection m) :status (:status out)
+                                         :error (:error out) :bytes-out sent
+                                         :dlp (when (pos? (:hits scan)) (:hits scan))
+                                         :ms (- (erlang/monotonic_time :millisecond) t0)))))))))))))
+
+;; ── connections in, one process each ─────────────────────────────────
 
 (defn- self-uid []
   (let [line (some #(when (str/starts-with? % "Uid:") %)
                    (str/split-lines (str (ec.fs/read "/proc/self/status"))))]
     (when line (parse-long (second (str/split (str/trim line) #"\s+"))))))
 
-(defn- allowed-uids []
-  (let [own (self-uid)
-        extra (keep parse-long (str/split (or (ec.sys/env "ENCHANT_API_ALLOW_UIDS") "") #"[ ,]+"))]
-    (set (cons own extra))))
+(defn- allowed-uids [pol own]
+  (set (concat [own]
+               (keys (:users pol))
+               (keep parse-long (str/split (or (ec.sys/env "ENCHANT_API_ALLOW_UIDS") "") #"[ ,]+")))))
 
-(defn- scoped
-  "Ids for a peer of another uid carry that uid (`uid1000:exe:/…`): a shared
-   binary is one program per user, never one grant for all of them."
-  [ident peer own-uid]
-  (if (= (:uid peer) own-uid)
-    ident
-    (let [ids (mapv #(str "uid" (:uid peer) ":" %) (:ids ident))]
-      (assoc ident :ids ids :program (first ids)))))
-
-(defn handle
-  "One request value from a verified peer → one reply value."
-  [ks peer req]
-  (let [ident (scoped (identify (:pid peer)) peer (:own-uid peer))]
-    (case (:op req)
-      :ping {:ok true}
-      :whoami {:ok true :program (:program ident) :ids (:ids ident)
-               :interpreter (:interpreter ident)}
-      :services {:ok true
-                 :granted (vec (distinct (keep (fn [g] (when (some #{(:program g)} (:ids ident)) (:service g)))
-                                               (grants))))}
-      :call (call ks ident req)
-      {:error :unknown-op})))
-
-(defn- serve-conn [ks uids own cfd]
+(defn- serve-conn
+  "Identify the peer, sniff the protocol, answer, close. `kind` is :unix or :tcp."
+  [ks own kind fd]
   (try
-    (let [peer (try (unix/peer! cfd) (catch e nil))]
-      (wire/write-value!
-        cfd
-        (cond
-          (nil? peer) {:error :no-peer-credentials}
-          (not (contains? uids (:uid peer))) {:error :forbidden-uid}
-          :else
-          (let [r (wire/read-value! cfd 30000)]
-            (if (:error r)
-              {:error (:error r)}
-              (if (map? (:ok r))
-                (wire/pack-body (try (handle ks (assoc peer :own-uid own) (:ok r))
-                                     (catch e {:error :broker-failure :message (ex-message e)})))
-                {:error :malformed}))))))
-    (finally (ec.unix/close cfd))))
+    (let [peer (case kind
+                 :unix (try (unix/peer! fd) (catch e nil))
+                 :tcp (when-let [uid (ec.tcp/peer-uid fd)] {:uid uid}))
+          pol (current-policy)]
+      (cond
+        (nil? peer) nil
+        (not (contains? (allowed-uids pol own) (:uid peer))) (wire/write-value! fd {:error :forbidden-uid})
+        :else
+        (let [first-bytes (wire/read-some! fd 30000)]
+          (when (and (some? first-bytes) (pos? (ec.bytes/size first-bytes)))
+            (if (= "{" (ec.bytes/utf8 (ec.bytes/part first-bytes 0 1)))
+              (let [r (wire/read-value-from! fd first-bytes 30000)]
+                (wire/write-value!
+                  fd
+                  (if (:error r)
+                    {:error (:error r)}
+                    (let [req (:ok r)]
+                      (if (map? req)
+                        (let [ident (identity/scoped (identity/identify peer (:realm req)) own)]
+                          (wire/pack-body (try (handle-edn ks ident req)
+                                               (catch e {:error :broker-failure :message (ex-message e)}))))
+                        {:error :malformed})))))
+              (let [ident (identity/scoped (identity/identify peer) own)]
+                (try (handle-http ks ident fd first-bytes)
+                     (catch e (try (http/error! fd 500 "api_error" "broker failure") (catch e2 nil))))))))))
+    (finally (ec.unix/close fd))))
+
+(def ^:private RUNNING (atom #{}))
+
+(defn- accept-loop [lfd accept-fn kind ks own]
+  (swap! RUNNING conj lfd)
+  (loop []
+    (when (contains? @RUNNING lfd)
+      (ec.os/poll [lfd] 250)
+      (loop []
+        (when-let [cfd (accept-fn lfd)]
+          (ec.proc/spawn (fn [] (serve-conn ks own kind cfd)))
+          (recur)))
+      (recur)))
+  (ec.unix/close lfd))
+
+(defn stop!
+  "Stop accepting on every listener of this broker (in-flight requests finish)."
+  []
+  (reset! RUNNING #{})
+  :ok)
 
 (defn serve!
-  "Run the broker in the foreground: accept, verify, spawn one process per
-   connection. Blocks forever."
-  []
+  "Run the broker in the foreground. `policy-path` nil = per-user mode."
+  [policy-path]
+  (use-policy! policy-path)
   (let [ks (keys!)
-        sock (sock-path)
+        pol (current-policy)
         own (self-uid)
-        uids (allowed-uids)
-        shared? (> (count uids) 1)]
+        sock (or (get-in pol [:listen :unix]) (sock-path))
+        tcp (get-in pol [:listen :tcp])
+        shared? (> (count (allowed-uids pol own)) 1)]
+    (events/start! (audit-path pol))
     (private-dir! (parent sock))
     (let [lfd (ec.unix/listen sock)]
       ;; Serving other uids: the socket must be reachable; who may use it is
-      ;; still decided per connection from the kernel's peer credentials.
+      ;; decided per connection from the kernel's peer credentials.
       (when shared?
         (ec.fs/chmod (parent sock) 493)   ; 0755
         (ec.fs/chmod sock 438))           ; 0666
-      (println (str "ec api: listening on " sock " (state " (home) ")"
-                    (when shared? (str " for uids " (pr-str (sort uids))))))
-      (loop []
-        (ec.os/poll [lfd] 1000)
-        (loop []
-          (when-let [cfd (ec.unix/accept lfd)]
-            (ec.proc/spawn (fn [] (serve-conn ks uids own cfd)))
-            (recur)))
-        (recur)))))
+      (when tcp
+        (let [tfd (ec.tcp/listen "127.0.0.1" tcp)]
+          (ec.proc/spawn (fn [] (accept-loop tfd ec.tcp/accept :tcp ks own)))))
+      (println (str "ec api: listening on " sock (when tcp (str " and 127.0.0.1:" tcp))
+                    " (" (if (:system? pol) (str "policy " policy-path) "per-user") ", state " (home) ")"))
+      (accept-loop lfd ec.unix/accept :unix ks own))))

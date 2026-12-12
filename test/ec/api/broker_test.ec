@@ -1,0 +1,241 @@
+(ns ec.api.broker-test
+  (:require [clojure.string :as str]
+            [bl.json :as json]
+            [ec.api :as api]
+            [ec.api.broker :as broker]))
+
+;; The broker end to end: a fake upstream on loopback, a system-mode policy
+;; in the service-gateway's format, HTTP over TCP and the Unix socket, and
+;; the EDN protocol through the native ec.api/rpc.
+
+(def DIR (str "/tmp/ec-api-test-" (ec.sys/pid)))
+(def SECRET "sk-test-SECRET-abcdefghijkl")
+(def UP (+ 20000 (mod (ec.os/getpid) 20000)))
+(def TCP (+ 40000 (mod (ec.os/getpid) 20000)))
+(def SOCK (str DIR "/gw.sock"))
+(def POLICY (str DIR "/policy.edn"))
+
+(ec.fs/mkdir-p DIR)
+(ec.sys/set-env! "ENCHANT_API_HOME" (str DIR "/home"))
+(ec.sys/set-env! "ENCHANT_API_SOCK" SOCK)
+
+(def results (atom []))
+(defn check [label ok]
+  (swap! results conj [label (boolean ok)])
+  (println (if ok "  PASS:" "  FAIL:") label))
+
+;; ── fake upstream ────────────────────────────────────────────────────
+
+(defn- up-read [fd]
+  (loop [acc ""]
+    (let [i (ec.bytes/index-of acc "\r\n\r\n")]
+      (if i
+        (let [head (ec.bytes/utf8 (ec.bytes/part acc 0 i))
+              cl (some (fn [l] (let [[k v] (str/split l #":\s*" 2)]
+                                 (when (= "content-length" (str/lower-case k)) (parse-long v))))
+                       (rest (str/split head #"\r\n")))
+              need (+ i 4 (or cl 0))]
+          (loop [a acc]
+            (if (>= (ec.bytes/size a) need)
+              {:head head :body (ec.bytes/part a (+ i 4) (or cl 0))}
+              (let [ch (ec.unix/read fd 65536)]
+                (cond (= ch :eof) {:head head :body ""}
+                      (nil? ch) (do (ec.os/poll [fd] 50) (recur a))
+                      :else (recur (ec.bytes/concat a ch)))))))
+        (let [ch (ec.unix/read fd 65536)]
+          (cond (= ch :eof) nil
+                (nil? ch) (do (ec.os/poll [fd] 50) (recur acc))
+                :else (recur (ec.bytes/concat acc ch))))))))
+
+(defn- header [head k]
+  (some (fn [l] (let [[hk v] (str/split l #":\s*" 2)] (when (= k (str/lower-case hk)) v)))
+        (rest (str/split head #"\r\n"))))
+
+(defn- hex [n]
+  (if (< n 16) (subs "0123456789abcdef" n (inc n)) (str (hex (quot n 16)) (hex (mod n 16)))))
+
+(defn- chunk [fd bytes]
+  (ec.unix/write fd (str (hex (ec.bytes/size bytes)) "\r\n"))
+  (ec.unix/write fd bytes)
+  (ec.unix/write fd "\r\n")
+  (ec.proc/sleep 20))
+
+(def E-ACUTE "é")
+(def BIN (ec.bytes/from-iolist (vec (range 256))))
+
+(defn- upstream-conn [fd]
+  (let [{:keys [head body]} (up-read fd)
+        path (second (str/split (first (str/split head #"\r\n")) #" "))]
+    (cond
+      (str/starts-with? path "/v1/echo")
+      (let [j (json/encode {"key_ok" (= SECRET (header head "x-api-key"))
+                            "auth" (header head "authorization")
+                            "beta" (header head "anthropic-beta")
+                            "accept_encoding" (header head "accept-encoding")
+                            "body" (ec.bytes/utf8 body)
+                            "query" (second (str/split path #"\?" 2))})]
+        (ec.unix/write fd (str "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: "
+                               (ec.bytes/size j) "\r\nset-cookie: s=1\r\n\r\n"))
+        (ec.unix/write fd j))
+      (= path "/v1/stream")
+      (do (ec.unix/write fd "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+          (chunk fd (ec.bytes/concat "data: h" (ec.bytes/part E-ACUTE 0 1)))
+          (chunk fd (ec.bytes/concat (ec.bytes/part E-ACUTE 1 1) "llo\n\n"))
+          (chunk fd (str "data: leak " (subs SECRET 0 10)))
+          (chunk fd (str (subs SECRET 10) " end\n\n"))
+          (ec.unix/write fd "0\r\n\r\n"))
+      (= path "/v1/fail")
+      (let [j "{\"error\":{\"type\":\"rate_limit_error\"}}"]
+        (ec.unix/write fd (str "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 7\r\ncontent-length: "
+                               (count j) "\r\n\r\n" j)))
+      (= path "/v1/bin")
+      (do (ec.unix/write fd (str "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 256\r\n\r\n"))
+          (ec.unix/write fd BIN))
+      :else
+      (ec.unix/write fd "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"))
+    (ec.unix/close fd)))
+
+(def up-fd (ec.tcp/listen "127.0.0.1" UP))
+(def up-running (atom true))
+(ec.proc/spawn (fn [] (loop []
+                        (when @up-running
+                          (ec.os/poll [up-fd] 250)
+                          (when-let [c (ec.tcp/accept up-fd)] (ec.proc/spawn (fn [] (upstream-conn c))))
+                          (recur)))
+                 (ec.unix/close up-fd)))
+
+;; ── policy (service-gateway format) and a connection ─────────────────
+
+(def own-uid (parse-long (second (str/split (str/trim (some #(when (str/starts-with? % "Uid:") %)
+                                                             (str/split-lines (str (ec.fs/read "/proc/self/status")))))
+                                            #"\s+"))))
+
+(defn policy [extra-routes]
+  {:listen {:unix SOCK :tcp TCP :audit (str DIR "/audit.jsonl")}
+   :users {own-uid {:name "tester" :routes #{"fake" "strict" "fake2"}}}
+   :routes (merge {"fake" {:upstream (str "http://127.0.0.1:" UP) :paths ["/v1/"] :pool ["fake-key"]
+                           :dlp :redact :auth {:header "x-api-key"}
+                           :headers {"anthropic-beta" "oauth-2025-04-20"}}
+                   "strict" {:upstream (str "http://127.0.0.1:" UP) :operations {"POST" ["/v1/echo"]}
+                             :pool ["fake-key"] :dlp :block :auth {:header "x-api-key"}}
+                   "nogrant" {:upstream (str "http://127.0.0.1:" UP) :pool ["fake-key"]}}
+                  extra-routes)})
+
+(ec.fs/write POLICY (pr-str (policy {})))
+(broker/use-policy! POLICY)
+(broker/connect! (broker/keys!) "fake-key" SECRET)
+(ec.proc/spawn (fn [] (broker/serve! POLICY)))
+(loop [i 0] (when (and (< i 100) (not (ec.fs/exists? SOCK))) (ec.proc/sleep 50) (recur (inc i))))
+(ec.proc/sleep 200)
+
+(defn http [method path & [opts]]
+  (ec.http/request (merge {:method method :url (str "http://127.0.0.1:" TCP path) :timeout-ms 10000} opts)))
+
+;; ── HTTP over loopback TCP (uid from /proc/net/tcp) ──────────────────
+
+(let [r (http "GET" "/health")] (check "health answers ok" (and (= 200 (:status r)) (= "ok" (:body r)))))
+
+(let [r (http "POST" "/fake/v1/echo?x=1"
+              {:headers {"x-api-key" "ph:service-gateway" "authorization" "Bearer caller-own"
+                         "anthropic-beta" "tools-2024" "accept-encoding" "gzip" "content-type" "application/json"}
+               :body "{\"q\":\"hi\"}"})
+      j (json/decode (:body r))]
+  (check "stored key reaches upstream, caller's placeholder does not" (true? (get j "key_ok")))
+  (check "caller's Authorization is dropped" (nil? (get j "auth")))
+  (check "anthropic-beta is unioned, not replaced"
+         (= #{"tools-2024" "oauth-2025-04-20"} (set (str/split (str (get j "beta")) #","))))
+  (check "accept-encoding is dropped so replies can be scrubbed" (nil? (get j "accept_encoding")))
+  (check "body and query pass through" (and (= "{\"q\":\"hi\"}" (get j "body")) (= "x=1" (get j "query"))))
+  (check "set-cookie never comes back" (nil? (get (:headers r) "set-cookie"))))
+
+(let [r (http "GET" "/fake/v1/stream")
+      want (str "data: héllo\n\ndata: leak [REDACTED] end\n\n")]
+  (check "SSE relays byte-exact across a split UTF-8 character" (str/starts-with? (str (:body r)) "data: héllo\n\n"))
+  (check "own secret split across two chunks is scrubbed" (= want (:body r))))
+
+(let [r (http "GET" "/fake/v1/fail")]
+  (check "upstream 429 passes through with its body and retry-after"
+         (and (= 429 (:status r)) (str/includes? (str (:body r)) "rate_limit_error")
+              (= "7" (get (:headers r) "retry-after")))))
+
+(let [r (http "GET" "/fake/v1/bin")]
+  (check "binary body is intact" (and (= 200 (:status r)) (= 256 (ec.bytes/size (:body r)))
+                                      (= (ec.bytes/to-list BIN) (ec.bytes/to-list (:body r))))))
+
+(check "path outside the allowlist is refused" (= 403 (:status (http "GET" "/fake/v2/other"))))
+(check "route the uid does not hold is refused" (= 403 (:status (http "GET" "/nogrant/x"))))
+(check "unknown route is 404" (= 404 (:status (http "GET" "/nope/x"))))
+(check "strict route refuses a method it does not list" (= 403 (:status (http "GET" "/strict/v1/echo"))))
+(check "strict route with :dlp :block refuses secret material"
+       (= 422 (:status (http "POST" "/strict/v1/echo" {:body "key sk-ant-abcdefghijklmnopqrstuvwxyz0123"}))))
+(let [r (http "POST" "/fake/v1/echo" {:body (str "my key is " SECRET)})]
+  (check ":dlp :redact replaces our own secret in the outgoing body"
+         (= "my key is [REDACTED]" (get (json/decode (:body r)) "body"))))
+
+;; ── HTTP over the Unix socket (uid + pid from SO_PEERCRED) ───────────
+
+(let [fd (ec.unix/connect SOCK)]
+  (ec.unix/write fd "GET /fake/v1/echo HTTP/1.1\r\nhost: x\r\n\r\n")
+  (let [raw (loop [acc ""]
+              (let [ch (ec.unix/read fd 65536)]
+                (cond (= ch :eof) acc
+                      (nil? ch) (do (ec.os/poll [fd] 100) (recur acc))
+                      :else (recur (ec.bytes/concat acc ch)))))]
+    (ec.unix/close fd)
+    (check "the same socket speaks HTTP" (str/starts-with? (str (ec.bytes/utf8 raw)) "HTTP/1.1 200"))))
+
+;; ── the EDN protocol through native ec.api/rpc ───────────────────────
+
+(let [w (api/whoami)]
+  (check "whoami names this program by its realm statement"
+         (and (:ok w) (some #(and (str/starts-with? % "realm:") (str/ends-with? % "broker_test.ec")) (:ids w)))))
+(let [r (api/post :fake "/v1/echo" {"n" 1})]
+  (check "ec.api call works with the policy's uid grant"
+         (and (= 200 (:status r)) (true? (get-in r [:body "key_ok"])) (= "{\"n\":1}" (get-in r [:body "body"])))))
+(check "ec.api refuses a route the uid does not hold" (= :not-granted (:error (api/get :nogrant "/x"))))
+
+(let [me (first (filter #(str/starts-with? % "realm:") (:ids (api/whoami))))
+      g (broker/grant! (broker/keys!) me "nogrant" ["get"])]
+  (check "a signed grant to this realm program opens a route the uid lacks"
+         (not= :not-granted (:error (api/get :nogrant "/v1/echo"))))
+  (check "that grant covers only the methods it names"
+         (= :not-granted (:error (api/post :nogrant "/v1/echo" {}))))
+  (broker/revoke! (:id g))
+  (check "revoking it closes the route again" (= :not-granted (:error (api/get :nogrant "/v1/echo")))))
+
+;; ── realm capabilities: no :net, no raw sockets ──────────────────────
+
+(let [denied (fn [thunk] (let [r (try (ec.realm/run-isolated {:caps {:net false :cmd false}} thunk)
+                                      (catch e (ex-message e)))]
+                           (str/includes? (str r) "capability-denied")))]
+  (check "a tenant without :net cannot open a Unix socket" (denied (fn [] (ec.unix/connect SOCK))))
+  (check "a tenant without :net cannot open TCP" (denied (fn [] (ec.tcp/connect "127.0.0.1" TCP))))
+  (check "a tenant without :cmd cannot spawn a pty" (denied (fn [] (ec.pty/spawn "/bin/sh" []))))
+  (check "that tenant still reaches APIs through ec.api"
+         (= 200 (:status (ec.realm/run-isolated {:caps {:net false :cmd false} :env {"ENCHANT_API_SOCK" SOCK}}
+                                                (fn [] (api/get :fake "/v1/echo")))))))
+
+;; ── live policy reload ───────────────────────────────────────────────
+
+(ec.proc/sleep 1100)
+(ec.fs/write POLICY (pr-str (policy {"fake2" {:upstream (str "http://127.0.0.1:" UP) :paths ["/v1/"]
+                                              :pool ["fake-key"] :auth {:header "x-api-key"}}})))
+(check "a route added to the policy file serves without a restart"
+       (= 200 (:status (http "GET" "/fake2/v1/echo"))))
+
+;; ── audit ────────────────────────────────────────────────────────────
+
+(ec.proc/sleep 300)
+(let [audit (str (ec.fs/read (str DIR "/audit.jsonl")))]
+  (check "audit records decisions" (str/includes? audit "\"verdict\":\"allow\""))
+  (check "audit never holds the secret or a query string"
+         (and (not (str/includes? audit SECRET)) (not (str/includes? audit "x=1")))))
+
+(broker/stop!)
+(reset! up-running false)
+(ec.proc/sleep 400)
+(ec.fs/rm-rf DIR)
+(let [failed (remove second @results)]
+  (println (str "=== ec api broker: " (- (count @results) (count failed)) " passed, " (count failed) " failed ==="))
+  (when (seq failed) (throw (ex-info (str "ec-api-broker-test failed with " (count failed) " failures") {}))))
+:ok

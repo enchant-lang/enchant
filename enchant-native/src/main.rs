@@ -901,6 +901,7 @@ fn cmd_run_source(
     script_args: Vec<String>,
 ) -> Result<(), String> {
     host_ec::set_script_argv(script_args);
+    host_ec::set_process_program(script);
     let core_p = discover_core_bl(core_override);
     let mut rt = macro_eval::EvalRuntime::new(false);
     if let Some(priv_dir) = core_p.parent().and_then(|p| p.parent()) {

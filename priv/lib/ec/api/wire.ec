@@ -27,32 +27,54 @@
 
 (defn- now [] (erlang/monotonic_time :millisecond))
 
-(defn read-line!
-  "The next newline-terminated line from non-blocking `fd` → string, or a
-   keyword: :eof (peer closed before a full line), :timeout, :too-large."
+(defn read-some!
+  "Whatever bytes arrive first on non-blocking `fd` (raw), or nil on
+   close/timeout."
   [fd timeout-ms]
   (let [deadline (+ (now) timeout-ms)]
-    (loop [acc ""]
-      (let [i (str/index-of acc "\n")]
+    (loop []
+      (let [ch (ec.unix/read fd 1048576)]
         (cond
-          (some? i) (subs acc 0 i)
-          (> (count acc) MAX-LINE) :too-large
-          (>= (now) deadline) :timeout
-          :else
-          (let [ch (ec.unix/read fd 1048576)]
-            (cond
-              (= ch :eof) :eof
-              (nil? ch) (do (ec.os/poll [fd] (max 1 (min 250 (- deadline (now))))) (recur acc))
-              :else (recur (str acc ch)))))))))
+          (= ch :eof) nil
+          (some? ch) ch
+          (>= (now) deadline) nil
+          :else (do (ec.os/poll [fd] (max 1 (min 250 (- deadline (now))))) (recur)))))))
 
-(defn read-value!
-  "The next line parsed as one EDN value → {:ok v} | {:error kw}."
-  [fd timeout-ms]
-  (let [line (read-line! fd timeout-ms)]
+(defn read-line!
+  "The next newline-terminated line from non-blocking `fd` → string, or a
+   keyword: :eof (peer closed before a full line), :timeout, :too-large,
+   :malformed (not UTF-8). Bytes are joined raw, so a character split
+   across two reads survives."
+  ([fd timeout-ms] (read-line! fd timeout-ms ""))
+  ([fd timeout-ms initial]
+   (let [deadline (+ (now) timeout-ms)]
+     (loop [acc initial]
+       (let [i (ec.bytes/index-of acc "\n")]
+         (cond
+           (some? i) (or (ec.bytes/utf8 (ec.bytes/part acc 0 i)) :malformed)
+           (> (ec.bytes/size acc) MAX-LINE) :too-large
+           (>= (now) deadline) :timeout
+           :else
+           (let [ch (ec.unix/read fd 1048576)]
+             (cond
+               (= ch :eof) :eof
+               (nil? ch) (do (ec.os/poll [fd] (max 1 (min 250 (- deadline (now))))) (recur acc))
+               :else (recur (ec.bytes/concat acc ch))))))))))
+
+(defn read-value-from!
+  "The line that starts with `initial` bytes, parsed as one EDN value →
+   {:ok v} | {:error kw}."
+  [fd initial timeout-ms]
+  (let [line (read-line! fd timeout-ms initial)]
     (if (keyword? line)
       {:error line}
       (try {:ok (edn/read-string line)}
            (catch e {:error :malformed})))))
+
+(defn read-value!
+  "The next line parsed as one EDN value → {:ok v} | {:error kw}."
+  [fd timeout-ms]
+  (read-value-from! fd "" timeout-ms))
 
 (defn write-value!
   "Write `v` as one EDN line → true when every byte was accepted."

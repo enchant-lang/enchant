@@ -7719,6 +7719,34 @@ impl EvalRuntime {
                 Ok(Value::int((h.finish() & 0x7FFF_FFFF) as i64))
             }
             "ec.realm/current-id" => Ok(Value::int(self.realm_id as i64)),
+            "ec.broker/rpc" => {
+                // [socket-path request-map timeout-ms] → reply value.
+                // The runtime, not the caller, states which program is asking:
+                // any caller-supplied :realm is replaced before the line is sent.
+                let sock = crate::host_ec::value_to_string_loose(args.first().ok_or("ec.broker/rpc expects socket path")?);
+                let req = args.get(1).cloned().unwrap_or_else(Value::empty_map);
+                if !req.is_map_like() {
+                    return Err("ec.broker/rpc expects a request map".into());
+                }
+                let timeout_ms = args.get(2).and_then(|v| v.as_int()).unwrap_or(35_000).clamp(100, 600_000) as u64;
+                let mut realm = Value::empty_map().map_assoc(Value::keyword("id"), Value::int(self.realm_id as i64));
+                if let Some((tenant, entry)) = crate::host_ec::realm_program(self.realm_id) {
+                    realm = realm
+                        .map_assoc(Value::keyword("tenant"), Value::string(&tenant))
+                        .map_assoc(Value::keyword("entry"), Value::string(&entry));
+                }
+                let line = format!("{}\n", pr_str_val(&req.map_assoc(Value::keyword("realm"), realm)));
+                Ok(match api_rpc_roundtrip(&sock, line.as_bytes(), timeout_ms) {
+                    Ok(text) => {
+                        let mut ra = ReaderArena::new();
+                        match Reader::read_all(text.as_bytes(), &mut ra) {
+                            Ok(forms) if !forms.is_empty() => self.form_to_value_rt(text.as_bytes(), &ra, forms[0])?,
+                            _ => Value::empty_map().map_assoc(Value::keyword("error"), Value::keyword("malformed")),
+                        }
+                    }
+                    Err(kind) => Value::empty_map().map_assoc(Value::keyword("error"), Value::keyword(kind)),
+                })
+            }
             "ec.realm/run-isolated" => {
                 let opts = args.first().cloned().unwrap_or_else(Value::empty_map);
                 let thunk = args.get(1).ok_or("ec.realm/run-isolated expects (opts thunk)")?.clone();
@@ -8335,7 +8363,7 @@ impl EvalRuntime {
                     "ec.proc/spawn", "ec.proc/spawn-actor", "ec.proc/self", "ec.proc/send",
                     "ec.proc/exit", "ec.proc/alive?", "ec.proc/monitor", "ec.proc/link",
                     "ec.proc/pdict-get", "ec.proc/pdict-put", "ec.proc/reap-realm",
-                    "ec.realm/current-id", "ec.realm/run-isolated", "ec.realm/create",
+                    "ec.realm/current-id", "ec.broker/rpc", "ec.realm/run-isolated", "ec.realm/create",
                     "ec.realm/list", "ec.realm/get", "ec.realm/put-service!", "ec.realm/get-service",
                     "ec.table/new", "ec.table/get", "ec.table/put", "ec.table/whereis",
                     "ec.dbsp/new", "ec.dbsp/delta!", "ec.dbsp/totals",
@@ -9929,6 +9957,44 @@ fn rewrite_anon_body(v: &Value) -> Value {
         }
     }
     v.clone()
+}
+
+/// One request line out, one reply line back, over the API broker socket.
+/// Errors are kinds, never text from the peer.
+fn api_rpc_roundtrip(sock: &str, line: &[u8], timeout_ms: u64) -> Result<String, &'static str> {
+    use std::io::{Read, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(sock).map_err(|_| "broker-unavailable")?;
+    let t = Some(std::time::Duration::from_millis(timeout_ms));
+    let _ = s.set_read_timeout(t);
+    let _ = s.set_write_timeout(t);
+    s.write_all(line).map_err(|_| "broker-closed")?;
+    let mut out: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 65536];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        if let Some(i) = out.iter().position(|&b| b == b'\n') {
+            out.truncate(i);
+            break;
+        }
+        if out.len() > 64 * 1024 * 1024 {
+            return Err("too-large");
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("timeout");
+        }
+        match s.read(&mut buf) {
+            Ok(0) => {
+                if out.is_empty() {
+                    return Err("broker-closed");
+                }
+                break;
+            }
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("timeout"),
+        }
+    }
+    String::from_utf8(out).map_err(|_| "malformed")
 }
 
 pub fn pr_str_val(v: &Value) -> String {

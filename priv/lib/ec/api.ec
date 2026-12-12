@@ -16,26 +16,23 @@
   (:refer-clojure :exclude [get])
   (:require [ec.api.wire :as wire]))
 
-(defn- rpc [req timeout-ms]
+(defn- send-rpc [req timeout-ms]
+  ;; ec.broker/rpc is native: the runtime adds which realm/program is asking.
   (let [sock (wire/sock-path)
-        fd (ec.unix/try-connect sock)]
-    (if (nil? fd)
-      {:error :broker-unavailable
-       :message (str "no API broker at " sock ": start one with  ec api serve"
-                     "  (or keep it running:  work serve ec-api -- ec api serve)")}
-      (try
-        (if (wire/write-value! fd req)
-          (let [r (wire/read-value! fd timeout-ms)]
-            (if (:error r) {:error (:error r)} (wire/unpack-body (:ok r))))
-          {:error :broker-closed})
-        (finally (ec.unix/close fd))))))
+        body (:body req)
+        req (if (wire/raw-bytes? body) (-> req (dissoc :body) (assoc :body-b64 (ec.crypto/b64-encode body))) req)
+        r (ec.broker/rpc sock req timeout-ms)]
+    (if (= :broker-unavailable (:error r))
+      (assoc r :message (str "no API broker at " sock ": start one with  ec api serve"
+                             "  (or keep it running:  work serve ec-api -- ec api serve)"))
+      (wire/unpack-body r))))
 
 (defn call
   "One request to `service`. `req`: {:method :get :path \"/x\" :query {} :headers {}
    :body v :encoding :json|:form|:bytes :account \"default\" :timeout-ms n}.
    → {:status :headers :body :outcome} | {:error kw :message str}."
   [service req]
-  (rpc (assoc req :op :call :service (name service) :method (name (or (:method req) :get)))
+  (send-rpc (assoc req :op :call :service (name service) :method (name (or (:method req) :get)))
        (+ 5000 (min 120000 (or (:timeout-ms req) 30000)))))
 
 (defn get [service path & [opts]] (call service (assoc opts :method :get :path path)))
@@ -62,9 +59,9 @@
 (defn whoami
   "How the broker identifies this program — the id a grant names."
   []
-  (rpc {:op :whoami} 5000))
+  (send-rpc {:op :whoami} 5000))
 
 (defn services
   "The services this program has been granted."
   []
-  (rpc {:op :services} 5000))
+  (send-rpc {:op :services} 5000))

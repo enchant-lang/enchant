@@ -134,6 +134,8 @@ struct SockAddrUn {
 }
 
 extern "C" {
+    fn getpeername(fd: c_int, addr: *mut c_void, len: *mut u32) -> c_int;
+    fn getsockname(fd: c_int, addr: *mut c_void, len: *mut u32) -> c_int;
     #[cfg(not(target_os = "android"))]
     fn __errno_location() -> *mut c_int;
     #[cfg(target_os = "android")]
@@ -2118,6 +2120,39 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                     return Err(format!("tcp listen({}:{}) failed: errno={}", host, port, e));
                 }
                 Value::int(fd as i64)
+            }
+        }
+        "ec.tcp/peer-uid" => {
+            // The uid owning the other end of a loopback IPv4 connection, from
+            // /proc/net/tcp: the row whose local = our peer and remote = us, in
+            // ESTABLISHED (01). Exactly one row or nil; never a guess.
+            let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.tcp/peer-uid expects fd")? as c_int;
+            let mut me = SockAddrIn { sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8] };
+            let mut peer = SockAddrIn { sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8] };
+            let mut l1 = std::mem::size_of::<SockAddrIn>() as u32;
+            let mut l2 = l1;
+            let ok = unsafe {
+                getsockname(fd, &mut me as *mut _ as *mut c_void, &mut l1) == 0
+                    && getpeername(fd, &mut peer as *mut _ as *mut c_void, &mut l2) == 0
+            };
+            if !ok || me.sin_family != AF_INET as u16 || peer.sin_family != AF_INET as u16 {
+                Value::nil()
+            } else {
+                // /proc prints addr as the raw u32 in host order, port as host-order hex.
+                let key = |a: u32, p: u16| format!("{:08X}:{:04X}", a, u16::from_be(p));
+                let want_local = key(peer.sin_addr, peer.sin_port);
+                let want_remote = key(me.sin_addr, me.sin_port);
+                let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
+                let mut found: Vec<i64> = Vec::new();
+                for line in table.lines().skip(1) {
+                    let f: Vec<&str> = line.split_whitespace().collect();
+                    if f.len() > 7 && f[1] == want_local && f[2] == want_remote && f[3] == "01" {
+                        if let Ok(uid) = f[7].parse::<i64>() {
+                            found.push(uid);
+                        }
+                    }
+                }
+                if found.len() == 1 { Value::int(found[0]) } else { Value::nil() }
             }
         }
         "ec.tcp/accept" => {
