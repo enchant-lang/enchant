@@ -3157,7 +3157,20 @@ impl EvalRuntime {
                             if let Some(msym) = mforms.first().and_then(|v| v.as_symbol()) {
                                 {
                                     let mut w = self.world.write().unwrap();
-                                    w.protocols.insert(msym, HashMap::new());
+                                    // Method tables are keyed by the bare method name, so two
+                                    // protocols that share one (`credential.store/Store` and
+                                    // `datom.store/Store` both have `-put`) share a table.
+                                    // Redefining THIS protocol starts its methods afresh;
+                                    // defining another must never wipe this one's impls.
+                                    let redefining = w
+                                        .protocol_methods
+                                        .get(&qname)
+                                        .map_or(false, |ms| ms.contains(&msym));
+                                    if redefining || qname.is_empty() {
+                                        w.protocols.insert(msym, HashMap::new());
+                                    } else {
+                                        w.protocols.entry(msym).or_default();
+                                    }
                                     if extend_via_meta {
                                         let qmsym = intern_atom(&format!("{}/{}", self.current_ns, atom_name(msym)));
                                         w.protocol_meta_ext.insert(msym, (qmsym, qname.clone()));

@@ -1788,6 +1788,7 @@ pub fn dispatch_ec_web(
                 body_bytes,
                 timeout_ms,
                 verify_peer,
+                spec.map_get(&Value::keyword("once")).is_truthy(),
             );
             Value::tuple(vec![Value::keyword("ok"), Value::reference(rid)])
         }

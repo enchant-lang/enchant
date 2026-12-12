@@ -954,6 +954,7 @@
     (try (ec.fs/mkdir p) :ok (catch e (tuple :error (ex-message e))))))
 (defn ln_s [target link] (ec.fs/symlink target link))
 (defn chmod! [p mode] (ec.fs/chmod p mode))
+(defn chmod [p mode] (try (ec.fs/chmod p mode) :ok (catch e (tuple :error (ex-message e)))))
 (defn cwd! [] (ec.sys/cwd))
 (defn stream!
   ([p] (ec.fs/read-lines p))
@@ -1222,7 +1223,7 @@
 (defn member [tab k]
   (not= :__ets_miss__ (ec.table/get tab k :__ets_miss__)))
 (defn delete
-  ([tab] (ec.table/del __ets_owners tab) (ec.table/drop tab) true)
+  ([tab] (ec.table/delete __ets_owners tab) (ec.table/drop tab) true)
   ([tab k] (ec.table/delete tab k) true))
 (defn delete_all_objects [tab] (ec.table/clear tab) true)
 (defn delete_object [tab obj]
@@ -2119,7 +2120,8 @@
   ([s cnt pad] (ec.str/pad-leading (str s) cnt (str pad))))
 
 (ns URI)
-(defn encode_www_form [s] (ec.http/url-encode (str s)))
+;; application/x-www-form-urlencoded: space is `+`, as Elixir's URI does.
+(defn encode_www_form [s] (ec.str/replace (ec.http/url-encode (str s)) "%20" "+"))
 (defn decode_www_form [s] (ec.http/url-decode (str s)))
 (defn encode
   ([s] (ec.str/replace (ec.http/url-encode (str s)) "+" "%20"))
@@ -2936,6 +2938,10 @@
 
 (defn cancel_request [rid]
   (ec.http/stream-cancel rid))
+;; Native streams push every chunk; `stream_next` has no window to open.
+(defn stream_next [_handler] :ok)
+;; Native HTTPS always verifies the peer chain and hostname.
+(defn ssl_verify_host_options [_wildcard?] (list (tuple :verify :verify_peer)))
 
 (defn request
   ([url] (request :get (tuple url (list)) (list) (list)))
@@ -2950,8 +2956,10 @@
            timeout-ms (extract-timeout http-opts)
            sync? (opt-val opts :sync true)
            stream-mode (opt-val opts :stream nil)]
-       (if (and (false? sync?) (= stream-mode :self))
-         (ec.http/stream-start {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms})
+       (if (and (false? sync?) (or (= stream-mode :self)
+                                   (and (tuple? stream-mode) (= :self (elem stream-mode 0)))))
+         (ec.http/stream-start {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms
+                                :once (and (tuple? stream-mode) (= :once (elem stream-mode 1)))})
          (let [res (ec.http/request {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms})
                st (or (:status res) 200)
                reason (or (:reason res) "OK")
@@ -3168,6 +3176,21 @@
     (ec.crypto/ed25519-verify msg sig pk)))
 (defn mac [_type _sub key data]
   (ec.crypto/hmac-sha256 key data))
+;; AEAD: AES-256-GCM only; every other cipher refuses by name.
+(defn crypto_one_time_aead
+  ([cipher key iv in aad enc?]
+   (when-not (= cipher :aes_256_gcm)
+     (throw (ex-info (str "crypto: unsupported AEAD " cipher) {:cipher cipher})))
+   (if (true? enc?)
+     (ec.crypto/aes-256-gcm-encrypt key iv in aad)
+     (throw (ex-info "crypto: AEAD decrypt needs a tag" {:cipher cipher}))))
+  ([cipher key iv in aad tag enc?]
+   (when-not (= cipher :aes_256_gcm)
+     (throw (ex-info (str "crypto: unsupported AEAD " cipher) {:cipher cipher})))
+   (if (true? enc?)
+     (ec.crypto/aes-256-gcm-encrypt key iv in aad)
+     (let [plain (ec.crypto/aes-256-gcm-decrypt key iv in aad tag)]
+       (if (nil? plain) :error plain)))))
 (defn hash_equals [a b] (ec.crypto/ct-eq a b))
 
 
@@ -3295,6 +3318,7 @@
     :logical_processors 4
     :logical_processors_online 4
     :wordsize 8
+    :endian :little
     :otp_release "27"
     :system_architecture "x86_64-pc-linux-gnu"
     :process_count 32
@@ -3498,6 +3522,7 @@
 (ns os)
 (defn getpid []
   (String/to_charlist (ec.sys/pid)))
+(defn type [] (tuple :unix :linux))
 
 (ns vm.manager)
 (def MANAGER :ec_vm_manager)

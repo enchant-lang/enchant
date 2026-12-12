@@ -1754,6 +1754,19 @@ fn main() {
                 Ok(())
             }
         }
+        "api" => {
+            // `ec api …` — the per-user API broker (priv/lib/ec/api/*.ec).
+            let core_p = discover_core_bl(core_override.as_deref());
+            let entry = core_p
+                .parent()
+                .and_then(|boot| boot.parent())
+                .map(|priv_dir| priv_dir.join("lib/ec/api/main.ec"))
+                .filter(|p| p.is_file());
+            match entry {
+                Some(p) => cmd_run_source(&p, &extra_paths, &extra_aliases, core_override.as_deref(), raw_sub_args.to_vec()),
+                None => Err(format!("{} api: cannot find priv/lib/ec/api/main.ec next to {}", cli_name, core_p.display())),
+            }
+        }
         "bench" => cmd_bench(&cli_name, raw_sub_args),
         "dev" => cmd_dev(&cli_name, raw_sub_args, core_override.as_deref()),
         // Backwards-compatible legacy top-level aliases

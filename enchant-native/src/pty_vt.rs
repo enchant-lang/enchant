@@ -37,6 +37,7 @@ const TIOCGWINSZ: c_ulong = 0x5413;
 const TIOCSWINSZ: c_ulong = 0x5414;
 
 const POLLIN: i16 = 0x0001;
+const POLLOUT: i16 = 0x0004;
 const POLLHUP: i16 = 0x0010;
 const POLLERR: i16 = 0x0008;
 
@@ -198,6 +199,8 @@ fn set_nonblock(fd: c_int, nb: bool) {
 
 fn write_all_fd(fd: c_int, mut data: &[u8]) -> Result<usize, c_int> {
     let total = data.len();
+    // Backpressure budget: wait for POLLOUT (up to 30 × 1 s) instead of
+    // spinning, so a large reply to a slow reader is delivered, not cut off.
     let mut spins = 0u32;
     while !data.is_empty() {
         let n = unsafe { write(fd, data.as_ptr() as *const c_void, data.len()) };
@@ -211,9 +214,10 @@ fn write_all_fd(fd: c_int, mut data: &[u8]) -> Result<usize, c_int> {
             if e == EINTR {
                 continue;
             }
-            if e == EAGAIN && spins < 200 {
+            if e == EAGAIN && spins < 30 {
                 spins += 1;
-                std::thread::sleep(std::time::Duration::from_micros(250));
+                let mut p = PollFd { fd, events: POLLOUT, revents: 0 };
+                unsafe { poll(&mut p, 1, 1000) };
                 continue;
             }
             return Err(e);

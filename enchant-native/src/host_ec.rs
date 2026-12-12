@@ -3135,6 +3135,12 @@ pub fn net_getsockopt_raw(sock_id: u64, level: i32, optname: i32, buf_len: usize
     let Some(fd) = fd_opt else {
         return Value::tuple(vec![Value::keyword("error"), Value::keyword("einval")]);
     };
+    getsockopt_fd_raw(fd, level, optname, buf_len)
+}
+
+/// `getsockopt` on a raw descriptor (the `ec.unix/*` fds), same result shape
+/// as the socket-handle form: `[:ok bytes]` | `[:error errno-ish]`.
+pub fn getsockopt_fd_raw(fd: std::ffi::c_int, level: i32, optname: i32, buf_len: usize) -> Value {
     let cap = buf_len.min(4096);
     let mut buf = vec![0u8; cap];
     let mut len = cap as u32;
@@ -5702,6 +5708,29 @@ pub fn dispatch_ec_native(
             let data = value_bytes(&args[1]);
             Value::bytes(&crate::ed25519_ec::hmac_sha256(&key, &data))
         }
+        "ec.crypto/aes-256-gcm-encrypt" => {
+            // [key iv plain aad] → [ciphertext tag]
+            let key = value_bytes(args.first().ok_or("aes-256-gcm-encrypt expects key")?);
+            let iv = value_bytes(args.get(1).ok_or("aes-256-gcm-encrypt expects iv")?);
+            let plain = value_bytes(args.get(2).ok_or("aes-256-gcm-encrypt expects plaintext")?);
+            let aad = args.get(3).map(value_bytes).unwrap_or_default();
+            match crate::tls_ec::aes_256_gcm(true, &key, &iv, &aad, &plain, None)? {
+                Some((ct, tag)) => Value::tuple(vec![Value::bytes(&ct), Value::bytes(&tag)]),
+                None => return Err("aes-256-gcm-encrypt failed".into()),
+            }
+        }
+        "ec.crypto/aes-256-gcm-decrypt" => {
+            // [key iv ciphertext aad tag] → plaintext | nil (authentication failed)
+            let key = value_bytes(args.first().ok_or("aes-256-gcm-decrypt expects key")?);
+            let iv = value_bytes(args.get(1).ok_or("aes-256-gcm-decrypt expects iv")?);
+            let ct = value_bytes(args.get(2).ok_or("aes-256-gcm-decrypt expects ciphertext")?);
+            let aad = args.get(3).map(value_bytes).unwrap_or_default();
+            let tag = value_bytes(args.get(4).ok_or("aes-256-gcm-decrypt expects tag")?);
+            match crate::tls_ec::aes_256_gcm(false, &key, &iv, &aad, &ct, Some(&tag))? {
+                Some((plain, _)) => Value::bytes(&plain),
+                None => Value::nil(),
+            }
+        }
         "ec.crypto/ct-eq" => {
             let a = value_bytes(&args[0]);
             let b = value_bytes(&args[1]);
@@ -7430,11 +7459,16 @@ pub fn dispatch_ec_native(
             net_sockname(id)
         }
         "ec.net/getsockopt-raw" => {
-            let id = args[0].as_socket().ok_or("ec.net/getsockopt-raw expects socket")?;
             let level = args[1].as_int().unwrap_or(0) as i32;
             let optname = args[2].as_int().unwrap_or(0) as i32;
             let buflen = args[3].as_int().unwrap_or(0).max(0) as usize;
-            net_getsockopt_raw(id, level, optname, buflen)
+            match (args[0].as_socket(), args[0].as_int()) {
+                (Some(id), _) => net_getsockopt_raw(id, level, optname, buflen),
+                (None, Some(fd)) if fd >= 0 && fd <= i32::MAX as i64 => {
+                    getsockopt_fd_raw(fd as std::ffi::c_int, level, optname, buflen)
+                }
+                _ => return Err("ec.net/getsockopt-raw expects socket or fd".into()),
+            }
         }
         "ec.net/setopts-active-once" => {
             let id = args[0].as_socket().ok_or("ec.net/setopts-active-once expects socket")?;
