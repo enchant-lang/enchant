@@ -34,7 +34,7 @@
     (try
       (let [c (wlc/connect! {:path sock :title "ecwm" :app-id "ecwm"
                              :width (:width st) :height (:height st)
-                             :scale 1.0 :raw-input? true})]
+                             :scale 1.0 :raw-input? true :hide-cursor? true})]
         (swap! state-atom assoc :host {:c c :path sock :mask 0 :x 0 :y 0
                                        :last-present 0}
                :dirty? true)
@@ -58,20 +58,23 @@
 
 (defn- translate
   "Turn one host event into ecwm input. Returns [host' actions] where an action
-   is [:pointer ev] | [:key ev] | [:keymap ev] | [:mods ev] | [:leave-keys] |
-   [:closed]; a resize is recorded on the host and adopted once it settles."
+   is [:pointer ev] | [:pointer-leave] | [:key ev] | [:keymap ev] | [:mods ev] |
+   [:leave-keys] | [:closed]; a resize is recorded on the host and adopted
+   once it settles."
   [h ev]
   (case (:type ev)
     :mouse
-    (if (= (:action ev) :move)
+    (cond
+      (= (:action ev) :move)
       (let [h (assoc h :x (:x ev) :y (:y ev))]
         [h [[:pointer (pointer-ev h {})]]])
-      [h []])
+      (= (:action ev) :leave) [h [[:pointer-leave]]]
+      :else [h []])
 
     :raw-button
     (if-let [bit (get button-bit (:button ev))]
       (let [m (if (:down? ev) (bit-or (:mask h) bit) (bit-and (:mask h) (bit-not bit)))
-            h (assoc h :mask m)]
+            h (assoc h :mask m :buttons (inc (:buttons h 0)))]
         [h [[:pointer (pointer-ev h {})]]])
       [h []])
 
@@ -116,6 +119,7 @@
       (doseq [[k ev] acts]
         (cond
           (= k :pointer) ((:pointer on) ev)
+          (= k :pointer-leave) ((:pointer-leave on))
           (= k :key) ((:key on) (assoc ev :host? true))
           (= k :keymap) ((:keymap on) ev)
           (= k :mods) ((:mods on) ev)
@@ -132,6 +136,21 @@
   (when-let [h (:host st)]
     (when (:pending-size h)
       (max 1 (- (+ (:resize-at h 0) resize-settle-ms) now)))))
+
+(defn present-damage!
+  "Show `rects` of framebuffer `fb` (w×h) in the host window, or all of it
+   when `rects` is :all. Returns true when a frame was committed."
+  [state-atom fb w h rects now]
+  (when-let [hs (:host @state-atom)]
+    (when (:configured? @(:c hs))
+      (try
+        (wlc/present-fb-damage! (:c hs) fb w h rects)
+        (swap! state-atom assoc-in [:host :last-present] now)
+        true
+        (catch e
+          (println "[ecwm.host] present failed, detaching:" e)
+          (detach! state-atom)
+          false)))))
 
 (defn present!
   "Show framebuffer `fb` (w×h) in the host window, at most once per

@@ -1489,6 +1489,42 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             Ok(Some(Value::bool(true)))
         }
 
+        // Copy only the given rectangles of a framebuffer into a shm slot of the
+        // same geometry (stride = fb width): incremental presents touch the
+        // pixels that changed, not the whole screen.
+        "ec.wl/copy-fb-rects-to-shm" => {
+            if args.len() != 4 {
+                return Err("ec.wl/copy-fb-rects-to-shm expects (fb-id pool-id byte-offset [x y w h ...])".into());
+            }
+            let fid = as_i64(&args[0], "ec.wl/copy-fb-rects-to-shm")?;
+            let pid = as_i64(&args[1], "ec.wl/copy-fb-rects-to-shm")?;
+            let byte_off = as_i64(&args[2], "ec.wl/copy-fb-rects-to-shm")?.max(0) as usize;
+            let rects = as_u32_vec(&args[3], "ec.wl/copy-fb-rects-to-shm")?;
+            let st = state().lock().unwrap();
+            let fb = st.fbs.get(&fid).ok_or("ec.wl/copy-fb-rects-to-shm: unknown fb")?;
+            let pool = st.pools.get(&pid).ok_or("ec.wl/copy-fb-rects-to-shm: unknown pool")?;
+            if byte_off + fb.pixels.len() * 4 > pool.size {
+                return Err("ec.wl/copy-fb-rects-to-shm: pool too small".into());
+            }
+            for r in rects.chunks_exact(4) {
+                let (x0, y0) = ((r[0] as usize).min(fb.w), (r[1] as usize).min(fb.h));
+                let x1 = (x0 + r[2] as usize).min(fb.w);
+                let y1 = (y0 + r[3] as usize).min(fb.h);
+                if x1 <= x0 { continue; }
+                for y in y0..y1 {
+                    let i = y * fb.w + x0;
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            fb.pixels.as_ptr().add(i) as *const u8,
+                            pool.ptr.add(byte_off + i * 4),
+                            (x1 - x0) * 4,
+                        );
+                    }
+                }
+            }
+            Ok(Some(Value::bool(true)))
+        }
+
         "ec.wl/accept" => {
             if args.len() != 1 {
                 return Err("ec.wl/accept expects (listen-fd)".into());
@@ -2095,6 +2131,47 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             )?;
             fb.shader_us += t0.elapsed().as_micros() as u64;
             Ok(Some(Value::float(us)))
+        }
+
+        // (copy-rect dst src x y w h): copy a region between two framebuffers
+        // of the same size — restoring a composited layer under a moving cursor.
+        "ec.gfx/copy-rect" => {
+            if args.len() != 6 {
+                return Err("ec.gfx/copy-rect expects (dst src x y w h)".into());
+            }
+            let dst = as_i64(&args[0], "ec.gfx/copy-rect")?;
+            let src = as_i64(&args[1], "ec.gfx/copy-rect")?;
+            let (x, y, w, h) = (
+                as_i64(&args[2], "ec.gfx/copy-rect")?.max(0) as usize,
+                as_i64(&args[3], "ec.gfx/copy-rect")?.max(0) as usize,
+                as_i64(&args[4], "ec.gfx/copy-rect")?.max(0) as usize,
+                as_i64(&args[5], "ec.gfx/copy-rect")?.max(0) as usize,
+            );
+            if dst == src {
+                return Ok(Some(Value::bool(true)));
+            }
+            let mut st = state().lock().unwrap();
+            // Take src out of the table so both framebuffers can be borrowed.
+            let s = st.fbs.remove(&src).ok_or("ec.gfx/copy-rect: unknown src fb")?;
+            let res = match st.fbs.get_mut(&dst) {
+                None => Err("ec.gfx/copy-rect: unknown dst fb".to_string()),
+                Some(d) if d.w != s.w || d.h != s.h => {
+                    Err("ec.gfx/copy-rect: framebuffers differ in size".to_string())
+                }
+                Some(d) => {
+                    let x1 = (x + w).min(s.w);
+                    let y1 = (y + h).min(s.h);
+                    if x < x1 {
+                        for r in y.min(y1)..y1 {
+                            let o = r * s.w;
+                            d.pixels[o + x..o + x1].copy_from_slice(&s.pixels[o + x..o + x1]);
+                        }
+                    }
+                    Ok(x < x1 && y < y1)
+                }
+            };
+            st.fbs.insert(src, s);
+            Ok(Some(Value::bool(res?)))
         }
 
         "ec.gfx/save-backdrop" => {
