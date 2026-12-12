@@ -544,7 +544,9 @@ impl<'a> BcCompiler<'a> {
     fn is_dynamic_var(&self, sym: AtomId) -> bool {
         let name = atom_name(sym);
         let short = name.rsplit_once('/').map(|(_, s)| s).unwrap_or(&name);
-        if short.len() >= 2 && short.starts_with('*') && short.ends_with('*') {
+        if crate::macro_eval::REPL_HISTORY.contains(&short)
+            || (short.len() >= 2 && short.starts_with('*') && short.ends_with('*'))
+        {
             return true;
         }
         if !self.rt.dynamic_bindings.is_empty() && self.rt.lookup_dynamic(&self.def_ns, sym).is_some() {

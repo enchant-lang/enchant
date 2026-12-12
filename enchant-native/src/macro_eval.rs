@@ -399,6 +399,10 @@ pub struct SharedWorld {
 /// (NOT on Tier-0 bytecode promotions), used by Tier-1.5 speculative leaf-inlining guards.
 pub static REDEF_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+// These bindings change after each REPL interaction. The VM resolves
+// them at load time instead of baking their current values into code.
+pub(crate) const REPL_HISTORY: [&str; 4] = ["*1", "*2", "*3", "*e"];
+
 pub struct EvalRuntime {
     pub world: Arc<RwLock<SharedWorld>>,
     pub world_ver: Arc<AtomicU64>,
@@ -1036,6 +1040,24 @@ impl EvalRuntime {
 
     pub fn is_root_ns(ns: &str) -> bool {
         matches!(ns, "user" | "core" | "ec.core" | "bl.core")
+    }
+
+    pub(crate) fn sync_repl_history(&self, values: [Value; 4]) {
+        // define_var would retire *all* bytecode on every reply, including
+        // the only executable bodies in a stripped image. Publish the four
+        // late-bound values together and refresh the lookup caches once.
+        let mut w = self.world.write().unwrap();
+        let ns = &self.current_ns;
+        for (name, val) in REPL_HISTORY.into_iter().zip(values) {
+            let sym = intern_atom(name);
+            w.ns_vars.entry(ns.clone()).or_default().insert(sym, val.clone());
+            w.globals.insert(intern_atom(&format!("{ns}/{name}")), val.clone());
+            if Self::is_root_ns(ns) {
+                w.globals.insert(sym, val);
+            }
+        }
+        drop(w);
+        self.bump_world_ver();
     }
 
     pub fn define_var(&self, sym: AtomId, val: Value) {
