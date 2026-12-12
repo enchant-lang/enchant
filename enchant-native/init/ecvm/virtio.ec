@@ -30,9 +30,14 @@
 
 ;; ── Split virtqueue access ──────────────────────────────────────────────
 
+(defn check-num [q]
+  (when-not (and (number? (:num q)) (pos? (:num q)))
+    (throw (ex-info "virtio: queue size must be at least 1" {:num (:num q)}))))
+
 (defn avail-idx [mem q] (ec.kvm/mem-u16 mem (+ (:avail q) 2)))
 
 (defn avail-head [mem q i]
+  (check-num q)
   (ec.kvm/mem-u16 mem (+ (:avail q) 4 (* 2 (mod i (:num q))))))
 
 (defn read-desc [mem q i]
@@ -52,6 +57,7 @@
         acc))))
 
 (defn push-used! [mem q head len]
+  (check-num q)
   (let [uidx (ec.kvm/mem-u16 mem (+ (:used q) 2))]
     (ec.kvm/mem-write! mem (+ (:used q) 4 (* 8 (mod uidx (:num q)))) (ec.bytes/pack [:u32 head :u32 len]))
     (ec.kvm/mem-put-u16! mem (+ (:used q) 2) (bit-and (inc uidx) 0xffff))))
@@ -59,8 +65,17 @@
 ;; Pop every available chain on queue `qi` of device `idx`, call
 ;; (handle vm chain) -> [vm used-len], publish used entries. Returns
 ;; [vm processed-count].
+(defn pending [mem q]
+  (bit-and (- (avail-idx mem q) (:last-avail q)) 0xffff))
+
 (defn drain [vm idx qi handle]
-  (let [mem (:mem vm)]
+  (let [mem (:mem vm)
+        q0 (get-in vm [:devs idx :t :queues qi])]
+    ;; A driver may never make more than `num` entries available at once
+    ;; (virtio 1.2, 2.7.13). A guest that claims more would otherwise make us
+    ;; walk up to 65535 chains per notification: refuse it instead.
+    (when (and q0 (= 1 (:ready q0)) (> (pending mem q0) (:num q0)))
+      (throw (ex-info "virtio: available index ran past the queue size" {:pending (pending mem q0) :num (:num q0)})))
     (loop [vm vm n 0]
       (let [q (get-in vm [:devs idx :t :queues qi])]
         (if (or (not= 1 (:ready q)) (= (:last-avail q) (avail-idx mem q)))

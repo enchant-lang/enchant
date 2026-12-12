@@ -163,8 +163,10 @@
                                 (fnil inc 0))
                      vm)]
             (cond
-              (= reason k/EXIT-IO) (recur (handle-io vm))
-              (= reason k/EXIT-MMIO) (recur (handle-mmio vm))
+              ;; A guest that breaks its own devices (a refused descriptor, a
+              ;; zero-size queue) stops its VM with the reason, not a crash.
+              (= reason k/EXIT-IO) (recur (try (handle-io vm) (catch e (assoc vm :stop {:guest-fault (str (ex-message e))}))))
+              (= reason k/EXIT-MMIO) (recur (try (handle-mmio vm) (catch e (assoc vm :stop {:guest-fault (str (ex-message e))}))))
               ;; reboot=t: the guest triple-faults on purpose to reboot.
               (= reason k/EXIT-SHUTDOWN) (assoc vm :stop :shutdown)
               (= reason k/EXIT-HLT) (assoc vm :stop :hlt)
