@@ -1289,8 +1289,17 @@ impl EvalRuntime {
         }
         let rel_base = ns_name.replace('.', "/");
         let rel_alt = rel_base.replace('-', "_");
+        // One spelling when the name has no '-', and one directory check per
+        // root before probing extensions: a require used to stat every root
+        // x 2 spellings x 8 extensions (~2000 statx for a 10-module program).
+        let rels: Vec<&String> = if rel_alt == rel_base { vec![&rel_base] } else { vec![&rel_base, &rel_alt] };
         for root in &w.load_paths {
-            for rel in [&rel_base, &rel_alt] {
+            for rel in rels.iter().copied() {
+                if let Some(parent) = root.join(rel).parent() {
+                    if parent != root.as_path() && !parent.is_dir() {
+                        continue;
+                    }
+                }
                 for ext in ["ec", "bl", "ec.org", "bl.org", "bl.md", "clj", "cljc", "cljs"] {
                     let cand = root.join(format!("{}.{}", rel, ext));
                     if cand.is_file() {
