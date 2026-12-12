@@ -171,7 +171,7 @@
         (wl-send! c xdg-surf 1 [toplevel])
         ;; xdg_toplevel.set_title (op 2) & set_app_id (op 3)
         (wl-send! c toplevel 2 (ec.wl/pack-str (or (:title st) "Enchant")))
-        (wl-send! c toplevel 3 (ec.wl/pack-str "enchant.ui"))
+        (wl-send! c toplevel 3 (ec.wl/pack-str (or (:app-id st) "enchant.ui")))
         ;; Initial empty commit so compositor sends xdg_surface.configure + preferred_scale
         (wl-send! c surf 6 []) ;; wl_surface.commit
         (swap! c assoc
@@ -232,14 +232,22 @@
           true)))))
 
 (defn connect!
-  "Connect to a Wayland compositor and request an xdg_toplevel window."
-  [{:keys [path title width height scale]}]
+  "Connect to a Wayland compositor and request an xdg_toplevel window.
+   `:raw-input? true` reports the seat as it is — `{:type :raw-key :code :down?
+   :keysym}`, `{:type :raw-mods :depressed :latched :locked :group}`,
+   `{:type :raw-keymap :format :size :fd}` (the caller owns `fd`),
+   `{:type :raw-button :button :down?}`, `{:type :raw-axis :axis :value}` and
+   `{:type :raw-key-leave}` — for hosts that forward input to their own
+   clients (a nested compositor) instead of interpreting it."
+  [{:keys [path title app-id width height scale raw-input?]}]
   (let [spath (socket-path path)
         fd    (ec.wl/connect spath)
         init-sc (if (and (number? scale) (> scale 0)) (double scale) 1.0)
         c     (atom {:fd fd
                      :path spath
                      :title (or title "Enchant")
+                     :app-id app-id
+                     :raw-input? (boolean raw-input?)
                      :width (or width 1080)
                      :height (or height 720)
                      :scale init-sc
@@ -433,6 +441,9 @@
                   btn  (nth words 2 0)
                   st-v (nth words 3 0)]
               (cond
+                (:raw-input? st)
+                (push-ev! c {:type :raw-button :button btn :down? (= st-v 1)})
+
                 ;; BTN_LEFT = 272 (0x110)
                 (= btn 272)
                 (let [down? (= st-v 1)
@@ -469,7 +480,9 @@
           4 (let [axis (nth words 1 0)
                   val  (nth words 2 0)
                   sval (if (>= val 2147483648) (- val 4294967296) val)]
-              (when (= axis 0)
+              (when (:raw-input? st)
+                (push-ev! c {:type :raw-axis :axis axis :value sval}))
+              (when (and (= axis 0) (not (:raw-input? st)))
                 (push-ev! c {:type :mouse
                              :action (if (< sval 0) :wheel-up :wheel-down)
                              :x (:pointer-x @c)
@@ -480,7 +493,8 @@
       (= obj (:wl-keyboard st))
       (case op
         ;; wl_keyboard.leave: stop key repeat & clear held modifiers immediately!
-        2 (swap! c assoc :held-key nil :shift? false :ctrl? false :alt? false)
+        2 (do (swap! c assoc :held-key nil :shift? false :ctrl? false :alt? false)
+              (when (:raw-input? st) (push-ev! c {:type :raw-key-leave})))
 
         3 (let [code (nth words 2 0)
                 st-v (nth words 3 0)
@@ -492,6 +506,13 @@
             (when (or (= code 56) (= code 100))
               (swap! c assoc :alt? (not= st-v 0)))
             (cond
+              ;; Raw seat: every press and release, no client-side repeat
+              ;; (the receiving clients repeat for themselves).
+              (:raw-input? st)
+              (let [kev (evdev->key-event code (:shift? @c) false false)]
+                (push-ev! c {:type :raw-key :code code :down? (not= st-v 0)
+                             :keysym (if (= :char (:key kev)) (int (first (:ch kev))) 0)}))
+
               ;; Key release -> cancel active key repeat if matching
               (= st-v 0)
               (when (and (:held-key @c) (= code (:code (:held-key @c))))
@@ -512,7 +533,14 @@
 
               :else nil))
 
+        0 (when (and (:raw-input? st) (:keymap-fd msg))
+            (push-ev! c {:type :raw-keymap :format (nth words 0 1) :size (nth words 1 0)
+                         :fd (:keymap-fd msg)}))
+
         4 (let [dep (nth words 1 0)]
+            (when (:raw-input? st)
+              (push-ev! c {:type :raw-mods :depressed dep :latched (nth words 2 0)
+                           :locked (nth words 3 0) :group (nth words 4 0)}))
             (swap! c assoc
                    :shift? (pos? (bit-and dep 1))
                    :ctrl?  (pos? (bit-and dep 4))
@@ -570,13 +598,24 @@
       (do (swap! c assoc :closed? true :held-key nil) [{:type :close}])
       (let [msgs (if (map? res) (:msgs res) (when (vector? res) res))
             fds  (when (map? res) (:fds res))]
-        ;; Close unused incoming fds (e.g. wl_keyboard.keymap) to prevent fd leaks
-        (doseq [f (or fds [])]
-          (when (and (number? f) (>= f 0))
-            (try (ec.unix/close f) (catch _ nil))))
-        (when (vector? msgs)
-          (doseq [m msgs]
-            (handle-msg! c m)))
+        ;; The only fds a client receives here are wl_keyboard.keymap's. A raw
+        ;; seat hands them to the caller; otherwise close them (no fd leaks).
+        (let [kbd (:wl-keyboard @c)
+              raw? (:raw-input? @c)
+              left (atom (vec (or fds [])))
+              msgs (if (vector? msgs)
+                     (mapv (fn [m]
+                             (if (and raw? kbd (= (:obj m) kbd) (= (:op m) 0) (seq @left))
+                               (let [f (first @left)] (swap! left (comp vec rest)) (assoc m :keymap-fd f))
+                               m))
+                           msgs)
+                     msgs)]
+          (doseq [f @left]
+            (when (and (number? f) (>= f 0))
+              (try (ec.unix/close f) (catch _ nil))))
+          (when (vector? msgs)
+            (doseq [m msgs]
+              (handle-msg! c m))))
         (let [evs  (:events @c)
               reps (poll-repeat-events! c)]
           (swap! c assoc :events [])
