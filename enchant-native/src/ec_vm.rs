@@ -839,7 +839,27 @@ impl<'a> BcCompiler<'a> {
                 .or_else(|| full_name.strip_prefix("core/"))
                 .or_else(|| full_name.strip_prefix("ec.core/"))
                 .unwrap_or(&full_name);
-            match short_name {
+            // Local callability is a run-time property. Check the actual
+            // binding before spelling-based opcode selection and fusion.
+            let namespaced = if !EvalRuntime::is_special_form(sym) && !full_name.contains('/') {
+                if self.lookup_local(sym).is_some() || self.lookup_captured(sym).is_some() {
+                    if self.is_dynamic_var(sym) {
+                        return Err(());
+                    }
+                    let fallback = self.resolve_var_in_def_ns(sym).or_else(|| {
+                        self.rt.is_known_builtin(&full_name).then(|| Value::sym_id(sym))
+                    });
+                    return self.emit_dynamic_call(head, args, dst, fallback);
+                }
+                let w = self.rt.world.read().unwrap();
+                w.ns_vars.get(&self.def_ns).is_some_and(|m| m.contains_key(&sym))
+                    || w.ns_refers.get(&self.def_ns).is_some_and(|m| m.contains_key(&sym))
+            } else {
+                false
+            };
+            // Explicit namespace bindings still use normal direct-call
+            // linking in the default arm, bypassing intrinsic selection.
+            match if namespaced { "" } else { short_name } {
                 "quote" => {
                     let v = args.first().cloned().unwrap_or_else(Value::nil);
                     let ci = self.add_const(v);
@@ -1646,7 +1666,16 @@ impl<'a> BcCompiler<'a> {
                 return Err(());
             }
         }
-        // General dynamic call fallback
+        self.emit_dynamic_call(head, args, dst, None)
+    }
+
+    fn emit_dynamic_call(
+        &mut self,
+        head: &Value,
+        args: &[Value],
+        dst: u16,
+        fallback: Option<Value>,
+    ) -> Result<(), ()> {
         if args.len() > 255 {
             return Err(());
         }
@@ -1659,6 +1688,20 @@ impl<'a> BcCompiler<'a> {
         }
         for (i, a) in args.iter().enumerate() {
             self.emit_expr(a, base + i as u16)?;
+        }
+        if let Some(other) = fallback {
+            // CallBuiltin consumes its operands. Use a separate scratch
+            // window so neither argument registers nor bindings are lost.
+            // Put the fallback in the constant pool for the image shaker.
+            let local = self.alloc_reg();
+            let linked = self.alloc_reg();
+            let arity = self.alloc_reg();
+            let alt = self.add_const(other);
+            let n = self.add_const(Value::int(args.len() as i64));
+            self.code.push(Op::Move(local, r_fn));
+            self.code.push(Op::LoadConst(linked, alt));
+            self.code.push(Op::LoadConst(arity, n));
+            self.code.push(Op::CallBuiltin(intern_atom("ec.vm/select-callee").0, r_fn, local, 3));
         }
         self.code.push(Op::CallDynamic(r_fn, dst, base, args.len() as u8));
         self.next_reg = saved;

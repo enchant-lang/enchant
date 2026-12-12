@@ -15,7 +15,16 @@
 (defn- truthy-const? [x]
   (and (not (nil? x)) (not= x false)))
 
-(defn- optimize-form-at [form depth]
+;; A binding may denote a callable at run time. A symbol in a pattern
+;; can conservatively block a fold, even when the value is unknown.
+(defn- binding-scope [m x]
+  (cond
+    (symbol? x) (assoc m x true)
+    (map? x) (reduce binding-scope m (concat (keys x) (vals x)))
+    (sequential? x) (reduce binding-scope m x)
+    :else m))
+
+(defn- optimize-form-at [form depth scope]
   (if (>= depth 24)
     form
     (let [nd (+ depth 1)]
@@ -25,7 +34,7 @@
         (loop [i 0 acc []]
           (if (>= i (count form))
             acc
-            (recur (+ i 1) (conj acc (optimize-form-at (nth form i) nd)))))
+            (recur (+ i 1) (conj acc (optimize-form-at (nth form i) nd scope)))))
 
         ;; Maps: optimize keys and values
         (map? form)
@@ -34,7 +43,7 @@
             (if (>= i (count entries))
               acc
               (let [e (nth entries i)]
-                (recur (+ i 1) (assoc acc (optimize-form-at (first e) nd) (optimize-form-at (second e) nd)))))))
+                (recur (+ i 1) (assoc acc (optimize-form-at (first e) nd scope) (optimize-form-at (second e) nd scope)))))))
 
         ;; Non-empty lists (special forms & calls)
         (and (list? form) (seq form))
@@ -50,7 +59,7 @@
             (let [opt-args (loop [xs (vec args) i 0 acc []]
                              (if (>= i (count xs))
                                acc
-                               (let [e (optimize-form-at (nth xs i) nd)]
+                               (let [e (optimize-form-at (nth xs i) nd scope)]
                                  (if (and (list? e) (= (first e) 'do))
                                    (recur xs (+ i 1) (into acc (rest e)))
                                    (recur xs (+ i 1) (conj acc e))))))]
@@ -65,9 +74,9 @@
                   n (count av)]
               (if (< n 2)
                 form
-                (let [test-e (optimize-form-at (nth av 0) nd)
-                      then-e (optimize-form-at (nth av 1) nd)
-                      else-e (if (>= n 3) (optimize-form-at (nth av 2) nd) nil)]
+                (let [test-e (optimize-form-at (nth av 0) nd scope)
+                      then-e (optimize-form-at (nth av 1) nd scope)
+                      else-e (if (>= n 3) (optimize-form-at (nth av 2) nd scope) nil)]
                   (if (const-atom? test-e)
                     (if (truthy-const? test-e) then-e else-e)
                     (if (>= n 3)
@@ -79,16 +88,20 @@
             (let [av (vec args)]
               (if (and (>= (count av) 1) (vector? (nth av 0)))
                 (let [binds (nth av 0)
-                      opt-binds (loop [i 0 acc []]
-                                  (if (>= (+ i 1) (count binds))
-                                    acc
-                                    (recur (+ i 2)
-                                           (conj (conj acc (nth binds i))
-                                                 (optimize-form-at (nth binds (+ i 1)) nd)))))
+                      ;; Initializers see only earlier bindings.
+                      result (loop [i 0 acc [] visible scope]
+                               (if (>= (+ i 1) (count binds))
+                                 [acc visible]
+                                 (let [pat (nth binds i)
+                                       init (optimize-form-at (nth binds (+ i 1)) nd visible)]
+                                   (recur (+ i 2) (conj (conj acc pat) init)
+                                          (binding-scope visible pat)))))
+                      opt-binds (first result)
+                      inner (second result)
                       opt-body (loop [i 1 acc []]
                                  (if (>= i (count av))
                                    acc
-                                   (recur (+ i 1) (conj acc (optimize-form-at (nth av i) nd)))))]
+                                   (recur (+ i 1) (conj acc (optimize-form-at (nth av i) nd inner)))))]
                   (apply list op opt-binds opt-body))
                 form))
 
@@ -98,13 +111,18 @@
 
             ;; Regular function call: optimize args, then fold pure constant expressions!
             :else
-            (let [opt-op (if (symbol? op) op (optimize-form-at op nd))
+            (let [opt-op (if (symbol? op) op (optimize-form-at op nd scope))
                   opt-args (loop [xs (vec args) i 0 acc []]
                              (if (>= i (count xs))
                                acc
-                               (recur xs (+ i 1) (conj acc (optimize-form-at (nth xs i) nd)))))
+                               (recur xs (+ i 1) (conj acc (optimize-form-at (nth xs i) nd scope)))))
                   n (count opt-args)]
               (cond
+                ;; A local, capture or namespace binding takes precedence
+                ;; over the primitive of the same name.
+                (and (symbol? opt-op) (contains? scope opt-op))
+                (apply list opt-op opt-args)
+
                 ;; Constant-fold (name :foo) / (name "foo")
                 (and (= opt-op 'name) (= n 1) (or (keyword? (nth opt-args 0)) (string? (nth opt-args 0))))
                 (name (nth opt-args 0))
@@ -150,5 +168,8 @@
 
         :else form))))
 
+(defn optimize-form-in [form namespace-scope patterns]
+  (optimize-form-at form 0 (reduce binding-scope namespace-scope patterns)))
+
 (defn optimize-form [form]
-  (optimize-form-at form 0))
+  (optimize-form-at form 0 {}))

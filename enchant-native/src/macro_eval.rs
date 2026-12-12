@@ -4702,7 +4702,11 @@ impl EvalRuntime {
         Err(format!("not callable: {}", callee))
     }
 
-    fn is_known_builtin(&self, name: &str) -> bool {
+    pub(crate) fn is_special_form(sym: AtomId) -> bool {
+        SpecialAtoms::get().is_special(sym)
+    }
+
+    pub(crate) fn is_known_builtin(&self, name: &str) -> bool {
         matches!(
             name,
             "+" | "-" | "*" | "quot" | "rem" | "inc" | "dec" | "<" | "<=" | ">" | ">=" | "="
@@ -5381,6 +5385,19 @@ impl EvalRuntime {
             }
         }
         let name = atom_name(sym);
+        // Private lowering for a lexical call with a linked alternative.
+        // Share the interpreter's arity test (including callable data).
+        if name == "ec.vm/select-callee" {
+            if let [local, fallback, arity] = args {
+                let n = arity.as_int().ok_or("invalid call arity")?;
+                return Ok(if self.accepts_arity(local, n as usize) {
+                    local.clone()
+                } else {
+                    fallback.clone()
+                });
+            }
+            return Err("expected local, fallback and arity".into());
+        }
         self.call_builtin(&name, args)
     }
 

@@ -1374,22 +1374,41 @@ pub fn optimize_world_user_fns(rt: &mut EvalRuntime) {
     rt.current_ns = saved_ns;
     rt.current_ns_id = saved_ns_id;
 
-    let Some(opt_fn) = rt.resolve_symbol(intern_atom("enchant.optimize/optimize-form")) else {
+    let Some(opt_fn) = rt.resolve_symbol(intern_atom("enchant.optimize/optimize-form-in")) else {
         return;
     };
     let fns_snapshot: Vec<Arc<UserFn>> = rt.world.read().unwrap().user_fns.clone();
     let mut updated: Vec<Arc<UserFn>> = Vec::with_capacity(fns_snapshot.len());
+    let mut scopes = HashMap::<String, Value>::new();
     for uf in &fns_snapshot {
         if uf.is_macro || uf.clauses.is_empty() || uf.def_ns == "enchant.optimize" {
             updated.push(uf.clone());
             continue;
         }
+        // Cache the namespace boundary. The Enchant pass adds parameters,
+        // captures and sequential let/loop bindings before folding a call.
+        let scope = scopes.entry(uf.def_ns.clone()).or_insert_with(|| {
+            let w = rt.world.read().unwrap();
+            let vars = w.ns_vars.get(&uf.def_ns).into_iter().flat_map(|m| m.keys());
+            let refers = w.ns_refers.get(&uf.def_ns).into_iter().flat_map(|m| m.keys());
+            vars.chain(refers).fold(Value::empty_map(), |m, &id| {
+                m.map_assoc(Value::sym_id(id), Value::bool(true))
+            })
+        });
+        let mut captures = Vec::new();
+        let mut env = uf.env.as_deref();
+        while let Some(frame) = env {
+            captures.extend(frame.slots.iter().map(|(id, _)| Value::sym_id(*id)));
+            env = frame.parent.as_deref();
+        }
         let mut new_clauses = Vec::with_capacity(uf.clauses.len());
         let mut all_ok = true;
         for cl in &uf.clauses {
             let mut new_body = Vec::with_capacity(cl.body.len());
+            let patterns = Value::vec(cl.params.iter().chain(cl.variadic.iter())
+                .chain(captures.iter()).cloned().collect());
             for form in &cl.body {
-                match rt.apply_value(&opt_fn, std::slice::from_ref(form)) {
+                match rt.apply_value(&opt_fn, &[form.clone(), scope.clone(), patterns.clone()]) {
                     Ok(of) => new_body.push(of),
                     Err(_) => {
                         all_ok = false;
@@ -2670,6 +2689,59 @@ pub fn promote_world_constants_immortal(world: &mut crate::macro_eval::SharedWor
 #[cfg(test)]
 mod shake_make_closure_tests {
     use super::*;
+
+    #[test]
+    fn native_calls_keep_their_binding_when_packaged() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                for (bytecode, optimize) in [(false, true), (true, false), (true, true)] {
+                    let mut rt = EvalRuntime::new(false);
+                    rt.boot_standard_env(std::path::Path::new("")).unwrap();
+                    rt.eval_source(br#"
+                        (ns calls)
+                        (defn choose [x] [:global x])
+                        (defn dispatch [choose] (choose 0))
+                        (defn label [str] (str "abc"))
+                        (defn calc [flag]
+                          (let [inc (if flag (fn [n] (* 3 n)) 42)]
+                            [(inc 4) (inc 8)]))
+                        (defn check []
+                          [(dispatch (fn [x] [:local x]))
+                           (dispatch 7)
+                           (dispatch (fn [x y] x))
+                           (dispatch [19 20])
+                           (dispatch {0 21})
+                           (label (fn [s] (count s)))
+                           (calc true) (calc false)
+                           (let [str (fn [x] (count x))] (str "ab"))
+                           (let [[str] [(fn [x] (count x))]] (str "xyz"))
+                           (let [{:keys [str]} {:str (fn [x] (count x))}] (str "abcd"))
+                           (let [str (fn [x] (count x))]
+                             (mapv (fn [n] (str "z")) [1 2]))])
+                        (ns override)
+                        (defn str [x] [:custom x])
+                        (defn run [] [(str "ok") (calls/check)])
+                    "#).unwrap();
+                    let expected = "[[:custom ok] [[:local 0] [:global 0] [:global 0] 19 21 3 [12 24] [5 9] 2 3 4 [1 1]]]";
+                    let run = b"(override/run)";
+                    assert_eq!(rt.eval_source(run).unwrap().to_string(), expected);
+                    let opts = ImageOptions {
+                        shake: true,
+                        roots: vec!["override/run".into()],
+                        compile_bytecode: bytecode,
+                        strip_bytecode_ast: bytecode,
+                        keep_macros: false,
+                        optimize_ast: optimize,
+                        prune_pt_prefixes: Vec::new(),
+                    };
+                    let (bytes, _) = save_ecimg_with_options(&mut rt, &opts).unwrap();
+                    let mut loaded = load_ecimg(&bytes).unwrap();
+                    assert_eq!(loaded.eval_source(run).unwrap().to_string(), expected,
+                        "bytecode={bytecode}, optimizer={optimize}");
+                }
+            }).unwrap().join().unwrap();
+    }
 
     #[test]
     fn shake_traces_and_remaps_make_closure() {
