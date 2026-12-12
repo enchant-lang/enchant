@@ -15,7 +15,7 @@
 (def DROP-REQUEST
   #{"host" "connection" "keep-alive" "proxy-connection" "proxy-authorization" "te" "trailer"
     "transfer-encoding" "upgrade" "content-length" "expect"
-    "authorization" "x-api-key" "api-key" "x-goog-api-key" "xi-api-key" "private-token"
+    "x-station-key-ref" "authorization" "x-api-key" "api-key" "x-goog-api-key" "xi-api-key" "private-token"
     "cookie" "forwarded" "x-forwarded-for" "x-forwarded-host" "x-forwarded-proto" "x-real-ip"
     "accept-encoding"})
 

@@ -5,11 +5,18 @@
             [ec.api.identity :as identity]
             [ec.api.catalog :as catalog]
             [credential.flow :as flow]
+            [ec.api.calendar :as calendar]
+            [ec.api.station :as station]
             [credential.env :as env]))
 
 (def USAGE
   "ec api — every API your programs use, held by one broker, granted per program.
 
+  ec api settings [--station]          manage connections on this device or Workstation
+  ec api register google FILE          import a Google desktop client JSON into the vault
+  ec api login google                  connect Calendar availability in your browser
+  ec api settings --demo [--managed]   try the offline permission flow with fictional accounts
+  ec api serve --station                use personal Station connections and program grants
   ec api serve [--policy FILE]          run the broker; FILE (system mode) is a service-gateway policy.edn
   ec api services                       routes and whether a connection serves them
   ec api connect NAME [--header H] [--prefix P]
@@ -91,7 +98,7 @@ From any SDK:    base URL  http://127.0.0.1:PORT/<route>  or the Unix socket, an
       (nil? conn-name) (die USAGE)
       (not (contains? (pool-names services) conn-name))
       (die "ec api: no route uses a connection named " conn-name " (see: ec api services)")
-      (= :oauth2 (:auth route)) (die "ec api: " conn-name " uses OAuth: ec api login " conn-name " --env FILE")
+      (= :oauth2 (:auth route)) (die "ec api: " conn-name " uses OAuth: ec api login " conn-name)
       :else
       (let [secret (str/trim (read-secret (str conn-name " token: ")))
             style (cond-> {}
@@ -126,7 +133,7 @@ From any SDK:    base URL  http://127.0.0.1:PORT/<route>  or the Unix socket, an
       (let [got (flow/finish! cfg begun)
             grant (:ok got)]
         (if (nil? grant)
-          (die "ec api: sign-in did not finish: " (pr-str (dissoc got :request)))
+          (die "ec api: sign-in did not finish")
           (do (broker/connect-oauth! ks conn-name grant {:client-id (:client-id cfg) :client-secret (:client-secret cfg)})
               (println (str "connected " conn-name " — refresh token sealed, access renews automatically"))))))))
 
@@ -167,13 +174,31 @@ From any SDK:    base URL  http://127.0.0.1:PORT/<route>  or the Unix socket, an
     (println (pr-str e))))
 
 (defn main [argv]
-  (let [[cmd & args] argv]
-    (broker/use-policy! (or (flag args "--policy" nil) (ec.sys/env "ENCHANT_API_POLICY")))
+  (let [[cmd & args] argv
+        isolated? (or (ec.fs/exists? "/etc/enchant/isolated") (some #{"--station"} args))
+        path (or (flag args "--policy" nil) (ec.sys/env "ENCHANT_API_POLICY"))]
+    (when (and isolated? (contains? #{"login" "connect" "register" "disconnect"} cmd))
+      (die "Manage these connections in ec api settings --station."))
+    (broker/use-policy! path)
     (case cmd
-      "serve" (broker/serve! (or (flag args "--policy" nil) (ec.sys/env "ENCHANT_API_POLICY")))
-      "services" (cmd-services (broker/keys!))
+      "serve" (broker/serve-with! path (when isolated? station/material))
+      "services" (if isolated?
+                   (if-let [rows (station/connections)]
+                     (doseq [r rows] (println (:id r) (:status r)))
+                     (die "Station vault unavailable"))
+                   (cmd-services (broker/keys!)))
       "connect" (cmd-connect (broker/keys!) args)
-      "login" (cmd-login (broker/keys!) args)
+      "register" (if (and (= 2 (count args)) (= "google" (first args))
+                          (calendar/register! (broker/keys!) (second args)))
+                   (println "Google desktop client saved")
+                   (die "Choose a Google desktop client JSON file."))
+      "login" (cond
+                (not= "google" (first args)) (die "Only Google desktop sign-in is available.")
+                (flag args "--env" nil) (cmd-login (broker/keys!) args)
+                :else (case (calendar/login! (broker/keys!))
+                        :saved (println "Google Calendar connected")
+                        :unregistered (die "Set up Google first with ec api register google FILE")
+                        (die "Sign-in did not finish. Try again.")))
       "disconnect" (let [[n] (positional args)]
                      (broker/disconnect! (broker/keys!) n)
                      (println (str "disconnected " n " (local copy removed; revoke at the provider too)")))

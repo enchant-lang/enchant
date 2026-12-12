@@ -87,6 +87,9 @@
         default = drop.bl-drop;
       };
 
+      devShells.${system}.connections = pkgs.mkShell {
+        packages = [ pkgs.zenity pkgs.fontconfig pkgs.xdg-utils ];
+      };
       devShells.${system}.default = pkgs.mkShell {
         packages = [
           rustPkgs.cargo

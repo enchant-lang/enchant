@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [bl.json :as json]
             [ec.api :as api]
+            [ec.api.station :as station]
             [ec.api.broker :as broker]))
 
 ;; The broker end to end: a fake upstream on loopback, a system-mode policy
@@ -67,8 +68,9 @@
   (let [{:keys [head body]} (up-read fd)
         path (second (str/split (first (str/split head #"\r\n")) #" "))]
     (cond
-      (str/starts-with? path "/v1/echo")
-      (let [j (json/encode {"key_ok" (= SECRET (header head "x-api-key"))
+      (or (= path "/fake-key/v1/echo") (str/starts-with? path "/v1/echo"))
+      (let [j (json/encode {"selector" (header head "x-station-key-ref")
+                            "key_ok" (= SECRET (header head "x-api-key"))
                             "auth" (header head "authorization")
                             "beta" (header head "anthropic-beta")
                             "accept_encoding" (header head "accept-encoding")
@@ -183,6 +185,21 @@
                       :else (recur (ec.bytes/concat acc ch)))))]
     (ec.unix/close fd)
     (check "the same socket speaks HTTP" (str/starts-with? (str (ec.bytes/utf8 raw)) "HTTP/1.1 200"))))
+
+;; A personal gateway reference is attached after the Biscuit check.
+(let [caller {:uid own-uid :ids ["fixture"] :program "fixture"}
+      row {:id "fake-key" :port UP :status "active" :url (str "http://127.0.0.1:" UP)}
+      ks (assoc (broker/keys!) :vault-resolver #(station/route-material [row] %))
+      req {:service "nogrant" :path "/v1/echo" :method :get :headers {"x-station-key-ref" "forged"}}
+      call (fn [] (broker/call ks caller req))]
+  (check "a station slot alone is not a grant" (= :not-granted (:error (call))))
+  (let [g (broker/grant! ks "fixture" "nogrant" ["get"])
+        response (call)]
+    (check "only the personal reference reaches the gateway"
+           (and (= "ph:fake-key:personal:enchant" (get-in response [:body "selector"]))
+                (false? (get-in response [:body "key_ok"]))))
+    (broker/revoke! (:id g))
+    (check "revocation closes station route" (= :not-granted (:error (call))))))
 
 ;; ── the EDN protocol through native ec.api/rpc ───────────────────────
 

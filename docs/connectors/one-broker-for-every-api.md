@@ -1,5 +1,8 @@
 # One broker for every API
 
+**Experimental transport for trusted local programs.** For permission design,
+account selection and the Loom Settings demo, see [Connected apps](connected-apps.md).
+
 A program should be able to say "GET /user on GitHub" and get an answer
 without ever holding a GitHub token. On enchant-native, that is what
 `ec api` does.
@@ -46,34 +49,31 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:18080/anthropic ANTHROPIC_API_KEY=ph:ec-api
 curl --unix-socket $XDG_RUNTIME_DIR/enchant/api.sock http://x/github/user
 ```
 
-Replies stream back byte-exact (SSE, audio, uploads), with the broker's own
-secrets scrubbed even when one is split across two chunks.
+The HTTP adapter streams binary replies and checks response bodies for known
+secret strings across chunk boundaries. Response headers, transformed secrets
+and short values require separate safeguards.
 
-## A machine broker
+## Gateway policy subset
 
-`ec api serve --policy /etc/service-gateway/policy.edn` reads the
-service-gateway's policy unchanged: routes (`:upstream`, prefix `:paths`,
-exact named `:apis`, strict `:operations`, ordered `:pool`, `:dlp`), uid
-grants (`:users`), listeners (`:listen {:unix :tcp :audit}`). Loopback TCP
-callers are identified from `/proc/net/tcp`; every connection is served by
-its own process, so one slow or failing caller never blocks the acceptor.
-Editing the policy file takes effect on the next request.
+The `--policy FILE` option reads route upstreams, prefix paths, named APIs,
+method restrictions, connection pools, UID grants and listener addresses.
+HTTP requests support outgoing DLP. Native EDN requests skip that check.
+The broker selects a usable pool entry and ignores an app's `:account` selector.
+Use a separate route and a single connection for each test identity.
 
-A uid that holds a route in the policy may use it from any program. Signed
-per-program grants (`ec api grant`) add narrower rights on top: a route for
-one script, one `work serve` unit or one realm tenant.
+Ora's vault leases, provider recovery, accounting and interception remain in
+its gateway. Keep managed workloads there. Policy reload relies on modification
+timestamps. Unreadable policy files can select the personal catalog and empty
+path lists can allow all paths. A UID route grant applies to every program of
+that UID. Signed program grants add authority independently.
 
-## Realms say which program is asking
+## Realm labels
 
-Inside enchant-native, `ec.api` calls go through the native `ec.broker/rpc`.
-The runtime itself attaches which realm, tenant and entry file is running;
-Enchant code cannot replace that statement. So one process hosting many
-tenants gets one identity per tenant (`realm:<tenant>@<entry>`), and a grant
-can name exactly one of them.
-
-A realm statement is as strong as the realm's isolation. Give untrusted
-tenants `{:caps {:net false}}`: they cannot open raw sockets or spawn
-processes, and `ec.api` is their only way out.
+The native `ec.broker/rpc` attaches a realm, tenant and entry file to its
+own calls. Process metadata and these labels help identify cooperative local
+programs. Treat them as diagnostics. The broker lacks independent proof of
+the hosting runtime and tenant. Use the [host capability design](connected-apps-spec.md)
+when strong application identity is required.
 
 ## What happens on a call
 
@@ -93,15 +93,16 @@ processes, and `ec.api` is their only way out.
    service's base URL plus the requested path, and replies with status,
    headers and body.
 
-The token exists only inside the broker, for one request. A caller cannot
-send its own `Authorization`, cannot name another host, and the audit log
-records the method and path, never the query string or the body.
+The broker replaces caller authorization and caches plaintext access values
+for body scrubbing. The decision log records method and path without the
+query or body. Keep sensitive values out of paths.
 
 ## Services
 
 `ec api services` lists them. Built in: GitHub, GitLab, Anthropic, OpenAI,
-Stripe, Slack, Cloudflare, Hugging Face, Google (OAuth) and Microsoft Graph
-(OAuth). Add your own in `~/.local/state/enchant/api/services.edn`:
+Stripe, Slack, Cloudflare, Hugging Face, Google and Microsoft Graph.
+The login helper uses Google endpoints. Microsoft sign-in needs a separate
+provider adapter. Add private test services in `~/.local/state/enchant/api/services.edn`.
 
 ```clojure
 {"linear"  {:base "https://api.linear.app" :auth :bearer}
@@ -137,7 +138,7 @@ grants every program it runs, and the CLI warns when you try.
   credentials/<service>/*.grant  sealed credentials
   grants/<id>.edn                signed per-program grants
   services.edn                   your services
-  audit.log                      one EDN line per decision
+  audit.jsonl                    one JSON line per recorded decision
 $XDG_RUNTIME_DIR/enchant/api.sock (ENCHANT_API_SOCK), 0600
 ```
 
@@ -145,18 +146,8 @@ Back up `master.key` with the credentials; without it they do not open.
 
 ## The boundary
 
-Per-user mode runs the broker as you. Programs never see tokens and cannot
-call what they were not granted. A process of your own uid could still read
-the state directory, so this contains mistakes and over-reach, not a hostile
-program running as you.
-
-For a hard boundary, run the same broker as its own system user: point
-`ENCHANT_API_HOME` and `ENCHANT_API_SOCK` at directories that user owns, and
-list the uids allowed to connect in `ENCHANT_API_ALLOW_UIDS`. The socket
-then opens to those uids (each connection is still checked against the
-kernel's peer credentials), callers cannot read the store, and a grant is the
-only way in. Another user's program gets ids scoped by uid —
-`uid1000:script:/home/a/app.ec` — so a shared binary is one program per user.
-The broker reads callers' `/proc/<pid>/exe`, which across uids needs root or
-`CAP_SYS_PTRACE`; without it, a caller is known by its script (absolute
-paths) and its systemd unit.
+Per-user mode runs as you. Processes with your privileges can access the
+state directory. A separate OS user can protect files when correctly
+configured, but file separation alone cannot verify app or realm identity.
+Use dedicated directories for both state and sockets. The broker changes
+the permissions of its socket directory.

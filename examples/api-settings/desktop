@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export ENCHANT_CORE_BL="$PWD/priv/boot/core.bl"
+# Respect pinned fonts. NixOS exposes its fonts through fontconfig.
+if command -v fc-match >/dev/null; then
+  export ENCHANT_FONT_SANS="${ENCHANT_FONT_SANS:-$(fc-match -f '%{file}' sans)}"
+  export ENCHANT_FONT_SANS_BOLD="${ENCHANT_FONT_SANS_BOLD:-$(fc-match -f '%{file}' 'sans:bold')}"
+  export ENCHANT_FONT_MONO="${ENCHANT_FONT_MONO:-$(fc-match -f '%{file}' monospace)}"
+  export ENCHANT_FONT_MONO_BOLD="${ENCHANT_FONT_MONO_BOLD:-$(fc-match -f '%{file}' 'monospace:bold')}"
+fi
+exec ./bin/ec run -p examples/api-settings examples/api-settings/run.ec -- --target gui "$@"

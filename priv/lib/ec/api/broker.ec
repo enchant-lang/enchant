@@ -118,6 +118,18 @@
   []
   (let [p (current-policy)] {:services (:routes p) :invalid (:invalid p)}))
 
+(defn add-bearer-service! [host]
+  (let [path (str (home) "/services.edn")
+        specs (if (ec.fs/exists? path) (read-edn path nil) {})]
+    (when (and (nil? @POLICY-PATH) (map? specs) (string? host)
+               (<= (count host) 63)
+               (re-matches #"[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)*\.[a-z]{2,}" host)
+               (not (contains? (:services (services)) host))
+               (not (contains? specs host)))
+      (write-private! path (pr-str (assoc specs host {:auth :bearer :upstream (str "https://" host)})))
+      (use-policy! nil)
+      true)))
+
 ;; ── connections: named credentials ───────────────────────────────────
 ;;
 ;; A route's :pool names connections ("claude-max", "anthropic-api"); in
@@ -133,7 +145,7 @@
   ([ks name secret style]
    (store/-put (credential-store ks) CONN name
                (merge {:kind :token :access secret :token-type "Bearer" :connected-at (now-ms)}
-                      (select-keys style [:header :prefix])))))
+                      (select-keys style [:header :prefix :origin])))))
 
 (defn connect-oauth!
   "Store an OAuth grant and its client as connection `name`."
@@ -163,7 +175,10 @@
 (defn own-secrets
   "Every secret this broker holds (for DLP), cached until the store changes."
   [ks]
-  (let [stamp (store-stamp) cur @SECRETS]
+  ;; Station scrubs the response where it holds the credential. Do not
+  ;; decrypt unrelated local credentials when using the isolated vault.
+  (if (:vault-resolver ks) []
+    (let [stamp (store-stamp) cur @SECRETS]
     (if (and (some? (:stamp cur)) (= stamp (:stamp cur)))
       (:list cur)
       (let [st (credential-store ks)
@@ -171,7 +186,7 @@
                                     (when (string? (:access g)) (:access g))))
                           (connected ks)))]
         (reset! SECRETS {:stamp stamp :list xs})
-        xs))))
+        xs)))))
 
 (defn- material
   "How connection `name` rides a request on `route` → {:headers {} :query {}}
@@ -183,6 +198,7 @@
         scheme (or (when (:header g) {:header (:header g) :prefix (:prefix g)}) (:auth route) :bearer)]
     (cond
       (nil? g) {:error :not-connected}
+      (and (:origin g) (not= (:origin g) (:upstream route))) {:error :origin-changed}
       (or (= scheme :oauth2) (:refresh g))
       (let [c (conn/open {:service CONN} {:service CONN :account-id name :store st
                                           :client (try (store/-get st CLIENT name) (catch e nil))})
@@ -202,9 +218,11 @@
    :connection, or {:error …}. Pool order is failover order; provider
    plugins decide when to move on."
   [ks route]
-  (or (some (fn [n] (let [m (material ks route n)] (when-not (:error m) (assoc m :connection n))))
+  (if-let [resolve (:vault-resolver ks)]
+    (resolve route)
+    (or (some (fn [n] (let [m (material ks route n)] (when-not (:error m) (assoc m :connection n))))
             (:pool route))
-      {:error :not-connected}))
+      {:error :not-connected})))
 
 ;; ── grants: one signed Biscuit per program × route ───────────────────
 
@@ -333,15 +351,14 @@
             (if (:error m)
               (do (events/emit! (assoc ev :verdict :allow :error (:error m)))
                   {:error (:error m)
-                   :message (str route-name " is not connected: run  ec api "
-                                 (if (= :oauth2 (:auth route)) "login " "connect ") route-name)})
+                   :message (str "Connect " route-name " in ec api settings" (when (:vault-resolver ks) " --station"))})
               (let [t0 (erlang/monotonic_time :millisecond)
                     body (:body req)
                     method (keyword op)
                     no-body? (and (nil? body) (not (contains? #{:get :head :delete} method)))
                     r (transport/request!
                         {:method method
-                         :url (relay/target-url (:upstream route) path (merge (:query req) (:query m)))
+                         :url (relay/target-url (or (:gateway m) (:upstream route)) path (merge (:query req) (:query m)))
                          :headers (merge {"user-agent" "enchant-api/1"}
                                          (relay/upstream-headers
                                            (into {} (map (fn [[k v]] [(str/lower-case (name k)) (str v)]) (:headers req)))
@@ -424,7 +441,7 @@
                         out (relay/forward!
                               fd
                               {:method (:method req)
-                               :url (relay/target-url (:upstream (:spec r)) (:path r) (:query m))
+                               :url (relay/target-url (or (:gateway m) (:upstream (:spec r))) (:path r) (:query m))
                                :headers (merge {"user-agent" (get (:headers req) "user-agent" "enchant-api/1")}
                                                (relay/upstream-headers (:headers req) (:headers (:spec r)) (:headers m)))
                                :body body}
@@ -505,16 +522,16 @@
   (reset! RUNNING #{})
   :ok)
 
-(defn serve!
-  "Run the broker in the foreground. `policy-path` nil = per-user mode."
-  [policy-path]
+(defn serve-with! [policy-path resolver]
   (use-policy! policy-path)
-  (let [ks (keys!)
+  (let [ks (assoc (keys!) :vault-resolver resolver)
         pol (current-policy)
         own (self-uid)
         sock (or (get-in pol [:listen :unix]) (sock-path))
         tcp (get-in pol [:listen :tcp])
         shared? (> (count (allowed-uids pol own)) 1)]
+    (when (and resolver (or policy-path shared? tcp))
+      (throw (ex-info "The personal vault requires a single-user broker" {})))
     (events/start! (audit-path pol))
     (private-dir! (parent sock))
     (let [lfd (ec.unix/listen sock)]
@@ -529,3 +546,5 @@
       (println (str "ec api: listening on " sock (when tcp (str " and 127.0.0.1:" tcp))
                     " (" (if (:system? pol) (str "policy " policy-path) "per-user") ", state " (home) ")"))
       (accept-loop lfd ec.unix/accept :unix ks own))))
+
+(defn serve! [policy-path] (serve-with! policy-path nil))
