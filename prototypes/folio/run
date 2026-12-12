@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+export ENCHANT_CORE_BL="$PWD/priv/boot/core.bl"
+case ${1:-web} in
+  agent) shift; exec ./bin/ec run prototypes/folio/agent.ec -- "$@" ;;
+  node) exec examples/studio/run node "${2:-4188}" ;;
+  node-tailnet) unset FOLIO_FILE; exec examples/studio/run node "${PORT:?private service port}" ;;
+esac
 # Keep the experimental web protocol scoped to this process.
 lib=$(mktemp -d)
 trap 'rm -rf "$lib"' EXIT
@@ -23,5 +29,5 @@ case ${1:-web} in
   trace) shift; ./bin/ec run "${paths[@]}" prototypes/folio/trace.ec -- "$@" ;;
   repl) ./bin/ec repl "${paths[@]}" -i prototypes/folio/lab.ec ;;
   web|tui) ./bin/ec run "${paths[@]}" prototypes/folio/start.ec -- --target "${1:-web}" --port "${2:-4141}" ;;
-  *) echo "usage: $0 [web [port]|tui|repl|test|profile|trace [file cell command...]]" >&2; exit 2 ;;
+  *) echo "usage: $0 [web [port]|tui|repl|test|profile|agent|node|trace [file cell command...]]" >&2; exit 2 ;;
 esac

@@ -1,4 +1,4 @@
-(ns profile (:require [lab :as lab] [folio :as f] [ec.ui.web :as web] [ec.ui.live :as live]
+(ns profile (:require [lab :as lab] [ec.code.notebook :as f] [ec.ui.web :as web] [ec.ui.live :as live]
                       [ec.ui.diff :as diff] [loom.motif :as motif] [ec.ui.oracle :as oracle]))
 (defn now [] (ec.time/mono :microsecond))
 (def session (live/create-session (lab/spec)))

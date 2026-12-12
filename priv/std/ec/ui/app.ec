@@ -278,6 +278,7 @@
      :dbsp-attr          datom attribute fed to DBSP (default `:row`)
      :dbsp-entity-prefix optional entity prefix string (or `:*`) for general `[e a v]` DBSP
      :lenses             map of lens-name -> `{:entity :attr :default :valid? ...}`
+     :intents-only?      reject direct datoms, allow sync reads and named intents
      :intents            optional map of intent-name -> `(fn [world payload me] {:ok bool :datoms [...] :why ...})`
      :principal          optional `(fn [conn] principal)`
      :tenant             optional `(fn [conn principal] tenant-key)` for strict multi-tenant isolation
@@ -361,7 +362,9 @@
                              tk      (norm-tenant-key (if (> (count req) 4) (nth req 4) "default"))
                              [st1 t] (ensure-tenant st spec base-topic tk)
                              prev-w  (img/current-world (:image t))
-                             chk     (validate-datoms-against-lenses (:lenses st1) prev-w datoms)]
+                             chk     (if (and (:intents-only? spec) (not (empty? datoms)))
+                                       {:ok false :why "use-named-intents"}
+                                       (validate-datoms-against-lenses (:lenses st1) prev-w datoms))]
                          (if (not (:ok chk))
                            [{:ok false :why (:why chk)} st1]
                            (let [missing (img/deltas-since (:image t) since)

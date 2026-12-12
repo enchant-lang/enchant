@@ -1,0 +1,22 @@
+/* Shared ink, paper, selection, action and evidence colors. */
+:root{--ink:#193831;--muted:#607069;--paper:#fffefb;--canvas:#f6f6ef;--rule:#dedfd6;--accent:#14634e;--wash:#deeee4;--good:#116246;--warning:#895015;--amber:#ffebc7}
+.disclosure,.task,.state{display:inline-flex;align-items:center;text-align:left;gap:10px;padding:0}
+.disclosure{font:500 28px/1.2 Newsreader,serif;color:var(--ink);letter-spacing:-.5px}
+.disclosure span{font:20px/1 system-ui;color:var(--muted);width:14px}
+.task{font-size:15px;font-weight:400;display:flex;margin:0 0 0 24px;min-height:33px}
+.task span{border:1.5px solid #91a8a0;width:17px;height:17px;border-radius:5px;display:grid;place-items:center;font-size:12px}
+.task.done{color:var(--muted)}.task.done span{background:var(--accent);color:white;border-color:var(--accent)}
+.state{font:600 12px/1.4 Inter,sans-serif;padding:5px 10px;border-radius:20px;background:var(--wash);color:var(--accent);gap:6px}
+.state.pending{background:var(--amber);color:var(--warning)}.state.danger{color:#a44230;background:#f9dfd4}
+.state span{font-size:14px;line-height:1}.state:hover,.task:hover,.disclosure:hover{color:var(--good);background:#e7f2ed}
+.tabs{display:flex;gap:5px;flex-wrap:wrap}.tabs button[aria-pressed=true]{background:var(--wash);color:var(--accent)}
+.scrub{display:flex;gap:4px;flex-wrap:wrap}.scrub button{flex:1;min-width:30px;padding:7px;background:#e5eee8;color:var(--muted);border-radius:6px;font:13px var(--mono)}
+.scrub button.playing{color:white;background:var(--accent)}.scrub button:hover{box-shadow:0 0 0 2px #8abbac}
+@media(max-width:720px){.scrub button,.task{min-height:42px}.disclosure{font-size:24px}.state{padding:8px 10px}}
+/* The selected action stays visible in keyboard navigation. */
+.disclosure span{display:inline-block;transform:translateY(-3px)}
+.tabs button{min-height:38px}
+.tabs button[aria-pressed="true"]{box-shadow:inset 0 -2px 0 var(--accent)}
+.state,.task{cursor:pointer}
+.task:hover,.state:hover,.disclosure:hover{outline:2px solid #d8eadd}
+@media(prefers-reduced-motion:reduce){button{transition:none}}

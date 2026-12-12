@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+main=app
+args=()
+while (( $# )); do
+  case "$1" in
+    node) main=node ;;
+    check) main=check; export STUDIO_LIBRARY=1 ;;
+    --file)
+      shift
+      [[ -f "$1" ]] || { echo "Expected an existing Org file" >&2; exit 1; }
+      export FOLIO_FILE="$(realpath "$1")"
+      if [[ "$main" != node ]]; then args+=(--file "$FOLIO_FILE"); fi ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+if [[ "$main" = app && ! " ${args[*]} " =~ " --target " ]]; then
+  args=(--target web --port 4167 "${args[@]}")
+fi
+cd "$root"
+export ENCHANT_CORE_BL="$root/priv/boot/core.bl"
+if [[ "$main" = node && ${#args[@]} = 0 ]]; then args=(4188); fi
+export ENCHANT_EDIT_NO_EVAL=1
+export OMEGA_ROOT="${OMEGA_ROOT:-$HOME/projects/omega}"
+export TEAM_ROOT="${TEAM_ROOT:-$HOME/projects/general/team-machine-next}"
+export DOSSIER_KIT="${DOSSIER_KIT:-$HOME/projects/enchanted-skills/bl-org-dossier/kit}"
+mkdir -p .local/studio/{studio,omega}
+sources=(examples/studio/providers.ec "$TEAM_ROOT/src/machine/spanned.bl" "$OMEGA_ROOT/src/omega/org_heading_model.bl")
+key="$(sha256sum "${sources[@]}" | sha256sum)"
+if [[ ! -s .local/studio/studio/spanned.ec || ! -s .local/studio/omega/org_heading_model.bl ||
+      "$(cat .local/studio/key 2>/dev/null || true)" != "$key" ]]; then
+  ./bin/ec run examples/studio/providers.ec
+  echo "$key" >.local/studio/key
+fi
+exec ./bin/ec -p .local/studio -p "$OMEGA_ROOT/src" -p "$DOSSIER_KIT" run "examples/studio/$main.ec" -- "${args[@]}"

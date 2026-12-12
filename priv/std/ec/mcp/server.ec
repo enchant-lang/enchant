@@ -120,6 +120,16 @@
                   :properties {"file" {:type "string"}}
                   :required ["file"]}}
 
+   {:name "enchant_notebook"
+    :description "Read-only .ec.org and .bl.org editing. Start with outline, expand a cell with context or commands, learn an exact edit, find matching cells and trial a reversible rewrite. Supply the returned basis to reject stale reads. Check runs only closed arithmetic examples."
+    :inputSchema {:type "object"
+                  :properties {"file" {:type "string"}
+                               "action" {:type "string" :enum ["outline" "context" "commands" "learn" "find" "trial" "check"]}
+                               "operation" {:type "string" :enum ["thread" "thread-last" "unthread"]}
+                               "basis" {:type "string"} "cell" {:type "string"}
+                               "after" {:type "string"} "budget" {:type "integer"}}
+                  :required ["file" "action"]}}
+
    {:name        "enchant_edit"
     :description "AST-aware structural edit (`replace-defn` | `add-example`) with syntax & deep verification gate."
     :inputSchema {:type "object"
@@ -184,6 +194,10 @@
              :witnesses (:witnesses (:deep info))
              :aara      (:aara (:deep info))})
           {:ok false :error (str "file not found: " f)}))
+
+      "enchant_notebook"
+      (do (require 'ec.code.harness)
+          (ec.code.harness/request (:root srv) a))
 
       "enchant_edit"
       (let [f       (str (or (get a "file") ""))

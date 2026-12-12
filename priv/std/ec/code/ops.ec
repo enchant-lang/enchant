@@ -11,7 +11,8 @@
 ;; A structural operation never unbalances the tree: it moves, copies or
 ;; removes whole forms and delimiters in pairs.
 (ns ^:native ec.code.ops
-  (:require [ec.code.selection :as selection]
+  (:require [ec.code.change :as change]
+            [ec.code.selection :as selection]
             [clojure.string :as str]
             [ec.code.syntax :as sx]))
 
@@ -20,14 +21,7 @@
 (defn normalize [change]
   (vec (sort-by (fn [[f t]] [f t]) (remove (fn [[f t x]] (and (= f t) (= "" x))) change))))
 
-(defn apply-change
-  "The text of `src` after `change`."
-  [src change]
-  (loop [cs (seq change) prev 0 acc ()]
-    (if (empty? cs)
-      (apply str (reverse (cons (subs src prev) acc)))
-      (let [[f t x] (first cs)]
-        (recur (rest cs) t (cons x (cons (subs src prev f) acc)))))))
+(defn apply-change [src edits] (change/apply-change src edits))
 
 (defn map-pos
   ([change pos] (selection/map-pos change pos))
@@ -35,15 +29,7 @@
 
 (defn map-span [change span] (selection/map-span change span))
 
-(defn invert
-  "The change that takes the result of `change` on `src` back to `src`."
-  [src change]
-  (loop [cs (seq change) d 0 acc []]
-    (if (empty? cs)
-      acc
-      (let [[f t x] (first cs) nf (+ f d)]
-        (recur (rest cs) (+ d (- (count x) (- t f)))
-               (conj acc [nf (+ nf (count x)) (subs src f t)]))))))
+(defn invert [src edits] (change/invert src edits))
 
 (defn compose-sel
   "Map selection `sel` through a sequence of changes."

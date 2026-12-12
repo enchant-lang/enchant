@@ -1,5 +1,15 @@
 # Enchant Edit · literate experiments
 
+Start with [The garden line](../../examples/studio/README.md). Run `prototypes/folio/run node` for the integrated Document Studio and Enchant Edit browser. The scenario lab below remains available for replay debugging.
+
+```sh
+prototypes/folio/run agent context examples/studio/garden.ec.org fare
+prototypes/folio/run agent trial examples/studio/garden.ec.org fare/thread return-trip/thread
+prototypes/folio/run agent check examples/studio/garden.ec.org
+```
+
+## Scenario lab
+
 ![A lesson playing in Enchant Edit](walkthrough.png)
 
 Run `prototypes/folio/run web` from the checkout and open http://127.0.0.1:4141.
@@ -41,7 +51,7 @@ Never interpolate user text into VM expressions.
 3. Start **Record moves** in a clean cell. Press `j l l l T`, choose **Replay 5**
    and walk backwards. Branch at the calculation. This is a scratch rehearsal
    from the first form. Recording supports single structural commands listed in
-   [folio.ec](folio.ec). It stops on typing or a move it cannot reproduce.
+   [ec.code.notebook](../../priv/std/ec/code/notebook.ec). It stops on typing or a move it cannot reproduce.
 4. **Notebook → Impact** follows possible readers in waves, across headings.
    Fold a passage, open a reader in the editor or compare it with the raw
    source. Symbol mentions can include local bindings and quoted names.

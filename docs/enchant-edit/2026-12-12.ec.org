@@ -1,0 +1,39 @@
+#+title: Field journal · The garden line
+#+date: 2026-12-12
+
+* One source
+I merged Document Studio with the Enchant Edit work. The garden notebook puts the workflow, decision, invite list, fare functions, recorded result and readiness matrix in the same file. The test for the integration is simple. Edit the status and the fare, undo twice and compare the whole file with its original.
+
+* First visual pass
+I put a train over a bridge on the cover and aligned three reading areas. The outline locates a passage, the center lets you read and edit it, and the right side tests a claim. A 1400 pixel capture exposed the collision between the title and the trees. On a 390 pixel screen the code outline consumed two rows before the opening paragraph.
+
+* Second visual pass
+I sized the title against the width of the cover, left the train its own space and reserved the small-screen cell list for Code. The calculation follows the text on phones. A highlighted term indicates selection. A green preview indicates a proposed edit. Each numerical observation names its scope so a draft cannot inherit the original's evidence.
+
+[[file:garden-doc.png][Document]] · [[file:garden-code.png][Code]] · [[file:garden-phone.png][Phone document]] · [[file:garden-phonecode.png][Phone code]]
+
+* What the browser caught
+The status control appeared to work, yet Source still showed proposed. The dossier registry already supplied strings. Reading each as a map lost the values. The browser regression now compares the entire file after a status change, a checkbox, a matrix cell and a Unicode paragraph. Four undos must recover the original.
+
+* What we measured
+A fresh headless Chromium page on the serving machine loaded through the private URL. Sync and fonts were ready at 1407 ms. The browser reported 1283493 encoded WASM bytes. After disconnecting both the runtime and browser context, twenty moves took a median 1.4 ms synchronously. Twenty more clicks to the next animation callback took a median 16.7 ms and p95 20.4 ms. These timings describe one run on this machine. A callback does not measure pixels reaching a display. Real phone hardware, input methods and large-document startup still need measurement.
+
+Widths of 320, 390, 720, 768, 1024 and 1280 pixels passed the overflow check in Document and Code. Screenshots of the other views and intermediate rounds stay in the private audit directory.
+
+** Reproduce on a practice server
+Use Playwright on the Node search path and set CHROMIUM to the browser executable. Start examples/studio/run node in another terminal.
+#+begin_src sh
+node prototypes/folio/measure/node.cjs http://127.0.0.1:4188/ "$HOME/.local/state/folio-audit/garden-check"
+examples/studio/run check
+prototypes/folio/run test
+node prototypes/folio/measure/parity.cjs
+#+end_src
+
+** A small regression to take home
+A three kilometre ticket costs seven. Keep the fee inside the function when trying another pipeline.
+#+begin_src enchant :id fare
+(defn fare [km] (inc (* 2 km)))
+#+end_src
+#+begin_src enchant :id fare-check
+(= 7 (fare 3))
+#+end_src

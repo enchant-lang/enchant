@@ -23,3 +23,9 @@ The ferry follows its own tariff. Try the impact view to see which passages matt
 #+begin_src enchant :id ferry
 (defn ferry [bikes] (+ 5 (* bikes 3)))
 #+end_src
+
+** Bring a friend
+Two riders share a single boarding charge on the return trip.
+#+begin_src enchant :id return-trip
+(defn return-trip [km] (inc (* 4 km)))
+#+end_src

@@ -9,7 +9,7 @@
             [ec.code.syntax :as sx]
             [loom.parts :as p]
             [loom.motif :as motif]
-            [folio :as f]))
+            [ec.code.notebook :as f]))
 
 (ec.sys/load-file (ec.sys/env "FOLIO_EDITOR"))
 
