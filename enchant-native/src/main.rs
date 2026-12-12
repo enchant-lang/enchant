@@ -49,6 +49,8 @@ mod pty_vt;
 mod tls_ec;
 mod host_ec;
 mod os_ec;
+mod kvm_ec;
+mod struct_pack;
 mod ft_font;
 mod wl_ec;
 mod wl_font8x8;

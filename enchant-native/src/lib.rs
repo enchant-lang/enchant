@@ -24,6 +24,8 @@ pub mod npu_gemm;
 #[cfg(unix)]
 pub mod llm_gguf;
 pub mod os_ec;
+pub mod kvm_ec;
+pub mod struct_pack;
 pub mod ft_font;
 pub mod wl_ec;
 pub mod wl_font8x8;

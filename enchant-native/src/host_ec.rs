@@ -227,6 +227,29 @@ fn flatten_iolist(v: &Value, out: &mut Vec<u8>) {
     out.extend_from_slice(value_to_string_loose(v).as_bytes());
 }
 
+/// Replace every lazy sequence inside an iolist with a realized vector.
+fn realize_iolist(rt: &mut crate::macro_eval::EvalRuntime, v: &Value) -> Result<Value, String> {
+    match v.payload_ref() {
+        Some(HeapPayload::LazySeq(_)) | Some(HeapPayload::Cons(_, _)) => {
+            let items = rt.seq_to_vec_forced(v)?;
+            let mut out = Vec::with_capacity(items.len());
+            for x in &items {
+                out.push(realize_iolist(rt, x)?);
+            }
+            Ok(Value::vec(out))
+        }
+        Some(HeapPayload::Vec(xs)) if xs.iter().any(|x| matches!(x.payload_ref(), Some(HeapPayload::LazySeq(_)) | Some(HeapPayload::Cons(_, _)) | Some(HeapPayload::Vec(_)))) => {
+            let xs = xs.clone();
+            let mut out = Vec::with_capacity(xs.len());
+            for x in &xs {
+                out.push(realize_iolist(rt, x)?);
+            }
+            Ok(Value::vec(out))
+        }
+        _ => Ok(v.clone()),
+    }
+}
+
 pub fn value_bytes(v: &Value) -> Vec<u8> {
     if let Some(s) = v.as_str_owned() {
         return s.into_bytes();
@@ -4005,6 +4028,17 @@ pub fn dispatch_ec_native(
         }
         return crate::os_ec::dispatch(name, args);
     }
+    if name.starts_with("ec.kvm/") {
+        if rt.world.read().unwrap().caps.is_some() {
+            return Err(format!(":capability-denied {}", name));
+        }
+        return crate::kvm_ec::dispatch(name, args);
+    }
+    if name.starts_with("ec.bytes/") {
+        if let Some(value) = crate::struct_pack::dispatch(name, args)? {
+            return Ok(Some(value));
+        }
+    }
     if name.starts_with("ec.gl/") {
         if let Some(res) = crate::gl_ec::eval_gl_prim(name, args) { return res.map(Some); }
     }
@@ -5335,8 +5369,11 @@ pub fn dispatch_ec_native(
             Value::string(&out)
         }
         "ec.bytes/from-iolist" => {
-            let mut out = Vec::with_capacity(iolist_size_hint(&args[0]));
-            flatten_iolist(&args[0], &mut out);
+            // Lazy sequences (map/concat/for results) are realized first;
+            // otherwise they would be flattened as their printed form.
+            let input = realize_iolist(rt, &args[0])?;
+            let mut out = Vec::with_capacity(iolist_size_hint(&input));
+            flatten_iolist(&input, &mut out);
             raw_bytes_to_value(out)
         }
         "ec.bytes/to-list" => {
