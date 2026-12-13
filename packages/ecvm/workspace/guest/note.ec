@@ -1,4 +1,4 @@
-(ns note (:require [ec.display.desktop.wayland :as wl]))
+(ns note (:require [ui.render.desktop.wayland :as wl]))
 
 (defn edit [s event]
   (case (:key event)

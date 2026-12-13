@@ -1,4 +1,4 @@
-(ns client (:require [clojure.string :as str]))
+(ns ecvm.workspace (:require [clojure.string :as str]))
 
 (defn config [path]
   (let [text (ec.io.fs/read path)

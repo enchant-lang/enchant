@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unset ENCHANT_CORE_BL NOTIFY_SOCKET
+pkg=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+mkdir "$tmp/project"
+echo alpha >"$tmp/project/original.txt"
+echo '{}' >"$tmp/config.json"
+"$pkg/scripts/with-workspace" "$tmp" "${ECVM_NATIVE_BIN:-enchant-native}" --cold -p "$pkg/src" run "$pkg/scripts/check-workspace.ec"

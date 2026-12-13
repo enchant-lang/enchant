@@ -5,11 +5,13 @@ umask 077
 src=$(cd "$(dirname "$0")" && pwd)
 demo=$(dirname "$src")
 ec=$demo/../../bin/ec
+service=$demo/../../packages/ecvm/workspace
+sdk=$demo/../../packages/ecvm/src
 host=${ECVM_BUILD_HOST:-beam-build-station}
 mode=browse
 browser=yes
 state=$HOME/.cache/enchant/ecvm-workspace
-cli() { "$ec" run -p "$src" "$src/cli.ec" -- "$@"; }
+cli() { "$ec" run -p "$sdk" -p "$src" "$src/cli.ec" -- "$@"; }
 while (($#)); do
     case $1 in
         --api) export ECVM_SESSION=$state/session; cli api "$2"; exit ;;
@@ -70,9 +72,9 @@ fi
 if [[ $mode == bench ]]; then path=$demo/project/ecvm.nix; fi
 stage=$tmp/stage
 mkdir -p "$stage/project"
-cp "$src"/{changes.sh,delta.js,images.ec,index.html,prepare,server.ec,session.ec,viewer,wayland.sh,wire.ec} "$stage/"
+cp "$service"/{changes.sh,delta.js,images.ec,index.html,prepare,server.ec,session.ec,viewer,wayland.sh,wire.ec} "$stage/"
 mkdir "$stage/guest"
-cp "$src"/guest/{activate,note.ec} "$stage/guest/"
+cp "$service"/guest/{activate,note.ec} "$stage/guest/"
 path=$(realpath "${path:-$demo/project/ecvm.ec}")
 root=$path
 [[ -d $path ]] || root=$(dirname "$path")
@@ -134,7 +136,7 @@ case $mode in
         mkdir -- "$out"
         cli swarm "$count" "$out" ${task+"$task"} ;;
     verify)
-        "$ec" run -p "$src" "$demo/verify.ec"
+        "$ec" run -p "$sdk" -p "$src" "$demo/verify.ec"
         test ! -e "$tmp/branch/note.txt" ;;
     record|bench)
         cd "$demo"
