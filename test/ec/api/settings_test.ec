@@ -1,7 +1,7 @@
 (ns ec.api.settings-test
   (:require [enchant.broker.settings :as settings] [enchant.broker.station :as station]
             [enchant.broker :as broker] [ec.io.api.calendar :as cal] [bl.json :as json]
-            [credential :as cred] [credential.store :as store] [credential.flow :as flow] [clojure.string :as str]))
+            [connector :as connector] [credential :as cred] [credential.store :as store] [credential.flow :as flow] [clojure.string :as str]))
 
 (def root (str "/tmp/enchant-settings-" (ec.io.crypto/hex-encode (crypto/strong_rand_bytes 12) :lower)))
 (ec.sys/set-env! "ENCHANT_API_HOME" root)
@@ -77,6 +77,37 @@
       (assert (and (string? first-scope) (seq first-scope)))
       (assert (= [(:id g)] (mapv :id (:grants (settings/selected screen)))))
       (assert (not (str/includes? (pr-str screen) "access-fixture")))
+      (let [st (broker/credential-store ks)
+            g (store/-get st :connection "google")
+            c {:store st :service :connection :account-id "google" :client (cal/registered ks)
+               :expected-id (:connection-id g)}
+            calls (atom 0) outcomes (atom [])
+            token (fn [scope] {:status 200 :body (json/encode {"access_token" "rotated"
+                                                               "scope" scope "expires_in" 3600})})
+            refresh (fn [_ _] (swap! calls inc) (ec.runtime.process/sleep 30) (token cal/scope))
+            expire (fn [] (store/-put st :connection "google"
+                              (assoc (store/-get st :connection "google") :expires-at 1)))]
+        (expire)
+        (doseq [_ (range 4)]
+          (ec.runtime.process/spawn
+            (fn [] (let [reply (connector/access! c refresh)]
+                     (swap! outcomes conj (get-in reply [:ok :access]))))))
+        (loop [n 0]
+          (when (and (< (count @outcomes) 4) (< n 500))
+            (ec.runtime.process/sleep 10) (recur (inc n))))
+        (assert (= 1 @calls))
+        (assert (= ["rotated" "rotated" "rotated" "rotated"] @outcomes))
+        (assert (= first-scope (:scope (ask))))
+        (expire)
+        (assert (:ok (connector/access! c (fn [_ _] (token "different-scope")))))
+        (assert (not= first-scope (:scope (ask))))
+        (expire)
+        (assert (= :stale-grant
+                   (:error (connector/access! c (fn [_ _]
+                              (broker/disconnect! ks "google") (token cal/scope))))))
+        (assert (nil? (store/-get st :connection "google")))
+        (broker/connect-oauth! ks "google" g (:client c))
+        (assert (= :stale-grant (:error (connector/access! c refresh)))))
       (settings/event screen [:vault :revoke (:id g)])
       (assert (= :not-granted (:error (ask))))
       (broker/grant! ks program "google" ["post"])
