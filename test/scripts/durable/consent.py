@@ -1,4 +1,4 @@
-"""Kill a writer inside the effect callback. Reopen without a clean close."""
+"""Kill a writer inside the provider callback. Reopen without a clean close."""
 import os
 from pathlib import Path
 import signal
@@ -7,16 +7,18 @@ import tempfile
 import time
 
 command = ["./bin/ec", "run", "test/scripts/durable/consent.ec"]
-for kind in ("ec", "durable"):
+
+
+def check(kind, scenario):
     with tempfile.TemporaryDirectory() as directory:
-        env = dict(os.environ, STORE_KIND=kind, STORE_DIR=directory)
+        env = dict(os.environ, SCENARIO=scenario, STORE_KIND=kind, STORE_DIR=directory)
         with subprocess.Popen(command, env=dict(env, PHASE="dispatch"),
                               start_new_session=True) as proc:
             try:
                 deadline = time.monotonic() + 45
                 while not (Path(directory) / "sent").exists():
                     if proc.poll() is not None or time.monotonic() >= deadline:
-                        raise RuntimeError(f"{kind} never entered the effect callback")
+                        raise RuntimeError(f"{kind} never entered the provider callback")
                     time.sleep(0.02)
             finally:
                 if proc.poll() is None:
@@ -25,4 +27,9 @@ for kind in ("ec", "durable"):
             if proc.returncode != -signal.SIGKILL:
                 raise RuntimeError(f"unexpected writer exit {proc.returncode}")
         subprocess.run(command, env=dict(env, PHASE="recover"), check=True, timeout=45)
-        print(kind, "spent decision survived SIGKILL")
+        print(kind, scenario, "survived SIGKILL")
+
+
+for adapter in ("ec", "durable", "ranges"):
+    for case in ("spend", "refresh"):
+        check(adapter, case)
