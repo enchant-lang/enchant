@@ -107,3 +107,43 @@
         (assert (= [(batch 1)] (:patches (r/committed-page! c stream 0 1))))
         (assert (= written (d/basis-t (d/db c))))))
     (finally (d/close! c) (ec.io.fs/rm-rf root))))
+
+;; Equal positions, latest rows and final patches can hide different histories.
+(let [root (str (ec.sys/tmp-dir) "/prefix-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      source (open-store (str root "/s")) follower (open-store (str root "/f"))
+      fork (open-store (str root "/fork"))
+      token (log/handoff! source stream 0 nil "host")]
+  (try
+    (doseq [reserved [:nil :false :true]]
+      (assert (= :invalid-projection
+                 (refusal #(r/publish! source stream 1 token
+                             (assoc-in (tick 1) [:state :r-by-k "am" :value] reserved)))))
+      (assert (= :invalid-projection
+                 (refusal #(r/publish! source stream 1 token (assoc (tick 1) :partition [reserved]))))))
+    (assert (= 0 (log/position (d/db source) stream)))
+    (doseq [n (range 1 20)] (r/publish! source stream n token (tick n)))
+    (let [first-page (r/committed-page! source stream 0 16)
+          last-page (r/committed-page! source stream 16 8)
+          empty-page (r/committed-page! source stream 19 8)]
+      (doseq [page [(assoc first-page :stream "other")
+                    (assoc first-page :through 17)
+                    (assoc first-page :high 15)
+                    (assoc first-page :through-prefix nil)
+                    (assoc-in first-page [:patches 15 :position] 15)
+                    (assoc-in first-page [:patches 15 :right "am" :value] "changed")]]
+        (assert (= :invalid-projection (refusal #(r/accept-page! follower stream page)))))
+      (assert (= 0 (log/position (d/db follower) stream)))
+      (assert (= :replica-behind (refusal #(r/accept-page! follower stream last-page))))
+      (doseq [n (range 1 17)]
+        (r/commit! fork stream (if (= n 1) (assoc-in (batch n) [:right "am" :value] "fork") (batch n))))
+      (assert (= "16" (get-in (r/recover fork stream 16) [:state :joined "a" 1 :value])))
+      (assert (= :prefix-conflict (refusal #(r/accept-page! fork stream last-page))))
+      (assert (= 16 (log/position (d/db fork) stream)))
+      (doseq [n (range 1 4)] (r/commit! follower stream (batch n)))
+      (assert (= 16 (r/accept-page! follower stream first-page)))
+      (assert (= (:state (r/recover follower stream 16)) (:state (r/recover fork stream 16))))
+      (assert (= 19 (r/accept-page! follower stream last-page)))
+      (assert (= 19 (r/accept-page! follower stream empty-page)))
+      (assert (= 19 (r/accept-page! follower stream first-page)))
+      (assert (= (r/recover follower stream 19) (r/recover source stream 19))))
+    (finally (doseq [c [source follower fork]] (d/close! c)) (ec.io.fs/rm-rf root))))

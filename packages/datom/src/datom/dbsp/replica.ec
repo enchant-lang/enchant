@@ -42,6 +42,10 @@
   (let [db (log/committed-db! conn stream floor)]
     (restore db stream (log/position db stream))))
 
+(defn- projected-value? [v]
+  ;; ETF reserves these atoms for nil and booleans in nested terms.
+  (or (string? v) (and (keyword? v) (not (contains? #{:nil :true :false} v)))))
+
 (defn- valid-side? [m field]
   (and (map? m) (<= (count m) 128)
        (every? (fn [[id row]]
@@ -50,27 +54,52 @@
                           (and (map? row) (= #{:id field} (set (keys row)))
                                (= id (:id row)) (some? (get row field))
                                (if (= field :target) (string? (:target row))
-                                 (or (keyword? (:value row)) (string? (:value row)))))))) m)))
+                                 (projected-value? (:value row))))))) m)))
+
+(defn- digest [v]
+  (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (ec.data.bytes/term-encode v)) :lower))
+
+(defn- prefix [db stream n]
+  (if (zero? n) (digest ["datom.join.prefix.v1" stream])
+    (get-in (receipt db stream n) [:replica/result :result :prefix])))
+
+(defn- ordered-side [side field]
+  ;; Bind deletes separately from updates. The row id equals the map key.
+  (mapv (fn [[id row]] (if row [id (get row field)] [id])) (sort-by first side)))
+
+(defn- extend-prefix [prior batch]
+  (digest [prior (:position batch) (ordered-side (:left batch) :target)
+           (ordered-side (:right batch) :value)]))
+
+(defn- validate-patch! [stream batch]
+  (let [n (:position batch)]
+    (ensure! (and (map? batch) (ec.lang.types/integer? n) (<= 1 n 9223372036854775807)
+                  (= stream (:lineage batch))
+                  (= #{:position :lineage :left :right} (set (keys batch)))
+                  (valid-side? (:left batch) :target) (valid-side? (:right batch) :value)))))
 
 (defn- append! [conn stream batch token source]
+  (validate-patch! stream batch)
   (let [n (:position batch)]
-    (ensure! (and (= stream (:lineage batch))
-                  (= #{:position :lineage :left :right} (set (keys batch)))
-                  (valid-side? (:left batch) :target) (valid-side? (:right batch) :value)))
     (:position
       (log/apply! conn {:stream stream :id (str n) :position n :command (if source published command)
                         :input (if source (assoc batch :source source) batch)}
         (fn [db _ input]
-          (when (> n 1)
-            (let [prior (get-in (receipt db stream (dec n)) [:replica/entry :input :source])]
-              (ensure! (and (= (:partition prior) (:partition source))
-                            (or (nil? source) (<= (:basis prior) (:basis source)))))))
-          (let [next (join/advance (restore db stream (dec n)) (dissoc input :source))
+          (let [prev (when (> n 1) (receipt db stream (dec n)))
+                prior (get-in prev [:replica/entry :input :source])
+                _ (when prev
+                    (ensure! (and (= (:partition prior) (:partition source))
+                                  (or (nil? source) (<= (:basis prior) (:basis source))))))
+                chain (if prev (get-in prev [:replica/result :result :prefix]) (prefix db stream 0))
+                next (join/advance (restore db stream (dec n)) (dissoc input :source))
                 state (:state next)]
             (ensure! (and (= n (:position next)) (<= (count (:l-map state)) 64)
                           (<= (count (:r-by-k state)) 64)))
-            {:tx [] :result (if (zero? (mod n interval))
-                              {:snapshot (dissoc next :delta :visited)} {})}))
+            ;; Legacy receipts have no chain. Never invent a verified prefix
+            ;; for a stream whose earlier history was not covered.
+            {:tx [] :result (cond-> {}
+                              chain (assoc :prefix (extend-prefix chain batch))
+                              (zero? (mod n interval)) (assoc :snapshot (dissoc next :delta :visited)))}))
         token))))
 
 (defn commit!
@@ -88,7 +117,9 @@
   [conn stream n token tick]
   (let [{:keys [state partition basis]} tick]
     (ensure! (and (map? token) (ec.lang.types/integer? n) (<= 1 n 9223372036854775807)
-                  (vector? partition) (seq partition) (ec.lang.types/integer? basis) (<= 0 basis)
+                  (vector? partition) (seq partition)
+                  (= partition (ec.data.bytes/term-decode (ec.data.bytes/term-encode partition)))
+                  (ec.lang.types/integer? basis) (<= 0 basis 9223372036854775807)
                   (valid-side? (:l-map state) :target) (valid-side? (:r-by-k state) :value)
                   (<= (count (:l-map state)) 64) (<= (count (:r-by-k state)) 64)
                   (every? some? (vals (:l-map state))) (every? some? (vals (:r-by-k state)))))
@@ -109,6 +140,32 @@
         high (log/position db stream)
         size (min limit (- high after))]
     {:stream stream :after after :through (+ after size) :high high
+     :from-prefix (prefix db stream after) :through-prefix (prefix db stream (+ after size))
      :patches (mapv (fn [i]
                       (patch-at db stream (+ after (inc i))))
                     (range size))}))
+
+(defn accept-page!
+  "Apply a page from an authenticated source to a dedicated follower.
+   Validate lineage, ordered contents and the local predecessor before
+   writing. Each position is a separate synced transaction. Retry the
+   same page after interruption. Returns the actual durable position."
+  [conn stream page]
+  (let [{:keys [after through high patches from-prefix through-prefix]} page]
+    (ensure! (and (map? page) (= stream (:stream page))
+                  (every? ec.lang.types/integer? [after through high])
+                  (<= 0 after through high 9223372036854775807)
+                  (vector? patches) (= (- through after) (count patches))
+                  (<= (count patches) 64) (or (= high through) (seq patches))
+                  (string? from-prefix) (string? through-prefix)))
+    (let [db (log/committed-db! conn stream after)]
+      (when-not (= from-prefix (prefix db stream after))
+        (throw (ex-info "Follower prefix disagrees with source" {:kind :prefix-conflict})))
+      (let [end (reduce (fn [[pos chain] batch]
+                          (validate-patch! stream batch)
+                          (ensure! (= (inc pos) (:position batch)))
+                          [(:position batch) (extend-prefix chain batch)])
+                        [after from-prefix] patches)]
+        (ensure! (= [through through-prefix] end))))
+    (doseq [batch patches] (commit! conn stream batch))
+    (log/position (log/committed-db! conn stream through) stream)))

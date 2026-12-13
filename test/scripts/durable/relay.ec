@@ -23,11 +23,10 @@
     (assert (= (min 8 (- 18 after)) (count (:patches page))))
     (doseq [patch (:patches page)]
       (assert (= #{:lineage :position :left :right} (set (keys patch)))))
-    (:patches page)))
+    page))
 (defn refusal [f] (try (f) nil (catch e (:kind (ex-data e)))))
 (defn deliver [c after]
-  (doseq [p (receive-page after)]
-    (assert (= (:position p) (replica/commit! c stream p)))))
+  (replica/accept-page! c stream (receive-page after)))
 
 (let [phase (ec.sys/env "PHASE")
       source? (= "source" phase)
@@ -41,8 +40,8 @@
         (doseq [after [0 8 16]] (send-page c after)))
       "partial"
       (do
-        (assert (= :out-of-order (refusal #(deliver c 8))))
-        (doseq [p (take 3 (receive-page 0))] (replica/commit! c stream p))
+        (assert (= :replica-behind (refusal #(deliver c 8))))
+        (doseq [p (take 3 (:patches (receive-page 0)))] (replica/commit! c stream p))
         (ec.io.fs/write (str root "/partial") "committed")
         (ec.runtime.process/sleep 60000))
       "retry"
@@ -50,7 +49,7 @@
         (assert (= 3 (log/position (d/db c) stream)))
         (deliver c 0)
         (assert (= :replica-behind (refusal #(replica/recover c stream 18))))
-        (assert (= :out-of-order (refusal #(deliver c 16))))
+        (assert (= :replica-behind (refusal #(deliver c 16))))
         (deliver c 8)
         (disk/checkpoint! (:store c)))
       "finish"
@@ -62,10 +61,11 @@
           (deliver c 0)
           (deliver c 16)
           (assert (= :operation-conflict
-                     (refusal #(replica/commit! c stream (assoc (first (receive-page 0)) :left {})))))
+                     (refusal #(replica/commit! c stream (assoc (first (:patches (receive-page 0))) :left {})))))
           (assert (= basis (d/basis-t (d/db c)))))
         (let [view (replica/recover c stream 18)]
           (assert (= {"a" [{:id "a" :target "pm"} {:id "pm" :value :free}]}
                      (get-in view [:state :joined])))
           (assert (empty? (:delta view))))))
     (finally (d/close! c))))
+(ec.io.fs/write (str root "/verified-" (ec.sys/env "PHASE")) "ok")
