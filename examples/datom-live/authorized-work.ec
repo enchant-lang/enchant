@@ -60,6 +60,8 @@
           (reset! moving true)
           (let [withdraw (tick 4 {})]
             (println "Withdrawn before release" (:removed withdraw))
+            (assert (= [[101 nil] [102 nil]]
+                       (:edits (public/browser-frame withdraw {"one" 101 "two" 102}))))
             (assert (= 5 (count @calls)))
             (assert (= (:rows answer) (:removed withdraw)))
             (assert (empty? (:rows (public/display withdraw warm 0)))))

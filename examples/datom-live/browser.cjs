@@ -2,7 +2,7 @@ const {chromium, until} = require('../../test/browser/chromium.cjs');
 const {readFileSync} = require('node:fs');
 const assert = require('node:assert/strict');
 const worker = readFileSync('packages/datom/src/browser/projection-worker.js', 'utf8');
-const [initial, update] = JSON.parse(process.argv[3]);
+const [initial, update, available, hidden] = JSON.parse(process.argv[3]);
 chromium(async ({send, evaluate}) => {
   await send('Page.enable');
   await send('Page.navigate', {url: process.argv[2]});
@@ -38,6 +38,15 @@ chromium(async ({send, evaluate}) => {
   assert.deepEqual((await frame(2, update)).conflicts, [10]);
   assert.deepEqual((await frame(2, update)).rows, [[10,'closed']]);
   console.log('The server correction won. The conflict is visible.');
+  const stream = 'appointments';
+  const show = data => call('frame', {stream, ...data});
+  assert.deepEqual((await show(available)).rows, [[101, 'ready'], [102, 'ready']]);
+  assert.equal((await show(hidden)).error, 'unavailable');
+  await evaluate('replica.terminate()');
+  await start();
+  assert.equal((await call('read', {stream})).error, 'unavailable');
+  assert.equal((await show(available)).error, 'position-mismatch');
+  console.log('A calendar withdrawal survived restart. Late availability was refused.');
   await call('revoke');
   assert.equal((await frame(1, initial)).error, 'unavailable');
   console.log('Revocation removed the projection and blocked replay.');

@@ -52,3 +52,18 @@
   (let [current (if (> (:position frame) (get prior :position 0)) frame prior)]
     {:position (:position current) :until (:until current)
      :rows (if (< now (:until current)) (:rows current) #{})}))
+
+(defn browser-frame
+  "Replace all authorized slots on one read-only projection channel.
+   Bind aliases once per channel. The worker requires consecutive frames."
+  [frame aliases]
+  (let [{:keys [position until rows]} frame]
+    (require! (and (map? aliases) (<= 1 (count aliases) 64)
+                   (every? string? (keys aliases))
+                   (= (count aliases) (count (set (vals aliases))))
+                   (every? #(and (int? %) (<= 0 % 2147483647)) (vals aliases))
+                   (int? position) (pos? position) (int? until) (<= 0 until)
+                   (set? rows) (every? #(contains? aliases %) rows)))
+    {:position position :until until
+     :edits (mapv (fn [root] [(get aliases root) (when (contains? rows root) "ready")])
+                  (sort (keys aliases)))}))

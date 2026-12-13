@@ -314,3 +314,11 @@ the authenticated channel changes and discard late frames from the old
 channel. An untrusted client may retain any data it has already received.
 Keep writes on `ec.io.api.effect` and reconcile uncertain outcomes before
 any new intent.
+
+For the dedicated IndexedDB worker, convert each frame with
+`ec.io.api.disclosure/browser-frame` and a fixed map such as
+`{"one" 101 "two" 102}`. This emits a complete list of slot replacements
+and deletions. Use a read-only stream. The worker requires consecutive
+positions, so replay a gap in order or initialize a fresh stream after a
+new authorization check. Run `ec run examples/datom-live/browser.ec` to
+check a withdrawal across a Chromium worker restart.
