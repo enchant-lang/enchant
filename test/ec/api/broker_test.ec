@@ -184,6 +184,7 @@
          (= "my key is [REDACTED]" (get (json/decode (:body r)) "body"))))
 
 ;; ── HTTP over the Unix socket (uid + pid from SO_PEERCRED) ───────────
+(assert (contains? #{:little :big} (ec.runtime.system/info :endian)))
 
 (let [fd (ec.unix/connect SOCK)]
   (ec.unix/write fd "GET /fake/v1/echo HTTP/1.1\r\nhost: x\r\n\r\n")

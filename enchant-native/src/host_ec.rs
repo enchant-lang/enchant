@@ -6191,6 +6191,7 @@ pub fn dispatch_ec_native(
             match key.as_str() {
                 "schedulers_online" | "schedulers" | "logical_processors" | "logical_processors_online" =>
                     Value::int(std::thread::available_parallelism().map(|n| n.get() as i64).unwrap_or(1)),
+                "endian" => Value::keyword(if cfg!(target_endian = "little") { "little" } else { "big" }),
                 "wordsize" => Value::int(std::mem::size_of::<usize>() as i64),
                 "system_architecture" => Value::string(&format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)),
                 "process_count" => Value::int(procs().live_count_in_realm(realm_id) as i64),
